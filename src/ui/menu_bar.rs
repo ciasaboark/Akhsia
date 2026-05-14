@@ -1,0 +1,709 @@
+use relm4::gtk::gio;
+use relm4::gtk::glib::variant::ToVariant;
+use relm4::gtk::prelude::*;
+use relm4::gtk::{self, glib};
+use relm4::prelude::*;
+
+use crate::state::{AppState, ReportLayout};
+
+use super::ShellCommand;
+
+/// Captures the shell state needed to render menu toggles correctly.
+#[derive(Clone, Debug)]
+pub(crate) struct MenuBarState {
+    /// Indicates whether the main toolbar should appear checked and visible.
+    pub(crate) show_main_toolbar: bool,
+    /// Indicates whether the format toolbar should appear checked and visible.
+    pub(crate) show_format_toolbar: bool,
+    /// Indicates whether at least one report is currently loaded.
+    pub(crate) has_loaded_report: bool,
+    /// Indicates whether the active report already has a known file path.
+    pub(crate) active_report_can_save: bool,
+    /// Indicates whether the active report has data that can be exported.
+    pub(crate) active_report_can_export: bool,
+    /// Indicates whether the active report references a known saved connection.
+    pub(crate) active_connection_exists: bool,
+    /// Indicates whether the active report's selected connection is currently connected.
+    pub(crate) active_connection_connected: bool,
+    /// Lists the open reports shown in the Window menu.
+    pub(crate) open_reports: Vec<OpenReportMenuEntry>,
+    /// Records which report is currently active.
+    pub(crate) active_report_id: Option<u64>,
+    /// Records which renderer the active report currently uses.
+    pub(crate) active_report_layout: Option<ReportLayout>,
+}
+
+/// Stores the data required to render one entry in the Window menu.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenReportMenuEntry {
+    /// Stable id used to activate the report.
+    pub(crate) id: u64,
+    /// User-visible label for the report.
+    pub(crate) title: String,
+}
+
+impl From<&AppState> for MenuBarState {
+    fn from(value: &AppState) -> Self {
+        Self {
+            show_main_toolbar: value.ui.show_main_toolbar,
+            show_format_toolbar: value.ui.show_format_toolbar,
+            has_loaded_report: !value.loaded_reports.is_empty(),
+            active_report_can_save: value.active_report_can_save(),
+            active_report_can_export: value
+                .active_report()
+                .and_then(|report| report.current_result.as_ref())
+                .is_some(),
+            active_connection_exists: value.active_connection_exists(),
+            active_connection_connected: value.active_connection_is_connected(),
+            open_reports: value
+                .loaded_reports
+                .iter()
+                .map(|report| OpenReportMenuEntry {
+                    id: report.id,
+                    title: report.title().to_string(),
+                })
+                .collect(),
+            active_report_id: value.active_report_id,
+            active_report_layout: value.active_report_layout(),
+        }
+    }
+}
+
+/// Owns the old-school menu bar and its backing action group.
+pub(crate) struct MenuBarComponent {
+    state: MenuBarState,
+    show_main_toolbar_action: gio::SimpleAction,
+    show_format_toolbar_action: gio::SimpleAction,
+    close_action: gio::SimpleAction,
+    save_action: gio::SimpleAction,
+    save_as_action: gio::SimpleAction,
+    export_action: gio::SimpleAction,
+    print_action: gio::SimpleAction,
+    undo_action: gio::SimpleAction,
+    redo_action: gio::SimpleAction,
+    cut_action: gio::SimpleAction,
+    copy_action: gio::SimpleAction,
+    paste_action: gio::SimpleAction,
+    find_action: gio::SimpleAction,
+    zoom_action: gio::SimpleAction,
+    table_layout_action: gio::SimpleAction,
+    page_layout_action: gio::SimpleAction,
+    edit_query_action: gio::SimpleAction,
+    refresh_data_action: gio::SimpleAction,
+    manage_connections_action: gio::SimpleAction,
+    connect_action: gio::SimpleAction,
+    disconnect_action: gio::SimpleAction,
+    connection_info_action: gio::SimpleAction,
+    no_reports_open_action: gio::SimpleAction,
+    activate_window_action: gio::SimpleAction,
+    window_menu: gio::Menu,
+}
+
+/// Defines the messages consumed by the menu bar component itself.
+#[derive(Debug)]
+pub(crate) enum MenuBarInput {
+    /// Replaces the menu state with the latest shell snapshot.
+    SyncState(MenuBarState),
+    /// Reports a command activation from any regular menu item.
+    TriggerCommand(ShellCommand),
+    /// Toggles the main toolbar visibility request.
+    ToggleMainToolbar,
+    /// Toggles the format toolbar visibility request.
+    ToggleFormatToolbar,
+    /// Switches the active report into one explicit renderer.
+    SetReportLayout(ReportLayout),
+    /// Activates one of the loaded reports from the Window menu.
+    ActivateWindow(u64),
+}
+
+/// Reports menu-level events back to the shell.
+#[derive(Clone, Debug)]
+pub(crate) enum MenuBarOutput {
+    /// Requests a new main toolbar visibility value.
+    SetMainToolbarVisible(bool),
+    /// Requests a new format toolbar visibility value.
+    SetFormatToolbarVisible(bool),
+    /// Reports a non-toggle shell command.
+    Command(ShellCommand),
+}
+
+#[relm4::component(pub(crate))]
+impl SimpleComponent for MenuBarComponent {
+    type Init = MenuBarState;
+    type Input = MenuBarInput;
+    type Output = MenuBarOutput;
+
+    view! {
+        #[root]
+        root = gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
+        }
+    }
+
+    /// Builds the menu bar action group and attaches it to the popover menu widget.
+    fn init(
+        state: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let window_menu = build_window_menu();
+        let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(&window_menu)));
+        let action_group = gio::SimpleActionGroup::new();
+
+        install_command_action(
+            &action_group,
+            "new",
+            sender.input_sender(),
+            ShellCommand::New,
+        );
+        install_command_action(
+            &action_group,
+            "open",
+            sender.input_sender(),
+            ShellCommand::Open,
+        );
+        install_command_action(
+            &action_group,
+            "import",
+            sender.input_sender(),
+            ShellCommand::Import,
+        );
+        let close_action = install_command_action(
+            &action_group,
+            "close",
+            sender.input_sender(),
+            ShellCommand::Close,
+        );
+        let save_action = install_command_action(
+            &action_group,
+            "save",
+            sender.input_sender(),
+            ShellCommand::Save,
+        );
+        let save_as_action = install_command_action(
+            &action_group,
+            "save-as",
+            sender.input_sender(),
+            ShellCommand::SaveAs,
+        );
+        let export_action = install_command_action(
+            &action_group,
+            "export",
+            sender.input_sender(),
+            ShellCommand::Export,
+        );
+        let print_action = install_command_action(
+            &action_group,
+            "print",
+            sender.input_sender(),
+            ShellCommand::Print,
+        );
+        install_command_action(
+            &action_group,
+            "exit",
+            sender.input_sender(),
+            ShellCommand::Exit,
+        );
+        let undo_action = install_command_action(
+            &action_group,
+            "undo",
+            sender.input_sender(),
+            ShellCommand::Undo,
+        );
+        let redo_action = install_command_action(
+            &action_group,
+            "redo",
+            sender.input_sender(),
+            ShellCommand::Redo,
+        );
+        let cut_action = install_command_action(
+            &action_group,
+            "cut",
+            sender.input_sender(),
+            ShellCommand::Cut,
+        );
+        let copy_action = install_command_action(
+            &action_group,
+            "copy",
+            sender.input_sender(),
+            ShellCommand::Copy,
+        );
+        let paste_action = install_command_action(
+            &action_group,
+            "paste",
+            sender.input_sender(),
+            ShellCommand::Paste,
+        );
+        let find_action = install_command_action(
+            &action_group,
+            "find",
+            sender.input_sender(),
+            ShellCommand::Find,
+        );
+        let zoom_action = install_command_action(
+            &action_group,
+            "zoom",
+            sender.input_sender(),
+            ShellCommand::Zoom,
+        );
+        let table_layout_input_sender = sender.input_sender().clone();
+        let table_layout_action = gio::SimpleAction::new_stateful(
+            "table-layout",
+            None,
+            &matches!(state.active_report_layout, Some(ReportLayout::Table)).to_variant(),
+        );
+        table_layout_action.connect_activate(move |_, _| {
+            table_layout_input_sender.emit(MenuBarInput::SetReportLayout(ReportLayout::Table));
+        });
+        action_group.add_action(&table_layout_action);
+
+        let page_layout_input_sender = sender.input_sender().clone();
+        let page_layout_action = gio::SimpleAction::new_stateful(
+            "page-layout",
+            None,
+            &matches!(state.active_report_layout, Some(ReportLayout::Page)).to_variant(),
+        );
+        page_layout_action.connect_activate(move |_, _| {
+            page_layout_input_sender.emit(MenuBarInput::SetReportLayout(ReportLayout::Page));
+        });
+        action_group.add_action(&page_layout_action);
+        let edit_query_action = install_command_action(
+            &action_group,
+            "edit-query",
+            sender.input_sender(),
+            ShellCommand::EditQuery,
+        );
+        let refresh_data_action = install_command_action(
+            &action_group,
+            "refresh-data",
+            sender.input_sender(),
+            ShellCommand::RefreshData,
+        );
+        let manage_connections_action = install_command_action(
+            &action_group,
+            "manage-connections",
+            sender.input_sender(),
+            ShellCommand::ManageConnections,
+        );
+        let connect_action = install_command_action(
+            &action_group,
+            "connect",
+            sender.input_sender(),
+            ShellCommand::Connect,
+        );
+        let disconnect_action = install_command_action(
+            &action_group,
+            "disconnect",
+            sender.input_sender(),
+            ShellCommand::Disconnect,
+        );
+        let connection_info_action = install_command_action(
+            &action_group,
+            "connection-info",
+            sender.input_sender(),
+            ShellCommand::ConnectionInfo,
+        );
+        install_command_action(
+            &action_group,
+            "manual",
+            sender.input_sender(),
+            ShellCommand::Manual,
+        );
+        install_command_action(
+            &action_group,
+            "about",
+            sender.input_sender(),
+            ShellCommand::About,
+        );
+
+        let no_reports_open_action = gio::SimpleAction::new("no-reports-open", None);
+        no_reports_open_action.set_enabled(false);
+        action_group.add_action(&no_reports_open_action);
+
+        let activate_window_action =
+            install_activate_window_action(&action_group, sender.input_sender());
+
+        let show_main_input_sender = sender.input_sender().clone();
+        let show_main_toolbar_action = gio::SimpleAction::new_stateful(
+            "show-main-toolbar",
+            None,
+            &state.show_main_toolbar.to_variant(),
+        );
+        show_main_toolbar_action.connect_activate(move |_, _| {
+            show_main_input_sender.emit(MenuBarInput::ToggleMainToolbar);
+        });
+        action_group.add_action(&show_main_toolbar_action);
+
+        let show_format_input_sender = sender.input_sender().clone();
+        let show_format_toolbar_action = gio::SimpleAction::new_stateful(
+            "show-format-toolbar",
+            None,
+            &state.show_format_toolbar.to_variant(),
+        );
+        show_format_toolbar_action.connect_activate(move |_, _| {
+            show_format_input_sender.emit(MenuBarInput::ToggleFormatToolbar);
+        });
+        action_group.add_action(&show_format_toolbar_action);
+
+        root.insert_action_group("menu", Some(&action_group));
+        let action_group_for_window = action_group.clone();
+        menu_bar.connect_map(move |widget| {
+            /*
+             * Menu mnemonics work through the widget hierarchy, but global
+             * accelerators resolve more reliably when the action group is also
+             * attached at the application-window level.
+             */
+            if let Some(window) = widget.root().and_downcast::<gtk::ApplicationWindow>() {
+                window.insert_action_group("menu", Some(&action_group_for_window));
+            }
+        });
+        menu_bar.set_hexpand(true);
+        root.append(&menu_bar);
+
+        let model = MenuBarComponent {
+            state,
+            show_main_toolbar_action,
+            show_format_toolbar_action,
+            close_action,
+            save_action,
+            save_as_action,
+            export_action,
+            print_action,
+            undo_action,
+            redo_action,
+            cut_action,
+            copy_action,
+            paste_action,
+            find_action,
+            zoom_action,
+            table_layout_action,
+            page_layout_action,
+            edit_query_action,
+            refresh_data_action,
+            manage_connections_action,
+            connect_action,
+            disconnect_action,
+            connection_info_action,
+            no_reports_open_action,
+            activate_window_action,
+            window_menu,
+        };
+        let widgets = view_output!();
+        model.refresh_stateful_actions();
+
+        ComponentParts { model, widgets }
+    }
+
+    /// Converts action activations into structured shell events and keeps checkmarks in sync.
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        match message {
+            MenuBarInput::SyncState(state) => {
+                self.state = state;
+            }
+            MenuBarInput::TriggerCommand(command) => {
+                sender
+                    .output(MenuBarOutput::Command(command))
+                    .expect("shell component should stay alive for menu lifetime");
+            }
+            MenuBarInput::ToggleMainToolbar => {
+                self.state.show_main_toolbar = !self.state.show_main_toolbar;
+                sender
+                    .output(MenuBarOutput::SetMainToolbarVisible(
+                        self.state.show_main_toolbar,
+                    ))
+                    .expect("shell component should stay alive for menu lifetime");
+            }
+            MenuBarInput::ToggleFormatToolbar => {
+                self.state.show_format_toolbar = !self.state.show_format_toolbar;
+                sender
+                    .output(MenuBarOutput::SetFormatToolbarVisible(
+                        self.state.show_format_toolbar,
+                    ))
+                    .expect("shell component should stay alive for menu lifetime");
+            }
+            MenuBarInput::SetReportLayout(layout) => {
+                sender
+                    .output(MenuBarOutput::Command(ShellCommand::SetReportLayout(
+                        layout,
+                    )))
+                    .expect("shell component should stay alive for menu lifetime");
+            }
+            MenuBarInput::ActivateWindow(report_id) => {
+                sender
+                    .output(MenuBarOutput::Command(ShellCommand::ActivateWindow(
+                        report_id,
+                    )))
+                    .expect("shell component should stay alive for menu lifetime");
+            }
+        }
+
+        self.refresh_stateful_actions();
+    }
+}
+
+impl MenuBarComponent {
+    /// Applies the latest menu state to the backing actions.
+    fn refresh_stateful_actions(&self) {
+        /*
+         * PopoverMenuBar renders checkmarks from the action state instead of
+         * from component fields, so the actions must be updated whenever shell
+         * state changes.
+         */
+        self.show_main_toolbar_action
+            .set_state(&self.state.show_main_toolbar.to_variant());
+        self.show_format_toolbar_action
+            .set_state(&self.state.show_format_toolbar.to_variant());
+        self.table_layout_action.set_state(
+            &matches!(self.state.active_report_layout, Some(ReportLayout::Table)).to_variant(),
+        );
+        self.page_layout_action.set_state(
+            &matches!(self.state.active_report_layout, Some(ReportLayout::Page)).to_variant(),
+        );
+
+        self.close_action.set_enabled(self.state.has_loaded_report);
+        self.save_action
+            .set_enabled(self.state.active_report_can_save);
+        self.save_as_action
+            .set_enabled(self.state.has_loaded_report);
+        self.export_action
+            .set_enabled(self.state.active_report_can_export);
+        self.print_action.set_enabled(self.state.has_loaded_report);
+        self.undo_action.set_enabled(self.state.has_loaded_report);
+        self.redo_action.set_enabled(self.state.has_loaded_report);
+        self.cut_action.set_enabled(self.state.has_loaded_report);
+        self.copy_action.set_enabled(self.state.has_loaded_report);
+        self.paste_action.set_enabled(self.state.has_loaded_report);
+        self.find_action.set_enabled(self.state.has_loaded_report);
+        self.zoom_action.set_enabled(self.state.has_loaded_report);
+        self.table_layout_action
+            .set_enabled(self.state.has_loaded_report);
+        self.page_layout_action.set_enabled(false);
+        self.edit_query_action
+            .set_enabled(self.state.has_loaded_report);
+        self.refresh_data_action
+            .set_enabled(self.state.has_loaded_report);
+        self.manage_connections_action.set_enabled(true);
+
+        /*
+         * Connection-dependent commands should be visibly unavailable before a
+         * session is established so users do not invoke no-op placeholders that
+         * only make sense with connection context.
+         */
+        self.connect_action.set_enabled(
+            self.state.active_connection_exists && !self.state.active_connection_connected,
+        );
+        self.disconnect_action
+            .set_enabled(self.state.active_connection_connected);
+        self.connection_info_action
+            .set_enabled(self.state.active_connection_exists);
+
+        self.no_reports_open_action.set_enabled(false);
+        self.activate_window_action
+            .set_enabled(self.state.has_loaded_report);
+        rebuild_window_menu(
+            &self.window_menu,
+            &self.state.open_reports,
+            self.state.active_report_id,
+        );
+    }
+}
+
+/// Creates a regular menu action that forwards to the Relm4 message loop.
+fn install_command_action(
+    action_group: &gio::SimpleActionGroup,
+    action_name: &str,
+    input_sender: &relm4::Sender<MenuBarInput>,
+    command: ShellCommand,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new(action_name, None);
+    let input_sender = input_sender.clone();
+    action.connect_activate(move |_, _| {
+        input_sender.emit(MenuBarInput::TriggerCommand(command.clone()));
+    });
+    action_group.add_action(&action);
+    action
+}
+
+/// Creates the parameterized action used by the Window menu entries.
+fn install_activate_window_action(
+    action_group: &gio::SimpleActionGroup,
+    input_sender: &relm4::Sender<MenuBarInput>,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new("activate-window", Some(&String::static_variant_type()));
+    let input_sender = input_sender.clone();
+    action.connect_activate(move |_, parameter| {
+        /*
+         * The Window menu is rebuilt directly from in-memory state, so parsing
+         * should only fail if the menu item payload and state model drift apart.
+         */
+        let Some(report_id_text) = parameter.and_then(|value| value.str()) else {
+            return;
+        };
+        let Ok(report_id) = report_id_text.parse::<u64>() else {
+            return;
+        };
+        input_sender.emit(MenuBarInput::ActivateWindow(report_id));
+    });
+    action_group.add_action(&action);
+    action
+}
+
+/// Builds the menu model used by the popover menu bar.
+fn build_menu_model(window_menu: &gio::Menu) -> gio::Menu {
+    let root = gio::Menu::new();
+    root.append_submenu(Some("_File"), &build_file_menu());
+    root.append_submenu(Some("_Edit"), &build_edit_menu());
+    root.append_submenu(Some("_View"), &build_view_menu());
+    root.append_submenu(Some("_Report"), &build_report_menu());
+    root.append_submenu(Some("_Database"), &build_database_menu());
+    root.append_submenu(Some("_Window"), window_menu);
+    root.append_submenu(Some("_Help"), &build_help_menu());
+    root
+}
+
+/// Builds the File menu for document lifecycle commands.
+fn build_file_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action_with_accel(&menu, "_New", "menu.new", "<Primary>n");
+    append_menu_action_with_accel(&menu, "_Open", "menu.open", "<Primary>o");
+    append_menu_action(&menu, "_Import", "menu.import");
+    append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "_Save", "menu.save", "<Primary>s");
+    append_menu_action_with_accel(&menu, "Save _As", "menu.save-as", "<Primary><Shift>s");
+    append_menu_action_with_accel(&menu, "_Export", "menu.export", "<Primary>e");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "_Print", "menu.print", "<Primary>p");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action(&menu, "E_xit", "menu.exit");
+    menu
+}
+
+/// Builds the Edit menu for editor and clipboard commands.
+fn build_edit_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action_with_accel(&menu, "_Undo", "menu.undo", "<Primary>z");
+    append_menu_action_with_accel(&menu, "_Redo", "menu.redo", "<Primary><Shift>z");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "Cu_t", "menu.cut", "<Primary>x");
+    append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
+    append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "_Find", "menu.find", "<Primary>f");
+    menu
+}
+
+/// Builds the View menu including toolbar visibility toggles.
+fn build_view_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
+    append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
+    menu.append_section(None, &gio::Menu::new());
+    menu.append_submenu(Some("_Toolbars"), &build_toolbars_menu());
+    append_menu_action(&menu, "_Zoom", "menu.zoom");
+    menu
+}
+
+/// Builds the nested Toolbars submenu using checkmark items.
+fn build_toolbars_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_toggle(&menu, "_Main", "menu.show-main-toolbar");
+    append_menu_toggle(&menu, "_Format", "menu.show-format-toolbar");
+    menu
+}
+
+/// Builds the Report menu for report-specific commands.
+fn build_report_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "Edit _Query", "menu.edit-query", "<Primary>q");
+    append_menu_action_with_accel(&menu, "_Refresh", "menu.refresh-data", "F5");
+    menu
+}
+
+/// Builds the Database menu for connection-related commands.
+fn build_database_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action(&menu, "_Manage Connections", "menu.manage-connections");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action(&menu, "_Connect", "menu.connect");
+    append_menu_action(&menu, "_Disconnect", "menu.disconnect");
+    append_menu_action(&menu, "Connection _Info", "menu.connection-info");
+    menu
+}
+
+/// Builds the Window menu model that will later be rebuilt from report state.
+fn build_window_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action(&menu, "No reports open", "menu.no-reports-open");
+    menu
+}
+
+/// Rebuilds the Window menu to match the current report list.
+fn rebuild_window_menu(
+    menu: &gio::Menu,
+    open_reports: &[OpenReportMenuEntry],
+    active_report_id: Option<u64>,
+) {
+    menu.remove_all();
+
+    if open_reports.is_empty() {
+        append_menu_action(menu, "No reports open", "menu.no-reports-open");
+        return;
+    }
+
+    for report in open_reports {
+        let label = if Some(report.id) == active_report_id {
+            format!("• {}", report.title)
+        } else {
+            report.title.clone()
+        };
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(
+            Some("menu.activate-window"),
+            Some(&report.id.to_string().to_variant()),
+        );
+        menu.append_item(&item);
+    }
+}
+
+/// Builds the Help menu for documentation and app metadata commands.
+fn build_help_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    append_menu_action(&menu, "_Manual", "menu.manual");
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(&menu, "_About Akhsia", "menu.about", "F1");
+    menu
+}
+
+/// Appends a normal action item to a menu model.
+fn append_menu_action(menu: &gio::Menu, label: &str, detailed_action: &str) {
+    menu.append(Some(label), Some(detailed_action));
+}
+
+/// Appends a normal action item plus the visible accelerator label shown in GTK menus.
+fn append_menu_action_with_accel(
+    menu: &gio::Menu,
+    label: &str,
+    detailed_action: &str,
+    accel: &str,
+) {
+    let item = gio::MenuItem::new(Some(label), Some(detailed_action));
+    item.set_attribute_value("accel", Some(&glib::Variant::from(accel)));
+    menu.append_item(&item);
+}
+
+/// Appends a checkmark toggle item to a menu model.
+fn append_menu_toggle(menu: &gio::Menu, label: &str, detailed_action: &str) {
+    let item = gio::MenuItem::new(Some(label), Some(detailed_action));
+    item.set_attribute_value("toggle-type", Some(&glib::Variant::from("checkmark")));
+    menu.append_item(&item);
+}
+
+/// Appends a radio-style toggle item to a menu model.
+fn append_menu_radio(menu: &gio::Menu, label: &str, detailed_action: &str) {
+    let item = gio::MenuItem::new(Some(label), Some(detailed_action));
+    item.set_attribute_value("toggle-type", Some(&glib::Variant::from("radio")));
+    menu.append_item(&item);
+}

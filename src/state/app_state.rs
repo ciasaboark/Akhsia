@@ -1,0 +1,275 @@
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use relm4::gtk::glib;
+
+use super::{
+    ConnectionProfile, ConnectionRuntimeState, OpenReportState, ReportLayout, ReportSelection,
+    UiState,
+};
+
+/// Stores the authoritative cross-component state for the running application.
+#[derive(Clone, Debug)]
+pub(crate) struct AppState {
+    /// Tracks UI-centric shell flags such as toolbar visibility.
+    pub(crate) ui: UiState,
+    /// Stores the saved application connection definitions.
+    pub(crate) connection_profiles: Vec<ConnectionProfile>,
+    /// Tracks runtime connection state keyed by connection name.
+    pub(crate) connection_runtime_states: HashMap<String, ConnectionRuntimeState>,
+    /// Tracks the reports that are currently loaded into the workspace.
+    pub(crate) loaded_reports: Vec<OpenReportState>,
+    /// Records the currently active report identifier, if one is open.
+    pub(crate) active_report_id: Option<u64>,
+    /// Tracks the currently selected report elements used by formatting tools.
+    pub(crate) selected_report_elements: Vec<ReportSelection>,
+}
+
+impl AppState {
+    /// Lowest allowed zoom percentage.
+    pub(crate) const MIN_ZOOM_PERCENT: f64 = 5.0;
+    /// Highest allowed zoom percentage.
+    pub(crate) const MAX_ZOOM_PERCENT: f64 = 500.0;
+
+    /// Returns the status-bar text describing the active report.
+    pub(crate) fn active_report_status_text(&self) -> &str {
+        self.active_report()
+            .map(OpenReportState::title)
+            .unwrap_or("No Report Open")
+    }
+
+    /// Returns the status-bar text for the current active report connection state.
+    pub(crate) fn connection_status_text(&self) -> String {
+        let Some(active_report) = self.active_report() else {
+            return String::from("No Connection");
+        };
+        let Some(connection_name) = active_report.active_connection_name() else {
+            return String::from("No Connection");
+        };
+        let runtime_state = self.runtime_state_for_connection_name(connection_name);
+        format!("{} ({})", connection_name, runtime_state.display_text())
+    }
+
+    /// Returns the main window title based on the currently active report.
+    pub(crate) fn window_title(&self) -> String {
+        self.active_report()
+            .map(|report| format!("Aksia - [{}]", report.title()))
+            .unwrap_or_else(|| String::from("Akhsia"))
+    }
+
+    /// Returns the currently active loaded report, if one has been selected.
+    pub(crate) fn active_report(&self) -> Option<&OpenReportState> {
+        let active_report_id = self.active_report_id?;
+        self.loaded_reports
+            .iter()
+            .find(|report| report.id == active_report_id)
+    }
+
+    /// Returns the currently active loaded report mutably, if one has been selected.
+    pub(crate) fn active_report_mut(&mut self) -> Option<&mut OpenReportState> {
+        let active_report_id = self.active_report_id?;
+        self.loaded_reports
+            .iter_mut()
+            .find(|report| report.id == active_report_id)
+    }
+
+    /// Returns whether the active report can be saved directly to a known path.
+    pub(crate) fn active_report_can_save(&self) -> bool {
+        self.active_report()
+            .map(OpenReportState::has_known_file_path)
+            .unwrap_or(false)
+    }
+
+    /// Returns whether the active report is using a live connected connection.
+    pub(crate) fn active_connection_is_connected(&self) -> bool {
+        self.active_report()
+            .and_then(OpenReportState::active_connection_name)
+            .map(|connection_name| {
+                self.runtime_state_for_connection_name(connection_name)
+                    .is_connected()
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns whether the active report references a known saved connection profile.
+    pub(crate) fn active_connection_exists(&self) -> bool {
+        self.active_report()
+            .and_then(OpenReportState::active_connection_name)
+            .and_then(|connection_name| self.connection_profile_by_name(connection_name))
+            .is_some()
+    }
+
+    /// Returns the active report connection name if one is currently selected.
+    pub(crate) fn active_connection_name(&self) -> Option<&str> {
+        self.active_report()
+            .and_then(OpenReportState::active_connection_name)
+    }
+
+    /// Returns the runtime state for the active report connection, if one exists.
+    pub(crate) fn active_connection_runtime_state(&self) -> Option<ConnectionRuntimeState> {
+        self.active_connection_name()
+            .map(|connection_name| self.runtime_state_for_connection_name(connection_name))
+    }
+
+    /// Returns the saved connection profile matching the supplied name.
+    pub(crate) fn connection_profile_by_name(
+        &self,
+        connection_name: &str,
+    ) -> Option<&ConnectionProfile> {
+        self.connection_profiles
+            .iter()
+            .find(|profile| profile.name == connection_name)
+    }
+
+    /// Returns the runtime state for the supplied connection name, synthesizing a
+    /// placeholder state when a report references an unknown connection.
+    pub(crate) fn runtime_state_for_connection_name(
+        &self,
+        connection_name: &str,
+    ) -> ConnectionRuntimeState {
+        self.connection_runtime_states
+            .get(connection_name)
+            .cloned()
+            .unwrap_or_else(|| {
+                if self.connection_profile_by_name(connection_name).is_some() {
+                    ConnectionRuntimeState::Disconnected
+                } else {
+                    ConnectionRuntimeState::MissingDefinition
+                }
+            })
+    }
+
+    /// Updates the saved connection profiles while retaining runtime state for
+    /// still-existing names and dropping state for deleted definitions.
+    pub(crate) fn replace_connection_profiles(
+        &mut self,
+        connection_profiles: Vec<ConnectionProfile>,
+    ) {
+        let valid_names: Vec<String> = connection_profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect();
+        self.connection_runtime_states.retain(|connection_name, _| {
+            valid_names
+                .iter()
+                .any(|candidate| candidate == connection_name)
+        });
+        self.connection_profiles = connection_profiles;
+    }
+
+    /// Returns the available connection names used by the status bar picker.
+    pub(crate) fn available_connection_names(&self) -> Vec<String> {
+        self.connection_profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect()
+    }
+
+    /// Returns the current active report row count as footer text.
+    pub(crate) fn active_report_refresh_summary_text(&self) -> String {
+        let Some(active_report) = self.active_report() else {
+            return String::new();
+        };
+        let Some(last_refreshed_at) = active_report.last_refreshed_at else {
+            return String::new();
+        };
+        let Some(result) = active_report.current_result.as_ref() else {
+            return String::new();
+        };
+
+        let Some(localized_timestamp) = format_local_timestamp(last_refreshed_at) else {
+            return String::new();
+        };
+
+        format!("{localized_timestamp} - {} rows", result.row_count)
+    }
+
+    /// Returns whether any report elements are currently selected for formatting.
+    pub(crate) fn has_report_selection(&self) -> bool {
+        !self.selected_report_elements.is_empty()
+    }
+
+    /// Returns whether a report is currently active for document-scoped controls.
+    pub(crate) fn has_active_report(&self) -> bool {
+        self.active_report().is_some()
+    }
+
+    /// Returns the active report zoom percentage, defaulting to 100% when none exists.
+    pub(crate) fn active_zoom_percent(&self) -> f64 {
+        self.active_report()
+            .map(|report| report.report.normalized_zoom_percent())
+            .unwrap_or(super::ReportDefinition::DEFAULT_ZOOM_PERCENT)
+    }
+
+    /// Returns the active report zoom percentage formatted for editable UI fields.
+    pub(crate) fn active_zoom_percent_text(&self) -> String {
+        format_zoom_percent(self.active_zoom_percent())
+    }
+
+    /// Returns the renderer currently selected for the active report, if any.
+    pub(crate) fn active_report_layout(&self) -> Option<ReportLayout> {
+        self.active_report().map(|report| report.report.layout)
+    }
+
+    /// Applies one new zoom percentage to the active report after clamping it.
+    pub(crate) fn set_active_report_zoom_percent(&mut self, zoom_percent: f64) {
+        if let Some(active_report) = self.active_report_mut() {
+            active_report.report.zoom_percent = clamp_zoom_percent(zoom_percent);
+            active_report.dirty = true;
+        }
+    }
+
+    /// Applies one new layout engine to the active report.
+    pub(crate) fn set_active_report_layout(&mut self, layout: ReportLayout) {
+        if let Some(active_report) = self.active_report_mut() {
+            if active_report.report.layout != layout {
+                active_report.report.layout = layout;
+                active_report.dirty = true;
+            }
+        }
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            ui: UiState::default(),
+            connection_profiles: Vec::new(),
+            connection_runtime_states: HashMap::new(),
+            loaded_reports: Vec::new(),
+            active_report_id: None,
+            selected_report_elements: Vec::new(),
+        }
+    }
+}
+
+/// Formats one successful refresh timestamp using the user's current locale.
+fn format_local_timestamp(timestamp: SystemTime) -> Option<String> {
+    let seconds = timestamp.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let local_time = glib::DateTime::from_unix_local(seconds).ok()?;
+
+    /*
+     * `%x` and `%X` delegate the exact ordering and 12/24 hour preference to
+     * the user's locale settings. The footer intentionally stays empty until
+     * a successful fetch exists, so a failed formatting path can also safely
+     * collapse to `None`.
+     */
+    local_time
+        .format("%x %X")
+        .ok()
+        .map(|value| value.to_string())
+}
+
+/// Clamps one requested zoom value into the supported percentage range.
+fn clamp_zoom_percent(zoom_percent: f64) -> f64 {
+    zoom_percent.clamp(AppState::MIN_ZOOM_PERCENT, AppState::MAX_ZOOM_PERCENT)
+}
+
+/// Formats one zoom value for editable UI fields.
+fn format_zoom_percent(zoom_percent: f64) -> String {
+    if (zoom_percent.fract()).abs() < f64::EPSILON {
+        format!("{:.0}%", zoom_percent)
+    } else {
+        format!("{:.2}%", zoom_percent)
+    }
+}

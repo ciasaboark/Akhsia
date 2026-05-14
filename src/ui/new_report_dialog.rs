@@ -1,0 +1,2445 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use relm4::gtk;
+use relm4::gtk::gdk;
+use relm4::gtk::glib;
+use relm4::gtk::pango;
+use relm4::gtk::prelude::*;
+use sourceview5::prelude::*;
+use sqlparser::ast::{Query, Select, SetExpr, Statement};
+use sqlparser::dialect::{
+    Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
+};
+use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Location, Span, Tokenizer};
+
+use crate::state::{ConnectionProfile, ConnectionType};
+
+const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
+const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
+const VALIDATION_DEBOUNCE_DELAY_MS: u64 = 250;
+const VALIDATION_MAX_INTERVAL_MS: u64 = 1_500;
+const UNSAFE_SQL_EDITOR_CLASS: &str = "unsafe-sql-editor";
+const SQL_VARIANTS: [&str; 5] = ["Generic SQL", "Snowflake", "PostgreSQL", "MySQL", "SQLite"];
+
+/// Stores the draft values collected from the new report dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct NewReportDraft {
+    /// User-facing title shown for this report.
+    pub(crate) title: String,
+    /// Optional user-facing description for the report.
+    pub(crate) description: Option<String>,
+    /// SQL dialect chosen for the report.
+    pub(crate) sql_variant: String,
+    /// SQL text entered by the user.
+    pub(crate) query_text: String,
+    /// Whether non-SELECT or mutating SQL should be rejected.
+    pub(crate) safe_mode: bool,
+    /// Saved connection name initially associated with the report.
+    pub(crate) connection_name: Option<String>,
+}
+
+/// Stores the existing report values used to pre-populate the edit-query dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct EditReportDraft {
+    /// User-facing title currently associated with the report.
+    pub(crate) title: String,
+    /// Optional user-facing description currently associated with the report.
+    pub(crate) description: Option<String>,
+    /// SQL dialect currently associated with the report.
+    pub(crate) sql_variant: String,
+    /// SQL text currently stored by the report.
+    pub(crate) query_text: String,
+    /// Whether non-SELECT or mutating SQL should be rejected.
+    pub(crate) safe_mode: bool,
+    /// Saved connection name currently associated with the report.
+    pub(crate) connection_name: Option<String>,
+}
+
+/// Stores the current SQL validation state for the dialog.
+struct AutoValidationState {
+    /// Latest validation result that matches the current draft contents.
+    latest_result: Option<Result<(), ValidationError>>,
+    /// Tracks when the last validation run completed.
+    last_validation_at: Instant,
+    /// Pending debounce source waiting to revalidate after typing pauses.
+    pending_debounce: Option<glib::SourceId>,
+}
+
+/// Stores the widgets that make up the editor-local find/replace bar.
+#[derive(Clone)]
+struct SqlFindReplaceBar {
+    /// Root container shown only while the user is finding or replacing text.
+    root: gtk::Box,
+    /// Plain-text query input used by both find and replace modes.
+    find_entry: gtk::SearchEntry,
+    /// Replacement text input shown only when replace mode is active.
+    replace_entry: gtk::Entry,
+    /// Replaces the currently selected search match.
+    replace_button: gtk::Button,
+    /// Container for replacement controls, hidden for find-only mode.
+    replace_row: gtk::Box,
+    /// Container for less common search options.
+    options_row: gtk::Box,
+    /// Toggles replace controls without opening a second dialog.
+    replace_toggle: gtk::ToggleButton,
+    /// Toggles the options row.
+    options_toggle: gtk::ToggleButton,
+    /// Controls whether matching should respect text case.
+    case_sensitive_check: gtk::CheckButton,
+    /// Shows the current match index and total match count.
+    match_count_label: gtk::Label,
+}
+
+/// Distinguishes between create-report and edit-query dialog behavior.
+enum ReportDialogMode {
+    /// Creates a brand-new report and returns a full draft to the caller.
+    Create(Rc<dyn Fn(NewReportDraft)>),
+    /// Updates one existing in-memory report without auto-saving it to disk.
+    Edit(Rc<dyn Fn(EditReportDraft)>),
+}
+
+/// Opens the initial "New Report" dialog with a syntax-highlighted SQL editor.
+pub(crate) fn show_new_report_dialog<F>(
+    parent: &gtk::ApplicationWindow,
+    connection_profiles: &[ConnectionProfile],
+    suggested_title: String,
+    on_create: F,
+) where
+    F: Fn(NewReportDraft) + 'static,
+{
+    show_report_query_dialog(
+        parent,
+        connection_profiles,
+        Some(NewReportDraft {
+            title: suggested_title,
+            description: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::new(),
+            safe_mode: true,
+            connection_name: None,
+        }),
+        ReportDialogMode::Create(Rc::new(on_create)),
+    );
+}
+
+/// Opens the new-report dialog pre-filled from an imported report draft.
+pub(crate) fn show_imported_report_dialog<F>(
+    parent: &gtk::ApplicationWindow,
+    connection_profiles: &[ConnectionProfile],
+    title: String,
+    description: String,
+    query_text: String,
+    on_create: F,
+) where
+    F: Fn(NewReportDraft) + 'static,
+{
+    show_report_query_dialog(
+        parent,
+        connection_profiles,
+        Some(NewReportDraft {
+            title,
+            description: (!description.trim().is_empty()).then_some(description),
+            sql_variant: String::from("Generic SQL"),
+            query_text,
+            safe_mode: true,
+            connection_name: None,
+        }),
+        ReportDialogMode::Create(Rc::new(on_create)),
+    );
+}
+
+/// Opens the shared query editor for one existing report.
+pub(crate) fn show_edit_query_dialog<F>(
+    parent: &gtk::ApplicationWindow,
+    connection_profiles: &[ConnectionProfile],
+    draft: EditReportDraft,
+    on_accept: F,
+) where
+    F: Fn(EditReportDraft) + 'static,
+{
+    show_report_query_dialog(
+        parent,
+        connection_profiles,
+        Some(NewReportDraft {
+            title: draft.title,
+            description: draft.description,
+            sql_variant: draft.sql_variant,
+            query_text: draft.query_text,
+            safe_mode: draft.safe_mode,
+            connection_name: draft.connection_name,
+        }),
+        ReportDialogMode::Edit(Rc::new(on_accept)),
+    );
+}
+
+/// Returns unsafe statement names detected in SQL text for report-open checks.
+pub(crate) fn unsafe_sql_statement_names(sql_variant: &str, sql_text: &str) -> Vec<String> {
+    let dialect = dialect_from_name(sql_variant);
+    unsafe_sql_statements(dialect.as_ref(), sql_text)
+}
+
+/// Opens the shared report-query editor used by both create and edit flows.
+fn show_report_query_dialog(
+    parent: &gtk::ApplicationWindow,
+    connection_profiles: &[ConnectionProfile],
+    initial_draft: Option<NewReportDraft>,
+    mode: ReportDialogMode,
+) {
+    install_sql_editor_css();
+    let application = relm4::main_application();
+    let (dialog_title, submit_label) = match mode {
+        ReportDialogMode::Create(_) => ("New Report", "Create Report"),
+        ReportDialogMode::Edit(_) => ("Edit Query", "OK"),
+    };
+    let is_create_mode = matches!(mode, ReportDialogMode::Create(_));
+    let dialog = gtk::Window::builder()
+        .application(&application)
+        .title(dialog_title)
+        .default_width(900)
+        .default_height(700)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    root.set_margin_top(8);
+    root.set_margin_bottom(8);
+    root.set_margin_start(8);
+    root.set_margin_end(8);
+
+    let validation_state = Rc::new(RefCell::new(AutoValidationState {
+        latest_result: None,
+        last_validation_at: Instant::now() - Duration::from_millis(VALIDATION_MAX_INTERVAL_MS),
+        pending_debounce: None,
+    }));
+
+    let (metadata_grid, title_entry, description_entry) = build_metadata_grid();
+    let variant_selector = build_variant_selector();
+    let connection_selector = build_connection_selector(connection_profiles);
+    let safe_mode_check = gtk::CheckButton::with_label("Safe Mode");
+    let header_row = build_header_row(&connection_selector, &variant_selector, &safe_mode_check);
+    let (editor, editor_buffer, editor_view) = build_sql_editor();
+    let find_replace_bar = build_find_replace_bar(&editor_buffer, &editor_view);
+    editor.add_overlay(&find_replace_bar.root);
+    install_find_replace_shortcuts(&dialog, &editor_buffer, &editor_view, &find_replace_bar);
+    apply_initial_draft(
+        initial_draft.as_ref(),
+        &title_entry,
+        &description_entry,
+        &variant_selector,
+        &connection_selector,
+        &safe_mode_check,
+        &editor_buffer,
+    );
+    update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
+    let validation_row = build_validation_row();
+    let action_bar = build_action_bar(
+        &dialog,
+        &title_entry,
+        &description_entry,
+        &variant_selector,
+        &connection_selector,
+        &safe_mode_check,
+        &editor_buffer,
+        &editor_view,
+        validation_state.clone(),
+        &validation_row,
+        submit_label,
+        mode,
+    );
+
+    root.append(&metadata_grid);
+    root.append(&header_row);
+    root.append(&editor);
+    root.append(&validation_row);
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    root.append(&action_bar);
+
+    dialog.set_child(Some(&root));
+
+    install_auto_validation(
+        connection_profiles,
+        &variant_selector,
+        &connection_selector,
+        &safe_mode_check,
+        &editor_buffer,
+        &editor_view,
+        &validation_row,
+        validation_state,
+    );
+
+    dialog.present();
+
+    if is_create_mode {
+        let title_entry = title_entry.clone();
+        glib::idle_add_local_once(move || {
+            /*
+             * New reports start with an auto-generated title, but selecting it
+             * lets the user immediately replace the placeholder by typing.
+             */
+            title_entry.grab_focus();
+            title_entry.select_region(0, -1);
+        });
+    } else {
+        /*
+         * Editing an existing query should immediately show the current
+         * validation state and start the caret at the beginning of the SQL text
+         * so keyboard users can begin reviewing from the top of the statement.
+         */
+        let title_entry = title_entry.clone();
+        let buffer = editor_buffer.clone();
+        let view = editor_view.clone();
+        glib::idle_add_local_once(move || {
+            title_entry.select_region(0, 0);
+            let start_iter = buffer.start_iter();
+            buffer.place_cursor(&start_iter);
+            view.grab_focus();
+            let mut scroll_iter = buffer.start_iter();
+            view.scroll_to_iter(&mut scroll_iter, 0.0, false, 0.0, 0.0);
+        });
+    }
+}
+
+/// Applies one starting draft to the shared dialog controls.
+fn apply_initial_draft(
+    initial_draft: Option<&NewReportDraft>,
+    title_entry: &gtk::Entry,
+    description_buffer: &gtk::TextBuffer,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+) {
+    let Some(initial_draft) = initial_draft else {
+        return;
+    };
+
+    title_entry.set_text(&initial_draft.title);
+    description_buffer.set_text(initial_draft.description.as_deref().unwrap_or_default());
+    set_variant_selector_value(variant_selector, &initial_draft.sql_variant);
+    connection_selector.set_active_id(initial_draft.connection_name.as_deref().or(Some("")));
+    safe_mode_check.set_active(initial_draft.safe_mode);
+    editor_buffer.set_text(&initial_draft.query_text);
+}
+
+/// Builds the report metadata inputs shown above the connection/variant row.
+fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer) {
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(8);
+    grid.set_row_spacing(6);
+
+    let title_label = gtk::Label::new(Some("Title"));
+    title_label.set_xalign(0.0);
+    let title_entry = gtk::Entry::new();
+    title_entry.set_hexpand(true);
+    title_entry.set_tooltip_text(Some("Enter the report title."));
+
+    let description_label = gtk::Label::new(Some("Description"));
+    description_label.set_xalign(0.0);
+    description_label.set_valign(gtk::Align::Start);
+    let description_buffer = gtk::TextBuffer::new(None);
+    let description_view = gtk::TextView::with_buffer(&description_buffer);
+    description_view.set_wrap_mode(gtk::WrapMode::WordChar);
+    description_view.set_vexpand(false);
+    description_view.set_hexpand(true);
+    description_view.set_size_request(-1, 48);
+    description_view.set_tooltip_text(Some("Optionally describe what this report shows."));
+
+    let description_scroller = gtk::ScrolledWindow::new();
+    description_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    description_scroller.set_min_content_height(48);
+    description_scroller.set_vexpand(false);
+    description_scroller.set_hexpand(true);
+    description_scroller.set_child(Some(&description_view));
+
+    grid.attach(&title_label, 0, 0, 1, 1);
+    grid.attach(&title_entry, 1, 0, 1, 1);
+    grid.attach(&description_label, 0, 1, 1, 1);
+    grid.attach(&description_scroller, 1, 1, 1, 1);
+
+    (grid, title_entry, description_buffer)
+}
+
+/// Builds the combined header row shown above the SQL editor.
+fn build_header_row(
+    connection_selector: &gtk::ComboBoxText,
+    variant_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+
+    let connection_label = gtk::Label::new(Some("Connection"));
+    connection_label.set_xalign(0.0);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+
+    let variant_label = gtk::Label::new(Some("SQL Variant"));
+    variant_label.set_xalign(0.0);
+
+    row.append(&connection_label);
+    row.append(connection_selector);
+    row.append(&variant_label);
+    row.append(variant_selector);
+    row.append(&spacer);
+    row.append(safe_mode_check);
+    row
+}
+
+/// Builds the SQL dialect selector used by validation and future save logic.
+fn build_variant_selector() -> gtk::ComboBoxText {
+    let selector = gtk::ComboBoxText::new();
+    for variant_name in SQL_VARIANTS {
+        selector.append_text(variant_name);
+    }
+    selector.set_active(Some(0));
+    selector.set_tooltip_text(Some("Select the SQL dialect used by this report."));
+    selector
+}
+
+/// Selects one SQL dialect in the combo box when that dialect is available.
+fn set_variant_selector_value(selector: &gtk::ComboBoxText, sql_variant: &str) {
+    if let Some(index) = SQL_VARIANTS
+        .iter()
+        .position(|candidate| *candidate == sql_variant)
+    {
+        selector.set_active(Some(index as u32));
+    }
+}
+
+/// Builds the initial saved-connection selector for the report draft.
+fn build_connection_selector(connection_profiles: &[ConnectionProfile]) -> gtk::ComboBoxText {
+    let selector = gtk::ComboBoxText::new();
+    selector.append(Some(""), "No Connection");
+    for connection_profile in connection_profiles {
+        selector.append(Some(&connection_profile.name), &connection_profile.name);
+    }
+    selector.set_active_id(Some(""));
+    selector.set_tooltip_text(Some("Choose the saved connection this report should use."));
+    selector
+}
+
+/// Builds the SQL editor overlay using GtkSourceView for syntax highlighting.
+fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) {
+    let buffer = sourceview5::Buffer::new(None);
+    let language_manager = sourceview5::LanguageManager::new();
+
+    /*
+     * GtkSourceView highlights SQL generically. That is good enough for the
+     * first shell dialog even though later validation will distinguish between
+     * dialects such as Snowflake and PostgreSQL.
+     */
+    if let Some(sql_language) = language_manager.language("sql") {
+        buffer.set_language(Some(&sql_language));
+    }
+    buffer.set_highlight_syntax(true);
+    buffer.set_highlight_matching_brackets(true);
+    buffer.set_enable_undo(true);
+    ensure_error_tag(&buffer);
+    ensure_find_highlight_tag(&buffer);
+
+    let view = sourceview5::View::with_buffer(&buffer);
+    view.set_monospace(true);
+    view.set_show_line_numbers(true);
+    view.set_highlight_current_line(true);
+    view.set_tab_width(4);
+    view.set_indent_width(4);
+    view.set_insert_spaces_instead_of_tabs(true);
+    view.set_auto_indent(true);
+    view.set_vexpand(true);
+    view.set_hexpand(true);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_hexpand(true);
+    scroller.set_child(Some(&view));
+
+    let overlay = gtk::Overlay::new();
+    overlay.set_vexpand(true);
+    overlay.set_hexpand(true);
+    overlay.set_child(Some(&scroller));
+    (overlay, buffer, view)
+}
+
+/// Builds the editor-local floating find/replace bar hidden above the SQL editor.
+fn build_find_replace_bar(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+) -> SqlFindReplaceBar {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    root.add_css_class("sql-find-replace-popover");
+    root.set_halign(gtk::Align::End);
+    root.set_valign(gtk::Align::Start);
+    root.set_margin_top(0);
+    root.set_margin_end(8);
+    root.set_visible(false);
+
+    let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let find_entry = gtk::SearchEntry::new();
+    find_entry.set_width_chars(28);
+    find_entry.set_tooltip_text(Some("Find plain text in the SQL editor."));
+
+    let match_count_label = gtk::Label::new(Some("0 of 0"));
+    match_count_label.add_css_class("dim-label");
+    match_count_label.set_margin_end(4);
+
+    let previous_button = gtk::Button::from_icon_name("go-up-symbolic");
+    previous_button.set_tooltip_text(Some("Find previous match."));
+    let next_button = gtk::Button::from_icon_name("go-down-symbolic");
+    next_button.set_tooltip_text(Some("Find next match."));
+    let replace_toggle = gtk::ToggleButton::new();
+    replace_toggle.set_icon_name("edit-find-replace-symbolic");
+    replace_toggle.set_tooltip_text(Some("Show replace controls."));
+    let options_toggle = gtk::ToggleButton::new();
+    options_toggle.set_icon_name("emblem-system-symbolic");
+    options_toggle.set_tooltip_text(Some("Show search options."));
+    let close_button = gtk::Button::from_icon_name("window-close-symbolic");
+    close_button.add_css_class("flat");
+    close_button.set_tooltip_text(Some("Close find controls."));
+
+    find_row.append(&find_entry);
+    find_row.append(&match_count_label);
+    find_row.append(&previous_button);
+    find_row.append(&next_button);
+    find_row.append(&replace_toggle);
+    find_row.append(&options_toggle);
+    find_row.append(&close_button);
+
+    let replace_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let replace_entry = gtk::Entry::new();
+    replace_entry.set_icon_from_icon_name(
+        gtk::EntryIconPosition::Primary,
+        Some("edit-find-replace-symbolic"),
+    );
+    replace_entry.set_placeholder_text(Some("Replace"));
+    replace_entry.set_hexpand(true);
+    replace_entry.set_tooltip_text(Some("Replacement text. Regex is not supported."));
+
+    let replace_button = gtk::Button::with_label("Replace");
+    let replace_all_button = gtk::Button::with_label("Replace All");
+
+    replace_row.append(&replace_entry);
+    replace_row.append(&replace_button);
+    replace_row.append(&replace_all_button);
+    replace_row.set_visible(false);
+
+    let options_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let case_sensitive_check = gtk::CheckButton::with_label("Case sensitive");
+    options_row.append(&case_sensitive_check);
+    options_row.set_visible(false);
+
+    let bar = SqlFindReplaceBar {
+        root,
+        find_entry,
+        replace_entry,
+        replace_button,
+        replace_row,
+        options_row,
+        replace_toggle,
+        options_toggle,
+        case_sensitive_check,
+        match_count_label,
+    };
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_search = bar.clone();
+        bar.find_entry.clone().connect_activate(move |entry| {
+            run_editor_find_next(
+                &editor_buffer,
+                &editor_view,
+                &bar_for_search,
+                entry.text().as_ref(),
+                false,
+            );
+            entry.grab_focus();
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_search = bar.clone();
+        next_button.connect_clicked(move |_| {
+            run_editor_find_next(
+                &editor_buffer,
+                &editor_view,
+                &bar_for_search,
+                bar_for_search.find_entry.text().as_ref(),
+                true,
+            );
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_search = bar.clone();
+        previous_button.connect_clicked(move |_| {
+            run_editor_find_previous(
+                &editor_buffer,
+                &editor_view,
+                &bar_for_search,
+                bar_for_search.find_entry.text().as_ref(),
+                true,
+            );
+        });
+    }
+
+    {
+        let bar_for_close = bar.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        close_button.connect_clicked(move |_| {
+            close_find_replace_bar(&editor_buffer, &editor_view, &bar_for_close);
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_replace = bar.clone();
+        bar.replace_button.clone().connect_clicked(move |_| {
+            replace_editor_match(
+                &editor_buffer,
+                &editor_view,
+                &bar_for_replace,
+                bar_for_replace.find_entry.text().as_ref(),
+                bar_for_replace.replace_entry.text().as_ref(),
+            );
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_replace = bar.clone();
+        replace_all_button.connect_clicked(move |_| {
+            replace_all_editor_matches(
+                &editor_buffer,
+                &editor_view,
+                &bar_for_replace,
+                bar_for_replace.find_entry.text().as_ref(),
+                bar_for_replace.replace_entry.text().as_ref(),
+            );
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let bar_for_replace = bar.clone();
+        bar.replace_entry.clone().connect_activate(move |_| {
+            if bar_for_replace.replace_button.is_sensitive() {
+                replace_editor_match(
+                    &editor_buffer,
+                    &editor_view,
+                    &bar_for_replace,
+                    bar_for_replace.find_entry.text().as_ref(),
+                    bar_for_replace.replace_entry.text().as_ref(),
+                );
+                bar_for_replace.replace_entry.grab_focus();
+            }
+        });
+    }
+
+    install_find_dialog_key_handling(editor_buffer, editor_view, &bar);
+    update_replace_button_sensitivity(editor_buffer, &bar);
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let bar_for_changed = bar.clone();
+        bar.find_entry.clone().connect_search_changed(move |_| {
+            refresh_find_matches(&editor_buffer, &bar_for_changed);
+            update_replace_button_sensitivity(&editor_buffer, &bar_for_changed);
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let bar_for_case = bar.clone();
+        bar.case_sensitive_check.clone().connect_toggled(move |_| {
+            refresh_find_matches(&editor_buffer, &bar_for_case);
+            update_replace_button_sensitivity(&editor_buffer, &bar_for_case);
+        });
+    }
+
+    {
+        let bar_for_replace_toggle = bar.clone();
+        bar.replace_toggle.clone().connect_toggled(move |toggle| {
+            bar_for_replace_toggle
+                .replace_row
+                .set_visible(toggle.is_active());
+        });
+    }
+
+    {
+        let bar_for_options_toggle = bar.clone();
+        bar.options_toggle.clone().connect_toggled(move |toggle| {
+            bar_for_options_toggle
+                .options_row
+                .set_visible(toggle.is_active());
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let bar_for_buffer_changes = bar.clone();
+        editor_buffer.clone().connect_changed(move |_| {
+            if bar_for_buffer_changes.root.is_visible() {
+                refresh_find_matches(&editor_buffer, &bar_for_buffer_changes);
+                update_replace_button_sensitivity(&editor_buffer, &bar_for_buffer_changes);
+            }
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let bar_for_selection = bar.clone();
+        editor_buffer
+            .clone()
+            .connect_has_selection_notify(move |_| {
+                update_replace_button_sensitivity(&editor_buffer, &bar_for_selection);
+            });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let bar_for_cursor = bar.clone();
+        editor_buffer
+            .clone()
+            .connect_cursor_position_notify(move |_| {
+                update_replace_button_sensitivity(&editor_buffer, &bar_for_cursor);
+            });
+    }
+
+    bar.root.append(&find_row);
+    bar.root.append(&bar.replace_row);
+    bar.root.append(&bar.options_row);
+    bar
+}
+
+/// Installs Ctrl+F and Ctrl+H shortcuts scoped to the query dialog window.
+fn install_find_replace_shortcuts(
+    dialog: &gtk::Window,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    /*
+     * Ctrl+F also exists as an application-level accelerator. Capturing on the
+     * dialog before child widgets handle keys keeps the modal query editor in
+     * control of its own find UI.
+     */
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let bar_for_shortcuts = bar.clone();
+    let editor_buffer_for_shortcuts = editor_buffer.clone();
+    let editor_view_for_shortcuts = editor_view.clone();
+    let dialog_for_shortcuts = dialog.clone();
+    key_controller.connect_key_pressed(move |_, key, _, state| {
+        if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+            if key == gdk::Key::Escape
+                && bar_for_shortcuts.root.is_visible()
+                && editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts)
+            {
+                close_find_replace_bar(
+                    &editor_buffer_for_shortcuts,
+                    &editor_view_for_shortcuts,
+                    &bar_for_shortcuts,
+                );
+                return glib::Propagation::Stop;
+            }
+
+            return glib::Propagation::Proceed;
+        }
+
+        match key {
+            gdk::Key::f | gdk::Key::F => {
+                show_find_replace_bar(&bar_for_shortcuts, false);
+                refresh_find_matches(&editor_buffer_for_shortcuts, &bar_for_shortcuts);
+                glib::Propagation::Stop
+            }
+            gdk::Key::h | gdk::Key::H => {
+                show_find_replace_bar(&bar_for_shortcuts, true);
+                refresh_find_matches(&editor_buffer_for_shortcuts, &bar_for_shortcuts);
+                glib::Propagation::Stop
+            }
+            gdk::Key::z | gdk::Key::Z => {
+                if editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts) {
+                    if editor_buffer_for_shortcuts.can_undo() {
+                        editor_buffer_for_shortcuts.undo();
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::y | gdk::Key::Y => {
+                if editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts) {
+                    if editor_buffer_for_shortcuts.can_redo() {
+                        editor_buffer_for_shortcuts.redo();
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::x | gdk::Key::X => {
+                if editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts) {
+                    editor_view_for_shortcuts.emit_cut_clipboard();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::c | gdk::Key::C => {
+                if editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts) {
+                    editor_view_for_shortcuts.emit_copy_clipboard();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::v | gdk::Key::V => {
+                if editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts) {
+                    editor_view_for_shortcuts.emit_paste_clipboard();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    dialog.add_controller(key_controller);
+}
+
+/// Installs key handling that belongs specifically to the find/replace overlay.
+fn install_find_dialog_key_handling(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let editor_buffer = editor_buffer.clone();
+    let editor_view = editor_view.clone();
+    let bar_for_escape = bar.clone();
+    key_controller.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            close_find_replace_bar(&editor_buffer, &editor_view, &bar_for_escape);
+            return glib::Propagation::Stop;
+        }
+
+        glib::Propagation::Proceed
+    });
+    bar.root.add_controller(key_controller);
+}
+
+/// Returns whether keyboard focus is currently inside the SQL editor.
+fn editor_has_focus(dialog: &gtk::Window, editor_view: &sourceview5::View) -> bool {
+    let Some(focus_widget) = gtk::prelude::GtkWindowExt::focus(dialog) else {
+        return false;
+    };
+
+    let editor_widget = editor_view.clone().upcast::<gtk::Widget>();
+    focus_widget == editor_widget || focus_widget.is_ancestor(editor_view)
+}
+
+/// Closes the find/replace overlay while preserving any selected editor match.
+fn close_find_replace_bar(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+) {
+    clear_find_highlights(editor_buffer);
+    bar.root.set_visible(false);
+    /*
+     * Returning focus to the editor keeps the active text selection visibly
+     * highlighted after the floating find UI closes.
+     */
+    editor_view.grab_focus();
+}
+
+/// Shows the find/replace bar and moves focus into the find text entry.
+fn show_find_replace_bar(bar: &SqlFindReplaceBar, replace_mode: bool) {
+    bar.root.set_visible(true);
+    bar.replace_toggle.set_active(replace_mode);
+    bar.replace_row.set_visible(replace_mode);
+    /*
+     * Selecting the previous search term matches normal editor behavior and
+     * lets the user immediately type over it after pressing Ctrl+F/Ctrl+H.
+     */
+    bar.find_entry.grab_focus();
+    bar.find_entry.select_region(0, -1);
+}
+
+/// Finds the next plain-text match from the cursor, wrapping at EOF.
+fn run_editor_find_next(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+    search_text: &str,
+    focus_editor: bool,
+) -> bool {
+    if search_text.is_empty() {
+        refresh_find_matches(editor_buffer, bar);
+        return false;
+    }
+
+    let flags = find_search_flags(bar.case_sensitive_check.is_active());
+    let start = editor_buffer
+        .selection_bounds()
+        .map(|(_, end)| end)
+        .unwrap_or_else(|| editor_buffer.iter_at_offset(editor_buffer.cursor_position()));
+
+    let match_bounds = start.forward_search(search_text, flags, None).or_else(|| {
+        editor_buffer
+            .start_iter()
+            .forward_search(search_text, flags, None)
+    });
+
+    select_editor_match(editor_buffer, editor_view, bar, match_bounds, focus_editor)
+}
+
+/// Finds the previous plain-text match from the cursor, wrapping at BOF.
+fn run_editor_find_previous(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+    search_text: &str,
+    focus_editor: bool,
+) -> bool {
+    if search_text.is_empty() {
+        refresh_find_matches(editor_buffer, bar);
+        return false;
+    }
+
+    let flags = find_search_flags(bar.case_sensitive_check.is_active());
+    let start = editor_buffer
+        .selection_bounds()
+        .map(|(start, _)| start)
+        .unwrap_or_else(|| editor_buffer.iter_at_offset(editor_buffer.cursor_position()));
+
+    let match_bounds = start.backward_search(search_text, flags, None).or_else(|| {
+        editor_buffer
+            .end_iter()
+            .backward_search(search_text, flags, None)
+    });
+
+    select_editor_match(editor_buffer, editor_view, bar, match_bounds, focus_editor)
+}
+
+/// Selects one editor search match and scrolls it into view.
+fn select_editor_match(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+    match_bounds: Option<(gtk::TextIter, gtk::TextIter)>,
+    focus_editor: bool,
+) -> bool {
+    let Some((mut match_start, match_end)) = match_bounds else {
+        refresh_find_matches(editor_buffer, bar);
+        return false;
+    };
+
+    editor_buffer.select_range(&match_end, &match_start);
+    if focus_editor {
+        editor_view.grab_focus();
+    }
+    editor_view.scroll_to_iter(&mut match_start, 0.1, false, 0.0, 0.0);
+    refresh_find_matches(editor_buffer, bar);
+    update_replace_button_sensitivity(editor_buffer, bar);
+    true
+}
+
+/// Replaces the current match, or finds the next match if none is selected.
+fn replace_editor_match(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+    search_text: &str,
+    replacement_text: &str,
+) -> bool {
+    if search_text.is_empty() {
+        refresh_find_matches(editor_buffer, bar);
+        return false;
+    }
+
+    if let Some((mut selection_start, mut selection_end)) = editor_buffer.selection_bounds() {
+        let selected_text = editor_buffer
+            .text(&selection_start, &selection_end, false)
+            .to_string();
+        if text_matches_search(
+            &selected_text,
+            search_text,
+            bar.case_sensitive_check.is_active(),
+        ) {
+            editor_buffer.begin_user_action();
+            editor_buffer.delete(&mut selection_start, &mut selection_end);
+            editor_buffer.insert(&mut selection_start, replacement_text);
+            editor_buffer.end_user_action();
+            return run_editor_find_next(editor_buffer, editor_view, bar, search_text, true);
+        }
+    }
+
+    run_editor_find_next(editor_buffer, editor_view, bar, search_text, true)
+}
+
+/// Replaces every plain-text editor match in one undoable operation.
+fn replace_all_editor_matches(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    bar: &SqlFindReplaceBar,
+    search_text: &str,
+    replacement_text: &str,
+) -> usize {
+    if search_text.is_empty() {
+        refresh_find_matches(editor_buffer, bar);
+        return 0;
+    }
+
+    let mut replaced_count = 0;
+    let mut scan_iter = editor_buffer.start_iter();
+    let flags = find_search_flags(bar.case_sensitive_check.is_active());
+    editor_buffer.begin_user_action();
+    while let Some((mut match_start, mut match_end)) =
+        scan_iter.forward_search(search_text, flags, None)
+    {
+        editor_buffer.delete(&mut match_start, &mut match_end);
+        editor_buffer.insert(&mut match_start, replacement_text);
+        scan_iter = match_start;
+        replaced_count += 1;
+    }
+    editor_buffer.end_user_action();
+
+    if replaced_count > 0 {
+        let mut start_iter = editor_buffer.start_iter();
+        editor_buffer.place_cursor(&start_iter);
+        editor_view.scroll_to_iter(&mut start_iter, 0.0, false, 0.0, 0.0);
+    }
+    refresh_find_matches(editor_buffer, bar);
+
+    replaced_count
+}
+
+/// Returns search flags for the current find options.
+fn find_search_flags(case_sensitive: bool) -> gtk::TextSearchFlags {
+    if case_sensitive {
+        gtk::TextSearchFlags::TEXT_ONLY
+    } else {
+        gtk::TextSearchFlags::TEXT_ONLY | gtk::TextSearchFlags::CASE_INSENSITIVE
+    }
+}
+
+/// Checks one selected string against the active search text.
+fn text_matches_search(selected_text: &str, search_text: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        selected_text == search_text
+    } else {
+        selected_text.to_lowercase() == search_text.to_lowercase()
+    }
+}
+
+/// Rebuilds match highlights and updates the visible match counter.
+fn refresh_find_matches(editor_buffer: &sourceview5::Buffer, bar: &SqlFindReplaceBar) {
+    clear_find_highlights(editor_buffer);
+    let search_text = bar.find_entry.text();
+    if search_text.is_empty() {
+        bar.match_count_label.set_text("0 of 0");
+        return;
+    }
+
+    let flags = find_search_flags(bar.case_sensitive_check.is_active());
+    let mut scan_iter = editor_buffer.start_iter();
+    let mut total_matches = 0;
+    let mut current_match = 0;
+    let selection_bounds = editor_buffer
+        .selection_bounds()
+        .map(|(start, end)| (start.offset(), end.offset()));
+
+    while let Some((match_start, match_end)) = scan_iter.forward_search(&search_text, flags, None) {
+        total_matches += 1;
+        if let Some((selection_start, selection_end)) = selection_bounds {
+            if selection_start == match_start.offset() && selection_end == match_end.offset() {
+                current_match = total_matches;
+            }
+        }
+        editor_buffer.apply_tag_by_name(SQL_FIND_HIGHLIGHT_TAG_NAME, &match_start, &match_end);
+        scan_iter = match_end;
+    }
+
+    if total_matches == 0 {
+        bar.match_count_label.set_text("0 of 0");
+    } else {
+        let current_match = if current_match == 0 { 1 } else { current_match };
+        bar.match_count_label
+            .set_text(&format!("{current_match} of {total_matches}"));
+    }
+}
+
+/// Enables Replace only when the current selection exactly matches the search text.
+fn update_replace_button_sensitivity(editor_buffer: &sourceview5::Buffer, bar: &SqlFindReplaceBar) {
+    let search_text = bar.find_entry.text();
+    if search_text.is_empty() {
+        bar.replace_button.set_sensitive(false);
+        return;
+    }
+
+    let Some((selection_start, selection_end)) = editor_buffer.selection_bounds() else {
+        bar.replace_button.set_sensitive(false);
+        return;
+    };
+
+    let selected_text = editor_buffer
+        .text(&selection_start, &selection_end, false)
+        .to_string();
+    bar.replace_button.set_sensitive(text_matches_search(
+        &selected_text,
+        search_text.as_ref(),
+        bar.case_sensitive_check.is_active(),
+    ));
+}
+
+/// Clears all non-selection find highlighting from the SQL editor buffer.
+fn clear_find_highlights(editor_buffer: &sourceview5::Buffer) {
+    editor_buffer.remove_tag_by_name(
+        SQL_FIND_HIGHLIGHT_TAG_NAME,
+        &editor_buffer.start_iter(),
+        &editor_buffer.end_iter(),
+    );
+}
+
+/// Installs CSS used to visually warn when safe mode is disabled.
+fn install_sql_editor_css() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        "
+        textview.unsafe-sql-editor,
+        textview.unsafe-sql-editor text,
+        sourceview.unsafe-sql-editor,
+        sourceview.unsafe-sql-editor text {
+            background-color: #fff0f3;
+        }
+
+        .sql-find-replace-popover {
+            background-color: @theme_base_color;
+            border: 1px solid alpha(currentColor, 0.12);
+            border-top: 0;
+            border-radius: 0 0 8px 8px;
+            box-shadow: 0 6px 18px alpha(black, 0.24);
+            padding: 8px;
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// Updates the SQL editor warning background based on safe-mode state.
+fn update_editor_safe_mode_style(editor_view: &sourceview5::View, safe_mode_enabled: bool) {
+    if safe_mode_enabled {
+        editor_view.remove_css_class(UNSAFE_SQL_EDITOR_CLASS);
+    } else {
+        editor_view.add_css_class(UNSAFE_SQL_EDITOR_CLASS);
+    }
+}
+
+/// Builds the status row shown below the SQL editor.
+fn build_validation_row() -> gtk::Label {
+    let label = gtk::Label::new(Some("Enter SQL to validate."));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_wrap(true);
+    label
+}
+
+/// Installs continuous background validation on the SQL editor and dropdowns.
+fn install_auto_validation(
+    connection_profiles: &[ConnectionProfile],
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    status_label: &gtk::Label,
+    validation_state: Rc<RefCell<AutoValidationState>>,
+) {
+    let _ = run_validation(
+        &current_sql_draft(
+            variant_selector,
+            connection_selector,
+            safe_mode_check,
+            editor_buffer,
+        ),
+        editor_buffer,
+        editor_view,
+        status_label,
+        &validation_state,
+    );
+
+    {
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let status_label = status_label.clone();
+        let validation_state = validation_state.clone();
+        editor_buffer.clone().connect_changed(move |_| {
+            schedule_auto_validation(
+                &variant_selector,
+                &connection_selector,
+                &safe_mode_check,
+                &editor_buffer,
+                &editor_view,
+                &status_label,
+                validation_state.clone(),
+            );
+        });
+    }
+
+    {
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let status_label = status_label.clone();
+        let validation_state = validation_state.clone();
+        variant_selector.clone().connect_changed(move |_| {
+            schedule_auto_validation(
+                &variant_selector,
+                &connection_selector,
+                &safe_mode_check,
+                &editor_buffer,
+                &editor_view,
+                &status_label,
+                validation_state.clone(),
+            );
+        });
+    }
+
+    {
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let status_label = status_label.clone();
+        let validation_state = validation_state.clone();
+        safe_mode_check.clone().connect_toggled(move |check| {
+            update_editor_safe_mode_style(&editor_view, check.is_active());
+            schedule_auto_validation(
+                &variant_selector,
+                &connection_selector,
+                &safe_mode_check,
+                &editor_buffer,
+                &editor_view,
+                &status_label,
+                validation_state.clone(),
+            );
+        });
+    }
+
+    {
+        let connection_profiles = connection_profiles.to_vec();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let status_label = status_label.clone();
+        let validation_state = validation_state.clone();
+        connection_selector
+            .clone()
+            .connect_changed(move |selector| {
+                apply_inferred_sql_variant(
+                    &variant_selector,
+                    &connection_profiles,
+                    selector.active_id().as_deref(),
+                );
+                schedule_auto_validation(
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                    &editor_view,
+                    &status_label,
+                    validation_state.clone(),
+                );
+            });
+    }
+}
+
+/// Schedules automatic validation using a trailing debounce and a max typing interval.
+fn schedule_auto_validation(
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    status_label: &gtk::Label,
+    validation_state: Rc<RefCell<AutoValidationState>>,
+) {
+    {
+        let mut validation_state_ref = validation_state.borrow_mut();
+        if let Some(source_id) = validation_state_ref.pending_debounce.take() {
+            source_id.remove();
+        }
+
+        if validation_state_ref.last_validation_at.elapsed()
+            >= Duration::from_millis(VALIDATION_MAX_INTERVAL_MS)
+        {
+            drop(validation_state_ref);
+            let _ = run_validation(
+                &current_sql_draft(
+                    variant_selector,
+                    connection_selector,
+                    safe_mode_check,
+                    editor_buffer,
+                ),
+                editor_buffer,
+                editor_view,
+                status_label,
+                &validation_state,
+            );
+            return;
+        }
+    }
+
+    let variant_selector = variant_selector.clone();
+    let connection_selector = connection_selector.clone();
+    let safe_mode_check = safe_mode_check.clone();
+    let editor_buffer = editor_buffer.clone();
+    let editor_view = editor_view.clone();
+    let status_label = status_label.clone();
+    let validation_state_for_timeout = validation_state.clone();
+    let source_id = glib::timeout_add_local(
+        Duration::from_millis(VALIDATION_DEBOUNCE_DELAY_MS),
+        move || {
+            let _ = run_validation(
+                &current_sql_draft(
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                ),
+                &editor_buffer,
+                &editor_view,
+                &status_label,
+                &validation_state_for_timeout,
+            );
+            validation_state_for_timeout.borrow_mut().pending_debounce = None;
+            glib::ControlFlow::Break
+        },
+    );
+    validation_state.borrow_mut().pending_debounce = Some(source_id);
+}
+
+/// Builds the bottom action bar with fixed Cancel and Create Report buttons.
+fn build_action_bar(
+    dialog: &gtk::Window,
+    title_entry: &gtk::Entry,
+    description_buffer: &gtk::TextBuffer,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    validation_state: Rc<RefCell<AutoValidationState>>,
+    validation_status_label: &gtk::Label,
+    submit_label: &str,
+    mode: ReportDialogMode,
+) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.set_halign(gtk::Align::End);
+
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let create_button = gtk::Button::with_label(submit_label);
+
+    let dialog_for_cancel = dialog.clone();
+    cancel_button.connect_clicked(move |_| {
+        dialog_for_cancel.close();
+    });
+
+    update_create_button_sensitivity(
+        &create_button,
+        &current_draft(
+            title_entry,
+            description_buffer,
+            variant_selector,
+            connection_selector,
+            safe_mode_check,
+            editor_buffer,
+        ),
+    );
+
+    {
+        let create_button = create_button.clone();
+        let title_entry = title_entry.clone();
+        let description_buffer = description_buffer.clone();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        editor_buffer.clone().connect_changed(move |_| {
+            update_create_button_sensitivity(
+                &create_button,
+                &current_draft(
+                    &title_entry,
+                    &description_buffer,
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                ),
+            );
+        });
+    }
+
+    {
+        let create_button = create_button.clone();
+        let title_entry = title_entry.clone();
+        let description_buffer = description_buffer.clone();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        connection_selector.clone().connect_changed(move |_| {
+            update_create_button_sensitivity(
+                &create_button,
+                &current_draft(
+                    &title_entry,
+                    &description_buffer,
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                ),
+            );
+        });
+    }
+
+    {
+        let create_button = create_button.clone();
+        let title_entry = title_entry.clone();
+        let description_buffer = description_buffer.clone();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let safe_mode_check_for_signal = safe_mode_check.clone();
+        safe_mode_check_for_signal.connect_toggled(move |_| {
+            update_create_button_sensitivity(
+                &create_button,
+                &current_draft(
+                    &title_entry,
+                    &description_buffer,
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                ),
+            );
+        });
+    }
+
+    {
+        let create_button = create_button.clone();
+        let title_entry = title_entry.clone();
+        let description_buffer = description_buffer.clone();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        title_entry.clone().connect_changed(move |_| {
+            update_create_button_sensitivity(
+                &create_button,
+                &current_draft(
+                    &title_entry,
+                    &description_buffer,
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                ),
+            );
+        });
+    }
+
+    let dialog_for_ok = dialog.clone();
+    let title_entry_for_ok = title_entry.clone();
+    let description_buffer_for_ok = description_buffer.clone();
+    let variant_selector_for_ok = variant_selector.clone();
+    let connection_selector_for_ok = connection_selector.clone();
+    let safe_mode_check_for_ok = safe_mode_check.clone();
+    let editor_buffer_for_ok = editor_buffer.clone();
+    let editor_view_for_ok = editor_view.clone();
+    let validation_state_for_ok = validation_state.clone();
+    let validation_status_label_for_ok = validation_status_label.clone();
+    let mode_for_ok = mode;
+    create_button.connect_clicked(move |_| {
+        let draft = current_draft(
+            &title_entry_for_ok,
+            &description_buffer_for_ok,
+            &variant_selector_for_ok,
+            &connection_selector_for_ok,
+            &safe_mode_check_for_ok,
+            &editor_buffer_for_ok,
+        );
+        let validation_result = run_validation(
+            &draft,
+            &editor_buffer_for_ok,
+            &editor_view_for_ok,
+            &validation_status_label_for_ok,
+            &validation_state_for_ok,
+        );
+
+        if let Err(error) = validation_result {
+            if error.is_safety_error() {
+                return;
+            }
+            show_validation_choice_dialog(
+                &dialog_for_ok,
+                draft,
+                error,
+                &editor_buffer_for_ok,
+                &editor_view_for_ok,
+                &mode_for_ok,
+            );
+            return;
+        }
+
+        accept_dialog_draft(&mode_for_ok, draft);
+        dialog_for_ok.close();
+    });
+
+    bar.append(&cancel_button);
+    bar.append(&create_button);
+    bar
+}
+
+/// Accepts the current dialog draft according to the create or edit mode.
+fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
+    match mode {
+        ReportDialogMode::Create(on_create) => on_create(draft),
+        ReportDialogMode::Edit(on_accept) => on_accept(EditReportDraft {
+            title: draft.title,
+            description: draft.description,
+            sql_variant: draft.sql_variant,
+            query_text: draft.query_text,
+            safe_mode: draft.safe_mode,
+            connection_name: draft.connection_name,
+        }),
+    }
+}
+
+/// Enables the Create Report button only when the required draft inputs exist.
+fn update_create_button_sensitivity(button: &gtk::Button, draft: &NewReportDraft) {
+    /*
+     * The dialog should not let the user proceed until the required inputs
+     * exist: a visible title, a saved connection choice, and some
+     * non-whitespace SQL text.
+     */
+    let has_required_fields = !draft.title.trim().is_empty()
+        && draft.connection_name.is_some()
+        && !draft.query_text.trim().is_empty();
+    let safety_allows_submit = !draft.safe_mode
+        || validate_sql_safety(&draft.sql_variant, &draft.query_text)
+            .map(|_| true)
+            .unwrap_or(false);
+    button.set_sensitive(has_required_fields && safety_allows_submit);
+}
+
+/// Opens the follow-up prompt used when the latest SQL validation failed.
+fn show_validation_choice_dialog(
+    parent: &gtk::Window,
+    draft: NewReportDraft,
+    validation_error: ValidationError,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    mode: &ReportDialogMode,
+) {
+    let dialog = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("SQL Validation Error")
+        .default_width(520)
+        .default_height(180)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+
+    let action_label = match mode {
+        ReportDialogMode::Create(_) => "creating the report",
+        ReportDialogMode::Edit(_) => "saving the query changes",
+    };
+    let message = gtk::Label::new(Some(&format!(
+        "{}\n\nFix the validation error before {action_label}?",
+        validation_error.message
+    )));
+    message.set_wrap(true);
+    message.set_xalign(0.0);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk::Align::End);
+
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let create_anyway_button = gtk::Button::with_label("Continue Anyway");
+    let fix_errors_button = gtk::Button::with_label("Fix Errors");
+
+    let dialog_for_cancel = dialog.clone();
+    cancel_button.connect_clicked(move |_| {
+        dialog_for_cancel.close();
+    });
+
+    let dialog_for_create = dialog.clone();
+    let draft_for_create = draft.clone();
+    let mode_for_create = clone_dialog_mode(mode);
+    create_anyway_button.connect_clicked(move |_| {
+        accept_dialog_draft(&mode_for_create, draft_for_create.clone());
+        dialog_for_create.close();
+        if let Some(parent) = dialog_for_create.transient_for() {
+            parent.close();
+        }
+    });
+
+    let dialog_for_fix = dialog.clone();
+    let editor_buffer_for_fix = editor_buffer.clone();
+    let editor_view_for_fix = editor_view.clone();
+    let validation_error_for_fix = validation_error.clone();
+    fix_errors_button.connect_clicked(move |_| {
+        reveal_validation_error(
+            &editor_buffer_for_fix,
+            &editor_view_for_fix,
+            validation_error_for_fix.span,
+        );
+        editor_view_for_fix.grab_focus();
+        dialog_for_fix.close();
+    });
+
+    buttons.append(&cancel_button);
+    buttons.append(&create_anyway_button);
+    buttons.append(&fix_errors_button);
+
+    root.append(&message);
+    root.append(&spacer);
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    root.append(&buttons);
+    dialog.set_child(Some(&root));
+    dialog.present();
+}
+
+/// Clones the shared dialog mode so callbacks can outlive the stack frame.
+fn clone_dialog_mode(mode: &ReportDialogMode) -> ReportDialogMode {
+    match mode {
+        ReportDialogMode::Create(on_create) => ReportDialogMode::Create(on_create.clone()),
+        ReportDialogMode::Edit(on_accept) => ReportDialogMode::Edit(on_accept.clone()),
+    }
+}
+
+/// Extracts the full current draft contents from the dialog controls.
+fn current_draft(
+    title_entry: &gtk::Entry,
+    description_buffer: &gtk::TextBuffer,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+) -> NewReportDraft {
+    let description = description_buffer
+        .text(
+            &description_buffer.start_iter(),
+            &description_buffer.end_iter(),
+            false,
+        )
+        .trim()
+        .to_string();
+    NewReportDraft {
+        title: title_entry.text().trim().to_string(),
+        description: if description.is_empty() {
+            None
+        } else {
+            Some(description)
+        },
+        sql_variant: variant_selector
+            .active_text()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| String::from("Generic SQL")),
+        query_text: editor_buffer
+            .text(
+                &editor_buffer.start_iter(),
+                &editor_buffer.end_iter(),
+                false,
+            )
+            .to_string(),
+        safe_mode: safe_mode_check.is_active(),
+        connection_name: connection_selector.active_id().and_then(|value| {
+            if value.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        }),
+    }
+}
+
+/// Extracts only the SQL-related draft fields needed by automatic validation.
+fn current_sql_draft(
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+) -> NewReportDraft {
+    NewReportDraft {
+        title: String::new(),
+        description: None,
+        sql_variant: variant_selector
+            .active_text()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| String::from("Generic SQL")),
+        query_text: editor_buffer
+            .text(
+                &editor_buffer.start_iter(),
+                &editor_buffer.end_iter(),
+                false,
+            )
+            .to_string(),
+        safe_mode: safe_mode_check.is_active(),
+        connection_name: connection_selector.active_id().and_then(|value| {
+            if value.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        }),
+    }
+}
+
+/// Runs SQL validation immediately and updates the visible diagnostics.
+fn run_validation(
+    draft: &NewReportDraft,
+    editor_buffer: &sourceview5::Buffer,
+    _editor_view: &sourceview5::View,
+    status_label: &gtk::Label,
+    validation_state: &Rc<RefCell<AutoValidationState>>,
+) -> Result<(), ValidationError> {
+    let validation_result = if draft.safe_mode {
+        validate_sql_safety(&draft.sql_variant, &draft.query_text)
+            .and_then(|_| validate_sql(&draft.sql_variant, &draft.query_text))
+    } else {
+        validate_sql(&draft.sql_variant, &draft.query_text)
+    };
+    clear_validation_error(editor_buffer);
+
+    match validation_result {
+        Ok(message) => {
+            status_label.set_label(&message);
+            let mut validation_state_ref = validation_state.borrow_mut();
+            validation_state_ref.latest_result = Some(Ok(()));
+            validation_state_ref.last_validation_at = Instant::now();
+            Ok(())
+        }
+        Err(error) => {
+            status_label.set_label(&error.message);
+            highlight_validation_error(editor_buffer, error.span);
+            let mut validation_state_ref = validation_state.borrow_mut();
+            validation_state_ref.latest_result = Some(Err(error.clone()));
+            validation_state_ref.last_validation_at = Instant::now();
+            Err(error)
+        }
+    }
+}
+
+/// Describes a validation failure that can be shown and highlighted in the editor.
+#[derive(Clone, Debug)]
+struct ValidationError {
+    /// Human-readable message presented below the editor.
+    message: String,
+    /// Best-effort source span to underline in the SQL text.
+    span: Span,
+    /// Distinguishes blocking safety failures from syntax warnings.
+    kind: ValidationErrorKind,
+}
+
+impl ValidationError {
+    /// Returns whether this error must block the dialog without an override prompt.
+    fn is_safety_error(&self) -> bool {
+        self.kind == ValidationErrorKind::Safety
+    }
+}
+
+/// Describes which validator produced a visible validation error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValidationErrorKind {
+    /// SQL syntax could not be parsed.
+    Syntax,
+    /// Safe mode rejected non-SELECT or mutating SQL.
+    Safety,
+}
+
+/// Validates SQL text against the currently selected dialect.
+fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationError> {
+    let dialect = dialect_from_name(sql_variant);
+
+    let mut tokenizer = Tokenizer::new(dialect.as_ref(), sql_text);
+    let tokens = tokenizer
+        .tokenize_with_location()
+        .map_err(|error| ValidationError {
+            message: format!(
+                "Validation failed at line {}, column {}: {}",
+                error.location.line, error.location.column, error.message
+            ),
+            span: error.location.span_to(error.location),
+            kind: ValidationErrorKind::Syntax,
+        })?;
+
+    let mut parser = Parser::new(dialect.as_ref()).with_tokens_with_locations(tokens.clone());
+    parser.parse_statements().map_err(|error| ValidationError {
+        message: build_parser_error_message(&error.to_string(), parser.index(), &tokens),
+        span: best_parser_error_span(parser.index(), &tokens, sql_text),
+        kind: ValidationErrorKind::Syntax,
+    })?;
+
+    Ok(format!("{sql_variant} SQL is valid."))
+}
+
+/// Validates that safe mode can allow the supplied SQL text.
+fn validate_sql_safety(sql_variant: &str, sql_text: &str) -> Result<(), ValidationError> {
+    let dialect = dialect_from_name(sql_variant);
+    validate_sql_safety_with_dialect(dialect.as_ref(), sql_text)
+}
+
+/// Validates that the parsed SQL consists only of safe SELECT statements.
+fn validate_sql_safety_with_dialect(
+    dialect: &dyn Dialect,
+    sql_text: &str,
+) -> Result<(), ValidationError> {
+    let unsafe_statements = unsafe_sql_statements(dialect, sql_text);
+    if unsafe_statements.is_empty() {
+        return Ok(());
+    }
+
+    let location = Location::new(1, 1);
+    Err(ValidationError {
+        message: format!(
+            "Safety validation failed. This query uses unsafe statements ({}). Unsafe statements are not allowed while in safe mode.",
+            unsafe_statements.join(", ")
+        ),
+        span: location.span_to(location),
+        kind: ValidationErrorKind::Safety,
+    })
+}
+
+/// Returns the unsafe or non-SELECT statements found in a parseable SQL string.
+fn unsafe_sql_statements(dialect: &dyn Dialect, sql_text: &str) -> Vec<String> {
+    /*
+     * Syntax errors are intentionally ignored here. The normal SQL syntax
+     * validator will produce the precise parser error, while safety validation
+     * only blocks statements that can be parsed and classified.
+     */
+    let Ok(statements) = Parser::parse_sql(dialect, sql_text) else {
+        return Vec::new();
+    };
+
+    let mut unsafe_statements = Vec::new();
+    for statement in statements {
+        collect_unsafe_statement(&statement, &mut unsafe_statements);
+    }
+    unsafe_statements.sort();
+    unsafe_statements.dedup();
+    unsafe_statements
+}
+
+/// Appends the unsafe statement name when one parsed statement is not safe.
+fn collect_unsafe_statement(statement: &Statement, unsafe_statements: &mut Vec<String>) {
+    match statement {
+        Statement::Query(query) => collect_unsafe_query(query, unsafe_statements),
+        _ => unsafe_statements.push(statement_name(statement)),
+    }
+}
+
+/// Recursively appends unsafe set-expression names from a parsed query.
+fn collect_unsafe_query(query: &Query, unsafe_statements: &mut Vec<String>) {
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            collect_unsafe_query(&cte.query, unsafe_statements);
+        }
+    }
+
+    collect_unsafe_set_expr(&query.body, unsafe_statements);
+}
+
+/// Recursively appends unsafe statement names from query set expressions.
+fn collect_unsafe_set_expr(set_expr: &SetExpr, unsafe_statements: &mut Vec<String>) {
+    match set_expr {
+        SetExpr::Select(select) => collect_unsafe_select(select, unsafe_statements),
+        SetExpr::Query(query) => collect_unsafe_query(query, unsafe_statements),
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_unsafe_set_expr(left, unsafe_statements);
+            collect_unsafe_set_expr(right, unsafe_statements);
+        }
+        SetExpr::Insert(statement)
+        | SetExpr::Update(statement)
+        | SetExpr::Delete(statement)
+        | SetExpr::Merge(statement) => collect_unsafe_statement(statement, unsafe_statements),
+        SetExpr::Values(_) => unsafe_statements.push(String::from("VALUES")),
+        SetExpr::Table(_) => unsafe_statements.push(String::from("TABLE")),
+    }
+}
+
+/// Appends SELECT INTO when a SELECT statement writes into a table.
+fn collect_unsafe_select(select: &Select, unsafe_statements: &mut Vec<String>) {
+    if select.into.is_some() {
+        unsafe_statements.push(String::from("SELECT INTO"));
+    }
+}
+
+/// Returns a concise SQL statement name for safety validation messages.
+fn statement_name(statement: &Statement) -> String {
+    let rendered = statement.to_string();
+    rendered
+        .split_whitespace()
+        .next()
+        .unwrap_or("UNKNOWN")
+        .trim_matches(|character: char| !character.is_ascii_alphanumeric())
+        .to_ascii_uppercase()
+}
+
+/// Returns the sqlparser dialect that matches the currently selected variant.
+fn dialect_from_name(name: &str) -> Box<dyn Dialect> {
+    match name {
+        "PostgreSQL" => Box::new(PostgreSqlDialect {}),
+        "MySQL" => Box::new(MySqlDialect {}),
+        "SQLite" => Box::new(SQLiteDialect {}),
+        "Snowflake" => Box::new(SnowflakeDialect {}),
+        _ => Box::new(GenericDialect {}),
+    }
+}
+
+/// Applies a best-effort SQL variant inferred from the selected connection.
+fn apply_inferred_sql_variant(
+    variant_selector: &gtk::ComboBoxText,
+    connection_profiles: &[ConnectionProfile],
+    connection_name: Option<&str>,
+) {
+    let Some(sql_variant) =
+        infer_sql_variant_for_connection_name(connection_profiles, connection_name)
+    else {
+        return;
+    };
+
+    set_variant_selector_value(variant_selector, sql_variant);
+}
+
+/// Infers the SQL variant that best matches the selected saved connection.
+fn infer_sql_variant_for_connection_name<'a>(
+    connection_profiles: &'a [ConnectionProfile],
+    connection_name: Option<&str>,
+) -> Option<&'static str> {
+    let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
+    let profile = connection_profiles
+        .iter()
+        .find(|profile| profile.name == connection_name)?;
+
+    Some(infer_sql_variant_for_connection(profile))
+}
+
+/// Infers the SQL variant from one connection profile.
+fn infer_sql_variant_for_connection(profile: &ConnectionProfile) -> &'static str {
+    if profile.connection_type == ConnectionType::Sqlite {
+        return "SQLite";
+    }
+
+    infer_sql_variant_for_driver_name(&profile.driver_name).unwrap_or("Generic SQL")
+}
+
+/// Infers an ODBC SQL variant from the driver name when possible.
+fn infer_sql_variant_for_driver_name(driver_name: &str) -> Option<&'static str> {
+    let lower = driver_name.to_ascii_lowercase();
+    if lower.contains("sqlite") {
+        Some("SQLite")
+    } else if lower.contains("snowflake") {
+        Some("Snowflake")
+    } else if lower.contains("postgresql") || lower.contains("postgres") || lower.contains("psql") {
+        Some("PostgreSQL")
+    } else if lower.contains("mysql") || lower.contains("mariadb") {
+        Some("MySQL")
+    } else {
+        None
+    }
+}
+
+/// Formats a parser error message using the best token location available.
+fn build_parser_error_message(
+    error_text: &str,
+    token_index: usize,
+    tokens: &[sqlparser::tokenizer::TokenWithSpan],
+) -> String {
+    if let Some(token) = tokens.get(token_index).or_else(|| tokens.last()) {
+        format!(
+            "Validation failed at line {}, column {}: {}",
+            token.span.start.line, token.span.start.column, error_text
+        )
+    } else {
+        format!("Validation failed: {error_text}")
+    }
+}
+
+/// Picks the best editor span available for a parser error.
+fn best_parser_error_span(
+    token_index: usize,
+    tokens: &[sqlparser::tokenizer::TokenWithSpan],
+    sql_text: &str,
+) -> Span {
+    if let Some(token) = tokens.get(token_index).or_else(|| tokens.last()) {
+        return token.span;
+    }
+
+    let fallback_location = end_location(sql_text);
+    fallback_location.span_to(fallback_location)
+}
+
+/// Creates the reusable tag used to underline invalid SQL text.
+fn ensure_error_tag(buffer: &sourceview5::Buffer) {
+    if buffer.tag_table().lookup(SQL_ERROR_TAG_NAME).is_some() {
+        return;
+    }
+
+    let error_tag = gtk::TextTag::builder()
+        .name(SQL_ERROR_TAG_NAME)
+        .underline(pango::Underline::Error)
+        .underline_rgba(&gdk::RGBA::new(0.85, 0.1, 0.1, 1.0))
+        .underline_rgba_set(true)
+        .build();
+    buffer.tag_table().add(&error_tag);
+}
+
+/// Creates the reusable tag used to softly highlight find results.
+fn ensure_find_highlight_tag(buffer: &sourceview5::Buffer) {
+    if buffer
+        .tag_table()
+        .lookup(SQL_FIND_HIGHLIGHT_TAG_NAME)
+        .is_some()
+    {
+        return;
+    }
+
+    let highlight_tag = gtk::TextTag::builder()
+        .name(SQL_FIND_HIGHLIGHT_TAG_NAME)
+        .background("#fff2a8")
+        .build();
+    buffer.tag_table().add(&highlight_tag);
+}
+
+/// Clears any prior SQL validation highlight from the editor.
+fn clear_validation_error(buffer: &sourceview5::Buffer) {
+    buffer.remove_tag_by_name(SQL_ERROR_TAG_NAME, &buffer.start_iter(), &buffer.end_iter());
+}
+
+/// Highlights the best available span for the validation failure.
+fn highlight_validation_error(buffer: &sourceview5::Buffer, span: Span) {
+    let (start_iter, mut end_iter) = span_to_iters(buffer, span);
+    if start_iter == end_iter {
+        let _ = end_iter.forward_char();
+    }
+
+    buffer.apply_tag_by_name(SQL_ERROR_TAG_NAME, &start_iter, &end_iter);
+}
+
+/// Moves the caret to the first validation error only after the user explicitly
+/// chooses to fix the query from the create-report warning prompt.
+fn reveal_validation_error(buffer: &sourceview5::Buffer, view: &sourceview5::View, span: Span) {
+    let (mut start_iter, _) = span_to_iters(buffer, span);
+
+    /*
+     * Continuous background validation should underline errors without stealing
+     * focus or moving the caret while the user is still typing. Cursor motion
+     * is reserved for the explicit fix-errors path.
+     */
+    buffer.place_cursor(&start_iter);
+    view.scroll_to_iter(&mut start_iter, 0.1, false, 0.0, 0.0);
+}
+
+/// Converts a sqlparser span into GTK text iters.
+fn span_to_iters(buffer: &sourceview5::Buffer, span: Span) -> (gtk::TextIter, gtk::TextIter) {
+    (
+        iter_for_location(buffer, span.start),
+        iter_for_location(buffer, span.end),
+    )
+}
+
+/// Converts a 1-based sqlparser location into a GTK buffer iterator.
+fn iter_for_location(buffer: &sourceview5::Buffer, location: Location) -> gtk::TextIter {
+    let line = location.line.saturating_sub(1) as i32;
+    let column = location.column.saturating_sub(1) as i32;
+    if let Some(iter) = buffer.iter_at_line_offset(line, column) {
+        iter
+    } else {
+        buffer.end_iter()
+    }
+}
+
+/// Computes the end location of the SQL text for fallback diagnostics.
+fn end_location(sql_text: &str) -> Location {
+    let mut line = 1u64;
+    let mut column = 1u64;
+
+    for character in sql_text.chars() {
+        if character == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+
+    Location::new(line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ValidationErrorKind, infer_sql_variant_for_connection,
+        infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
+        validate_sql_safety,
+    };
+    use crate::state::{ConnectionProfile, ConnectionType};
+
+    /// Builds a minimal connection profile for SQL variant inference tests.
+    fn test_connection_profile(
+        name: &str,
+        connection_type: ConnectionType,
+        driver_name: &str,
+    ) -> ConnectionProfile {
+        ConnectionProfile {
+            id: 1,
+            name: name.to_string(),
+            description: None,
+            connection_type,
+            driver_name: driver_name.to_string(),
+            fields: Vec::new(),
+        }
+    }
+
+    /// Asserts that safe-mode validation permits one SQL text.
+    fn assert_safe(sql_variant: &str, sql_text: &str) {
+        validate_sql_safety(sql_variant, sql_text)
+            .expect("Safe-mode validation should allow this read-only SQL text.");
+    }
+
+    /// Asserts that safe-mode validation rejects one SQL text and reports names.
+    fn assert_unsafe(sql_variant: &str, sql_text: &str, expected_names: &[&str]) {
+        let error = validate_sql_safety(sql_variant, sql_text)
+            .expect_err("Safe-mode validation should reject this unsafe SQL text.");
+
+        assert_eq!(
+            error.kind,
+            ValidationErrorKind::Safety,
+            "Unsafe SQL should be reported as a blocking safety validation error."
+        );
+
+        for expected_name in expected_names {
+            assert!(
+                error.message.contains(expected_name),
+                "Safety validation should mention unsafe statement `{expected_name}` in `{}`.",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn safe_mode_allows_selects_with_joins_and_unions() {
+        /*
+         * Safe mode is intended to prevent database mutations, not to block
+         * normal reporting queries. Joins and set operations are still read
+         * queries and should remain available to report authors.
+         */
+        assert_safe(
+            "PostgreSQL",
+            r#"
+            with active_users as (
+                select u.id, u.account_id, max(a.created_at) as latest_activity
+                from users u
+                left join audit_log a on a.user_id = u.id
+                where u.disabled = false
+                group by u.id, u.account_id
+            ),
+            stale_users as (
+                select id, account_id, null as latest_activity
+                from users
+                where disabled = true
+            )
+            select au.id, au.account_id, au.latest_activity
+            from active_users au
+            join accounts acc on acc.id = au.account_id
+            where acc.status = 'active'
+            union all
+            select su.id, su.account_id, su.latest_activity
+            from stale_users su
+            order by 1
+            "#,
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_mutating_statements_with_statement_names() {
+        /*
+         * The user-facing safety error should identify the unsafe statements
+         * that were actually found so the user knows which parts must be fixed.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            "drop table users; delete from audit_log",
+            &["DROP", "DELETE"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_select_into() {
+        /*
+         * SELECT INTO is syntactically a query in some dialects, but it can
+         * create or write a table. Safe mode has to reject that loophole.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            "select * into backup_users from users",
+            &["SELECT INTO"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_sneaky_multi_statement_sql_after_safe_select() {
+        /*
+         * A common bypass attempt is to start with a harmless SELECT and then
+         * append a second mutating statement. The classifier must inspect every
+         * parsed statement, not just the first one that looks like a report.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            r#"
+            select id, email
+            from users
+            where disabled = false;
+
+            /* the first statement was safe, but this one is not */
+            DrOp table users;
+            "#,
+            &["DROP"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_insert_from_select() {
+        /*
+         * INSERT ... SELECT can look like reporting SQL because most of the
+         * text is a SELECT query. The statement itself still writes data and
+         * must be rejected in safe mode.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            r#"
+            insert into archive_users (id, email)
+            select id, email
+            from users
+            where disabled = true
+            "#,
+            &["INSERT"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_merge_upsert_style_sql() {
+        /*
+         * MERGE is the portable shape for many upsert workflows. It may contain
+         * read-looking source queries, but the matched/not-matched branches
+         * can update or insert rows, so safe mode should reject it outright.
+         */
+        assert_unsafe(
+            "Snowflake",
+            r#"
+            merge into target_users t
+            using staged_users s on t.id = s.id
+            when matched then update set email = s.email
+            when not matched then insert (id, email) values (s.id, s.email)
+            "#,
+            &["MERGE"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_procedure_calls() {
+        /*
+         * Procedure calls are intentionally treated as unsafe. The SQL text
+         * cannot prove whether the procedure is read-only, and stored
+         * procedures can modify data or schema behind a harmless-looking name.
+         */
+        assert_unsafe("Snowflake", "call rebuild_reporting_tables()", &["CALL"]);
+    }
+
+    #[test]
+    fn safe_mode_rejects_schema_changes_and_table_clears() {
+        /*
+         * DDL and bulk-clear statements do not always mention DELETE or UPDATE,
+         * but they still alter persistent database state. Safe mode should
+         * report each unsafe statement family it finds.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            r#"
+            alter table users add column unsafe_flag boolean;
+            truncate table audit_log;
+            create table scratch_users as select * from users;
+            "#,
+            &["ALTER", "TRUNCATE", "CREATE"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_rejects_select_into_hidden_inside_cte() {
+        /*
+         * The validator walks CTE bodies so write-capable query forms cannot be
+         * hidden in a WITH clause while the top-level statement remains a plain
+         * SELECT.
+         */
+        assert_unsafe(
+            "PostgreSQL",
+            r#"
+            with copied_users as (
+                select * into backup_users from users
+            )
+            select * from copied_users
+            "#,
+            &["SELECT INTO"],
+        );
+    }
+
+    #[test]
+    fn safe_mode_defers_syntax_errors_to_syntax_validator() {
+        /*
+         * Safety validation only classifies parseable statements. If SQL is
+         * malformed, the syntax validator should produce the precise parser
+         * diagnostic instead of a misleading safety error.
+         */
+        assert_safe("PostgreSQL", "select from");
+    }
+
+    #[test]
+    fn sql_variant_inference_uses_sqlite_connection_type() {
+        /*
+         * SQLite connections do not need fuzzy driver-name matching because the
+         * app owns that built-in execution path. The internal connection type
+         * should always win for these profiles.
+         */
+        let profile = test_connection_profile("Local", ConnectionType::Sqlite, "Custom Label");
+
+        assert_eq!(
+            infer_sql_variant_for_connection(&profile),
+            "SQLite",
+            "SQLite profiles should select the SQLite SQL variant."
+        );
+    }
+
+    #[test]
+    fn sql_variant_inference_guesses_common_odbc_driver_names() {
+        /*
+         * ODBC drivers expose vendor-specific names rather than a normalized
+         * database family. These checks keep the lightweight heuristic honest
+         * for the driver names users are likely to see in the dialog.
+         */
+        assert_eq!(
+            infer_sql_variant_for_driver_name("SnowflakeDSIIDriver"),
+            Some("Snowflake"),
+            "Snowflake driver names should map to the Snowflake dialect."
+        );
+        assert_eq!(
+            infer_sql_variant_for_driver_name("PostgreSQL Unicode"),
+            Some("PostgreSQL"),
+            "PostgreSQL driver names should map to the PostgreSQL dialect."
+        );
+        assert_eq!(
+            infer_sql_variant_for_driver_name("psqlODBC"),
+            Some("PostgreSQL"),
+            "psqlODBC should map to the PostgreSQL dialect."
+        );
+        assert_eq!(
+            infer_sql_variant_for_driver_name("MariaDB ODBC 3.1 Driver"),
+            Some("MySQL"),
+            "MariaDB should use the MySQL-compatible dialect."
+        );
+        assert_eq!(
+            infer_sql_variant_for_driver_name("MySQL ODBC 8.0 Unicode Driver"),
+            Some("MySQL"),
+            "MySQL driver names should map to the MySQL dialect."
+        );
+    }
+
+    #[test]
+    fn sql_variant_inference_falls_back_to_generic_for_unknown_odbc() {
+        /*
+         * Unknown ODBC drivers should not be forced into Snowflake or another
+         * specific dialect. Generic SQL is a safer fallback when the heuristic
+         * cannot identify the database family.
+         */
+        let profile =
+            test_connection_profile("Warehouse", ConnectionType::Odbc, "ExampleCorp SQL Driver");
+
+        assert_eq!(
+            infer_sql_variant_for_connection(&profile),
+            "Generic SQL",
+            "Unknown ODBC driver names should fall back to Generic SQL."
+        );
+    }
+
+    #[test]
+    fn sql_variant_inference_ignores_missing_or_empty_connection_selection() {
+        /*
+         * Clearing the connection selector should not rewrite a variant the
+         * user already chose. The dialog should only infer when a real saved
+         * connection is selected.
+         */
+        let profiles = vec![test_connection_profile(
+            "Local",
+            ConnectionType::Sqlite,
+            "SQLite",
+        )];
+
+        assert_eq!(
+            infer_sql_variant_for_connection_name(&profiles, None),
+            None,
+            "No selected connection should not infer a SQL variant."
+        );
+        assert_eq!(
+            infer_sql_variant_for_connection_name(&profiles, Some("")),
+            None,
+            "The No Connection row should not infer a SQL variant."
+        );
+        assert_eq!(
+            infer_sql_variant_for_connection_name(&profiles, Some("Missing")),
+            None,
+            "Unknown connection names should not infer a SQL variant."
+        );
+    }
+}

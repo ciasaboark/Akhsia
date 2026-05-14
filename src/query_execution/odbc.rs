@@ -1,0 +1,236 @@
+use std::sync::mpsc;
+
+use odbc_api::buffers::TextRowSet;
+use odbc_api::{ConnectionOptions, Cursor, Environment};
+
+use super::ReportExecutionEvent;
+use super::ReportExecutionUpdate;
+use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
+
+/// Builds a DSN-less ODBC connection string from the saved connection profile.
+pub(crate) fn build_connection_string(
+    connection_profile: &ConnectionProfile,
+) -> Result<String, String> {
+    if connection_profile.driver_name.trim().is_empty() {
+        return Err(String::from(
+            "The selected connection is missing an ODBC driver name.",
+        ));
+    }
+
+    let mut parts = vec![format!("Driver={{{}}}", connection_profile.driver_name)];
+    let snowflake_auth_mode = field_value(connection_profile, "snowflake_authentication_mode");
+
+    for field in &connection_profile.fields {
+        if field.value.trim().is_empty() || field.key == "okta_url" {
+            continue;
+        }
+
+        if field.key == "snowflake_authentication_mode" {
+            let authenticator_value = if field.value == "okta" {
+                field_value(connection_profile, "okta_url").ok_or_else(|| {
+                    String::from("The selected Snowflake connection is missing its Okta URL.")
+                })?
+            } else {
+                field.value.clone()
+            };
+            parts.push(format!("Authenticator={authenticator_value}"));
+            continue;
+        }
+
+        if field.key == "token"
+            && snowflake_auth_mode.as_deref() == Some("programmatic_access_token")
+        {
+            parts.push(format!("Token={}", field.value));
+            continue;
+        }
+
+        let keyword = connection_keyword_for_field(&field.key);
+        parts.push(format!("{keyword}={}", field.value));
+    }
+
+    Ok(parts.join(";"))
+}
+
+/// Executes the query and materializes the returned result set into memory through ODBC.
+pub(crate) fn execute_query(
+    connection_profile: &ConnectionProfile,
+    query_text: &str,
+    sender: &mpsc::Sender<ReportExecutionEvent>,
+    report_id: u64,
+    execution_token: u64,
+) -> Result<usize, String> {
+    let connection_string = build_connection_string(connection_profile)?;
+    let environment =
+        Environment::new().map_err(|error| format!("Unable to initialize ODBC: {error}"))?;
+    let connection = environment
+        .connect_with_connection_string(&connection_string, ConnectionOptions::default())
+        .map_err(|error| format!("Unable to connect: {error}"))?;
+
+    match connection.execute(query_text, ()) {
+        Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+        Ok(None) => Ok(0),
+        Err(error) => Err(format!("Unable to execute query: {error}")),
+    }
+}
+
+/// Reads the ODBC cursor in batches so the UI can show incremental progress.
+fn read_result_set(
+    mut cursor: impl Cursor,
+    sender: &mpsc::Sender<ReportExecutionEvent>,
+    report_id: u64,
+    execution_token: u64,
+) -> Result<usize, String> {
+    let batch_size = 100;
+    let max_cell_width = 4096;
+    let column_names = cursor
+        .column_names()
+        .map_err(|error| format!("Unable to read result columns: {error}"))?;
+    let columns = column_names
+        .into_iter()
+        .map(|name| {
+            name.map(|value| ResultColumn { name: value })
+                .map_err(|error| {
+                    format!("Unable to decode a result column name from ODBC: {error}")
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let _ = sender.send(ReportExecutionEvent {
+        report_id,
+        execution_token,
+        update: ReportExecutionUpdate::Started {
+            columns: columns.clone(),
+        },
+    });
+    let mut row_set = TextRowSet::for_cursor(batch_size, &mut cursor, Some(max_cell_width))
+        .map_err(|error| format!("Unable to allocate the query result buffer: {error}"))?;
+    let mut row_set_cursor = cursor
+        .bind_buffer(&mut row_set)
+        .map_err(|error| format!("Unable to bind the query result buffer: {error}"))?;
+    let mut rows_read = 0usize;
+
+    while let Some(batch) = row_set_cursor
+        .fetch()
+        .map_err(|error| format!("Unable to fetch query rows: {error}"))?
+    {
+        let mut rows = Vec::with_capacity(batch.num_rows());
+        for row_index in 0..batch.num_rows() {
+            let mut values = Vec::with_capacity(batch.num_cols());
+
+            for column_index in 0..batch.num_cols() {
+                /*
+                 * Preserve the proof-of-concept behavior from the CLI runner so
+                 * null cells remain visible and byte-oriented ODBC buffers do
+                 * not fail the whole execution on imperfect UTF-8.
+                 */
+                let value = batch
+                    .at(column_index, row_index)
+                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                    .unwrap_or_else(|| String::from("NULL"));
+                values.push(value);
+            }
+
+            rows.push(ResultRow { values });
+        }
+
+        rows_read += rows.len();
+        let _ = sender.send(ReportExecutionEvent {
+            report_id,
+            execution_token,
+            update: ReportExecutionUpdate::RowsChunk { rows, rows_read },
+        });
+    }
+
+    Ok(rows_read)
+}
+
+/// Returns the first saved field value matching the supplied key.
+fn field_value(connection_profile: &ConnectionProfile, key: &str) -> Option<String> {
+    connection_profile
+        .fields
+        .iter()
+        .find(|field| field.key == key)
+        .map(|field| field.value.clone())
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Maps internal connection field keys to their expected ODBC connection keywords.
+fn connection_keyword_for_field(key: &str) -> &'static str {
+    match key {
+        "server" => "Server",
+        "database" => "Database",
+        "warehouse" => "Warehouse",
+        "role" => "Role",
+        "port" => "Port",
+        "user" => "UID",
+        "password" => "PWD",
+        "database_file" => "Database",
+        "oauth_client_id" => "OAuthClientId",
+        "oauth_client_secret" => "OAuthClientSecret",
+        "oauth_token_request_url" => "OAuthTokenRequestURL",
+        "oauth_scope" => "OAuthScope",
+        "private_key_file" => "PrivateKeyFile",
+        "private_key_password" => "PrivateKeyFilePwd",
+        "workload_identity_provider" => "WorkloadIdentityProvider",
+        "token" => "Token",
+        _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_connection_string;
+    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+
+    /// Builds a representative Snowflake profile that includes common fields.
+    fn snowflake_profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: 1,
+            name: String::from("Reporting"),
+            description: None,
+            connection_type: ConnectionType::Odbc,
+            driver_name: String::from("SnowflakeDSIIDriver"),
+            fields: vec![
+                ConnectionFieldValue {
+                    key: String::from("server"),
+                    label: String::from("Server"),
+                    value: String::from("xy12345.snowflakecomputing.com"),
+                    required: true,
+                    mask_in_ui: false,
+                    exclude_from_export: false,
+                },
+                ConnectionFieldValue {
+                    key: String::from("database"),
+                    label: String::from("Database"),
+                    value: String::from("ANALYTICS"),
+                    required: true,
+                    mask_in_ui: false,
+                    exclude_from_export: false,
+                },
+                ConnectionFieldValue {
+                    key: String::from("snowflake_authentication_mode"),
+                    label: String::from("Authentication Mode"),
+                    value: String::from("externalbrowser"),
+                    required: true,
+                    mask_in_ui: false,
+                    exclude_from_export: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn connection_string_uses_authenticator_keyword_for_snowflake_mode() {
+        let connection_string = build_connection_string(&snowflake_profile())
+            .expect("Snowflake test profile should produce a valid ODBC connection string.");
+
+        /*
+         * Snowflake stores the selected mode under an app-specific field key,
+         * so this test ensures the runtime connection builder translates that
+         * value back into the real ODBC Authenticator keyword.
+         */
+        assert!(
+            connection_string.contains("Authenticator=externalbrowser"),
+            "Expected the generated ODBC connection string to include the Snowflake authenticator mode."
+        );
+    }
+}
