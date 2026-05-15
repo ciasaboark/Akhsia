@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::state::{ConnectionProfile, ConnectionType, ResultColumn, ResultRow};
 
 mod odbc;
-mod sqlite;
+pub(crate) mod sqlite;
 
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]

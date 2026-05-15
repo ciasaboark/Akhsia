@@ -1,4 +1,4 @@
-use super::ReportLayout;
+use super::{ReportLayout, ReportPrompt};
 
 /// Stores the persisted report definition fields that can be saved to `.akh`.
 #[derive(Clone, Debug)]
@@ -19,6 +19,8 @@ pub(crate) struct ReportDefinition {
     pub(crate) layout: ReportLayout,
     /// Saved report zoom level persisted with the document.
     pub(crate) zoom_percent: f64,
+    /// Prompt variables defined for the report query.
+    pub(crate) prompts: Vec<ReportPrompt>,
 }
 
 impl ReportDefinition {

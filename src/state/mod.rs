@@ -7,6 +7,7 @@ mod query_result;
 mod report_definition;
 mod report_layout;
 mod report_preview;
+mod report_prompt;
 mod report_selection;
 mod ui_state;
 
@@ -19,5 +20,6 @@ pub(crate) use query_result::{QueryResult, ResultColumn, ResultRow};
 pub(crate) use report_definition::ReportDefinition;
 pub(crate) use report_layout::ReportLayout;
 pub(crate) use report_preview::ReportPreview;
+pub(crate) use report_prompt::{PromptDataType, PromptStringConfig, ReportPrompt};
 pub(crate) use report_selection::ReportSelection;
 pub(crate) use ui_state::UiState;

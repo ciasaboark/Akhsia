@@ -1,0 +1,326 @@
+mod string;
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::gdk;
+use relm4::gtk::glib;
+use relm4::gtk::prelude::*;
+
+use crate::state::{PromptDataType, ReportPrompt};
+
+use string::StringPromptConfigWidgets;
+
+/// Describes whether the prompt editor is creating or editing a prompt.
+pub(crate) enum PromptEditorMode {
+    /// Creates a new prompt definition.
+    Create,
+    /// Edits the supplied prompt definition.
+    Edit(ReportPrompt),
+}
+
+/// Opens the prompt creation window.
+pub(crate) fn show_new_prompt_window(
+    parent: &gtk::Window,
+    existing_variable_names: Vec<String>,
+    on_created: impl Fn(ReportPrompt) + 'static,
+) {
+    show_prompt_editor_window(
+        parent,
+        PromptEditorMode::Create,
+        existing_variable_names,
+        on_created,
+    );
+}
+
+/// Opens the prompt editor window with an existing prompt pre-filled.
+pub(crate) fn show_edit_prompt_window(
+    parent: &gtk::Window,
+    prompt: ReportPrompt,
+    existing_variable_names: Vec<String>,
+    on_saved: impl Fn(ReportPrompt) + 'static,
+) {
+    show_prompt_editor_window(
+        parent,
+        PromptEditorMode::Edit(prompt),
+        existing_variable_names,
+        on_saved,
+    );
+}
+
+/// Opens the shared prompt editor implementation.
+fn show_prompt_editor_window(
+    parent: &gtk::Window,
+    mode: PromptEditorMode,
+    existing_variable_names: Vec<String>,
+    on_saved: impl Fn(ReportPrompt) + 'static,
+) {
+    let initial_prompt = match &mode {
+        PromptEditorMode::Create => None,
+        PromptEditorMode::Edit(prompt) => Some(prompt),
+    };
+    let is_edit = matches!(mode, PromptEditorMode::Edit(_));
+    let application = relm4::main_application();
+    let window = gtk::Window::builder()
+        .application(&application)
+        .title(if is_edit { "Edit Prompt" } else { "New Prompt" })
+        .default_width(620)
+        .default_height(390)
+        .transient_for(parent)
+        .modal(true)
+        .build();
+
+    let existing_names = Rc::new(
+        existing_variable_names
+            .into_iter()
+            /*
+             * The prompt being edited is allowed to keep its own variable name,
+             * but all other prompt names remain reserved.
+             */
+            .filter(|name| {
+                initial_prompt
+                    .map(|prompt| !name.eq_ignore_ascii_case(&prompt.variable_name))
+                    .unwrap_or(true)
+            })
+            .map(|name| name.to_lowercase())
+            .collect::<HashSet<_>>(),
+    );
+    let on_saved: Rc<dyn Fn(ReportPrompt)> = Rc::new(on_saved);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(14);
+    content.set_margin_bottom(14);
+    content.set_margin_start(14);
+    content.set_margin_end(14);
+
+    let variable_name_entry = gtk::Entry::new();
+    variable_name_entry.set_hexpand(true);
+    variable_name_entry.set_placeholder_text(Some("variable_name"));
+    if let Some(prompt) = initial_prompt {
+        variable_name_entry.set_text(&prompt.variable_name);
+    }
+
+    let data_type_dropdown = gtk::ComboBoxText::new();
+    data_type_dropdown.append(Some("string"), "String");
+    data_type_dropdown.set_active_id(Some("string"));
+    content.append(&build_labeled_top_row(
+        &variable_name_entry,
+        &data_type_dropdown,
+    ));
+
+    let prompt_message_entry = gtk::Entry::new();
+    prompt_message_entry.set_hexpand(true);
+    prompt_message_entry.set_placeholder_text(Some("Prompt message"));
+    if let Some(prompt) = initial_prompt {
+        prompt_message_entry.set_text(&prompt.prompt_message);
+    }
+    content.append(&build_labeled_full_width_entry(
+        "Display Message",
+        &prompt_message_entry,
+    ));
+
+    let help_text_entry = gtk::Entry::new();
+    help_text_entry.set_hexpand(true);
+    help_text_entry.set_placeholder_text(Some("Optional help text or hint"));
+    if let Some(prompt) = initial_prompt
+        && let Some(help_text) = prompt.help_text.as_deref()
+    {
+        help_text_entry.set_text(help_text);
+    }
+    content.append(&build_labeled_full_width_entry(
+        "Help Text/Hint",
+        &help_text_entry,
+    ));
+
+    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+    separator.set_margin_top(2);
+    separator.set_margin_bottom(2);
+    content.append(&separator);
+
+    let string_config = match initial_prompt.map(|prompt| &prompt.data_type) {
+        Some(PromptDataType::String(config)) => StringPromptConfigWidgets::from_config(config),
+        None => StringPromptConfigWidgets::new(),
+    };
+    content.append(&string_config.root);
+
+    let validation_label = gtk::Label::new(None);
+    validation_label.set_xalign(0.0);
+    validation_label.add_css_class("error");
+    content.append(&validation_label);
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(8);
+    footer.set_margin_start(8);
+    footer.set_margin_end(8);
+    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    footer_spacer.set_hexpand(true);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let create_button = gtk::Button::with_label(if is_edit {
+        "Save Prompt"
+    } else {
+        "Create Prompt"
+    });
+    create_button.add_css_class("suggested-action");
+    create_button.set_sensitive(false);
+    footer.append(&footer_spacer);
+    footer.append(&cancel_button);
+    footer.append(&create_button);
+
+    root.append(&content);
+    root.append(&footer);
+    window.set_child(Some(&root));
+
+    let update_validation = build_validation_updater(
+        variable_name_entry.clone(),
+        prompt_message_entry.clone(),
+        string_config.clone(),
+        validation_label.clone(),
+        create_button.clone(),
+        existing_names.clone(),
+    );
+    variable_name_entry.connect_changed({
+        let update_validation = update_validation.clone();
+        move |_| update_validation()
+    });
+    prompt_message_entry.connect_changed({
+        let update_validation = update_validation.clone();
+        move |_| update_validation()
+    });
+    string_config.connect_validation_changed({
+        let update_validation = update_validation.clone();
+        move || update_validation()
+    });
+
+    {
+        let window = window.clone();
+        cancel_button.connect_clicked(move |_| {
+            window.close();
+        });
+    }
+    {
+        let window = window.clone();
+        let on_saved = on_saved.clone();
+        let variable_name_entry = variable_name_entry.clone();
+        let prompt_message_entry = prompt_message_entry.clone();
+        let help_text_entry = help_text_entry.clone();
+        let string_config = string_config.clone();
+        create_button.connect_clicked(move |_| {
+            let prompt = ReportPrompt {
+                variable_name: variable_name_entry.text().trim().to_string(),
+                prompt_message: prompt_message_entry.text().trim().to_string(),
+                help_text: optional_trimmed_text(&help_text_entry.text()),
+                data_type: PromptDataType::String(string_config.config()),
+            };
+            on_saved(prompt);
+            window.close();
+        });
+    }
+
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+
+    update_validation();
+    variable_name_entry.grab_focus();
+    window.present();
+}
+
+/// Builds the labeled top row shared by all prompt types.
+fn build_labeled_top_row(
+    variable_name_entry: &gtk::Entry,
+    data_type_dropdown: &gtk::ComboBoxText,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.append(&build_labeled_field("Variable Name", variable_name_entry));
+    data_type_dropdown.set_width_request(170);
+    row.append(&build_labeled_field("Data Type", data_type_dropdown));
+    row
+}
+
+/// Builds a vertical label/input pair.
+fn build_labeled_field(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let field = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    field.set_hexpand(true);
+    let label = gtk::Label::new(Some(label));
+    label.set_xalign(0.0);
+    field.append(&label);
+    field.append(widget);
+    field
+}
+
+/// Builds a full-width labeled entry row.
+fn build_labeled_full_width_entry(label: &str, entry: &gtk::Entry) -> gtk::Box {
+    build_labeled_field(label, entry)
+}
+
+/// Creates the validation closure used to keep the Create button state current.
+fn build_validation_updater(
+    variable_name_entry: gtk::Entry,
+    prompt_message_entry: gtk::Entry,
+    string_config: StringPromptConfigWidgets,
+    validation_label: gtk::Label,
+    create_button: gtk::Button,
+    existing_names: Rc<HashSet<String>>,
+) -> Rc<dyn Fn()> {
+    Rc::new(move || {
+        let validation_error = validate_prompt_inputs(
+            variable_name_entry.text().as_str(),
+            prompt_message_entry.text().as_str(),
+            &string_config,
+            &existing_names,
+        );
+        create_button.set_sensitive(validation_error.is_none());
+        validation_label.set_text(validation_error.unwrap_or_default().as_str());
+    })
+}
+
+/// Validates the generic and string-specific prompt fields.
+fn validate_prompt_inputs(
+    variable_name: &str,
+    prompt_message: &str,
+    string_config: &StringPromptConfigWidgets,
+    existing_names: &HashSet<String>,
+) -> Option<String> {
+    let variable_name = variable_name.trim();
+    if variable_name.is_empty() {
+        return Some(String::from("Variable name is required."));
+    }
+    if existing_names.contains(&variable_name.to_lowercase()) {
+        return Some(String::from(
+            "Variable name must be unique for this report.",
+        ));
+    }
+    if prompt_message.trim().is_empty() {
+        return Some(String::from("Prompt message is required."));
+    }
+
+    let config = string_config.config();
+    if let (Some(min_length), Some(max_length)) = (config.min_length, config.max_length)
+        && min_length > max_length
+    {
+        return Some(String::from(
+            "Minimum length must be less than or equal to maximum length.",
+        ));
+    }
+
+    None
+}
+
+/// Converts empty strings into absent optional values.
+fn optional_trimmed_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}

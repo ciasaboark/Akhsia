@@ -5,6 +5,7 @@ mod export;
 mod import;
 mod query_execution;
 mod report_storage;
+mod sql_completion;
 mod state;
 mod ui;
 

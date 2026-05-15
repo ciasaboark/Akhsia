@@ -15,6 +15,7 @@ use sqlparser::dialect::{
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
+use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{ConnectionProfile, ConnectionType};
 
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
@@ -23,6 +24,9 @@ const VALIDATION_DEBOUNCE_DELAY_MS: u64 = 250;
 const VALIDATION_MAX_INTERVAL_MS: u64 = 1_500;
 const UNSAFE_SQL_EDITOR_CLASS: &str = "unsafe-sql-editor";
 const SQL_VARIANTS: [&str; 5] = ["Generic SQL", "Snowflake", "PostgreSQL", "MySQL", "SQLite"];
+
+/// Supplies completion metadata for the selected connection name.
+pub(crate) type SqlCompletionMetadataProvider = Rc<dyn Fn(Option<&str>) -> Option<SqlMetadata>>;
 
 /// Stores the draft values collected from the new report dialog.
 #[derive(Clone, Debug)]
@@ -93,6 +97,21 @@ struct SqlFindReplaceBar {
     match_count_label: gtk::Label,
 }
 
+/// Keeps the editor-local SQL completion popover and selected dialect state.
+#[derive(Clone)]
+struct SqlKeywordCompletion {
+    /// Floating keyword suggestion list anchored to the editor caret.
+    popover: gtk::Popover,
+    /// List of visible keyword choices in the floating popover.
+    listbox: gtk::ListBox,
+    /// Current SQL variant used to choose keyword proposals.
+    sql_variant: Rc<RefCell<String>>,
+    /// Current connection name used to load database metadata.
+    connection_name: Rc<RefCell<Option<String>>>,
+    /// App-owned metadata provider with long-lived connection caching.
+    metadata_provider: SqlCompletionMetadataProvider,
+}
+
 /// Distinguishes between create-report and edit-query dialog behavior.
 enum ReportDialogMode {
     /// Creates a brand-new report and returns a full draft to the caller.
@@ -105,6 +124,7 @@ enum ReportDialogMode {
 pub(crate) fn show_new_report_dialog<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
+    metadata_provider: SqlCompletionMetadataProvider,
     suggested_title: String,
     on_create: F,
 ) where
@@ -113,6 +133,7 @@ pub(crate) fn show_new_report_dialog<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
+        metadata_provider,
         Some(NewReportDraft {
             title: suggested_title,
             description: None,
@@ -129,6 +150,7 @@ pub(crate) fn show_new_report_dialog<F>(
 pub(crate) fn show_imported_report_dialog<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
+    metadata_provider: SqlCompletionMetadataProvider,
     title: String,
     description: String,
     query_text: String,
@@ -139,6 +161,7 @@ pub(crate) fn show_imported_report_dialog<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
+        metadata_provider,
         Some(NewReportDraft {
             title,
             description: (!description.trim().is_empty()).then_some(description),
@@ -155,6 +178,7 @@ pub(crate) fn show_imported_report_dialog<F>(
 pub(crate) fn show_edit_query_dialog<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
+    metadata_provider: SqlCompletionMetadataProvider,
     draft: EditReportDraft,
     on_accept: F,
 ) where
@@ -163,6 +187,7 @@ pub(crate) fn show_edit_query_dialog<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
+        metadata_provider,
         Some(NewReportDraft {
             title: draft.title,
             description: draft.description,
@@ -185,6 +210,7 @@ pub(crate) fn unsafe_sql_statement_names(sql_variant: &str, sql_text: &str) -> V
 fn show_report_query_dialog(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
+    metadata_provider: SqlCompletionMetadataProvider,
     initial_draft: Option<NewReportDraft>,
     mode: ReportDialogMode,
 ) {
@@ -222,6 +248,8 @@ fn show_report_query_dialog(
     let safe_mode_check = gtk::CheckButton::with_label("Safe Mode");
     let header_row = build_header_row(&connection_selector, &variant_selector, &safe_mode_check);
     let (editor, editor_buffer, editor_view) = build_sql_editor();
+    let keyword_completion =
+        install_keyword_completion(&editor_buffer, &editor_view, metadata_provider);
     let find_replace_bar = build_find_replace_bar(&editor_buffer, &editor_view);
     editor.add_overlay(&find_replace_bar.root);
     install_find_replace_shortcuts(&dialog, &editor_buffer, &editor_view, &find_replace_bar);
@@ -234,6 +262,16 @@ fn show_report_query_dialog(
         &safe_mode_check,
         &editor_buffer,
     );
+    update_keyword_completion(
+        &keyword_completion,
+        variant_selector
+            .active_text()
+            .as_deref()
+            .unwrap_or("Generic SQL"),
+    );
+    install_keyword_completion_variant_updates(&variant_selector, &keyword_completion);
+    update_keyword_completion_connection(&keyword_completion, &connection_selector);
+    install_keyword_completion_connection_updates(&connection_selector, &keyword_completion);
     update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
     let validation_row = build_validation_row();
     let action_bar = build_action_bar(
@@ -463,6 +501,351 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     overlay.set_hexpand(true);
     overlay.set_child(Some(&scroller));
     (overlay, buffer, view)
+}
+
+/// Installs keyword completion on the SQL editor.
+fn install_keyword_completion(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    metadata_provider: SqlCompletionMetadataProvider,
+) -> SqlKeywordCompletion {
+    let listbox = gtk::ListBox::new();
+    listbox.set_selection_mode(gtk::SelectionMode::Single);
+    listbox.add_css_class("sql-keyword-completion-list");
+
+    let popover = gtk::Popover::builder()
+        .autohide(false)
+        .has_arrow(false)
+        .child(&listbox)
+        .build();
+    popover.add_css_class("sql-keyword-completion-popover");
+    popover.set_parent(editor_view);
+    popover.set_visible(false);
+
+    let completion = SqlKeywordCompletion {
+        popover,
+        listbox,
+        sql_variant: Rc::new(RefCell::new(String::from("Generic SQL"))),
+        connection_name: Rc::new(RefCell::new(None)),
+        metadata_provider,
+    };
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let completion_for_rows = completion.clone();
+        completion.listbox.connect_row_activated(move |_, row| {
+            if let Some(keyword) = keyword_from_completion_row(row) {
+                insert_keyword_completion(
+                    &editor_buffer,
+                    &editor_view,
+                    &completion_for_rows,
+                    &keyword,
+                );
+            }
+        });
+    }
+
+    {
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let completion_for_changed = completion.clone();
+        editor_buffer.clone().connect_changed(move |_| {
+            update_keyword_completion_popup(
+                &editor_buffer,
+                &editor_view,
+                &completion_for_changed,
+                false,
+            );
+        });
+    }
+
+    install_keyword_completion_key_handling(editor_buffer, editor_view, &completion);
+    completion
+}
+
+/// Updates SQL keyword proposals whenever the selected SQL dialect changes.
+fn update_keyword_completion(completion: &SqlKeywordCompletion, sql_variant: &str) {
+    completion.sql_variant.replace(sql_variant.to_string());
+}
+
+/// Connects SQL variant changes to keyword completion updates.
+fn install_keyword_completion_variant_updates(
+    variant_selector: &gtk::ComboBoxText,
+    completion: &SqlKeywordCompletion,
+) {
+    let completion = completion.clone();
+    variant_selector.connect_changed(move |selector| {
+        update_keyword_completion(
+            &completion,
+            selector.active_text().as_deref().unwrap_or("Generic SQL"),
+        );
+        completion.popover.popdown();
+    });
+}
+
+/// Updates the selected connection used by metadata-backed completion.
+fn update_keyword_completion_connection(
+    completion: &SqlKeywordCompletion,
+    connection_selector: &gtk::ComboBoxText,
+) {
+    completion
+        .connection_name
+        .replace(active_connection_name(connection_selector));
+}
+
+/// Connects connection changes to metadata-backed completion updates.
+fn install_keyword_completion_connection_updates(
+    connection_selector: &gtk::ComboBoxText,
+    completion: &SqlKeywordCompletion,
+) {
+    let completion = completion.clone();
+    connection_selector.connect_changed(move |selector| {
+        update_keyword_completion_connection(&completion, selector);
+        completion.popover.popdown();
+    });
+}
+
+/// Installs keyboard navigation for the SQL keyword completion popover.
+fn install_keyword_completion_key_handling(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let editor_buffer = editor_buffer.clone();
+    let editor_view_for_keys = editor_view.clone();
+    let completion = completion.clone();
+    key_controller.connect_key_pressed(move |_, key, _, state| {
+        if state.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space {
+            update_keyword_completion_popup(
+                &editor_buffer,
+                &editor_view_for_keys,
+                &completion,
+                true,
+            );
+            return glib::Propagation::Stop;
+        }
+
+        if !completion.popover.is_visible() {
+            return glib::Propagation::Proceed;
+        }
+
+        match key {
+            gdk::Key::Down => {
+                move_keyword_completion_selection(&completion, 1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Up => {
+                move_keyword_completion_selection(&completion, -1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                insert_selected_keyword_completion(
+                    &editor_buffer,
+                    &editor_view_for_keys,
+                    &completion,
+                );
+                glib::Propagation::Stop
+            }
+            gdk::Key::Escape => {
+                completion.popover.popdown();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    editor_view.add_controller(key_controller);
+}
+
+/// Refreshes the visible keyword matches for the word currently being typed.
+fn update_keyword_completion_popup(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+    force_open: bool,
+) {
+    let prefix = current_completion_prefix(editor_buffer).unwrap_or_default();
+    let follows_dot = cursor_follows_completion_dot(editor_buffer);
+
+    if !force_open && prefix.len() < 2 && !follows_dot {
+        completion.popover.popdown();
+        return;
+    }
+
+    let sql_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    let connection_name = completion.connection_name.borrow().clone();
+    let metadata = (completion.metadata_provider)(connection_name.as_deref());
+    let matches = complete_sql(
+        &completion.sql_variant.borrow(),
+        &sql_text,
+        editor_buffer.cursor_position().max(0) as usize,
+        metadata.as_ref(),
+    )
+    .into_iter()
+    .map(|item| item.insert_text)
+    .collect::<Vec<_>>();
+    if matches.is_empty() {
+        completion.popover.popdown();
+        return;
+    }
+
+    populate_keyword_completion_rows(&completion.listbox, &matches);
+    if let Some(first_row) = completion.listbox.row_at_index(0) {
+        completion.listbox.select_row(Some(&first_row));
+    }
+    point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
+    completion.popover.popup();
+}
+
+/// Returns whether the cursor is immediately after a qualifier dot.
+fn cursor_follows_completion_dot(editor_buffer: &sourceview5::Buffer) -> bool {
+    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    let mut previous = cursor;
+    previous.backward_char() && previous.char() == '.'
+}
+
+/// Returns the selected saved connection name from a combo box.
+fn active_connection_name(connection_selector: &gtk::ComboBoxText) -> Option<String> {
+    connection_selector
+        .active_id()
+        .map(|value| value.to_string())
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Returns the identifier prefix immediately before the editor cursor.
+fn current_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Option<String> {
+    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    let mut start = cursor;
+
+    while start.backward_char() {
+        let current_char = start.char();
+        if !is_sql_completion_identifier_char(current_char) {
+            start.forward_char();
+            break;
+        }
+    }
+
+    let prefix = editor_buffer.text(&start, &cursor, false).to_string();
+    if prefix.is_empty() {
+        None
+    } else {
+        Some(prefix)
+    }
+}
+
+/// Returns whether one character can be part of a SQL completion token.
+fn is_sql_completion_identifier_char(value: char) -> bool {
+    value.is_ascii_alphanumeric() || value == '_'
+}
+
+/// Rebuilds the keyword completion listbox from one filtered keyword set.
+fn populate_keyword_completion_rows(listbox: &gtk::ListBox, matches: &[String]) {
+    while let Some(child) = listbox.first_child() {
+        listbox.remove(&child);
+    }
+
+    for keyword in matches {
+        let label = gtk::Label::new(Some(keyword));
+        label.set_xalign(0.0);
+        label.set_margin_top(4);
+        label.set_margin_bottom(4);
+        label.set_margin_start(8);
+        label.set_margin_end(8);
+
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&label));
+        listbox.append(&row);
+    }
+}
+
+/// Positions the completion popover at the SQL editor cursor.
+fn point_keyword_completion_at_cursor(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+) {
+    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    let cursor_location = editor_view.iter_location(&cursor);
+    let (window_x, window_y) = editor_view.buffer_to_window_coords(
+        gtk::TextWindowType::Widget,
+        cursor_location.x(),
+        cursor_location.y() + cursor_location.height(),
+    );
+    let pointing_to = gdk::Rectangle::new(window_x, window_y, 1, 1);
+    completion.popover.set_pointing_to(Some(&pointing_to));
+}
+
+/// Moves the selected completion row by one signed step.
+fn move_keyword_completion_selection(completion: &SqlKeywordCompletion, direction: i32) {
+    let Some(selected_row) = completion.listbox.selected_row() else {
+        if let Some(first_row) = completion.listbox.row_at_index(0) {
+            completion.listbox.select_row(Some(&first_row));
+        }
+        return;
+    };
+
+    let next_index = (selected_row.index() + direction).max(0);
+    if let Some(next_row) = completion.listbox.row_at_index(next_index) {
+        completion.listbox.select_row(Some(&next_row));
+    }
+}
+
+/// Inserts the currently selected keyword completion.
+fn insert_selected_keyword_completion(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+) {
+    let Some(selected_row) = completion.listbox.selected_row() else {
+        return;
+    };
+    let Some(keyword) = keyword_from_completion_row(&selected_row) else {
+        return;
+    };
+
+    insert_keyword_completion(editor_buffer, editor_view, completion, &keyword);
+}
+
+/// Extracts the keyword text stored in one completion row.
+fn keyword_from_completion_row(row: &gtk::ListBoxRow) -> Option<String> {
+    row.child()?
+        .downcast::<gtk::Label>()
+        .ok()
+        .map(|label| label.text().to_string())
+}
+
+/// Replaces the current prefix with the selected keyword completion.
+fn insert_keyword_completion(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+    keyword: &str,
+) {
+    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    let mut start = cursor;
+
+    while start.backward_char() {
+        if !is_sql_completion_identifier_char(start.char()) {
+            start.forward_char();
+            break;
+        }
+    }
+
+    let mut delete_start = start;
+    let mut delete_end = cursor;
+    editor_buffer.delete(&mut delete_start, &mut delete_end);
+    let mut insert_at = editor_buffer.iter_at_offset(delete_start.offset());
+    editor_buffer.insert(&mut insert_at, keyword);
+    completion.popover.popdown();
+    editor_view.grab_focus();
 }
 
 /// Builds the editor-local floating find/replace bar hidden above the SQL editor.
@@ -1139,6 +1522,19 @@ fn install_sql_editor_css() {
             border-radius: 0 0 8px 8px;
             box-shadow: 0 6px 18px alpha(black, 0.24);
             padding: 8px;
+        }
+
+        .sql-keyword-completion-popover contents {
+            background-color: @theme_base_color;
+            border: 1px solid alpha(currentColor, 0.14);
+            border-radius: 6px;
+            box-shadow: 0 6px 18px alpha(black, 0.22);
+            padding: 2px;
+            min-width: 160px;
+        }
+
+        .sql-keyword-completion-list row {
+            border-radius: 4px;
         }
         ",
     );

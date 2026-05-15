@@ -1,5 +1,7 @@
 //! Cognos report import support.
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod imr;
@@ -46,6 +48,14 @@ pub(crate) struct ImportedPrompt {
     pub(crate) value: Option<String>,
     /// Inferred type such as date, number, string, or unknown.
     pub(crate) prompt_type: String,
+    /// Database-specific Cognos type when it could be extracted.
+    pub(crate) database_type: Option<String>,
+    /// Prompt source kind such as type-in, file picklist, or catalog picklist.
+    pub(crate) source_kind: Option<String>,
+    /// Source file or catalog path used by picklist prompts.
+    pub(crate) source_path: Option<String>,
+    /// Sort order stored by Cognos for picklist prompts when known.
+    pub(crate) sort_order: Option<String>,
 }
 
 /// Stores the structured output of a pure Cognos import parser.
@@ -120,6 +130,47 @@ pub(crate) fn import_cognos_report_from_path(
     }
 }
 
+/// Imports one Cognos report while converting unexpected parser panics into errors.
+pub(crate) fn safely_import_cognos_report_from_path(
+    path: &Path,
+    imported_at: String,
+) -> Result<ImportedReportDraft, String> {
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+    catch_import_panic(&file_name, || {
+        import_cognos_report_from_path(path, imported_at)
+    })
+}
+
+/// Runs an importer and formats normal errors and panic payloads for the UI.
+fn catch_import_panic<T>(
+    file_name: &str,
+    importer: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match catch_unwind(AssertUnwindSafe(importer)) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(format!("Error importing {file_name}: {error}")),
+        Err(payload) => Err(format!(
+            "Error importing {file_name}: {}",
+            panic_payload_message(payload.as_ref())
+        )),
+    }
+}
+
+/// Converts common panic payload shapes into a stable user-facing message.
+fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else if let Some(message) = payload.downcast_ref::<&'static str>() {
+        (*message).to_string()
+    } else {
+        String::from("unexpected importer failure")
+    }
+}
+
 /// Formats the standard description for imported Cognos reports.
 pub(crate) fn imported_description(context: &ImportContext) -> String {
     format!(
@@ -169,10 +220,25 @@ pub(crate) fn format_import_sql(
     if !prompts.is_empty() {
         lines.push(String::from("--"));
         lines.push(String::from("-- Prompts:"));
-        for prompt in prompts {
+        for (index, prompt) in prompts.iter().enumerate() {
+            if index > 0 {
+                lines.push(String::from("--"));
+            }
             lines.push(format!("-- - Name: {}", prompt.name));
             lines.push(format!("--   Label: {}", prompt.label));
             lines.push(format!("--   Type: {}", prompt.prompt_type));
+            if let Some(database_type) = &prompt.database_type {
+                lines.push(format!("--   Database type: {database_type}"));
+            }
+            if let Some(source_kind) = &prompt.source_kind {
+                lines.push(format!("--   Source: {source_kind}"));
+            }
+            if let Some(source_path) = &prompt.source_path {
+                lines.push(format!("--   Source path: {source_path}"));
+            }
+            if let Some(sort_order) = &prompt.sort_order {
+                lines.push(format!("--   Sort order: {sort_order}"));
+            }
             if let Some(value) = &prompt.value {
                 lines.push(format!("--   Default value: {value}"));
             }
@@ -213,4 +279,42 @@ pub(crate) struct PendingImport {
     pub(crate) source_path: PathBuf,
     /// Imported report draft produced by the pure parser.
     pub(crate) draft: ImportedReportDraft,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catch_import_panic;
+
+    #[test]
+    fn safe_import_wrapper_formats_regular_import_errors() {
+        /*
+         * The GTK import callback displays whatever error string the importer
+         * returns. Prefixing the selected file name keeps unsupported or
+         * unreadable source files actionable for the user.
+         */
+        let error = catch_import_panic("Broken.imr", || {
+            Err::<(), _>(String::from("unable to read Contents stream"))
+        })
+        .expect_err("The wrapper should preserve regular importer errors.");
+
+        assert_eq!(
+            error,
+            "Error importing Broken.imr: unable to read Contents stream"
+        );
+    }
+
+    #[test]
+    fn safe_import_wrapper_converts_panics_to_errors() {
+        /*
+         * Parser bugs must not unwind through GTK signal trampolines. That
+         * path aborts the process, so every import UI entry point should call
+         * through this wrapper before showing the confirmation dialog.
+         */
+        let error = catch_import_panic("Stress.imr", || -> Result<(), String> {
+            panic!("synthetic parser panic")
+        })
+        .expect_err("The wrapper should convert panics into import errors.");
+
+        assert_eq!(error, "Error importing Stress.imr: synthetic parser panic");
+    }
 }

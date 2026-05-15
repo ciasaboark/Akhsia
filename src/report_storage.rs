@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
-use crate::state::{ReportDefinition, ReportLayout, ReportPreview};
+use crate::state::{ReportDefinition, ReportLayout, ReportPreview, ReportPrompt};
 
 const CURRENT_REPORT_FORMAT_VERSION: u32 = 2;
 
@@ -29,6 +29,7 @@ pub(crate) fn save_report(
             connection_name: report.connection_name.clone(),
             layout: report.layout,
             zoom_percent: report.normalized_zoom_percent(),
+            prompts: report.prompts.clone(),
         },
         last_run: None,
         preview: preview.map(StoredPreview::from),
@@ -142,6 +143,7 @@ fn import_report_v1(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         connection_name: stored_report.report.connection_name,
         layout: ReportLayout::Table,
         zoom_percent: stored_report.report.zoom_percent,
+        prompts: Vec::new(),
     })
 }
 
@@ -172,6 +174,7 @@ fn import_report_v2(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         connection_name: stored_report.report.connection_name,
         layout: stored_report.report.layout,
         zoom_percent: stored_report.report.zoom_percent,
+        prompts: stored_report.report.prompts,
     })
 }
 
@@ -205,6 +208,9 @@ struct StoredReportBody {
     layout: ReportLayout,
     /// Saved document zoom percentage.
     zoom_percent: f64,
+    /// Prompt variables defined for the report query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prompts: Vec<ReportPrompt>,
 }
 
 /// Stores the importable v1 report file payload.
@@ -271,6 +277,9 @@ struct StoredReportBodyV2Imported {
     /// Saved document zoom percentage.
     #[serde(default = "default_zoom_percent")]
     zoom_percent: f64,
+    /// Prompt variables defined for the report query.
+    #[serde(default)]
+    prompts: Vec<ReportPrompt>,
 }
 
 /// Reserves the future structure for non-sensitive execution metadata.
@@ -315,8 +324,7 @@ fn default_safe_mode() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{PersistedReportPreview, import_report_v1, import_report_v2, save_report};
-    use crate::state::ReportDefinition;
-    use crate::state::ReportLayout;
+    use crate::state::{PromptDataType, PromptStringConfig, ReportDefinition, ReportLayout};
 
     /// Confirms legacy v1 reports default into the table renderer.
     #[test]
@@ -388,6 +396,7 @@ mod tests {
             connection_name: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
         };
 
         save_report(
@@ -418,6 +427,64 @@ mod tests {
         assert_eq!(
             json["preview"]["data_base64"], "cG5n",
             "Saved previews should store JSON-safe base64 image bytes."
+        );
+    }
+
+    /// Confirms report prompt definitions are saved with the report body.
+    #[test]
+    fn saves_report_prompts_when_available() {
+        /*
+         * Prompt edits are applied immediately to the in-memory report model,
+         * so the normal report save path must persist the prompt definition
+         * without needing a separate prompt-specific save routine.
+         */
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-report-prompt-test-{}.akh",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("System clock should be after UNIX epoch for temp filenames.")
+                .as_nanos()
+        ));
+        let report = ReportDefinition {
+            title: String::from("Prompt Test"),
+            description: None,
+            sql_variant: String::from("Generic"),
+            query_text: String::from("select %customer_name%"),
+            safe_mode: true,
+            connection_name: None,
+            layout: ReportLayout::Table,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: vec![crate::state::ReportPrompt {
+                variable_name: String::from("customer_name"),
+                prompt_message: String::from("Customer Name"),
+                help_text: Some(String::from("Enter a customer name fragment.")),
+                data_type: PromptDataType::String(PromptStringConfig {
+                    default_value: Some(String::from("Acme")),
+                    min_length: Some(2),
+                    max_length: Some(40),
+                }),
+            }],
+        };
+
+        save_report(&path, &report, None).expect("Saving a report with prompts should succeed.");
+
+        let json_text =
+            std::fs::read_to_string(&path).expect("Saved report should be readable as JSON text.");
+        let _ = std::fs::remove_file(&path);
+        let json: serde_json::Value =
+            serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
+
+        assert_eq!(
+            json["report"]["prompts"][0]["variable_name"], "customer_name",
+            "Saved prompts should preserve the SQL variable name."
+        );
+        assert_eq!(
+            json["report"]["prompts"][0]["help_text"], "Enter a customer name fragment.",
+            "Saved prompts should preserve the new help-text field."
+        );
+        assert_eq!(
+            json["report"]["prompts"][0]["data_type"]["kind"], "string",
+            "Saved prompts should preserve the selected prompt data type."
         );
     }
 }

@@ -1,8 +1,10 @@
 mod format_toolbar;
 mod main_toolbar;
 mod manage_connections;
+mod manage_prompts;
 mod menu_bar;
 mod new_report_dialog;
+mod prompt_editor;
 mod shell;
 mod status_bar;
 mod workspace;
@@ -12,10 +14,11 @@ use crate::state::ReportLayout;
 pub(crate) use format_toolbar::{FormatToolbarComponent, FormatToolbarInput};
 pub(crate) use main_toolbar::MainToolbarComponent;
 pub(crate) use manage_connections::show_manage_connections_window;
+pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
 pub(crate) use new_report_dialog::{
-    EditReportDraft, NewReportDraft, show_edit_query_dialog, show_imported_report_dialog,
-    show_new_report_dialog, unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, SqlCompletionMetadataProvider, show_edit_query_dialog,
+    show_imported_report_dialog, show_new_report_dialog, unsafe_sql_statement_names,
 };
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
@@ -43,6 +46,7 @@ pub(crate) enum ShellCommand {
     EditQuery,
     RefreshData,
     ManageConnections,
+    ManagePrompts,
     Connect,
     Disconnect,
     ConnectionInfo,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use relm4::gtk;
 use relm4::gtk::gio;
@@ -20,20 +20,22 @@ use crate::export::{
 };
 use crate::import::{
     ImportWarning, ImportedReportDraft, PendingImport, fallback_title_from_path,
-    import_cognos_report_from_path,
+    safely_import_cognos_report_from_path,
 };
 use crate::query_execution::{ReportExecutionEvent, ReportExecutionUpdate, spawn_report_execution};
 use crate::report_storage::{
     PersistedReportPreview, import_report, normalize_report_path, save_report,
 };
+use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
-    AppState, ConnectionProfile, ConnectionRuntimeState, ExecutionState, OpenReportState,
-    QueryResult, ReportDefinition, ReportLayout, ReportPreview,
+    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionState,
+    OpenReportState, QueryResult, ReportDefinition, ReportLayout, ReportPreview, ReportPrompt,
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ShellCommand, ShellComponent, ShellInput, ShellOutput,
-    show_edit_query_dialog, show_imported_report_dialog, show_manage_connections_window,
-    show_new_report_dialog, unsafe_sql_statement_names,
+    SqlCompletionMetadataProvider, show_edit_query_dialog, show_imported_report_dialog,
+    show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
+    unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -42,6 +44,8 @@ const MAX_EXECUTION_EVENTS_PER_POLL: usize = 8;
 const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
 /// Short delay that lets GTK paint the refresh overlay before query work begins.
 const EXECUTION_START_DELAY_MS: u64 = 250;
+/// Duration that database metadata remains fresh for SQL completion.
+const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Owns the top-level application state and shell controller.
 pub(crate) struct AppModel {
@@ -49,6 +53,7 @@ pub(crate) struct AppModel {
     shell: Controller<ShellComponent>,
     accelerators: AppAccelerators,
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
+    sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
@@ -80,6 +85,11 @@ pub(crate) enum AppInput {
     EditReportQuery {
         report_id: u64,
         draft: EditReportDraft,
+    },
+    /// Applies prompt edits made in the prompt manager window.
+    UpdateReportPrompts {
+        report_id: u64,
+        prompts: Vec<ReportPrompt>,
     },
     /// Opens the report file chosen from an Open dialog.
     OpenReport { path: PathBuf },
@@ -223,6 +233,9 @@ impl SimpleComponent for AppModel {
             shell,
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
+            sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
+                SQL_METADATA_CACHE_TTL,
+            ))),
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
@@ -285,6 +298,18 @@ impl SimpleComponent for AppModel {
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
             }
+            AppInput::UpdateReportPrompts { report_id, prompts } => {
+                if let Some(report) = self
+                    .state
+                    .loaded_reports
+                    .iter_mut()
+                    .find(|report| report.id == report_id)
+                {
+                    report.report.prompts = prompts;
+                    report.dirty = true;
+                    self.sync_shell_state();
+                }
+            }
             AppInput::OpenReport { path } => {
                 self.open_report(path, &sender);
             }
@@ -320,6 +345,7 @@ impl SimpleComponent for AppModel {
                 self.state
                     .replace_connection_profiles(connection_profiles.clone());
                 *self.connection_profiles.borrow_mut() = connection_profiles;
+                self.sql_metadata_cache.borrow_mut().invalidate_all();
                 self.sync_shell_state();
                 self.sync_accelerators();
             }
@@ -334,6 +360,37 @@ impl SimpleComponent for AppModel {
 }
 
 impl AppModel {
+    /// Builds the metadata provider used by SQL editor completion dialogs.
+    fn sql_completion_metadata_provider(&self) -> SqlCompletionMetadataProvider {
+        let connection_profiles = self.connection_profiles.clone();
+        let metadata_cache = self.sql_metadata_cache.clone();
+
+        Rc::new(move |connection_name| {
+            let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
+            let profile = connection_profiles
+                .borrow()
+                .iter()
+                .find(|profile| profile.name == connection_name)
+                .cloned()?;
+
+            if profile.connection_type != ConnectionType::Sqlite {
+                return None;
+            }
+
+            match metadata_cache
+                .borrow_mut()
+                .metadata_for_connection(profile.id, || {
+                    crate::query_execution::sqlite::inspect_metadata(&profile)
+                }) {
+                Ok(metadata) => Some(metadata),
+                Err(error) => {
+                    eprintln!("{error}");
+                    None
+                }
+            }
+        })
+    }
+
     /// Returns why a report should be treated as unsafe before execution.
     fn unsafe_report_reason(report_definition: &ReportDefinition) -> Option<UnsafeReportReason> {
         let unsafe_statements = unsafe_sql_statement_names(
@@ -467,6 +524,7 @@ impl AppModel {
                 show_new_report_dialog(
                     &self.shell_root_window(),
                     &connection_profiles,
+                    self.sql_completion_metadata_provider(),
                     format!("Report{}", self.next_report_id),
                     move |draft| {
                         input_sender.emit(AppInput::CreateReport(draft));
@@ -482,6 +540,7 @@ impl AppModel {
                 show_edit_query_dialog(
                     &self.shell_root_window(),
                     &connection_profiles,
+                    self.sql_completion_metadata_provider(),
                     EditReportDraft {
                         title: active_report.report.title.clone(),
                         description: active_report.report.description.clone(),
@@ -526,6 +585,17 @@ impl AppModel {
                         input_sender.emit(AppInput::ConnectionProfilesUpdated(connection_profiles));
                     },
                 );
+            }
+            ShellCommand::ManagePrompts => {
+                let Some(active_report) = self.state.active_report() else {
+                    return;
+                };
+                let report_id = active_report.id;
+                let prompts = active_report.report.prompts.clone();
+                let input_sender = sender.input_sender().clone();
+                show_manage_prompts_window(&self.shell_root_window(), prompts, move |prompts| {
+                    input_sender.emit(AppInput::UpdateReportPrompts { report_id, prompts });
+                });
             }
             ShellCommand::Save => {
                 let active_report_snapshot = self.state.active_report().and_then(|report| {
@@ -615,6 +685,7 @@ impl AppModel {
                 connection_name: draft.connection_name.clone(),
                 layout: ReportLayout::Table,
                 zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+                prompts: Vec::new(),
             },
             active_connection_name: draft.connection_name,
             active_execution_token: None,
@@ -650,6 +721,7 @@ impl AppModel {
         show_imported_report_dialog(
             &self.shell_root_window(),
             &connection_profiles,
+            self.sql_completion_metadata_provider(),
             title,
             pending_import.draft.description,
             pending_import.draft.sql,
@@ -1401,7 +1473,7 @@ fn show_import_report_dialog(
             && let Some(file) = dialog.file()
             && let Some(path) = file.path()
         {
-            match import_cognos_report_from_path(&path, current_import_timestamp()) {
+            match safely_import_cognos_report_from_path(&path, current_import_timestamp()) {
                 Ok(draft) => show_import_confirmation_dialog(
                     &parent_window,
                     PendingImport {

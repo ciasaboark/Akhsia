@@ -90,6 +90,7 @@ pub(crate) struct MenuBarComponent {
     page_layout_action: gio::SimpleAction,
     edit_query_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
+    manage_prompts_action: gio::SimpleAction,
     manage_connections_action: gio::SimpleAction,
     connect_action: gio::SimpleAction,
     disconnect_action: gio::SimpleAction,
@@ -279,6 +280,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::RefreshData,
         );
+        let manage_prompts_action = install_command_action(
+            &action_group,
+            "manage-prompts",
+            sender.input_sender(),
+            ShellCommand::ManagePrompts,
+        );
         let manage_connections_action = install_command_action(
             &action_group,
             "manage-connections",
@@ -380,6 +387,7 @@ impl SimpleComponent for MenuBarComponent {
             page_layout_action,
             edit_query_action,
             refresh_data_action,
+            manage_prompts_action,
             manage_connections_action,
             connect_action,
             disconnect_action,
@@ -481,6 +489,8 @@ impl MenuBarComponent {
         self.edit_query_action
             .set_enabled(self.state.has_loaded_report);
         self.refresh_data_action
+            .set_enabled(self.state.has_loaded_report);
+        self.manage_prompts_action
             .set_enabled(self.state.has_loaded_report);
         self.manage_connections_action.set_enabled(true);
 
@@ -618,6 +628,7 @@ fn build_report_menu() -> gio::Menu {
     append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
     menu.append_section(None, &gio::Menu::new());
     append_menu_action_with_accel(&menu, "Edit _Query", "menu.edit-query", "<Primary>q");
+    append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
     append_menu_action_with_accel(&menu, "_Refresh", "menu.refresh-data", "F5");
     menu
 }
