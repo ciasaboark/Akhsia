@@ -1,0 +1,468 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::gio;
+use relm4::gtk::glib;
+use relm4::gtk::prelude::*;
+use serde::Deserialize;
+
+const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
+const ALPHA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_silver.png");
+const BETA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_red.png");
+const STABLE_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_brown.png");
+const CREDITS_JSON: &str = include_str!("../generated/about_credits.json");
+const APP_LICENSE_TEXT: &str = include_str!("../../LICENSE.md");
+
+/// Stores one license text section shown under a dependency credit card.
+#[derive(Clone, Debug, Deserialize)]
+struct CreditLicenseText {
+    /// SPDX-style or crate-provided license name.
+    name: String,
+    /// Full license text, or generated cargo-about notice text for license files.
+    text: String,
+}
+
+/// Stores one third-party library credit shown in the About window.
+#[derive(Clone, Debug, Deserialize)]
+struct LibraryCredit {
+    /// Published crate or library name.
+    name: String,
+    /// Version string included in the application build.
+    version: String,
+    /// Declared license expression for the library.
+    license: String,
+    /// License texts associated with the declared license expression.
+    license_texts: Vec<CreditLicenseText>,
+}
+
+/// Identifies the release channel encoded in the Cargo package version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReleaseChannel {
+    /// Early internal or experimental build.
+    Alpha,
+    /// Pre-release build intended for broader validation.
+    Beta,
+    /// Normal release build with no alpha or beta prerelease marker.
+    Stable,
+}
+
+/// Determines the release channel from the semantic version prerelease text.
+fn release_channel() -> ReleaseChannel {
+    let version = env!("CARGO_PKG_VERSION");
+    if version.contains("-alpha") {
+        ReleaseChannel::Alpha
+    } else if version.contains("-beta") {
+        ReleaseChannel::Beta
+    } else {
+        ReleaseChannel::Stable
+    }
+}
+
+/// Opens the application About window.
+pub(crate) fn show_about_window(parent: &gtk::ApplicationWindow) {
+    install_about_css();
+
+    let window = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("About Akhsia")
+        .default_width(400)
+        .default_height(640)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let header = build_child_page_header();
+    let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+
+    stack.add_named(&build_about_home(&window, &stack, &header), Some("home"));
+    stack.add_named(&build_legal_page(), Some("legal"));
+    stack.add_named(&build_credits_page(), Some("credits"));
+    stack.set_visible_child_name("home");
+    header.set_visible(false);
+
+    root.append(&header);
+    root.append(&stack);
+    window.set_child(Some(&root));
+    install_about_escape_handler(&window);
+    window.present();
+}
+
+/// Builds the small internal header shown by child About pages.
+fn build_child_page_header() -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.add_css_class("about-child-header");
+    header.set_margin_top(8);
+    header.set_margin_bottom(4);
+    header.set_margin_start(8);
+    header.set_margin_end(8);
+
+    let back_button = gtk::Button::from_icon_name("go-previous-symbolic");
+    back_button.add_css_class("flat");
+    back_button.set_tooltip_text(Some("Back"));
+    header.append(&back_button);
+
+    let title = gtk::Label::new(None);
+    title.set_hexpand(true);
+    title.set_xalign(0.5);
+    title.add_css_class("heading");
+    header.append(&title);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_size_request(34, -1);
+    header.append(&spacer);
+    header
+}
+
+/// Builds the About landing page with app identity and navigation cards.
+fn build_about_home(
+    window: &gtk::Window,
+    stack: &gtk::Stack,
+    header: &gtk::Box,
+) -> gtk::ScrolledWindow {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    page.add_css_class("about-page");
+    page.set_margin_top(18);
+    page.set_margin_bottom(18);
+    page.set_margin_start(18);
+    page.set_margin_end(18);
+
+    let icon = gtk::Image::from_paintable(build_app_icon_texture().as_ref());
+    icon.set_pixel_size(144);
+    icon.set_vexpand(false);
+    page.append(&icon);
+
+    let app_name = gtk::Label::new(Some("Akhsia"));
+    app_name.add_css_class("title-1");
+    page.append(&app_name);
+
+    let author = gtk::Label::new(Some("Jonathan Nelson"));
+    author.add_css_class("heading");
+    page.append(&author);
+
+    let version = gtk::Label::new(Some(env!("CARGO_PKG_VERSION")));
+    version.add_css_class("about-version-pill");
+    match release_channel() {
+        ReleaseChannel::Alpha => version.add_css_class("about-version-alpha"),
+        ReleaseChannel::Beta => version.add_css_class("about-version-beta"),
+        ReleaseChannel::Stable => version.add_css_class("about-version-stable"),
+    }
+    version.set_halign(gtk::Align::Center);
+    version.set_visible(true);
+    page.append(&version);
+
+    let card_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card_box.set_margin_top(6);
+    card_box.set_hexpand(true);
+    page.append(&card_box);
+
+    card_box.append(&build_action_card("Website", "open-link-symbolic", {
+        let window = window.clone();
+        move || open_website(&window)
+    }));
+    card_box.append(&build_navigation_card("Credits", "go-next-symbolic", {
+        let stack = stack.clone();
+        let header = header.clone();
+        move || show_child_page(&stack, &header, "credits", "Credits")
+    }));
+    card_box.append(&build_navigation_card("Legal", "go-next-symbolic", {
+        let stack = stack.clone();
+        let header = header.clone();
+        move || show_child_page(&stack, &header, "legal", "Legal")
+    }));
+
+    scrolled_page(&page)
+}
+
+/// Loads the bundled stable-release app icon for About-window display.
+fn build_app_icon_texture() -> Option<gtk::gdk::Texture> {
+    let bytes = match release_channel() {
+        ReleaseChannel::Alpha => ALPHA_APP_ICON_BYTES,
+        ReleaseChannel::Beta => BETA_APP_ICON_BYTES,
+        ReleaseChannel::Stable => STABLE_APP_ICON_BYTES,
+    };
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)).ok()
+}
+
+/// Builds a button-like card that invokes an action.
+fn build_action_card(label: &str, icon_name: &str, action: impl Fn() + 'static) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("about-card");
+    button.set_hexpand(true);
+
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let text = gtk::Label::new(Some(label));
+    text.set_hexpand(true);
+    text.set_xalign(0.0);
+    row.append(&text);
+    row.append(&gtk::Image::from_icon_name(icon_name));
+    button.set_child(Some(&row));
+    button.connect_clicked(move |_| action());
+    button
+}
+
+/// Builds a navigation card that swaps the About window to a child page.
+fn build_navigation_card(label: &str, icon_name: &str, action: impl Fn() + 'static) -> gtk::Button {
+    build_action_card(label, icon_name, action)
+}
+
+/// Shows one child page and wires the child header back button.
+fn show_child_page(stack: &gtk::Stack, header: &gtk::Box, page_name: &str, title_text: &str) {
+    stack.set_visible_child_name(page_name);
+    header.set_visible(true);
+
+    if let Some(title) = header
+        .first_child()
+        .and_then(|button| button.next_sibling())
+        .and_downcast::<gtk::Label>()
+    {
+        title.set_text(title_text);
+    }
+
+    if let Some(back_button) = header.first_child().and_downcast::<gtk::Button>() {
+        let stack = stack.clone();
+        let header = header.clone();
+        back_button.connect_clicked(move |_| {
+            stack.set_visible_child_name("home");
+            header.set_visible(false);
+        });
+    }
+}
+
+/// Opens the documentation URL using the platform default browser.
+fn open_website(parent: &gtk::Window) {
+    if let Err(error) =
+        gio::AppInfo::launch_default_for_uri(AKHSIA_WEBSITE_URL, None::<&gio::AppLaunchContext>)
+    {
+        show_about_error(parent, &format!("Unable to open website: {error}"));
+    }
+}
+
+/// Builds the Legal child page.
+fn build_legal_page() -> gtk::ScrolledWindow {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.add_css_class("about-child-page");
+    content.set_margin_top(8);
+    content.set_margin_bottom(18);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
+
+    let license_text = wrapped_label(APP_LICENSE_TEXT);
+    license_text.set_focusable(false);
+    content.append(&license_text);
+
+    scrolled_page(&content)
+}
+
+/// Builds the Credits child page from the bundled cargo-about data.
+fn build_credits_page() -> gtk::ScrolledWindow {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.add_css_class("about-child-page");
+    content.set_margin_top(8);
+    content.set_margin_bottom(18);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+
+    let credits = load_credits();
+    let open_expander = Rc::new(RefCell::new(None::<gtk::Expander>));
+    for credit in credits {
+        content.append(&build_credit_card(credit, open_expander.clone()));
+    }
+
+    scrolled_page(&content)
+}
+
+/// Builds one expandable third-party library credit card.
+fn build_credit_card(
+    credit: LibraryCredit,
+    open_expander: Rc<RefCell<Option<gtk::Expander>>>,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("about-card");
+    card.add_css_class("about-credit-card");
+    card.set_hexpand(true);
+
+    let expander = gtk::Expander::new(None);
+    expander.add_css_class("about-credit-expander");
+    expander.set_hexpand(true);
+
+    let header = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let name = gtk::Label::new(Some(&credit.name));
+    name.set_xalign(0.0);
+    name.add_css_class("heading");
+    header.append(&name);
+    let version = gtk::Label::new(Some(&format!("Version {}", credit.version)));
+    version.set_xalign(0.0);
+    version.add_css_class("dim-label");
+    header.append(&version);
+    let license = gtk::Label::new(Some(&format!("Used under the terms of {}", credit.license)));
+    license.set_xalign(0.0);
+    license.set_wrap(true);
+    header.append(&license);
+    expander.set_label_widget(Some(&header));
+
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    details.set_margin_top(10);
+    for license_text in credit.license_texts {
+        let title = gtk::Label::new(Some(&license_text.name));
+        title.set_xalign(0.0);
+        title.add_css_class("heading");
+        details.append(&title);
+        let text = gtk::Label::new(Some(&license_text.text));
+        text.set_xalign(0.0);
+        text.set_wrap(true);
+        text.set_selectable(true);
+        details.append(&text);
+    }
+    expander.set_child(Some(&details));
+
+    let expander_for_signal = expander.clone();
+    expander.connect_expanded_notify(move |expander| {
+        if !expander.is_expanded() {
+            return;
+        }
+        if let Some(previous) = open_expander
+            .borrow_mut()
+            .replace(expander_for_signal.clone())
+            && previous != expander_for_signal
+        {
+            previous.set_expanded(false);
+        }
+    });
+    card.append(&expander);
+    card
+}
+
+/// Parses bundled credit data, falling back to an explanatory placeholder.
+fn load_credits() -> Vec<LibraryCredit> {
+    serde_json::from_str(CREDITS_JSON).unwrap_or_else(|_| {
+        vec![LibraryCredit {
+            name: String::from("Credits data unavailable"),
+            version: String::from(env!("CARGO_PKG_VERSION")),
+            license: String::from("Unknown"),
+            license_texts: vec![CreditLicenseText {
+                name: String::from("Credits"),
+                text: String::from(
+                    "The bundled third-party credits file could not be parsed. Regenerate it with cargo-about.",
+                ),
+            }],
+        }]
+    })
+}
+
+/// Wraps a box in a scrolled page container.
+fn scrolled_page(content: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_child(Some(content));
+    scroller
+}
+
+/// Builds one selectable wrapped body label.
+fn wrapped_label(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_selectable(true);
+    label
+}
+
+/// Shows a small error dialog for About-window actions.
+fn show_about_error(parent: &gtk::Window, message: &str) {
+    let dialog = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("About Akhsia")
+        .default_width(360)
+        .default_height(120)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+    root.append(&wrapped_label(message));
+    let close = gtk::Button::with_label("Close");
+    close.set_halign(gtk::Align::End);
+    {
+        let dialog = dialog.clone();
+        close.connect_clicked(move |_| dialog.close());
+    }
+    root.append(&close);
+    dialog.set_child(Some(&root));
+    dialog.present();
+}
+
+/// Installs Escape handling for the About window.
+fn install_about_escape_handler(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+}
+
+/// Installs About-window card and page styles.
+fn install_about_css() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        "
+        .about-page {
+            background: @theme_bg_color;
+        }
+        .about-version-pill {
+            border-radius: 999px;
+            padding: 4px 14px;
+            font-weight: 700;
+        }
+        .about-version-stable {
+            background: #9fe7dc;
+            color: #111111;
+        }
+        .about-version-beta {
+            background: #d64a7f;
+            color: #ffffff;
+        }
+        .about-version-alpha {
+            background: #4f555c;
+            color: #ffffff;
+        }
+        .about-card {
+            border-radius: 8px;
+            padding: 12px;
+            background: @theme_base_color;
+            box-shadow: 0 1px 3px alpha(black, 0.18);
+        }
+        .about-credit-card {
+            padding: 10px 12px;
+        }
+        expander.about-credit-expander {
+            background: transparent;
+            padding: 0;
+        }
+        .about-child-header {
+            border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}

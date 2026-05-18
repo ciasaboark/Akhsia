@@ -1,11 +1,16 @@
+use std::sync::OnceLock;
 use std::sync::mpsc;
 
 use odbc_api::buffers::TextRowSet;
-use odbc_api::{ConnectionOptions, Cursor, Environment};
+use odbc_api::parameter::InputParameter;
+use odbc_api::{ConnectionOptions, Cursor, Environment, IntoParameter};
 
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
+use super::{ExecutableQuery, QueryParameter};
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
+
+static ODBC_ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
 
 /// Builds a DSN-less ODBC connection string from the saved connection profile.
 pub(crate) fn build_connection_string(
@@ -51,26 +56,95 @@ pub(crate) fn build_connection_string(
     Ok(parts.join(";"))
 }
 
-/// Executes the query and materializes the returned result set into memory through ODBC.
-pub(crate) fn execute_query(
+/// Opens an ODBC connection for a saved connection profile.
+pub(crate) fn connect(
     connection_profile: &ConnectionProfile,
-    query_text: &str,
+) -> Result<odbc_api::Connection<'static>, String> {
+    let connection_string = build_connection_string(connection_profile)?;
+    let environment = odbc_environment()?;
+    environment
+        .connect_with_connection_string(&connection_string, ConnectionOptions::default())
+        .map_err(|error| format!("Unable to connect: {error}"))
+}
+
+/// Executes a query against an existing ODBC connection.
+pub(crate) fn execute_query_on_connection(
+    connection: &odbc_api::Connection<'_>,
+    query: &ExecutableQuery,
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
 ) -> Result<usize, String> {
-    let connection_string = build_connection_string(connection_profile)?;
-    let environment =
-        Environment::new().map_err(|error| format!("Unable to initialize ODBC: {error}"))?;
-    let connection = environment
-        .connect_with_connection_string(&connection_string, ConnectionOptions::default())
-        .map_err(|error| format!("Unable to connect: {error}"))?;
+    if query.params.is_empty() {
+        return match connection.execute(&query.sql, ()) {
+            Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+            Ok(None) => Ok(0),
+            Err(error) => Err(format!("Unable to execute query: {error}")),
+        };
+    }
 
-    match connection.execute(query_text, ()) {
+    let parameters = odbc_parameter_values(&query.params)?;
+    match connection.execute(&query.sql, parameters.as_slice()) {
         Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
         Ok(None) => Ok(0),
         Err(error) => Err(format!("Unable to execute query: {error}")),
     }
+}
+
+/// Returns the process-wide ODBC environment used by stateful ODBC sessions.
+fn odbc_environment() -> Result<&'static Environment, String> {
+    /*
+     * ODBC connections borrow their Environment. Keeping one process-wide
+     * environment avoids self-referential worker structs while still letting
+     * individual connection workers own and drop their database handles.
+     */
+    ODBC_ENVIRONMENT
+        .get_or_init(|| {
+            Environment::new().map_err(|error| format!("Unable to initialize ODBC: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Converts generic prompt parameters into ODBC bindable input parameters.
+fn odbc_parameter_values(
+    params: &[QueryParameter],
+) -> Result<Vec<Box<dyn InputParameter>>, String> {
+    params
+        .iter()
+        .map(|param| match param {
+            QueryParameter::Text(value) => {
+                Ok(Box::new(value.clone().into_parameter()) as Box<dyn InputParameter>)
+            }
+            QueryParameter::Number(value) => odbc_number_parameter_value(value),
+        })
+        .collect()
+}
+
+/// Parses one number prompt into the most specific ODBC numeric parameter available.
+fn odbc_number_parameter_value(value: &str) -> Result<Box<dyn InputParameter>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(String::from(
+            "Unable to bind an empty value for a numeric prompt.",
+        ));
+    }
+
+    /*
+     * Keep integers as i64 where possible and use f64 for decimal/scientific
+     * notation. The ODBC driver can then convert those native values into the
+     * target SQL type implied by the statement.
+     */
+    if !trimmed.contains(['.', 'e', 'E'])
+        && let Ok(value) = trimmed.parse::<i64>()
+    {
+        return Ok(Box::new(value) as Box<dyn InputParameter>);
+    }
+
+    trimmed
+        .parse::<f64>()
+        .map(|value| Box::new(value) as Box<dyn InputParameter>)
+        .map_err(|_| format!("Unable to bind numeric prompt value '{trimmed}' as a number."))
 }
 
 /// Reads the ODBC cursor in batches so the UI can show incremental progress.

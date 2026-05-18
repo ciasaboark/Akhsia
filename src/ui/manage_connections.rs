@@ -5,6 +5,7 @@ use std::rc::Rc;
 use odbc_api::Environment;
 use relm4::gtk;
 use relm4::gtk::gdk;
+use relm4::gtk::glib;
 use relm4::gtk::glib::types::StaticType;
 use relm4::gtk::prelude::*;
 
@@ -105,6 +106,7 @@ pub(crate) fn show_manage_connections_window(
     content.set_end_child(Some(&detail_panel));
     root.append(&content);
     window.set_child(Some(&root));
+    install_escape_to_close(&window);
 
     {
         let window = window.clone();
@@ -160,6 +162,42 @@ pub(crate) fn show_manage_connections_window(
     );
 
     window.present();
+}
+
+/// Opens the connection editor directly for one saved connection profile.
+pub(crate) fn show_edit_connection_window(
+    parent: &gtk::ApplicationWindow,
+    connection_id: u64,
+    connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
+    next_connection_id: Rc<Cell<u64>>,
+    on_changed: impl Fn(Vec<ConnectionProfile>) + 'static,
+) {
+    let Some(profile) = connection_profiles
+        .borrow()
+        .iter()
+        .find(|candidate| candidate.id == connection_id)
+        .cloned()
+    else {
+        return;
+    };
+
+    let selected_connection_id = Rc::new(RefCell::new(Some(connection_id)));
+    /*
+     * The editor normally refreshes the visible manage-connections panes after
+     * saving. The footer shortcut should only show the editor, so placeholder
+     * panes let us reuse the same validation/save path without opening the
+     * full master-detail window.
+     */
+    show_connection_editor_dialog(
+        parent.upcast_ref::<gtk::Window>(),
+        ConnectionEditorMode::Edit(profile),
+        connection_profiles,
+        next_connection_id,
+        Rc::new(on_changed),
+        selected_connection_id,
+        gtk::Box::new(gtk::Orientation::Vertical, 0),
+        gtk::Box::new(gtk::Orientation::Vertical, 0),
+    );
 }
 
 /// Installs CSS used by the manage-connections list rows.
@@ -594,12 +632,18 @@ fn show_connection_editor_dialog(
     footer.set_halign(gtk::Align::End);
     footer.set_valign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label("Cancel");
-    let create_button = gtk::Button::with_label(if is_editing { "Save" } else { "Create" });
+    let create_button = gtk::Button::with_label(if is_editing {
+        "Save"
+    } else {
+        "Create Connection"
+    });
+    create_button.add_css_class("suggested-action");
     footer.append(&cancel_button);
     footer.append(&create_button);
     root.append(&footer);
 
     dialog.set_child(Some(&root));
+    install_escape_to_close(&dialog);
 
     let field_widgets: Rc<RefCell<Vec<DialogFieldWidget>>> = Rc::new(RefCell::new(Vec::new()));
     let initial_field_values = Rc::new(
@@ -608,6 +652,11 @@ fn show_connection_editor_dialog(
             .map(profile_field_values)
             .unwrap_or_default(),
     );
+    let update_create_button = build_connection_editor_validation_updater(
+        name_entry.clone(),
+        field_widgets.clone(),
+        create_button.clone(),
+    );
 
     rebuild_dynamic_fields(
         parent,
@@ -615,13 +664,20 @@ fn show_connection_editor_dialog(
         &field_widgets,
         &selected_driver_name(&driver_selector),
         &initial_field_values,
+        Some(update_create_button.clone()),
     );
+    update_create_button();
+    name_entry.connect_changed({
+        let update_create_button = update_create_button.clone();
+        move |_| update_create_button()
+    });
 
     {
         let dynamic_fields_host = dynamic_fields_host.clone();
         let field_widgets = field_widgets.clone();
         let initial_field_values = initial_field_values.clone();
         let parent = parent.clone();
+        let update_create_button = update_create_button.clone();
         driver_selector.connect_changed(move |selector| {
             rebuild_dynamic_fields(
                 &parent,
@@ -629,7 +685,9 @@ fn show_connection_editor_dialog(
                 &field_widgets,
                 &selected_driver_name(selector),
                 &initial_field_values,
+                Some(update_create_button.clone()),
             );
+            update_create_button();
         });
     }
 
@@ -751,6 +809,39 @@ fn show_connection_editor_dialog(
     }
 
     dialog.present();
+}
+
+/// Installs Escape-key handling that closes a standalone window.
+fn install_escape_to_close(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+}
+
+/// Builds the live validator used to enable or disable the editor's primary action.
+fn build_connection_editor_validation_updater(
+    name_entry: gtk::Entry,
+    field_widgets: Rc<RefCell<Vec<DialogFieldWidget>>>,
+    create_button: gtk::Button,
+) -> Rc<dyn Fn()> {
+    Rc::new(move || {
+        let can_create = !name_entry.text().trim().is_empty()
+            && field_widgets
+                .borrow()
+                .iter()
+                .all(|widget| !widget.template().required || !widget.value().trim().is_empty());
+        create_button.set_sensitive(can_create);
+    })
 }
 
 /// Opens the `.akc` file picker and imports a connection on success.
@@ -1132,6 +1223,7 @@ fn rebuild_dynamic_fields(
     field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
     driver_name: &str,
     initial_field_values: &HashMap<String, String>,
+    on_changed: Option<Rc<dyn Fn()>>,
 ) {
     let previous_values = if field_widgets.borrow().is_empty() {
         initial_field_values.clone()
@@ -1179,6 +1271,10 @@ fn rebuild_dynamic_fields(
                 if let Some(existing_value) = previous_values.get(&template.key) {
                     entry.set_text(existing_value);
                 }
+                if let Some(on_changed) = on_changed.as_ref() {
+                    let on_changed = on_changed.clone();
+                    entry.connect_changed(move |_| on_changed());
+                }
                 grid.attach(&entry, 1, index as i32, 1, 1);
                 field_widgets.borrow_mut().push(DialogFieldWidget::Entry {
                     template,
@@ -1193,6 +1289,7 @@ fn rebuild_dynamic_fields(
                     template,
                     &previous_values,
                     field_widgets,
+                    on_changed.clone(),
                 );
             }
             ConnectionFieldKind::Choice { options } => {
@@ -1221,6 +1318,7 @@ fn rebuild_dynamic_fields(
                     let field_widgets = field_widgets.clone();
                     let driver_name = driver_name.to_string();
                     let initial_field_values = previous_values.clone();
+                    let on_changed = on_changed.clone();
                     selector.connect_changed(move |_| {
                         rebuild_dynamic_fields(
                             &parent,
@@ -1228,8 +1326,15 @@ fn rebuild_dynamic_fields(
                             &field_widgets,
                             &driver_name,
                             &initial_field_values,
+                            on_changed.clone(),
                         );
+                        if let Some(on_changed) = on_changed.as_ref() {
+                            on_changed();
+                        }
                     });
+                } else if let Some(on_changed) = on_changed.as_ref() {
+                    let on_changed = on_changed.clone();
+                    selector.connect_changed(move |_| on_changed());
                 }
 
                 grid.attach(&selector, 1, index as i32, 1, 1);

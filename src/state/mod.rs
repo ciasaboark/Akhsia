@@ -14,12 +14,19 @@ mod ui_state;
 pub(crate) use app_state::AppState;
 pub(crate) use connection_profile::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 pub(crate) use connection_runtime_state::ConnectionRuntimeState;
-pub(crate) use execution_state::ExecutionState;
+pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
 pub(crate) use open_report_state::OpenReportState;
 pub(crate) use query_result::{QueryResult, ResultColumn, ResultRow};
-pub(crate) use report_definition::ReportDefinition;
+pub(crate) use report_definition::{QueryPart, ReportDefinition};
 pub(crate) use report_layout::ReportLayout;
 pub(crate) use report_preview::ReportPreview;
-pub(crate) use report_prompt::{PromptDataType, PromptStringConfig, ReportPrompt};
-pub(crate) use report_selection::ReportSelection;
+pub(crate) use report_prompt::{
+    PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,
+    PromptNumberConfig, PromptPredefinedValuesConfig, PromptStringConfig, PromptTimeConfig,
+    ReportPrompt,
+};
+pub(crate) use report_selection::{
+    ReportSelection, TableSelectionMode, apply_table_selection, column_is_selected,
+    data_cell_is_selected, row_is_selected, selection_to_clipboard_text,
+};
 pub(crate) use ui_state::UiState;

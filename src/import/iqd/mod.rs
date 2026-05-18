@@ -68,6 +68,7 @@ pub(crate) fn import_iqd_text(text: &str, context: &ImportContext) -> ImportedRe
         warnings,
         catalog_entries: Vec::new(),
         prompts: Vec::new(),
+        converted_prompts: Vec::new(),
     }
 }
 

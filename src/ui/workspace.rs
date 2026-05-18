@@ -1,3 +1,5 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -10,7 +12,11 @@ use relm4::prelude::*;
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
-use crate::state::{AppState, ExecutionState, QueryResult, ReportLayout, ReportPreview};
+use crate::state::{
+    AppState, ExecutionErrorAction, ExecutionState, QueryResult, ReportLayout, ReportPreview,
+    ReportSelection, TableSelectionMode, apply_table_selection, column_is_selected,
+    data_cell_is_selected, row_is_selected, selection_to_clipboard_text,
+};
 
 /// Number of leading rows that should always be considered for column sizing.
 const COLUMN_WIDTH_LEADING_ROW_SAMPLE: usize = 250;
@@ -28,8 +34,12 @@ const REPORT_PREVIEW_DISK_MAX_DIMENSION_PX: i32 = 256;
 const REPORT_PREVIEW_CAPTURE_INTERVAL_MS: u64 = 2_000;
 /// Short delay that lets GTK finish drawing a rebuilt report before snapshotting it.
 const REPORT_PREVIEW_CAPTURE_DELAY_MS: u64 = 300;
+/// Width of the synthetic row-selector gutter at the left edge of the table.
+const ROW_SELECTOR_WIDTH_PX: i32 = 28;
+/// Header hit area used to select a whole column without disturbing row recycling.
+const COLUMN_SELECTOR_HIT_HEIGHT_PX: f64 = 28.0;
 
-/// Stores one row rendered by the digital-first table view.
+/// Stores one row rendered by the virtualized digital-first table view.
 #[derive(Clone, Debug)]
 struct ResultRowObject {
     /// Ordered cell values shown in the current query result row.
@@ -45,12 +55,35 @@ struct PreviewDimensions {
     height: i32,
 }
 
+/// Identifies what kind of table view cell one visible label represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableCellRole {
+    /// Narrow synthetic selector cell used to select a whole row.
+    RowSelector,
+    /// Normal result-set data cell.
+    Data,
+}
+
+/// Tracks one visible/recycled table cell label so selection CSS can refresh.
+#[derive(Clone)]
+struct TableCellBinding {
+    /// Full cell container that should receive selection CSS classes.
+    container: gtk::Box,
+    /// Current row index assigned by the list item bind callback.
+    row: Rc<Cell<usize>>,
+    /// Result-set column index for data cells.
+    column: usize,
+    /// Cell role used to interpret row/column coordinates.
+    role: TableCellRole,
+}
+
 /// Hosts the active report view and centered execution overlay.
 pub(crate) struct WorkspaceHostComponent {
     state: AppState,
     input_sender: relm4::Sender<WorkspaceInput>,
     rendered_report_id: Option<u64>,
     rendered_report_layout: Option<ReportLayout>,
+    rendered_zoom_percent: Option<f64>,
     rendered_result: Option<Arc<QueryResult>>,
     title_label: gtk::Label,
     active_report_host: gtk::Box,
@@ -62,6 +95,7 @@ pub(crate) struct WorkspaceHostComponent {
     overlay_detail_label: gtk::Label,
     overlay_footer: gtk::Box,
     edit_query_button: gtk::Button,
+    manage_prompts_button: gtk::Button,
     cancel_button: gtk::Button,
     retry_button: gtk::Button,
 }
@@ -77,10 +111,14 @@ pub(crate) enum WorkspaceInput {
     CancelActiveReport,
     /// Opens the query editor from the inline error card.
     EditQuery,
+    /// Opens the prompt manager from the inline error card.
+    ManagePrompts,
     /// Captures the currently visible report viewport into a runtime preview.
     CapturePreview,
     /// Requests a shell command from one of the empty-workspace action cards.
     TriggerCommand(ShellCommand),
+    /// Reports one table selection interaction from the rendered result view.
+    SelectReportElements(Vec<ReportSelection>),
 }
 
 /// Reports workspace-level events back to the shell.
@@ -92,6 +130,8 @@ pub(crate) enum WorkspaceOutput {
     CancelActiveReport,
     /// Requests the query editor for the active report.
     EditQuery,
+    /// Requests the prompt manager for the active report.
+    ManagePrompts,
     /// Publishes one freshly captured runtime preview for the active report.
     PreviewCaptured {
         report_id: u64,
@@ -99,6 +139,8 @@ pub(crate) enum WorkspaceOutput {
     },
     /// Requests a regular shell command from the empty-workspace state.
     Command(ShellCommand),
+    /// Reports the active table-view selected elements.
+    ReportSelectionChanged(Vec<ReportSelection>),
 }
 
 #[relm4::component(pub(crate))]
@@ -151,6 +193,7 @@ impl SimpleComponent for WorkspaceHostComponent {
         content_host.append(&empty_workspace_frame);
 
         let overlay_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        overlay_box.set_widget_name("workspace-overlay-card");
         overlay_box.set_halign(gtk::Align::Center);
         overlay_box.set_valign(gtk::Align::Center);
         overlay_box.set_margin_top(24);
@@ -203,6 +246,17 @@ impl SimpleComponent for WorkspaceHostComponent {
         }
         overlay_footer.append(&edit_query_button);
 
+        let manage_prompts_button = gtk::Button::with_label("Manage Prompts");
+        manage_prompts_button.set_halign(gtk::Align::End);
+        manage_prompts_button.add_css_class("workspace-overlay-secondary");
+        {
+            let input_sender = sender.input_sender().clone();
+            manage_prompts_button.connect_clicked(move |_| {
+                input_sender.emit(WorkspaceInput::ManagePrompts);
+            });
+        }
+        overlay_footer.append(&manage_prompts_button);
+
         let cancel_button = gtk::Button::with_label("Cancel");
         cancel_button.set_halign(gtk::Align::End);
         cancel_button.add_css_class("workspace-overlay-secondary");
@@ -232,6 +286,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             input_sender: sender.input_sender().clone(),
             rendered_report_id: None,
             rendered_report_layout: None,
+            rendered_zoom_percent: None,
             rendered_result: None,
             title_label,
             active_report_host,
@@ -243,6 +298,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             overlay_detail_label,
             overlay_footer,
             edit_query_button,
+            manage_prompts_button,
             cancel_button,
             retry_button,
         };
@@ -285,6 +341,11 @@ impl SimpleComponent for WorkspaceHostComponent {
                     .output(WorkspaceOutput::EditQuery)
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::ManagePrompts => {
+                sender
+                    .output(WorkspaceOutput::ManagePrompts)
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
             WorkspaceInput::CapturePreview => {
                 if let Some((report_id, preview)) = self.capture_active_report_preview() {
                     sender
@@ -295,6 +356,11 @@ impl SimpleComponent for WorkspaceHostComponent {
             WorkspaceInput::TriggerCommand(command) => {
                 sender
                     .output(WorkspaceOutput::Command(command))
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::SelectReportElements(selection) => {
+                sender
+                    .output(WorkspaceOutput::ReportSelectionChanged(selection))
                     .expect("shell component should stay alive for workspace lifetime");
             }
         }
@@ -337,15 +403,26 @@ impl WorkspaceHostComponent {
         self.overlay_footer
             .set_visible(active_overlay_shows_footer(&self.state));
         self.edit_query_button
-            .set_visible(active_overlay_shows_retry(&self.state));
+            .set_visible(active_overlay_shows_action(
+                &self.state,
+                ExecutionErrorAction::EditQuery,
+            ));
+        self.manage_prompts_button
+            .set_visible(active_overlay_shows_action(
+                &self.state,
+                ExecutionErrorAction::ManagePrompts,
+            ));
         self.cancel_button
             .set_visible(active_overlay_shows_cancel(&self.state));
-        self.retry_button
-            .set_visible(active_overlay_shows_retry(&self.state));
+        self.retry_button.set_visible(active_overlay_shows_action(
+            &self.state,
+            ExecutionErrorAction::Retry,
+        ));
 
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
             self.rendered_report_layout = None;
+            self.rendered_zoom_percent = None;
             self.rendered_result = None;
             self.active_report_host
                 .remove_css_class("workspace-unsafe-report");
@@ -368,11 +445,15 @@ impl WorkspaceHostComponent {
         clear_children(&self.active_report_host);
         let content = build_active_report_widget(
             active_report.report.layout,
+            active_report.normalized_runtime_zoom_percent(),
             active_report.current_result.as_deref(),
+            &self.state.selected_report_elements,
+            self.input_sender.clone(),
         );
         self.active_report_host.append(&content);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
+        self.rendered_zoom_percent = Some(active_report.normalized_runtime_zoom_percent());
         self.rendered_result = active_report.current_result.clone();
         self.schedule_preview_capture();
     }
@@ -387,6 +468,10 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_report_layout != Some(active_report.report.layout) {
+            return true;
+        }
+
+        if self.rendered_zoom_percent != Some(active_report.normalized_runtime_zoom_percent()) {
             return true;
         }
 
@@ -502,14 +587,6 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns whether the active report overlay should show a retry button.
-fn active_overlay_shows_retry(state: &AppState) -> bool {
-    matches!(
-        state.active_report().map(|report| &report.execution_state),
-        Some(ExecutionState::Failed { .. })
-    )
-}
-
 /// Returns whether the active overlay should show the progress row.
 fn active_overlay_shows_progress(state: &AppState) -> bool {
     matches!(
@@ -528,7 +605,14 @@ fn active_overlay_shows_spinner(state: &AppState) -> bool {
 
 /// Returns whether the active overlay should show the footer at all.
 fn active_overlay_shows_footer(state: &AppState) -> bool {
-    active_overlay_shows_retry(state) || active_overlay_shows_cancel(state)
+    state
+        .active_report()
+        .map(|report| match &report.execution_state {
+            ExecutionState::Running { .. } => true,
+            ExecutionState::Failed { actions, .. } => !actions.is_empty(),
+            _ => false,
+        })
+        .unwrap_or(false)
 }
 
 /// Returns whether the active overlay should show the Cancel button.
@@ -543,7 +627,7 @@ fn active_overlay_shows_cancel(state: &AppState) -> bool {
 fn overlay_headline(state: &AppState) -> String {
     match state.active_report().map(|report| &report.execution_state) {
         Some(ExecutionState::Running { headline, .. }) => headline.clone(),
-        Some(ExecutionState::Failed { .. }) => String::from("Error Fetching Data"),
+        Some(ExecutionState::Failed { headline, .. }) => headline.clone(),
         _ => String::new(),
     }
 }
@@ -563,6 +647,17 @@ fn active_overlay_is_error(state: &AppState) -> bool {
         state.active_report().map(|report| &report.execution_state),
         Some(ExecutionState::Failed { .. })
     )
+}
+
+/// Returns whether one error action button should be shown in the overlay footer.
+fn active_overlay_shows_action(state: &AppState, action: ExecutionErrorAction) -> bool {
+    state
+        .active_report()
+        .map(|report| match &report.execution_state {
+            ExecutionState::Failed { actions, .. } => actions.contains(&action),
+            _ => false,
+        })
+        .unwrap_or(false)
 }
 
 /// Scales one widget allocation into the supported preview capture bounds.
@@ -591,11 +686,20 @@ fn scaled_preview_dimensions(
 /// Builds the widget shown for the active report body.
 fn build_active_report_widget(
     layout: ReportLayout,
+    zoom_percent: f64,
     query_result: Option<&QueryResult>,
+    selected_elements: &[ReportSelection],
+    input_sender: relm4::Sender<WorkspaceInput>,
 ) -> gtk::Widget {
     match layout {
         ReportLayout::Table => match query_result {
-            Some(query_result) => build_digital_first_result_widget(query_result).upcast(),
+            Some(query_result) => build_digital_first_result_widget(
+                query_result,
+                zoom_percent,
+                selected_elements,
+                input_sender,
+            )
+            .upcast(),
             None => {
                 build_placeholder_label("No data has been fetched for this report yet.").upcast()
             }
@@ -611,7 +715,12 @@ fn build_active_report_widget(
 }
 
 /// Builds the digital-first table renderer for one structured query result.
-fn build_digital_first_result_widget(query_result: &QueryResult) -> gtk::ScrolledWindow {
+fn build_digital_first_result_widget(
+    query_result: &QueryResult,
+    zoom_percent: f64,
+    selected_elements: &[ReportSelection],
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> gtk::ScrolledWindow {
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
@@ -627,6 +736,12 @@ fn build_digital_first_result_widget(query_result: &QueryResult) -> gtk::Scrolle
         return scroller;
     }
 
+    let sampled_column_widths =
+        measure_sampled_column_widths(&scroller, query_result, zoom_percent);
+    let selected_elements = Rc::new(RefCell::new(selected_elements.to_vec()));
+    let anchor = Rc::new(RefCell::new(selected_elements.borrow().last().cloned()));
+    let cell_bindings = Rc::new(RefCell::new(Vec::<TableCellBinding>::new()));
+
     let row_store = gio::ListStore::new::<glib::BoxedAnyObject>();
     for row in &query_result.rows {
         row_store.append(&glib::BoxedAnyObject::new(ResultRowObject {
@@ -634,56 +749,201 @@ fn build_digital_first_result_widget(query_result: &QueryResult) -> gtk::Scrolle
         }));
     }
 
-    let selection = gtk::SingleSelection::new(Some(row_store.clone()));
-    let column_view = gtk::ColumnView::new(Some(selection.clone()));
+    /*
+     * Use NoSelection so GTK never paints its own selected row background.
+     * All row/cell/column state is tracked in AppState and rendered through
+     * our CSS classes, which keeps recycled rows from inheriting stale state.
+     */
+    let selection_model = gtk::NoSelection::new(Some(row_store.clone()));
+    let column_view = gtk::ColumnView::new(Some(selection_model.clone()));
     column_view.set_hexpand(true);
     column_view.set_vexpand(true);
     column_view.add_css_class("digital-first-view");
-    column_view.set_show_row_separators(true);
+    column_view.set_show_row_separators(false);
     column_view.set_single_click_activate(false);
-    let sampled_column_widths = measure_sampled_column_widths(&scroller, query_result);
+    apply_table_zoom_css(&column_view, zoom_percent);
+
+    column_view.append_column(&build_row_selector_column(
+        selected_elements.clone(),
+        anchor.clone(),
+        cell_bindings.clone(),
+        input_sender.clone(),
+    ));
 
     for (column_index, column) in query_result.columns.iter().enumerate() {
         column_view.append_column(&build_result_column(
             column.name.as_str(),
             column_index,
             sampled_column_widths[column_index],
+            selected_elements.clone(),
+            anchor.clone(),
+            cell_bindings.clone(),
+            input_sender.clone(),
         ));
     }
+    install_column_header_selection(
+        &column_view,
+        sampled_column_widths.clone(),
+        selected_elements.clone(),
+        anchor.clone(),
+        cell_bindings.clone(),
+        input_sender.clone(),
+    );
+
+    install_table_copy_shortcut(&scroller, query_result, selected_elements.clone());
+    refresh_table_selection_styles(&cell_bindings, &selected_elements.borrow());
 
     scroller.set_child(Some(&column_view));
     scroller
 }
 
-/// Builds one `ColumnViewColumn` that preserves the query-returned column order.
+/// Builds the virtualized row-selector column.
+fn build_row_selector_column(
+    selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
+    anchor: Rc<RefCell<Option<ReportSelection>>>,
+    cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> gtk::ColumnViewColumn {
+    let factory = gtk::SignalListItemFactory::new();
+    let setup_selected_elements = selected_elements.clone();
+    let setup_anchor = anchor.clone();
+    let setup_cell_bindings = cell_bindings.clone();
+    let setup_input_sender = input_sender.clone();
+    factory.connect_setup(move |_, list_item| {
+        let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        cell.set_width_request(ROW_SELECTOR_WIDTH_PX);
+        cell.set_hexpand(true);
+        cell.set_vexpand(true);
+        cell.set_halign(gtk::Align::Fill);
+        cell.set_valign(gtk::Align::Fill);
+        cell.add_css_class("table-result-cell");
+        set_widget_cursor(&cell, "right-arrow");
+
+        let label = gtk::Label::new(Some("›"));
+        label.set_xalign(0.5);
+        label.set_hexpand(true);
+        label.add_css_class("table-row-selector-cell");
+        cell.append(&label);
+
+        let row = Rc::new(Cell::new(0));
+        setup_cell_bindings.borrow_mut().push(TableCellBinding {
+            container: cell.clone(),
+            row: row.clone(),
+            column: 0,
+            role: TableCellRole::RowSelector,
+        });
+
+        install_selection_click_handler(
+            &cell,
+            move || ReportSelection::Row { row: row.get() },
+            setup_selected_elements.clone(),
+            setup_anchor.clone(),
+            setup_cell_bindings.clone(),
+            setup_input_sender.clone(),
+        );
+        list_item.set_child(Some(&cell));
+    });
+    let bind_selected_elements = selected_elements.clone();
+    let bind_cell_bindings = cell_bindings.clone();
+    factory.connect_bind(move |_, list_item| {
+        let row_index = list_item.position() as usize;
+        let cell = list_item
+            .child()
+            .and_downcast::<gtk::Box>()
+            .expect("Row selector cells should always be boxes.");
+        update_binding_row(&bind_cell_bindings, &cell, row_index);
+        let selection = bind_selected_elements.borrow();
+        set_selection_class(&cell, row_is_selected(&selection, row_index));
+    });
+
+    let column = gtk::ColumnViewColumn::new(Some(""), Some(factory.clone()));
+    column.set_fixed_width(ROW_SELECTOR_WIDTH_PX);
+    column.set_resizable(false);
+    column.set_expand(false);
+    column
+}
+
+/// Builds one virtualized `ColumnViewColumn` that preserves query-returned order.
 fn build_result_column(
     title: &str,
     column_index: usize,
     fixed_width: i32,
+    selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
+    anchor: Rc<RefCell<Option<ReportSelection>>>,
+    cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
+    input_sender: relm4::Sender<WorkspaceInput>,
 ) -> gtk::ColumnViewColumn {
     let factory = gtk::SignalListItemFactory::new();
+    let setup_selected_elements = selected_elements.clone();
+    let setup_anchor = anchor.clone();
+    let setup_cell_bindings = cell_bindings.clone();
+    let setup_input_sender = input_sender.clone();
     factory.connect_setup(move |_, list_item| {
+        let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        cell.set_width_request(fixed_width);
+        cell.set_hexpand(true);
+        cell.set_vexpand(true);
+        cell.set_halign(gtk::Align::Fill);
+        cell.set_valign(gtk::Align::Fill);
+        cell.add_css_class("table-result-cell");
+
         let label = gtk::Label::new(None);
         label.set_xalign(0.0);
-        label.set_selectable(true);
+        label.set_hexpand(true);
         label.set_single_line_mode(true);
         label.add_css_class("monospace");
-        list_item.set_child(Some(&label));
+        cell.append(&label);
+
+        let row = Rc::new(Cell::new(0));
+        setup_cell_bindings.borrow_mut().push(TableCellBinding {
+            container: cell.clone(),
+            row: row.clone(),
+            column: column_index,
+            role: TableCellRole::Data,
+        });
+
+        install_selection_click_handler(
+            &cell,
+            move || ReportSelection::DataCell {
+                row: row.get(),
+                column: column_index,
+            },
+            setup_selected_elements.clone(),
+            setup_anchor.clone(),
+            setup_cell_bindings.clone(),
+            setup_input_sender.clone(),
+        );
+        list_item.set_child(Some(&cell));
     });
+    let bind_selected_elements = selected_elements.clone();
+    let bind_cell_bindings = cell_bindings.clone();
     factory.connect_bind(move |_, list_item| {
         let Some(item) = list_item.item() else {
             return;
         };
+        let row_index = list_item.position() as usize;
         let row_object = item
             .downcast::<glib::BoxedAnyObject>()
             .expect("ColumnView rows should always be stored as BoxedAnyObject values.");
         let row = row_object.borrow::<ResultRowObject>();
         let cell_text = row.values.get(column_index).cloned().unwrap_or_default();
-        let label = list_item
+        let cell = list_item
             .child()
+            .and_downcast::<gtk::Box>()
+            .expect("ColumnView cell children should always be boxes.");
+        let label = cell
+            .first_child()
             .and_downcast::<gtk::Label>()
-            .expect("ColumnView row children should always be labels.");
+            .expect("ColumnView cell boxes should always contain labels.");
+
+        update_binding_row(&bind_cell_bindings, &cell, row_index);
         label.set_text(&cell_text);
+
+        let selection = bind_selected_elements.borrow();
+        set_selection_class(
+            &cell,
+            data_cell_is_selected(&selection, row_index, column_index),
+        );
     });
 
     let column = gtk::ColumnViewColumn::new(Some(title), Some(factory.clone()));
@@ -693,10 +953,226 @@ fn build_result_column(
     column
 }
 
+/// Installs whole-column selection on the ColumnView header hit area.
+fn install_column_header_selection(
+    column_view: &gtk::ColumnView,
+    column_widths: Vec<i32>,
+    selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
+    anchor: Rc<RefCell<Option<ReportSelection>>>,
+    cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
+    input_sender: relm4::Sender<WorkspaceInput>,
+) {
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let motion_column_widths = column_widths.clone();
+    motion.connect_motion(move |controller, x, y| {
+        let Some(widget) = controller.widget() else {
+            return;
+        };
+
+        if y <= COLUMN_SELECTOR_HIT_HEIGHT_PX {
+            if x < f64::from(ROW_SELECTOR_WIDTH_PX) {
+                set_widget_cursor(&widget, "pointer");
+            } else if column_from_view_x(x, &motion_column_widths).is_some() {
+                set_widget_cursor(&widget, "down-arrow");
+            } else {
+                widget.set_cursor(None);
+            }
+        } else {
+            widget.set_cursor(None);
+        }
+    });
+    column_view.add_controller(motion);
+
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_PRIMARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(move |gesture, _, x, y| {
+        if y > COLUMN_SELECTOR_HIT_HEIGHT_PX {
+            return;
+        }
+
+        let target = if x < f64::from(ROW_SELECTOR_WIDTH_PX) {
+            ReportSelection::All
+        } else {
+            let Some(column) = column_from_view_x(x, &column_widths) else {
+                return;
+            };
+            ReportSelection::Column { column }
+        };
+        let modifiers = gesture.current_event_state();
+        let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+            TableSelectionMode::Extend
+        } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            TableSelectionMode::Toggle
+        } else {
+            TableSelectionMode::Replace
+        };
+        let next_selection = apply_table_selection(
+            &selected_elements.borrow(),
+            anchor.borrow().as_ref(),
+            target.clone(),
+            mode,
+        );
+
+        if !matches!(mode, TableSelectionMode::Extend) {
+            *anchor.borrow_mut() = Some(target);
+        }
+        *selected_elements.borrow_mut() = next_selection.clone();
+        refresh_table_selection_styles(&cell_bindings, &next_selection);
+        input_sender.emit(WorkspaceInput::SelectReportElements(next_selection));
+    });
+    column_view.add_controller(click);
+}
+
+/// Maps one ColumnView x coordinate to a result-set column index.
+fn column_from_view_x(x: f64, column_widths: &[i32]) -> Option<usize> {
+    let mut offset = f64::from(ROW_SELECTOR_WIDTH_PX);
+    if x < offset {
+        return None;
+    }
+
+    for (column_index, width) in column_widths.iter().enumerate() {
+        offset += f64::from(*width);
+        if x < offset {
+            return Some(column_index);
+        }
+    }
+
+    None
+}
+
+/// Updates the tracked row for one recycled ColumnView cell.
+fn update_binding_row(
+    cell_bindings: &Rc<RefCell<Vec<TableCellBinding>>>,
+    container: &gtk::Box,
+    row_index: usize,
+) {
+    for binding in cell_bindings.borrow().iter() {
+        if binding.container == *container {
+            binding.row.set(row_index);
+            return;
+        }
+    }
+}
+
+/// Installs a click handler for table cells whose row index changes as GTK recycles rows.
+fn install_selection_click_handler<W, F>(
+    widget: &W,
+    target: F,
+    selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
+    anchor: Rc<RefCell<Option<ReportSelection>>>,
+    cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
+    input_sender: relm4::Sender<WorkspaceInput>,
+) where
+    W: IsA<gtk::Widget>,
+    F: Fn() -> ReportSelection + 'static,
+{
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+    gesture.connect_pressed(move |gesture, _, _, _| {
+        let target = target();
+        let modifiers = gesture.current_event_state();
+        let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+            TableSelectionMode::Extend
+        } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            TableSelectionMode::Toggle
+        } else {
+            TableSelectionMode::Replace
+        };
+        let next_selection = apply_table_selection(
+            &selected_elements.borrow(),
+            anchor.borrow().as_ref(),
+            target.clone(),
+            mode,
+        );
+
+        if !matches!(mode, TableSelectionMode::Extend) {
+            *anchor.borrow_mut() = Some(target);
+        }
+        *selected_elements.borrow_mut() = next_selection.clone();
+        refresh_table_selection_styles(&cell_bindings, &next_selection);
+        input_sender.emit(WorkspaceInput::SelectReportElements(next_selection));
+    });
+    widget.add_controller(gesture);
+}
+
+/// Refreshes CSS classes for all visible recycled table cells.
+fn refresh_table_selection_styles(
+    cell_bindings: &Rc<RefCell<Vec<TableCellBinding>>>,
+    selection: &[ReportSelection],
+) {
+    for binding in cell_bindings.borrow().iter() {
+        let is_selected = match binding.role {
+            TableCellRole::RowSelector => row_is_selected(selection, binding.row.get()),
+            TableCellRole::Data => {
+                data_cell_is_selected(selection, binding.row.get(), binding.column)
+                    || column_is_selected(selection, binding.column)
+            }
+        };
+        set_selection_class(&binding.container, is_selected);
+    }
+}
+
+/// Adds or removes the shared selected-table-cell CSS class.
+fn set_selection_class<W: IsA<gtk::Widget>>(widget: &W, is_selected: bool) {
+    if is_selected {
+        widget.add_css_class("selected-report-cell");
+    } else {
+        widget.remove_css_class("selected-report-cell");
+    }
+}
+
+/// Installs a local Ctrl+C handler for the table when global actions do not intercept it.
+fn install_table_copy_shortcut(
+    widget: &impl IsA<gtk::Widget>,
+    query_result: &QueryResult,
+    selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let query_result = query_result.clone();
+    key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
+        if !modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            || !matches!(key, gtk::gdk::Key::c | gtk::gdk::Key::C)
+        {
+            return glib::Propagation::Proceed;
+        }
+
+        let Some(text) = selection_to_clipboard_text(&query_result, &selected_elements.borrow())
+        else {
+            return glib::Propagation::Proceed;
+        };
+        if let Some(widget) = controller.widget() {
+            widget.display().clipboard().set_text(&text);
+            return glib::Propagation::Stop;
+        }
+
+        glib::Propagation::Proceed
+    });
+    widget.add_controller(key_controller);
+}
+
+/// Applies a hover cursor to one widget if the current platform theme provides it.
+fn set_widget_cursor(widget: &impl IsA<gtk::Widget>, cursor_name: &str) {
+    let resolved_name = match cursor_name {
+        "right-arrow" => ["right_ptr", "default"],
+        "down-arrow" => ["sb_down_arrow", "default"],
+        _ => [cursor_name, "default"],
+    };
+    if let Some(cursor) = resolved_name
+        .iter()
+        .find_map(|name| gtk::gdk::Cursor::from_name(name, None))
+    {
+        widget.set_cursor(Some(&cursor));
+    }
+}
+
 /// Measures approximate per-column widths from headers and sampled row content.
 fn measure_sampled_column_widths(
     scroller: &gtk::ScrolledWindow,
     query_result: &QueryResult,
+    zoom_percent: f64,
 ) -> Vec<i32> {
     let pango_context = scroller.create_pango_context();
     let layout = gtk::pango::Layout::new(&pango_context);
@@ -709,15 +1185,17 @@ fn measure_sampled_column_widths(
          * into unreadable columns, so we size each column from representative
          * content before handing the view to GTK.
          */
-        let mut max_width = measure_text_width(&layout, &column.name);
+        let mut max_width = measure_text_width(&layout, &column.name, zoom_percent);
 
         for &row_index in &sampled_row_indices {
             if let Some(value) = query_result.rows[row_index].values.get(column_index) {
-                max_width = max_width.max(measure_text_width(&layout, value));
+                max_width = max_width.max(measure_text_width(&layout, value, zoom_percent));
             }
         }
 
-        widths.push((max_width + COLUMN_WIDTH_PADDING_PX).max(COLUMN_MIN_WIDTH_PX));
+        let scaled_padding = scale_table_dimension(COLUMN_WIDTH_PADDING_PX, zoom_percent);
+        let scaled_min_width = scale_table_dimension(COLUMN_MIN_WIDTH_PX, zoom_percent);
+        widths.push((max_width + scaled_padding).max(scaled_min_width));
     }
 
     widths
@@ -748,10 +1226,50 @@ fn should_sample_remaining_row(row_index: usize) -> bool {
 }
 
 /// Measures one string with the current workspace font configuration.
-fn measure_text_width(layout: &gtk::pango::Layout, text: &str) -> i32 {
+fn measure_text_width(layout: &gtk::pango::Layout, text: &str, zoom_percent: f64) -> i32 {
     layout.set_text(text);
     let (width, _) = layout.pixel_size();
-    width
+    scale_table_dimension(width, zoom_percent)
+}
+
+/// Scales one table dimension using the current unsaved runtime zoom level.
+fn scale_table_dimension(value: i32, zoom_percent: f64) -> i32 {
+    /*
+     * We keep column sizing tied to the same zoom used by GTK CSS so larger
+     * text receives wider fixed columns instead of being clipped immediately.
+     */
+    ((value as f64) * normalized_table_zoom_scale(zoom_percent)).ceil() as i32
+}
+
+/// Applies one runtime-only font scale to the result table.
+fn apply_table_zoom_css(column_view: &gtk::ColumnView, zoom_percent: f64) {
+    column_view.add_css_class("digital-first-view-runtime-zoom");
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let font_percent = normalized_table_zoom_scale(zoom_percent) * 100.0;
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(&format!(
+        "
+        columnview.digital-first-view-runtime-zoom {{
+            font-size: {font_percent:.2}%;
+        }}
+        "
+    ));
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// Converts a user-entered percentage into a bounded multiplier for table CSS.
+fn normalized_table_zoom_scale(zoom_percent: f64) -> f64 {
+    if !zoom_percent.is_finite() {
+        return 1.0;
+    }
+
+    zoom_percent.clamp(5.0, 500.0) / 100.0
 }
 
 /// Builds the centered empty-workspace landing card.
@@ -815,43 +1333,49 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
+        #workspace-overlay-card,
         box.workspace-overlay-card {
             background-image: none;
-            background-color: alpha(@theme_bg_color, 0.96);
+            background-color: @theme_bg_color;
             border: 1px solid alpha(@theme_fg_color, 0.14);
             border-radius: 14px;
             box-shadow: 0 10px 28px alpha(black, 0.18);
             padding: 20px 24px;
         }
 
+        #workspace-overlay-card.workspace-overlay-card-error,
         box.workspace-overlay-card.workspace-overlay-card-error {
-            background-color: alpha(mix(@error_bg_color, @theme_bg_color, 0.82), 0.98);
+            background-image: none;
+            background-color: mix(@error_bg_color, @theme_bg_color, 0.82);
             border: 1px solid alpha(@error_fg_color, 0.28);
             box-shadow: 0 10px 28px alpha(@error_fg_color, 0.16);
         }
 
+        #workspace-overlay-card label.workspace-overlay-headline,
         box.workspace-overlay-card label.workspace-overlay-headline {
+            color: @theme_fg_color;
             font-weight: 700;
         }
 
-        box.workspace-overlay-card.workspace-overlay-card-error label.workspace-overlay-headline {
-            color: @error_fg_color;
-        }
-
+        #workspace-overlay-card label.workspace-overlay-detail,
         box.workspace-overlay-card label.workspace-overlay-detail {
             color: alpha(@theme_fg_color, 0.92);
         }
 
+        #workspace-overlay-card.workspace-overlay-card-error label.workspace-overlay-detail,
         box.workspace-overlay-card.workspace-overlay-card-error label.workspace-overlay-detail {
             color: alpha(@theme_fg_color, 0.96);
         }
 
+        #workspace-overlay-card box.workspace-overlay-footer,
         box.workspace-overlay-card box.workspace-overlay-footer {
             margin-top: 8px;
             padding-top: 8px;
             border-top: 1px solid alpha(@theme_fg_color, 0.1);
         }
 
+        #workspace-overlay-card button.workspace-overlay-retry,
+        #workspace-overlay-card button.workspace-overlay-secondary,
         box.workspace-overlay-card button.workspace-overlay-retry,
         box.workspace-overlay-card button.workspace-overlay-secondary {
             margin-top: 0;
@@ -862,16 +1386,83 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: #fff0f3;
         }
 
-        columnview.digital-first-view header button {
-            font-weight: 700;
-            background-image: none;
-            background-color: alpha(@theme_fg_color, 0.08);
-            border-radius: 0;
-            box-shadow: none;
+        grid.digital-first-grid {
+            background-color: transparent;
         }
 
-        columnview.digital-first-view header button label {
+        box.table-header-cell,
+        box.table-empty-cell {
+            background-image: none;
+            background-color: alpha(@theme_fg_color, 0.08);
+            border-bottom: 1px solid alpha(@theme_fg_color, 0.18);
+            border-right: 1px solid alpha(@theme_fg_color, 0.10);
+            min-height: 25px;
+        }
+
+        box.table-header-cell label {
+            background-image: none;
             font-weight: 700;
+        }
+
+        box.table-result-cell {
+            padding: 0;
+            background-image: none;
+            background-color: transparent;
+            border-width: 0;
+            box-shadow: inset -0.5px -0.5px alpha(@theme_fg_color, 0.14);
+            min-height: 34px;
+        }
+
+        box.table-result-cell label {
+            padding-left: 6px;
+            padding-right: 6px;
+            background-image: none;
+            background-color: transparent;
+        }
+
+        box.table-result-cell.selected-report-cell,
+        box.table-result-cell.selected-report-cell label,
+        button.selected-report-cell {
+            background-image: none;
+            background-color: #d8ebff;
+            color: @theme_fg_color;
+        }
+
+        columnview.digital-first-view header button {
+            font-weight: 700;
+        }
+
+        columnview.digital-first-view row:selected,
+        columnview.digital-first-view row:selected:hover {
+            background-image: none;
+            background-color: transparent;
+            color: @theme_fg_color;
+        }
+
+        columnview.digital-first-view row,
+        columnview.digital-first-view cell {
+            padding: 0;
+            margin: 0;
+            border-width: 0;
+            background-image: none;
+        }
+
+        box.table-column-selector-row {
+            background-color: alpha(@theme_fg_color, 0.04);
+        }
+
+        button.table-column-selector {
+            min-height: 14px;
+            padding: 0;
+            border-radius: 0;
+            border-width: 0 1px 1px 0;
+            border-color: alpha(@theme_fg_color, 0.12);
+            background-image: none;
+            background-color: alpha(@theme_fg_color, 0.04);
+        }
+
+        label.table-row-selector-cell {
+            color: alpha(@theme_fg_color, 0.55);
         }
         ",
     );

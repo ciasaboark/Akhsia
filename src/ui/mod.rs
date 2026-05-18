@@ -1,3 +1,4 @@
+mod about_window;
 mod format_toolbar;
 mod main_toolbar;
 mod manage_connections;
@@ -5,21 +6,25 @@ mod manage_prompts;
 mod menu_bar;
 mod new_report_dialog;
 mod prompt_editor;
+mod prompt_runner;
 mod shell;
 mod status_bar;
 mod workspace;
 
 use crate::state::ReportLayout;
 
+pub(crate) use about_window::show_about_window;
 pub(crate) use format_toolbar::{FormatToolbarComponent, FormatToolbarInput};
-pub(crate) use main_toolbar::MainToolbarComponent;
-pub(crate) use manage_connections::show_manage_connections_window;
+pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
+pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
 pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
 pub(crate) use new_report_dialog::{
-    EditReportDraft, NewReportDraft, SqlCompletionMetadataProvider, show_edit_query_dialog,
-    show_imported_report_dialog, show_new_report_dialog, unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, SqlCompletionMetadataProvider,
+    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_new_report_dialog,
+    unsafe_sql_statement_names,
 };
+pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
 pub(crate) use workspace::{WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput};
@@ -44,9 +49,12 @@ pub(crate) enum ShellCommand {
     Find,
     Zoom,
     EditQuery,
+    EditQueryAtTab(ReportDialogInitialTab),
     RefreshData,
     ManageConnections,
+    EditActiveConnection,
     ManagePrompts,
+    ShowPrompt,
     Connect,
     Disconnect,
     ConnectionInfo,
@@ -58,8 +66,6 @@ pub(crate) enum ShellCommand {
     AlignLeft,
     AlignCenter,
     AlignRight,
-    ZoomIn,
-    ZoomOut,
     ApplyZoomPercent(String),
     ActivateWindow(u64),
     SelectConnection(Option<String>),

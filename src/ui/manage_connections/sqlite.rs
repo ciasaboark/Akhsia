@@ -67,6 +67,7 @@ pub(super) fn attach_file_path_editor_row(
     template: ConnectionFieldTemplate,
     previous_values: &std::collections::HashMap<String, String>,
     field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
+    on_changed: Option<Rc<dyn Fn()>>,
 ) {
     let value = Rc::new(RefCell::new(
         previous_values
@@ -99,8 +100,15 @@ pub(super) fn attach_file_path_editor_row(
         let display = display.clone();
         let metadata = metadata.clone();
         let value = value.clone();
+        let on_changed = on_changed.clone();
         browse_button.connect_clicked(move |_| {
-            show_file_picker(&parent, value.clone(), display.clone(), metadata.clone());
+            show_file_picker(
+                &parent,
+                value.clone(),
+                display.clone(),
+                metadata.clone(),
+                on_changed.clone(),
+            );
         });
     }
 
@@ -175,6 +183,7 @@ fn show_file_picker(
     value: Rc<RefCell<String>>,
     display: gtk::Label,
     metadata: gtk::Label,
+    on_changed: Option<Rc<dyn Fn()>>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
         .title("Select SQLite Database")
@@ -207,6 +216,9 @@ fn show_file_picker(
             *value.borrow_mut() = selected_path.clone();
             update_file_path_display(&display, &selected_path);
             update_metadata_label(&metadata, &selected_path);
+            if let Some(on_changed) = on_changed.as_ref() {
+                on_changed();
+            }
         }
         dialog.close();
     });

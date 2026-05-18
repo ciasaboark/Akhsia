@@ -21,6 +21,8 @@ pub(crate) struct MenuBarState {
     pub(crate) active_report_can_save: bool,
     /// Indicates whether the active report has data that can be exported.
     pub(crate) active_report_can_export: bool,
+    /// Indicates whether the active report uses at least one prompt token.
+    pub(crate) active_report_uses_prompts: bool,
     /// Indicates whether the active report references a known saved connection.
     pub(crate) active_connection_exists: bool,
     /// Indicates whether the active report's selected connection is currently connected.
@@ -31,6 +33,10 @@ pub(crate) struct MenuBarState {
     pub(crate) active_report_id: Option<u64>,
     /// Records which renderer the active report currently uses.
     pub(crate) active_report_layout: Option<ReportLayout>,
+    /// Indicates whether the active report is currently displayed as a table.
+    pub(crate) active_report_is_table_view: bool,
+    /// Indicates whether the active table selection can be copied.
+    pub(crate) active_table_selection_can_copy: bool,
 }
 
 /// Stores the data required to render one entry in the Window menu.
@@ -53,6 +59,7 @@ impl From<&AppState> for MenuBarState {
                 .active_report()
                 .and_then(|report| report.current_result.as_ref())
                 .is_some(),
+            active_report_uses_prompts: value.active_report_uses_defined_prompt_tokens(),
             active_connection_exists: value.active_connection_exists(),
             active_connection_connected: value.active_connection_is_connected(),
             open_reports: value
@@ -65,6 +72,8 @@ impl From<&AppState> for MenuBarState {
                 .collect(),
             active_report_id: value.active_report_id,
             active_report_layout: value.active_report_layout(),
+            active_report_is_table_view: value.active_report_is_table_view(),
+            active_table_selection_can_copy: value.active_table_selection_can_copy(),
         }
     }
 }
@@ -91,13 +100,16 @@ pub(crate) struct MenuBarComponent {
     edit_query_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
     manage_prompts_action: gio::SimpleAction,
+    show_prompt_action: gio::SimpleAction,
     manage_connections_action: gio::SimpleAction,
     connect_action: gio::SimpleAction,
     disconnect_action: gio::SimpleAction,
     connection_info_action: gio::SimpleAction,
     no_reports_open_action: gio::SimpleAction,
     activate_window_action: gio::SimpleAction,
+    file_menu: gio::Menu,
     window_menu: gio::Menu,
+    edit_menu: gio::Menu,
 }
 
 /// Defines the messages consumed by the menu bar component itself.
@@ -147,8 +159,14 @@ impl SimpleComponent for MenuBarComponent {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let file_menu = build_file_menu(state.active_report_is_table_view);
         let window_menu = build_window_menu();
-        let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(&window_menu)));
+        let edit_menu = build_edit_menu(state.active_report_is_table_view);
+        let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(
+            &file_menu,
+            &window_menu,
+            &edit_menu,
+        )));
         let action_group = gio::SimpleActionGroup::new();
 
         install_command_action(
@@ -286,6 +304,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::ManagePrompts,
         );
+        let show_prompt_action = install_command_action(
+            &action_group,
+            "show-prompt",
+            sender.input_sender(),
+            ShellCommand::ShowPrompt,
+        );
         let manage_connections_action = install_command_action(
             &action_group,
             "manage-connections",
@@ -388,13 +412,16 @@ impl SimpleComponent for MenuBarComponent {
             edit_query_action,
             refresh_data_action,
             manage_prompts_action,
+            show_prompt_action,
             manage_connections_action,
             connect_action,
             disconnect_action,
             connection_info_action,
             no_reports_open_action,
             activate_window_action,
+            file_menu,
             window_menu,
+            edit_menu,
         };
         let widgets = view_output!();
         model.refresh_stateful_actions();
@@ -475,12 +502,22 @@ impl MenuBarComponent {
             .set_enabled(self.state.has_loaded_report);
         self.export_action
             .set_enabled(self.state.active_report_can_export);
-        self.print_action.set_enabled(self.state.has_loaded_report);
-        self.undo_action.set_enabled(self.state.has_loaded_report);
-        self.redo_action.set_enabled(self.state.has_loaded_report);
-        self.cut_action.set_enabled(self.state.has_loaded_report);
-        self.copy_action.set_enabled(self.state.has_loaded_report);
-        self.paste_action.set_enabled(self.state.has_loaded_report);
+        self.print_action
+            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+        self.undo_action
+            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+        self.redo_action
+            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+        self.cut_action
+            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+        self.copy_action
+            .set_enabled(if self.state.active_report_is_table_view {
+                self.state.active_table_selection_can_copy
+            } else {
+                self.state.has_loaded_report
+            });
+        self.paste_action
+            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
         self.find_action.set_enabled(self.state.has_loaded_report);
         self.zoom_action.set_enabled(self.state.has_loaded_report);
         self.table_layout_action
@@ -492,6 +529,8 @@ impl MenuBarComponent {
             .set_enabled(self.state.has_loaded_report);
         self.manage_prompts_action
             .set_enabled(self.state.has_loaded_report);
+        self.show_prompt_action
+            .set_enabled(self.state.active_report_uses_prompts);
         self.manage_connections_action.set_enabled(true);
 
         /*
@@ -510,11 +549,13 @@ impl MenuBarComponent {
         self.no_reports_open_action.set_enabled(false);
         self.activate_window_action
             .set_enabled(self.state.has_loaded_report);
+        rebuild_file_menu(&self.file_menu, self.state.active_report_is_table_view);
         rebuild_window_menu(
             &self.window_menu,
             &self.state.open_reports,
             self.state.active_report_id,
         );
+        rebuild_edit_menu(&self.edit_menu, self.state.active_report_is_table_view);
     }
 }
 
@@ -559,21 +600,31 @@ fn install_activate_window_action(
 }
 
 /// Builds the menu model used by the popover menu bar.
-fn build_menu_model(window_menu: &gio::Menu) -> gio::Menu {
+fn build_menu_model(
+    file_menu: &gio::Menu,
+    window_menu: &gio::Menu,
+    edit_menu: &gio::Menu,
+) -> gio::Menu {
     let root = gio::Menu::new();
-    root.append_submenu(Some("_File"), &build_file_menu());
-    root.append_submenu(Some("_Edit"), &build_edit_menu());
+    root.append_submenu(Some("_File"), file_menu);
+    root.append_submenu(Some("_Edit"), edit_menu);
     root.append_submenu(Some("_View"), &build_view_menu());
     root.append_submenu(Some("_Report"), &build_report_menu());
-    root.append_submenu(Some("_Database"), &build_database_menu());
+    root.append_submenu(Some("_Connection"), &build_database_menu());
     root.append_submenu(Some("_Window"), window_menu);
     root.append_submenu(Some("_Help"), &build_help_menu());
     root
 }
 
 /// Builds the File menu for document lifecycle commands.
-fn build_file_menu() -> gio::Menu {
+fn build_file_menu(active_report_is_table_view: bool) -> gio::Menu {
     let menu = gio::Menu::new();
+    populate_file_menu(&menu, active_report_is_table_view);
+    menu
+}
+
+/// Populates the File menu for the active renderer.
+fn populate_file_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
     append_menu_action_with_accel(&menu, "_New", "menu.new", "<Primary>n");
     append_menu_action_with_accel(&menu, "_Open", "menu.open", "<Primary>o");
     append_menu_action(&menu, "_Import", "menu.import");
@@ -582,25 +633,47 @@ fn build_file_menu() -> gio::Menu {
     append_menu_action_with_accel(&menu, "_Save", "menu.save", "<Primary>s");
     append_menu_action_with_accel(&menu, "Save _As", "menu.save-as", "<Primary><Shift>s");
     append_menu_action_with_accel(&menu, "_Export", "menu.export", "<Primary>e");
-    menu.append_section(None, &gio::Menu::new());
-    append_menu_action_with_accel(&menu, "_Print", "menu.print", "<Primary>p");
+    if !active_report_is_table_view {
+        menu.append_section(None, &gio::Menu::new());
+        append_menu_action_with_accel(&menu, "_Print", "menu.print", "<Primary>p");
+    }
     menu.append_section(None, &gio::Menu::new());
     append_menu_action(&menu, "E_xit", "menu.exit");
-    menu
+}
+
+/// Rebuilds the File menu when the active renderer changes command availability.
+fn rebuild_file_menu(file_menu: &gio::Menu, active_report_is_table_view: bool) {
+    file_menu.remove_all();
+    populate_file_menu(file_menu, active_report_is_table_view);
 }
 
 /// Builds the Edit menu for editor and clipboard commands.
-fn build_edit_menu() -> gio::Menu {
+fn build_edit_menu(active_report_is_table_view: bool) -> gio::Menu {
     let menu = gio::Menu::new();
-    append_menu_action_with_accel(&menu, "_Undo", "menu.undo", "<Primary>z");
-    append_menu_action_with_accel(&menu, "_Redo", "menu.redo", "<Primary><Shift>z");
-    menu.append_section(None, &gio::Menu::new());
-    append_menu_action_with_accel(&menu, "Cu_t", "menu.cut", "<Primary>x");
-    append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
-    append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");
-    menu.append_section(None, &gio::Menu::new());
-    append_menu_action_with_accel(&menu, "_Find", "menu.find", "<Primary>f");
+    populate_edit_menu(&menu, active_report_is_table_view);
     menu
+}
+
+/// Populates the Edit menu for the active renderer.
+fn populate_edit_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
+    if !active_report_is_table_view {
+        append_menu_action_with_accel(menu, "_Undo", "menu.undo", "<Primary>z");
+        append_menu_action_with_accel(menu, "_Redo", "menu.redo", "<Primary><Shift>z");
+        menu.append_section(None, &gio::Menu::new());
+        append_menu_action_with_accel(menu, "Cu_t", "menu.cut", "<Primary>x");
+    }
+    append_menu_action_with_accel(menu, "_Copy", "menu.copy", "<Primary>c");
+    if !active_report_is_table_view {
+        append_menu_action_with_accel(menu, "_Paste", "menu.paste", "<Primary>v");
+    }
+    menu.append_section(None, &gio::Menu::new());
+    append_menu_action_with_accel(menu, "_Find", "menu.find", "<Primary>f");
+}
+
+/// Rebuilds the Edit menu when the active renderer changes command availability.
+fn rebuild_edit_menu(edit_menu: &gio::Menu, active_report_is_table_view: bool) {
+    edit_menu.remove_all();
+    populate_edit_menu(edit_menu, active_report_is_table_view);
 }
 
 /// Builds the View menu including toolbar visibility toggles.
@@ -629,11 +702,17 @@ fn build_report_menu() -> gio::Menu {
     menu.append_section(None, &gio::Menu::new());
     append_menu_action_with_accel(&menu, "Edit _Query", "menu.edit-query", "<Primary>q");
     append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
+    append_menu_action_with_accel(
+        &menu,
+        "Show _Prompt",
+        "menu.show-prompt",
+        "<Primary><Shift>p",
+    );
     append_menu_action_with_accel(&menu, "_Refresh", "menu.refresh-data", "F5");
     menu
 }
 
-/// Builds the Database menu for connection-related commands.
+/// Builds the Connection menu for connection-related commands.
 fn build_database_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     append_menu_action(&menu, "_Manage Connections", "menu.manage-connections");

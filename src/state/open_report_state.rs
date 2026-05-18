@@ -1,8 +1,13 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{ExecutionState, QueryResult, ReportDefinition, ReportPreview};
+use crate::prompt_validation::PromptValidationStatus;
+
+/// Default runtime zoom applied when an open report has not been adjusted.
+pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;
 
 /// Stores the runtime state for one report currently opened in the application.
 #[derive(Clone, Debug)]
@@ -21,12 +26,18 @@ pub(crate) struct OpenReportState {
     pub(crate) dirty: bool,
     /// Stores the current query results returned during this application session.
     pub(crate) current_result: Option<Arc<QueryResult>>,
+    /// Stores the unsaved table/page zoom for this application session.
+    pub(crate) runtime_zoom_percent: f64,
     /// Records when the current result set was last fetched successfully.
     pub(crate) last_refreshed_at: Option<SystemTime>,
     /// Tracks the runtime execution status of the report query.
     pub(crate) execution_state: ExecutionState,
     /// Stores the latest captured screenshot-like preview for this open report.
     pub(crate) preview: Option<ReportPreview>,
+    /// Stores runtime prompt values entered during this application session.
+    pub(crate) prompt_values: HashMap<String, String>,
+    /// Stores runtime prompt validation state keyed by variable name.
+    pub(crate) prompt_validation: HashMap<String, PromptValidationStatus>,
 }
 
 impl OpenReportState {
@@ -61,5 +72,14 @@ impl OpenReportState {
         }
 
         format!("{}.akh", self.report.title)
+    }
+
+    /// Returns the current runtime zoom clamped into the supported range.
+    pub(crate) fn normalized_runtime_zoom_percent(&self) -> f64 {
+        if !self.runtime_zoom_percent.is_finite() {
+            return DEFAULT_RUNTIME_ZOOM_PERCENT;
+        }
+
+        self.runtime_zoom_percent.clamp(5.0, 500.0)
     }
 }

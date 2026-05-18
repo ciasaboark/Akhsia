@@ -2,3 +2,27 @@
 /target/
 Cargo.lock
 Impromptu/
+
+# Desktop packaging output.
+/dist/
+/artifacts/
+/release/
+/releases/
+/packages/
+
+# In-project temporary work folders.
+/tmp/
+/.tmp/
+
+# Desktop release artifacts that may be generated outside the output folders.
+*.AppImage
+*.appimage
+*.deb
+*.rpm
+*.msi
+*.dmg
+*.pkg
+*.exe
+
+# Auto-generated files.
+src/generated/

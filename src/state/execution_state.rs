@@ -1,3 +1,14 @@
+/// Identifies one action button that can be shown on an execution error card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExecutionErrorAction {
+    /// Reopen the query editor for the active report.
+    EditQuery,
+    /// Open the prompt manager for the active report.
+    ManagePrompts,
+    /// Retry the active report execution.
+    Retry,
+}
+
 /// Tracks the runtime execution status of an open report.
 #[derive(Clone, Debug)]
 pub(crate) enum ExecutionState {
@@ -23,6 +34,8 @@ pub(crate) enum ExecutionState {
         headline: String,
         /// User-facing error message for the failed execution.
         message: String,
+        /// Action buttons that should be shown on the error card.
+        actions: Vec<ExecutionErrorAction>,
     },
 }
 

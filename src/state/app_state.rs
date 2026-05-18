@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use relm4::gtk::glib;
 
 use super::{
-    ConnectionProfile, ConnectionRuntimeState, OpenReportState, ReportLayout, ReportSelection,
-    UiState,
+    ConnectionProfile, ConnectionRuntimeState, OpenReportState, QueryPart, ReportLayout,
+    ReportSelection, UiState,
 };
 
 /// Stores the authoritative cross-component state for the running application.
@@ -17,6 +17,8 @@ pub(crate) struct AppState {
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
     /// Tracks runtime connection state keyed by connection name.
     pub(crate) connection_runtime_states: HashMap<String, ConnectionRuntimeState>,
+    /// Tracks the footer-selected connection when no report-specific connection is active.
+    pub(crate) selected_connection_name: Option<String>,
     /// Tracks the reports that are currently loaded into the workspace.
     pub(crate) loaded_reports: Vec<OpenReportState>,
     /// Records the currently active report identifier, if one is open.
@@ -40,10 +42,7 @@ impl AppState {
 
     /// Returns the status-bar text for the current active report connection state.
     pub(crate) fn connection_status_text(&self) -> String {
-        let Some(active_report) = self.active_report() else {
-            return String::from("No Connection");
-        };
-        let Some(connection_name) = active_report.active_connection_name() else {
+        let Some(connection_name) = self.footer_connection_name() else {
             return String::from("No Connection");
         };
         let runtime_state = self.runtime_state_for_connection_name(connection_name);
@@ -53,7 +52,10 @@ impl AppState {
     /// Returns the main window title based on the currently active report.
     pub(crate) fn window_title(&self) -> String {
         self.active_report()
-            .map(|report| format!("Aksia - [{}]", report.title()))
+            .map(|report| {
+                let dirty_prefix = if report.dirty { "* " } else { "" };
+                format!("Aksia - [{dirty_prefix}{}]", report.title())
+            })
             .unwrap_or_else(|| String::from("Akhsia"))
     }
 
@@ -111,6 +113,25 @@ impl AppState {
             .map(|connection_name| self.runtime_state_for_connection_name(connection_name))
     }
 
+    /// Returns the connection currently selected by the footer controls.
+    pub(crate) fn footer_connection_name(&self) -> Option<&str> {
+        self.active_connection_name()
+            .or(self.selected_connection_name.as_deref())
+    }
+
+    /// Returns whether the footer currently points at a saved connection profile.
+    pub(crate) fn footer_connection_exists(&self) -> bool {
+        self.footer_connection_name()
+            .and_then(|connection_name| self.connection_profile_by_name(connection_name))
+            .is_some()
+    }
+
+    /// Returns the runtime state for the footer-selected connection, if one exists.
+    pub(crate) fn footer_connection_runtime_state(&self) -> Option<ConnectionRuntimeState> {
+        self.footer_connection_name()
+            .map(|connection_name| self.runtime_state_for_connection_name(connection_name))
+    }
+
     /// Returns the saved connection profile matching the supplied name.
     pub(crate) fn connection_profile_by_name(
         &self,
@@ -154,6 +175,17 @@ impl AppState {
                 .iter()
                 .any(|candidate| candidate == connection_name)
         });
+        if self
+            .selected_connection_name
+            .as_ref()
+            .is_some_and(|connection_name| {
+                !valid_names
+                    .iter()
+                    .any(|candidate| candidate == connection_name)
+            })
+        {
+            self.selected_connection_name = None;
+        }
         self.connection_profiles = connection_profiles;
     }
 
@@ -189,15 +221,57 @@ impl AppState {
         !self.selected_report_elements.is_empty()
     }
 
+    /// Returns whether the active report is currently using the table renderer.
+    pub(crate) fn active_report_is_table_view(&self) -> bool {
+        matches!(
+            self.active_report_layout(),
+            Some(super::ReportLayout::Table)
+        )
+    }
+
+    /// Returns whether the active table view can copy selected report values.
+    pub(crate) fn active_table_selection_can_copy(&self) -> bool {
+        self.active_report_is_table_view()
+            && self
+                .active_report()
+                .and_then(|report| report.current_result.as_ref())
+                .is_some()
+            && self.has_report_selection()
+    }
+
     /// Returns whether a report is currently active for document-scoped controls.
     pub(crate) fn has_active_report(&self) -> bool {
         self.active_report().is_some()
     }
 
+    /// Returns whether the active report has defined prompts referenced by its query parts.
+    pub(crate) fn active_report_uses_defined_prompt_tokens(&self) -> bool {
+        let Some(active_report) = self.active_report() else {
+            return false;
+        };
+        let defined_prompts = active_report
+            .report
+            .prompts
+            .iter()
+            .map(|prompt| prompt.variable_name.as_str())
+            .collect::<std::collections::HashSet<_>>();
+
+        active_report
+            .report
+            .query_parts
+            .iter()
+            .any(|part| match part {
+                QueryPart::Prompt { variable_name } => {
+                    defined_prompts.contains(variable_name.as_str())
+                }
+                QueryPart::Text { .. } => false,
+            })
+    }
+
     /// Returns the active report zoom percentage, defaulting to 100% when none exists.
     pub(crate) fn active_zoom_percent(&self) -> f64 {
         self.active_report()
-            .map(|report| report.report.normalized_zoom_percent())
+            .map(OpenReportState::normalized_runtime_zoom_percent)
             .unwrap_or(super::ReportDefinition::DEFAULT_ZOOM_PERCENT)
     }
 
@@ -214,8 +288,7 @@ impl AppState {
     /// Applies one new zoom percentage to the active report after clamping it.
     pub(crate) fn set_active_report_zoom_percent(&mut self, zoom_percent: f64) {
         if let Some(active_report) = self.active_report_mut() {
-            active_report.report.zoom_percent = clamp_zoom_percent(zoom_percent);
-            active_report.dirty = true;
+            active_report.runtime_zoom_percent = clamp_zoom_percent(zoom_percent);
         }
     }
 
@@ -236,6 +309,7 @@ impl Default for AppState {
             ui: UiState::default(),
             connection_profiles: Vec::new(),
             connection_runtime_states: HashMap::new(),
+            selected_connection_name: None,
             loaded_reports: Vec::new(),
             active_report_id: None,
             selected_report_elements: Vec::new(),

@@ -17,13 +17,31 @@ pub(super) fn find_prompts(contents_text: &str, contents_bytes: &[u8]) -> Vec<Im
 }
 
 /// Correlates prompt definitions with placeholder slots found in SQL regions.
-pub(super) fn assign_prompt_slots(_prompts: &mut [ImportedPrompt], _sql_regions: &[Vec<u8>]) {
-    /*
-     * The Python prototype used prompt slot assignment to replace binary SQL
-     * markers with prompt names. The first Akhsia importer surfaces prompt
-     * definitions as comments and leaves unknown SQL markers as generic tokens,
-     * which avoids assigning the wrong prompt to a placeholder.
-     */
+pub(super) fn assign_prompt_slots(prompts: &mut [ImportedPrompt], sql_regions: &[Vec<u8>]) {
+    let markers = prompt_markers_from_sql_regions(sql_regions);
+    for (prompt, marker) in prompts.iter_mut().zip(markers) {
+        prompt.sql_token = Some(marker);
+    }
+}
+
+/// Extracts unique binary prompt markers in deterministic Cognos slot order.
+fn prompt_markers_from_sql_regions(sql_regions: &[Vec<u8>]) -> Vec<String> {
+    let mut markers = Vec::<(u8, u8)>::new();
+    for region in sql_regions {
+        for window in region.windows(6) {
+            if window[0] == 0x29 && window[1] == 0x00 && window[3] == 0x80 && window[5] == 0x00 {
+                let marker = (window[2], window[4]);
+                if !markers.contains(&marker) {
+                    markers.push(marker);
+                }
+            }
+        }
+    }
+    markers.sort_unstable();
+    markers
+        .into_iter()
+        .map(|(group, slot)| format!("%prompt_{group:02x}_{slot:02x}%"))
+        .collect()
 }
 
 /// Extracts prompt definitions directly from raw prompt records.
@@ -142,6 +160,8 @@ fn parse_length_prefixed_prompt_at(
             source_kind: Some(record_kind.source_label().to_string()),
             source_path: extract_prompt_source_path(record_kind, &record_text),
             sort_order: None,
+            sql_token: None,
+            import_warning: None,
         },
         boundary.next_position,
     ))
@@ -462,6 +482,8 @@ fn build_text_prompt(
         source_kind: Some(record_kind.source_label().to_string()),
         source_path,
         sort_order: None,
+        sql_token: None,
+        import_warning: None,
     }
 }
 

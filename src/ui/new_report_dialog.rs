@@ -16,14 +16,28 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
 use crate::sql_completion::{SqlMetadata, complete_sql};
-use crate::state::{ConnectionProfile, ConnectionType};
+use crate::state::{ConnectionProfile, ConnectionType, QueryPart, ReportPrompt};
+
+use super::manage_prompts::build_prompt_manager_panel;
 
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
 const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
+const SQL_PROMPT_TOKEN_TAG_NAME: &str = "sql-prompt-token";
 const VALIDATION_DEBOUNCE_DELAY_MS: u64 = 250;
 const VALIDATION_MAX_INTERVAL_MS: u64 = 1_500;
 const UNSAFE_SQL_EDITOR_CLASS: &str = "unsafe-sql-editor";
 const SQL_VARIANTS: [&str; 5] = ["Generic SQL", "Snowflake", "PostgreSQL", "MySQL", "SQLite"];
+
+/// Identifies which tab should be selected when the report editor opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportDialogInitialTab {
+    /// Show the report metadata fields.
+    Info,
+    /// Show the SQL query editor and focus the SQL text input.
+    Query,
+    /// Show the prompt manager page.
+    Prompts,
+}
 
 /// Supplies completion metadata for the selected connection name.
 pub(crate) type SqlCompletionMetadataProvider = Rc<dyn Fn(Option<&str>) -> Option<SqlMetadata>>;
@@ -35,10 +49,16 @@ pub(crate) struct NewReportDraft {
     pub(crate) title: String,
     /// Optional user-facing description for the report.
     pub(crate) description: Option<String>,
+    /// Optional user-facing author or owner information for the report.
+    pub(crate) author: Option<String>,
     /// SQL dialect chosen for the report.
     pub(crate) sql_variant: String,
     /// SQL text entered by the user.
     pub(crate) query_text: String,
+    /// Structured query parts that identify prompt tokens unambiguously.
+    pub(crate) query_parts: Vec<QueryPart>,
+    /// Prompt definitions created with the report.
+    pub(crate) prompts: Vec<ReportPrompt>,
     /// Whether non-SELECT or mutating SQL should be rejected.
     pub(crate) safe_mode: bool,
     /// Saved connection name initially associated with the report.
@@ -52,10 +72,16 @@ pub(crate) struct EditReportDraft {
     pub(crate) title: String,
     /// Optional user-facing description currently associated with the report.
     pub(crate) description: Option<String>,
+    /// Optional user-facing author or owner information currently associated with the report.
+    pub(crate) author: Option<String>,
     /// SQL dialect currently associated with the report.
     pub(crate) sql_variant: String,
     /// SQL text currently stored by the report.
     pub(crate) query_text: String,
+    /// Structured query parts currently stored by the report.
+    pub(crate) query_parts: Vec<QueryPart>,
+    /// Prompt definitions currently stored by the report.
+    pub(crate) prompts: Vec<ReportPrompt>,
     /// Whether non-SELECT or mutating SQL should be rejected.
     pub(crate) safe_mode: bool,
     /// Saved connection name currently associated with the report.
@@ -110,6 +136,8 @@ struct SqlKeywordCompletion {
     connection_name: Rc<RefCell<Option<String>>>,
     /// App-owned metadata provider with long-lived connection caching.
     metadata_provider: SqlCompletionMetadataProvider,
+    /// Prompt variable names available to insert in the current report query.
+    prompt_names: Rc<RefCell<Vec<String>>>,
 }
 
 /// Distinguishes between create-report and edit-query dialog behavior.
@@ -137,12 +165,17 @@ pub(crate) fn show_new_report_dialog<F>(
         Some(NewReportDraft {
             title: suggested_title,
             description: None,
+            author: None,
             sql_variant: String::from("Generic SQL"),
             query_text: String::new(),
+            query_parts: QueryPart::from_query_text(String::new()),
+            prompts: Vec::new(),
             safe_mode: true,
             connection_name: None,
         }),
+        Vec::new(),
         ReportDialogMode::Create(Rc::new(on_create)),
+        ReportDialogInitialTab::Info,
     );
 }
 
@@ -154,6 +187,7 @@ pub(crate) fn show_imported_report_dialog<F>(
     title: String,
     description: String,
     query_text: String,
+    prompts: Vec<ReportPrompt>,
     on_create: F,
 ) where
     F: Fn(NewReportDraft) + 'static,
@@ -165,21 +199,28 @@ pub(crate) fn show_imported_report_dialog<F>(
         Some(NewReportDraft {
             title,
             description: (!description.trim().is_empty()).then_some(description),
+            author: None,
             sql_variant: String::from("Generic SQL"),
-            query_text,
+            query_text: query_text.clone(),
+            query_parts: QueryPart::from_query_text(query_text),
+            prompts: prompts.clone(),
             safe_mode: true,
             connection_name: None,
         }),
+        prompts,
         ReportDialogMode::Create(Rc::new(on_create)),
+        ReportDialogInitialTab::Info,
     );
 }
 
-/// Opens the shared query editor for one existing report.
-pub(crate) fn show_edit_query_dialog<F>(
+/// Opens the shared query editor for one existing report on a specific tab.
+pub(crate) fn show_edit_query_dialog_at_tab<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
     metadata_provider: SqlCompletionMetadataProvider,
     draft: EditReportDraft,
+    prompts: Vec<ReportPrompt>,
+    initial_tab: ReportDialogInitialTab,
     on_accept: F,
 ) where
     F: Fn(EditReportDraft) + 'static,
@@ -191,12 +232,17 @@ pub(crate) fn show_edit_query_dialog<F>(
         Some(NewReportDraft {
             title: draft.title,
             description: draft.description,
+            author: draft.author,
             sql_variant: draft.sql_variant,
-            query_text: draft.query_text,
+            query_text: draft.query_text.clone(),
+            query_parts: draft.query_parts,
+            prompts: prompts.clone(),
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
         }),
+        prompts,
         ReportDialogMode::Edit(Rc::new(on_accept)),
+        initial_tab,
     );
 }
 
@@ -212,13 +258,15 @@ fn show_report_query_dialog(
     connection_profiles: &[ConnectionProfile],
     metadata_provider: SqlCompletionMetadataProvider,
     initial_draft: Option<NewReportDraft>,
+    available_prompts: Vec<ReportPrompt>,
     mode: ReportDialogMode,
+    initial_tab: ReportDialogInitialTab,
 ) {
     install_sql_editor_css();
     let application = relm4::main_application();
     let (dialog_title, submit_label) = match mode {
         ReportDialogMode::Create(_) => ("New Report", "Create Report"),
-        ReportDialogMode::Edit(_) => ("Edit Query", "OK"),
+        ReportDialogMode::Edit(_) => ("Edit Query", "Apply Changes"),
     };
     let is_create_mode = matches!(mode, ReportDialogMode::Create(_));
     let dialog = gtk::Window::builder()
@@ -242,14 +290,37 @@ fn show_report_query_dialog(
         pending_debounce: None,
     }));
 
-    let (metadata_grid, title_entry, description_entry) = build_metadata_grid();
+    let (metadata_grid, title_entry, description_entry, author_entry) = build_metadata_grid();
     let variant_selector = build_variant_selector();
     let connection_selector = build_connection_selector(connection_profiles);
     let safe_mode_check = gtk::CheckButton::with_label("Safe Mode");
-    let header_row = build_header_row(&connection_selector, &variant_selector, &safe_mode_check);
+    let prompt_state = Rc::new(RefCell::new(available_prompts));
+    let prompt_names = prompt_state
+        .borrow()
+        .iter()
+        .map(|prompt| prompt.variable_name.clone())
+        .collect::<Vec<_>>();
+    let prompt_names_state = Rc::new(RefCell::new(prompt_names));
+    let prompt_insert_button = build_insert_prompt_button(&prompt_names_state.borrow());
+    let header_row = build_header_row(
+        &connection_selector,
+        &variant_selector,
+        &prompt_insert_button,
+        &safe_mode_check,
+    );
     let (editor, editor_buffer, editor_view) = build_sql_editor();
-    let keyword_completion =
-        install_keyword_completion(&editor_buffer, &editor_view, metadata_provider);
+    let keyword_completion = install_keyword_completion(
+        &editor_buffer,
+        &editor_view,
+        metadata_provider,
+        prompt_names_state.clone(),
+    );
+    install_insert_prompt_button(
+        &prompt_insert_button,
+        &editor_buffer,
+        &editor_view,
+        prompt_names_state.clone(),
+    );
     let find_replace_bar = build_find_replace_bar(&editor_buffer, &editor_view);
     editor.add_overlay(&find_replace_bar.root);
     install_find_replace_shortcuts(&dialog, &editor_buffer, &editor_view, &find_replace_bar);
@@ -257,11 +328,14 @@ fn show_report_query_dialog(
         initial_draft.as_ref(),
         &title_entry,
         &description_entry,
+        &author_entry,
         &variant_selector,
         &connection_selector,
         &safe_mode_check,
         &editor_buffer,
     );
+    refresh_prompt_token_highlights(&editor_buffer, &prompt_names_state.borrow());
+    install_prompt_token_highlight_updates(&editor_buffer, prompt_names_state.clone());
     update_keyword_completion(
         &keyword_completion,
         variant_selector
@@ -274,10 +348,64 @@ fn show_report_query_dialog(
     install_keyword_completion_connection_updates(&connection_selector, &keyword_completion);
     update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
     let validation_row = build_validation_row();
+    let submit_button_holder = Rc::new(RefCell::new(None::<gtk::Button>));
+    let prompt_panel = build_prompt_manager_panel(
+        &dialog,
+        prompt_state.borrow().clone(),
+        prompt_state
+            .borrow()
+            .iter()
+            .map(|prompt| {
+                (
+                    prompt.variable_name.clone(),
+                    crate::prompt_validation::validate_prompt(prompt),
+                )
+            })
+            .collect(),
+        {
+            let prompt_state = prompt_state.clone();
+            let prompt_names_state = prompt_names_state.clone();
+            let prompt_insert_button = prompt_insert_button.clone();
+            let submit_button_holder = submit_button_holder.clone();
+            let title_entry = title_entry.clone();
+            let description_entry = description_entry.clone();
+            let author_entry = author_entry.clone();
+            let variant_selector = variant_selector.clone();
+            let connection_selector = connection_selector.clone();
+            let safe_mode_check = safe_mode_check.clone();
+            let editor_buffer = editor_buffer.clone();
+            move |prompts| {
+                let prompt_names = prompts
+                    .iter()
+                    .map(|prompt| prompt.variable_name.clone())
+                    .collect::<Vec<_>>();
+                prompt_insert_button.set_sensitive(!prompt_names.is_empty());
+                prompt_names_state.replace(prompt_names);
+                refresh_prompt_token_highlights(&editor_buffer, &prompt_names_state.borrow());
+                prompt_state.replace(prompts);
+                if let Some(button) = submit_button_holder.borrow().as_ref() {
+                    update_create_button_sensitivity(
+                        button,
+                        &current_draft(
+                            &title_entry,
+                            &description_entry,
+                            &author_entry,
+                            &variant_selector,
+                            &connection_selector,
+                            &safe_mode_check,
+                            &editor_buffer,
+                            &prompt_state,
+                        ),
+                    );
+                }
+            }
+        },
+    );
     let action_bar = build_action_bar(
         &dialog,
         &title_entry,
         &description_entry,
+        &author_entry,
         &variant_selector,
         &connection_selector,
         &safe_mode_check,
@@ -285,14 +413,22 @@ fn show_report_query_dialog(
         &editor_view,
         validation_state.clone(),
         &validation_row,
+        &prompt_state,
+        &submit_button_holder,
         submit_label,
         mode,
     );
 
-    root.append(&metadata_grid);
-    root.append(&header_row);
-    root.append(&editor);
-    root.append(&validation_row);
+    let notebook = build_dialog_notebook(
+        &metadata_grid,
+        &header_row,
+        &editor,
+        &validation_row,
+        &prompt_panel.root,
+    );
+    notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
+    install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
+    root.append(&notebook);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&action_bar);
 
@@ -307,6 +443,7 @@ fn show_report_query_dialog(
         &editor_view,
         &validation_row,
         validation_state,
+        &prompt_names_state.borrow(),
     );
 
     dialog.present();
@@ -328,17 +465,76 @@ fn show_report_query_dialog(
          * so keyboard users can begin reviewing from the top of the statement.
          */
         let title_entry = title_entry.clone();
+        let initial_tab = initial_tab;
+        let notebook = notebook.clone();
         let buffer = editor_buffer.clone();
         let view = editor_view.clone();
         glib::idle_add_local_once(move || {
             title_entry.select_region(0, 0);
-            let start_iter = buffer.start_iter();
-            buffer.place_cursor(&start_iter);
-            view.grab_focus();
-            let mut scroll_iter = buffer.start_iter();
-            view.scroll_to_iter(&mut scroll_iter, 0.0, false, 0.0, 0.0);
+            notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
+            if matches!(initial_tab, ReportDialogInitialTab::Query) {
+                focus_query_editor_at_start(&buffer, &view);
+            }
         });
     }
+}
+
+/// Converts an initial-tab enum into the notebook page index used by GTK.
+fn notebook_page_for_initial_tab(initial_tab: ReportDialogInitialTab) -> u32 {
+    match initial_tab {
+        ReportDialogInitialTab::Info => 0,
+        ReportDialogInitialTab::Query => 1,
+        ReportDialogInitialTab::Prompts => 2,
+    }
+}
+
+/// Installs Alt+1/Alt+2/Alt+3 tab switching for the report editor window.
+fn install_notebook_tab_shortcuts(
+    dialog: &gtk::Window,
+    notebook: &gtk::Notebook,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let notebook = notebook.clone();
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        key_controller.connect_key_pressed(move |_, key, _, state| {
+            if !state.contains(gdk::ModifierType::ALT_MASK) {
+                return glib::Propagation::Proceed;
+            }
+
+            let page = match key {
+                gdk::Key::_1 => Some(0),
+                gdk::Key::_2 => Some(1),
+                gdk::Key::_3 => Some(2),
+                _ => None,
+            };
+
+            let Some(page) = page else {
+                return glib::Propagation::Proceed;
+            };
+            notebook.set_current_page(Some(page));
+            if page == 1 {
+                focus_query_editor_at_start(&editor_buffer, &editor_view);
+            }
+            glib::Propagation::Stop
+        });
+    }
+    dialog.add_controller(key_controller);
+}
+
+/// Places the SQL editor cursor at the beginning and focuses the editor widget.
+fn focus_query_editor_at_start(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+) {
+    let start_iter = editor_buffer.start_iter();
+    editor_buffer.place_cursor(&start_iter);
+    editor_view.grab_focus();
+    let mut scroll_iter = editor_buffer.start_iter();
+    editor_view.scroll_to_iter(&mut scroll_iter, 0.0, false, 0.0, 0.0);
 }
 
 /// Applies one starting draft to the shared dialog controls.
@@ -346,6 +542,7 @@ fn apply_initial_draft(
     initial_draft: Option<&NewReportDraft>,
     title_entry: &gtk::Entry,
     description_buffer: &gtk::TextBuffer,
+    author_entry: &gtk::Entry,
     variant_selector: &gtk::ComboBoxText,
     connection_selector: &gtk::ComboBoxText,
     safe_mode_check: &gtk::CheckButton,
@@ -357,14 +554,15 @@ fn apply_initial_draft(
 
     title_entry.set_text(&initial_draft.title);
     description_buffer.set_text(initial_draft.description.as_deref().unwrap_or_default());
+    author_entry.set_text(initial_draft.author.as_deref().unwrap_or_default());
     set_variant_selector_value(variant_selector, &initial_draft.sql_variant);
     connection_selector.set_active_id(initial_draft.connection_name.as_deref().or(Some("")));
     safe_mode_check.set_active(initial_draft.safe_mode);
     editor_buffer.set_text(&initial_draft.query_text);
 }
 
-/// Builds the report metadata inputs shown above the connection/variant row.
-fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer) {
+/// Builds the report metadata inputs shown on the Info tab.
+fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer, gtk::Entry) {
     let grid = gtk::Grid::new();
     grid.set_column_spacing(8);
     grid.set_row_spacing(6);
@@ -374,6 +572,12 @@ fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer) {
     let title_entry = gtk::Entry::new();
     title_entry.set_hexpand(true);
     title_entry.set_tooltip_text(Some("Enter the report title."));
+
+    let author_label = gtk::Label::new(Some("Author"));
+    author_label.set_xalign(0.0);
+    let author_entry = gtk::Entry::new();
+    author_entry.set_hexpand(true);
+    author_entry.set_tooltip_text(Some("Optionally enter report author or owner information."));
 
     let description_label = gtk::Label::new(Some("Description"));
     description_label.set_xalign(0.0);
@@ -395,16 +599,58 @@ fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer) {
 
     grid.attach(&title_label, 0, 0, 1, 1);
     grid.attach(&title_entry, 1, 0, 1, 1);
-    grid.attach(&description_label, 0, 1, 1, 1);
-    grid.attach(&description_scroller, 1, 1, 1, 1);
+    grid.attach(&author_label, 0, 1, 1, 1);
+    grid.attach(&author_entry, 1, 1, 1, 1);
+    grid.attach(&description_label, 0, 2, 1, 1);
+    grid.attach(&description_scroller, 1, 2, 1, 1);
 
-    (grid, title_entry, description_buffer)
+    (grid, title_entry, description_buffer, author_entry)
+}
+
+/// Builds the tabbed container for Info, Query, and Prompts pages.
+fn build_dialog_notebook(
+    metadata_grid: &gtk::Grid,
+    header_row: &gtk::Box,
+    editor: &gtk::Overlay,
+    validation_row: &gtk::Label,
+    prompt_panel: &gtk::Box,
+) -> gtk::Notebook {
+    let notebook = gtk::Notebook::new();
+    notebook.set_vexpand(true);
+    notebook.set_hexpand(true);
+
+    let info_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    info_page.set_margin_top(8);
+    info_page.set_margin_bottom(8);
+    info_page.set_margin_start(8);
+    info_page.set_margin_end(8);
+    info_page.append(metadata_grid);
+
+    let query_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    query_page.set_margin_top(8);
+    query_page.set_margin_bottom(8);
+    query_page.set_margin_start(8);
+    query_page.set_margin_end(8);
+    query_page.append(header_row);
+    query_page.append(editor);
+    query_page.append(validation_row);
+
+    let prompts_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    prompts_page.set_vexpand(true);
+    prompts_page.set_hexpand(true);
+    prompts_page.append(prompt_panel);
+
+    notebook.append_page(&info_page, Some(&gtk::Label::new(Some("Info"))));
+    notebook.append_page(&query_page, Some(&gtk::Label::new(Some("Query"))));
+    notebook.append_page(&prompts_page, Some(&gtk::Label::new(Some("Prompts"))));
+    notebook
 }
 
 /// Builds the combined header row shown above the SQL editor.
 fn build_header_row(
     connection_selector: &gtk::ComboBoxText,
     variant_selector: &gtk::ComboBoxText,
+    prompt_insert_button: &gtk::Button,
     safe_mode_check: &gtk::CheckButton,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -422,9 +668,53 @@ fn build_header_row(
     row.append(connection_selector);
     row.append(&variant_label);
     row.append(variant_selector);
+    row.append(prompt_insert_button);
     row.append(&spacer);
     row.append(safe_mode_check);
     row
+}
+
+/// Builds the prompt insertion button shown above the SQL editor.
+fn build_insert_prompt_button(prompt_names: &[String]) -> gtk::Button {
+    let button = gtk::Button::with_label("Insert Prompt");
+    button.set_sensitive(!prompt_names.is_empty());
+    button.set_tooltip_text(Some("Insert one of this report's prompt variables."));
+    button
+}
+
+/// Opens a small prompt picker and inserts the chosen prompt at the editor cursor.
+fn install_insert_prompt_button(
+    button: &gtk::Button,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    prompt_names: Rc<RefCell<Vec<String>>>,
+) {
+    let editor_buffer = editor_buffer.clone();
+    let editor_view = editor_view.clone();
+    button.connect_clicked(move |button| {
+        let listbox = gtk::ListBox::new();
+        listbox.set_selection_mode(gtk::SelectionMode::Single);
+        populate_keyword_completion_rows(&listbox, &prompt_names.borrow());
+
+        let popover = gtk::Popover::builder()
+            .autohide(true)
+            .has_arrow(true)
+            .child(&listbox)
+            .build();
+        popover.set_parent(button);
+
+        let editor_buffer = editor_buffer.clone();
+        let editor_view = editor_view.clone();
+        let popover_for_row = popover.clone();
+        listbox.connect_row_activated(move |_, row| {
+            if let Some(prompt_name) = keyword_from_completion_row(row) {
+                insert_prompt_token_at_cursor(&editor_buffer, &editor_view, &prompt_name);
+                popover_for_row.popdown();
+            }
+        });
+
+        popover.popup();
+    });
 }
 
 /// Builds the SQL dialect selector used by validation and future save logic.
@@ -478,6 +768,7 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     buffer.set_enable_undo(true);
     ensure_error_tag(&buffer);
     ensure_find_highlight_tag(&buffer);
+    ensure_prompt_token_tag(&buffer);
 
     let view = sourceview5::View::with_buffer(&buffer);
     view.set_monospace(true);
@@ -508,6 +799,7 @@ fn install_keyword_completion(
     editor_buffer: &sourceview5::Buffer,
     editor_view: &sourceview5::View,
     metadata_provider: SqlCompletionMetadataProvider,
+    prompt_names: Rc<RefCell<Vec<String>>>,
 ) -> SqlKeywordCompletion {
     let listbox = gtk::ListBox::new();
     listbox.set_selection_mode(gtk::SelectionMode::Single);
@@ -528,6 +820,7 @@ fn install_keyword_completion(
         sql_variant: Rc::new(RefCell::new(String::from("Generic SQL"))),
         connection_name: Rc::new(RefCell::new(None)),
         metadata_provider,
+        prompt_names,
     };
 
     {
@@ -618,6 +911,12 @@ fn install_keyword_completion_key_handling(
     let editor_view_for_keys = editor_view.clone();
     let completion = completion.clone();
     key_controller.connect_key_pressed(move |_, key, _, state| {
+        if key == gdk::Key::BackSpace
+            && delete_prompt_token_near_cursor(&editor_buffer, &completion.prompt_names.borrow())
+        {
+            return glib::Propagation::Stop;
+        }
+
         if state.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space {
             update_keyword_completion_popup(
                 &editor_buffer,
@@ -659,6 +958,90 @@ fn install_keyword_completion_key_handling(
     editor_view.add_controller(key_controller);
 }
 
+/// Keeps prompt tokens visually distinct as the SQL text changes.
+fn install_prompt_token_highlight_updates(
+    editor_buffer: &sourceview5::Buffer,
+    prompt_names: Rc<RefCell<Vec<String>>>,
+) {
+    let editor_buffer = editor_buffer.clone();
+    editor_buffer.clone().connect_changed(move |_| {
+        refresh_prompt_token_highlights(&editor_buffer, &prompt_names.borrow());
+    });
+}
+
+/// Applies the prompt token background tag to known rendered prompt markers.
+fn refresh_prompt_token_highlights(editor_buffer: &sourceview5::Buffer, prompt_names: &[String]) {
+    editor_buffer.remove_tag_by_name(
+        SQL_PROMPT_TOKEN_TAG_NAME,
+        &editor_buffer.start_iter(),
+        &editor_buffer.end_iter(),
+    );
+
+    let sql_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    for prompt_name in prompt_names {
+        let token_text = format!("??{prompt_name}??");
+        for (start_offset, _) in sql_text.match_indices(&token_text) {
+            let start = editor_buffer.iter_at_offset(start_offset as i32);
+            let end = editor_buffer.iter_at_offset((start_offset + token_text.len()) as i32);
+            editor_buffer.apply_tag_by_name(SQL_PROMPT_TOKEN_TAG_NAME, &start, &end);
+        }
+    }
+}
+
+/// Deletes an entire rendered prompt token when backspace is pressed beside it.
+fn delete_prompt_token_near_cursor(
+    editor_buffer: &sourceview5::Buffer,
+    prompt_names: &[String],
+) -> bool {
+    let cursor_offset = editor_buffer.cursor_position().max(0) as usize;
+    let sql_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    let Some((start_offset, end_offset)) =
+        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names)
+    else {
+        return false;
+    };
+
+    let mut start = editor_buffer.iter_at_offset(start_offset as i32);
+    let mut end = editor_buffer.iter_at_offset(end_offset as i32);
+    editor_buffer.delete(&mut start, &mut end);
+    true
+}
+
+/// Finds a rendered prompt token touching the supplied cursor offset.
+fn prompt_token_span_around_offset(
+    sql_text: &str,
+    cursor_offset: usize,
+    prompt_names: &[String],
+) -> Option<(usize, usize)> {
+    for prompt_name in prompt_names {
+        let token_text = format!("??{prompt_name}??");
+        for (start, _) in sql_text.match_indices(&token_text) {
+            let end = start + token_text.len();
+            /*
+             * Backspace should treat the prompt as atomic when the cursor is
+             * inside the rendered token or immediately after it.
+             */
+            if cursor_offset > start && cursor_offset <= end {
+                return Some((start, end));
+            }
+        }
+    }
+
+    None
+}
+
 /// Refreshes the visible keyword matches for the word currently being typed.
 fn update_keyword_completion_popup(
     editor_buffer: &sourceview5::Buffer,
@@ -666,6 +1049,32 @@ fn update_keyword_completion_popup(
     completion: &SqlKeywordCompletion,
     force_open: bool,
 ) {
+    if let Some(prompt_prefix) = current_prompt_completion_prefix(editor_buffer) {
+        let matches = completion
+            .prompt_names
+            .borrow()
+            .iter()
+            .filter(|prompt_name| {
+                prompt_name
+                    .to_ascii_lowercase()
+                    .starts_with(&prompt_prefix.to_ascii_lowercase())
+            })
+            .map(|prompt_name| format!("??{prompt_name}??"))
+            .collect::<Vec<_>>();
+        if matches.is_empty() {
+            completion.popover.popdown();
+            return;
+        }
+
+        populate_keyword_completion_rows(&completion.listbox, &matches);
+        if let Some(first_row) = completion.listbox.row_at_index(0) {
+            completion.listbox.select_row(Some(&first_row));
+        }
+        point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
+        completion.popover.popup();
+        return;
+    }
+
     let prefix = current_completion_prefix(editor_buffer).unwrap_or_default();
     let follows_dot = cursor_follows_completion_dot(editor_buffer);
 
@@ -739,6 +1148,48 @@ fn current_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Option<Stri
     } else {
         Some(prefix)
     }
+}
+
+/// Returns the prompt variable prefix when the cursor follows a `??` prompt marker.
+fn current_prompt_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Option<String> {
+    let cursor_offset = editor_buffer.cursor_position().max(0) as usize;
+    let sql_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    prompt_completion_prefix_at(&sql_text, cursor_offset)
+}
+
+/// Returns the active prompt-completion prefix at one byte offset.
+fn prompt_completion_prefix_at(sql_text: &str, cursor_offset: usize) -> Option<String> {
+    if cursor_offset > sql_text.len() {
+        return None;
+    }
+
+    let before_cursor = &sql_text[..cursor_offset];
+    let marker_start = before_cursor.rfind("??")?;
+    if marker_start > 0
+        && before_cursor[..marker_start]
+            .chars()
+            .next_back()
+            .is_some_and(is_sql_completion_identifier_char)
+    {
+        return None;
+    }
+
+    let prefix = &before_cursor[marker_start + 2..];
+    if prefix.contains("??")
+        || prefix
+            .chars()
+            .any(|character| !is_sql_completion_identifier_char(character))
+    {
+        return None;
+    }
+
+    Some(prefix.to_string())
 }
 
 /// Returns whether one character can be part of a SQL completion token.
@@ -829,6 +1280,11 @@ fn insert_keyword_completion(
     completion: &SqlKeywordCompletion,
     keyword: &str,
 ) {
+    if keyword.starts_with("??") && keyword.ends_with("??") {
+        insert_prompt_completion(editor_buffer, editor_view, completion, keyword);
+        return;
+    }
+
     let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
     let mut start = cursor;
 
@@ -845,6 +1301,59 @@ fn insert_keyword_completion(
     let mut insert_at = editor_buffer.iter_at_offset(delete_start.offset());
     editor_buffer.insert(&mut insert_at, keyword);
     completion.popover.popdown();
+    editor_view.grab_focus();
+}
+
+/// Replaces the current `??prefix` input with a full rendered prompt token.
+fn insert_prompt_completion(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    completion: &SqlKeywordCompletion,
+    token_text: &str,
+) {
+    let Some((start_offset, end_offset)) = prompt_completion_range_before_cursor(editor_buffer)
+    else {
+        insert_prompt_token_at_cursor(editor_buffer, editor_view, token_text.trim_matches('?'));
+        completion.popover.popdown();
+        return;
+    };
+
+    let mut start = editor_buffer.iter_at_offset(start_offset);
+    let mut end = editor_buffer.iter_at_offset(end_offset);
+    editor_buffer.delete(&mut start, &mut end);
+    let mut insert_at = editor_buffer.iter_at_offset(start.offset());
+    editor_buffer.insert(&mut insert_at, token_text);
+    completion.popover.popdown();
+    editor_view.grab_focus();
+}
+
+/// Returns the editor range for the active `??prefix` prompt completion input.
+fn prompt_completion_range_before_cursor(
+    editor_buffer: &sourceview5::Buffer,
+) -> Option<(i32, i32)> {
+    current_prompt_completion_prefix(editor_buffer)?;
+    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    let mut start = cursor;
+    while start.backward_char() {
+        if !is_sql_completion_identifier_char(start.char()) {
+            start.forward_char();
+            break;
+        }
+    }
+    start.backward_char();
+    start.backward_char();
+    Some((start.offset(), cursor.offset()))
+}
+
+/// Inserts one rendered prompt token at the editor cursor.
+fn insert_prompt_token_at_cursor(
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    prompt_name: &str,
+) {
+    let token_text = format!("??{}??", prompt_name.trim_matches('?'));
+    let mut cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
+    editor_buffer.insert(&mut cursor, &token_text);
     editor_view.grab_focus();
 }
 
@@ -1573,6 +2082,7 @@ fn install_auto_validation(
     editor_view: &sourceview5::View,
     status_label: &gtk::Label,
     validation_state: Rc<RefCell<AutoValidationState>>,
+    prompt_names: &[String],
 ) {
     let _ = run_validation(
         &current_sql_draft(
@@ -1580,6 +2090,7 @@ fn install_auto_validation(
             connection_selector,
             safe_mode_check,
             editor_buffer,
+            prompt_names,
         ),
         editor_buffer,
         editor_view,
@@ -1595,6 +2106,7 @@ fn install_auto_validation(
         let editor_view = editor_view.clone();
         let status_label = status_label.clone();
         let validation_state = validation_state.clone();
+        let prompt_names = prompt_names.to_vec();
         editor_buffer.clone().connect_changed(move |_| {
             schedule_auto_validation(
                 &variant_selector,
@@ -1604,6 +2116,7 @@ fn install_auto_validation(
                 &editor_view,
                 &status_label,
                 validation_state.clone(),
+                &prompt_names,
             );
         });
     }
@@ -1616,6 +2129,7 @@ fn install_auto_validation(
         let editor_view = editor_view.clone();
         let status_label = status_label.clone();
         let validation_state = validation_state.clone();
+        let prompt_names = prompt_names.to_vec();
         variant_selector.clone().connect_changed(move |_| {
             schedule_auto_validation(
                 &variant_selector,
@@ -1625,6 +2139,7 @@ fn install_auto_validation(
                 &editor_view,
                 &status_label,
                 validation_state.clone(),
+                &prompt_names,
             );
         });
     }
@@ -1637,6 +2152,7 @@ fn install_auto_validation(
         let editor_view = editor_view.clone();
         let status_label = status_label.clone();
         let validation_state = validation_state.clone();
+        let prompt_names = prompt_names.to_vec();
         safe_mode_check.clone().connect_toggled(move |check| {
             update_editor_safe_mode_style(&editor_view, check.is_active());
             schedule_auto_validation(
@@ -1647,6 +2163,7 @@ fn install_auto_validation(
                 &editor_view,
                 &status_label,
                 validation_state.clone(),
+                &prompt_names,
             );
         });
     }
@@ -1660,6 +2177,7 @@ fn install_auto_validation(
         let editor_view = editor_view.clone();
         let status_label = status_label.clone();
         let validation_state = validation_state.clone();
+        let prompt_names = prompt_names.to_vec();
         connection_selector
             .clone()
             .connect_changed(move |selector| {
@@ -1676,6 +2194,7 @@ fn install_auto_validation(
                     &editor_view,
                     &status_label,
                     validation_state.clone(),
+                    &prompt_names,
                 );
             });
     }
@@ -1690,6 +2209,7 @@ fn schedule_auto_validation(
     editor_view: &sourceview5::View,
     status_label: &gtk::Label,
     validation_state: Rc<RefCell<AutoValidationState>>,
+    prompt_names: &[String],
 ) {
     {
         let mut validation_state_ref = validation_state.borrow_mut();
@@ -1707,6 +2227,7 @@ fn schedule_auto_validation(
                     connection_selector,
                     safe_mode_check,
                     editor_buffer,
+                    prompt_names,
                 ),
                 editor_buffer,
                 editor_view,
@@ -1724,6 +2245,7 @@ fn schedule_auto_validation(
     let editor_view = editor_view.clone();
     let status_label = status_label.clone();
     let validation_state_for_timeout = validation_state.clone();
+    let prompt_names = prompt_names.to_vec();
     let source_id = glib::timeout_add_local(
         Duration::from_millis(VALIDATION_DEBOUNCE_DELAY_MS),
         move || {
@@ -1733,6 +2255,7 @@ fn schedule_auto_validation(
                     &connection_selector,
                     &safe_mode_check,
                     &editor_buffer,
+                    &prompt_names,
                 ),
                 &editor_buffer,
                 &editor_view,
@@ -1746,11 +2269,12 @@ fn schedule_auto_validation(
     validation_state.borrow_mut().pending_debounce = Some(source_id);
 }
 
-/// Builds the bottom action bar with fixed Cancel and Create Report buttons.
+/// Builds the bottom action bar with fixed Cancel and positive submit buttons.
 fn build_action_bar(
     dialog: &gtk::Window,
     title_entry: &gtk::Entry,
     description_buffer: &gtk::TextBuffer,
+    author_entry: &gtk::Entry,
     variant_selector: &gtk::ComboBoxText,
     connection_selector: &gtk::ComboBoxText,
     safe_mode_check: &gtk::CheckButton,
@@ -1758,6 +2282,8 @@ fn build_action_bar(
     editor_view: &sourceview5::View,
     validation_state: Rc<RefCell<AutoValidationState>>,
     validation_status_label: &gtk::Label,
+    prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
+    submit_button_holder: &Rc<RefCell<Option<gtk::Button>>>,
     submit_label: &str,
     mode: ReportDialogMode,
 ) -> gtk::Box {
@@ -1766,6 +2292,8 @@ fn build_action_bar(
 
     let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(submit_label);
+    create_button.add_css_class("suggested-action");
+    submit_button_holder.replace(Some(create_button.clone()));
 
     let dialog_for_cancel = dialog.clone();
     cancel_button.connect_clicked(move |_| {
@@ -1777,10 +2305,12 @@ fn build_action_bar(
         &current_draft(
             title_entry,
             description_buffer,
+            author_entry,
             variant_selector,
             connection_selector,
             safe_mode_check,
             editor_buffer,
+            prompt_state,
         ),
     );
 
@@ -1788,20 +2318,24 @@ fn build_action_bar(
         let create_button = create_button.clone();
         let title_entry = title_entry.clone();
         let description_buffer = description_buffer.clone();
+        let author_entry = author_entry.clone();
         let variant_selector = variant_selector.clone();
         let connection_selector = connection_selector.clone();
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
+        let prompt_state = prompt_state.clone();
         editor_buffer.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
                     &title_entry,
                     &description_buffer,
+                    &author_entry,
                     &variant_selector,
                     &connection_selector,
                     &safe_mode_check,
                     &editor_buffer,
+                    &prompt_state,
                 ),
             );
         });
@@ -1811,20 +2345,24 @@ fn build_action_bar(
         let create_button = create_button.clone();
         let title_entry = title_entry.clone();
         let description_buffer = description_buffer.clone();
+        let author_entry = author_entry.clone();
         let variant_selector = variant_selector.clone();
         let connection_selector = connection_selector.clone();
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
+        let prompt_state = prompt_state.clone();
         connection_selector.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
                     &title_entry,
                     &description_buffer,
+                    &author_entry,
                     &variant_selector,
                     &connection_selector,
                     &safe_mode_check,
                     &editor_buffer,
+                    &prompt_state,
                 ),
             );
         });
@@ -1834,10 +2372,12 @@ fn build_action_bar(
         let create_button = create_button.clone();
         let title_entry = title_entry.clone();
         let description_buffer = description_buffer.clone();
+        let author_entry = author_entry.clone();
         let variant_selector = variant_selector.clone();
         let connection_selector = connection_selector.clone();
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
+        let prompt_state = prompt_state.clone();
         let safe_mode_check_for_signal = safe_mode_check.clone();
         safe_mode_check_for_signal.connect_toggled(move |_| {
             update_create_button_sensitivity(
@@ -1845,10 +2385,12 @@ fn build_action_bar(
                 &current_draft(
                     &title_entry,
                     &description_buffer,
+                    &author_entry,
                     &variant_selector,
                     &connection_selector,
                     &safe_mode_check,
                     &editor_buffer,
+                    &prompt_state,
                 ),
             );
         });
@@ -1858,20 +2400,24 @@ fn build_action_bar(
         let create_button = create_button.clone();
         let title_entry = title_entry.clone();
         let description_buffer = description_buffer.clone();
+        let author_entry = author_entry.clone();
         let variant_selector = variant_selector.clone();
         let connection_selector = connection_selector.clone();
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
+        let prompt_state = prompt_state.clone();
         title_entry.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
                     &title_entry,
                     &description_buffer,
+                    &author_entry,
                     &variant_selector,
                     &connection_selector,
                     &safe_mode_check,
                     &editor_buffer,
+                    &prompt_state,
                 ),
             );
         });
@@ -1880,11 +2426,13 @@ fn build_action_bar(
     let dialog_for_ok = dialog.clone();
     let title_entry_for_ok = title_entry.clone();
     let description_buffer_for_ok = description_buffer.clone();
+    let author_entry_for_ok = author_entry.clone();
     let variant_selector_for_ok = variant_selector.clone();
     let connection_selector_for_ok = connection_selector.clone();
     let safe_mode_check_for_ok = safe_mode_check.clone();
     let editor_buffer_for_ok = editor_buffer.clone();
     let editor_view_for_ok = editor_view.clone();
+    let prompt_state_for_ok = prompt_state.clone();
     let validation_state_for_ok = validation_state.clone();
     let validation_status_label_for_ok = validation_status_label.clone();
     let mode_for_ok = mode;
@@ -1892,10 +2440,12 @@ fn build_action_bar(
         let draft = current_draft(
             &title_entry_for_ok,
             &description_buffer_for_ok,
+            &author_entry_for_ok,
             &variant_selector_for_ok,
             &connection_selector_for_ok,
             &safe_mode_check_for_ok,
             &editor_buffer_for_ok,
+            &prompt_state_for_ok,
         );
         let validation_result = run_validation(
             &draft,
@@ -1936,8 +2486,11 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
         ReportDialogMode::Edit(on_accept) => on_accept(EditReportDraft {
             title: draft.title,
             description: draft.description,
+            author: draft.author,
             sql_variant: draft.sql_variant,
             query_text: draft.query_text,
+            query_parts: draft.query_parts,
+            prompts: draft.prompts,
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
         }),
@@ -1954,11 +2507,16 @@ fn update_create_button_sensitivity(button: &gtk::Button, draft: &NewReportDraft
     let has_required_fields = !draft.title.trim().is_empty()
         && draft.connection_name.is_some()
         && !draft.query_text.trim().is_empty();
+    let prompts_are_valid = draft
+        .prompts
+        .iter()
+        .all(|prompt| crate::prompt_validation::validate_prompt(prompt).is_valid());
+    let validation_sql = sql_for_validation(&draft.query_parts, &draft.query_text);
     let safety_allows_submit = !draft.safe_mode
-        || validate_sql_safety(&draft.sql_variant, &draft.query_text)
+        || validate_sql_safety(&draft.sql_variant, &validation_sql)
             .map(|_| true)
             .unwrap_or(false);
-    button.set_sensitive(has_required_fields && safety_allows_submit);
+    button.set_sensitive(has_required_fields && prompts_are_valid && safety_allows_submit);
 }
 
 /// Opens the follow-up prompt used when the latest SQL validation failed.
@@ -2060,10 +2618,12 @@ fn clone_dialog_mode(mode: &ReportDialogMode) -> ReportDialogMode {
 fn current_draft(
     title_entry: &gtk::Entry,
     description_buffer: &gtk::TextBuffer,
+    author_entry: &gtk::Entry,
     variant_selector: &gtk::ComboBoxText,
     connection_selector: &gtk::ComboBoxText,
     safe_mode_check: &gtk::CheckButton,
     editor_buffer: &sourceview5::Buffer,
+    prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
 ) -> NewReportDraft {
     let description = description_buffer
         .text(
@@ -2073,6 +2633,19 @@ fn current_draft(
         )
         .trim()
         .to_string();
+    let author = author_entry.text().trim().to_string();
+    let query_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    let prompts = prompt_state.borrow().clone();
+    let prompt_names = prompts
+        .iter()
+        .map(|prompt| prompt.variable_name.clone())
+        .collect::<Vec<_>>();
     NewReportDraft {
         title: title_entry.text().trim().to_string(),
         description: if description.is_empty() {
@@ -2080,17 +2653,18 @@ fn current_draft(
         } else {
             Some(description)
         },
+        author: if author.is_empty() {
+            None
+        } else {
+            Some(author)
+        },
         sql_variant: variant_selector
             .active_text()
             .map(|value| value.to_string())
             .unwrap_or_else(|| String::from("Generic SQL")),
-        query_text: editor_buffer
-            .text(
-                &editor_buffer.start_iter(),
-                &editor_buffer.end_iter(),
-                false,
-            )
-            .to_string(),
+        query_parts: query_parts_from_rendered_text(&query_text, &prompt_names),
+        prompts,
+        query_text,
         safe_mode: safe_mode_check.is_active(),
         connection_name: connection_selector.active_id().and_then(|value| {
             if value.is_empty() {
@@ -2102,27 +2676,78 @@ fn current_draft(
     }
 }
 
+/// Converts editor-visible SQL into structured query parts using known prompt names.
+fn query_parts_from_rendered_text(query_text: &str, prompt_names: &[String]) -> Vec<QueryPart> {
+    let mut parts = Vec::new();
+    let mut text_start = 0;
+    let mut search_start = 0;
+
+    while search_start < query_text.len() {
+        let Some(relative_start) = query_text[search_start..].find("??") else {
+            break;
+        };
+        let start = search_start + relative_start;
+        let name_start = start + 2;
+        let Some(relative_end) = query_text[name_start..].find("??") else {
+            break;
+        };
+        let end = name_start + relative_end;
+        let prompt_name = &query_text[name_start..end];
+        let token_end = end + 2;
+
+        if prompt_names.iter().any(|name| name == prompt_name) {
+            if start > text_start {
+                parts.push(QueryPart::Text {
+                    value: query_text[text_start..start].to_string(),
+                });
+            }
+            parts.push(QueryPart::Prompt {
+                variable_name: prompt_name.to_string(),
+            });
+            text_start = token_end;
+        }
+        search_start = token_end;
+    }
+
+    if text_start < query_text.len() {
+        parts.push(QueryPart::Text {
+            value: query_text[text_start..].to_string(),
+        });
+    }
+
+    if parts.is_empty() {
+        QueryPart::from_query_text(query_text.to_string())
+    } else {
+        parts
+    }
+}
+
 /// Extracts only the SQL-related draft fields needed by automatic validation.
 fn current_sql_draft(
     variant_selector: &gtk::ComboBoxText,
     connection_selector: &gtk::ComboBoxText,
     safe_mode_check: &gtk::CheckButton,
     editor_buffer: &sourceview5::Buffer,
+    prompt_names: &[String],
 ) -> NewReportDraft {
+    let query_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
     NewReportDraft {
         title: String::new(),
         description: None,
+        author: None,
         sql_variant: variant_selector
             .active_text()
             .map(|value| value.to_string())
             .unwrap_or_else(|| String::from("Generic SQL")),
-        query_text: editor_buffer
-            .text(
-                &editor_buffer.start_iter(),
-                &editor_buffer.end_iter(),
-                false,
-            )
-            .to_string(),
+        query_parts: query_parts_from_rendered_text(&query_text, prompt_names),
+        prompts: Vec::new(),
+        query_text,
         safe_mode: safe_mode_check.is_active(),
         connection_name: connection_selector.active_id().and_then(|value| {
             if value.is_empty() {
@@ -2142,11 +2767,12 @@ fn run_validation(
     status_label: &gtk::Label,
     validation_state: &Rc<RefCell<AutoValidationState>>,
 ) -> Result<(), ValidationError> {
+    let validation_sql = sql_for_validation(&draft.query_parts, &draft.query_text);
     let validation_result = if draft.safe_mode {
-        validate_sql_safety(&draft.sql_variant, &draft.query_text)
-            .and_then(|_| validate_sql(&draft.sql_variant, &draft.query_text))
+        validate_sql_safety(&draft.sql_variant, &validation_sql)
+            .and_then(|_| validate_sql(&draft.sql_variant, &validation_sql))
     } else {
-        validate_sql(&draft.sql_variant, &draft.query_text)
+        validate_sql(&draft.sql_variant, &validation_sql)
     };
     clear_validation_error(editor_buffer);
 
@@ -2167,6 +2793,21 @@ fn run_validation(
             Err(error)
         }
     }
+}
+
+/// Renders SQL for parser validation by replacing prompt parts with safe literals.
+fn sql_for_validation(query_parts: &[QueryPart], fallback_query_text: &str) -> String {
+    if query_parts.is_empty() {
+        return fallback_query_text.to_string();
+    }
+
+    query_parts
+        .iter()
+        .map(|part| match part {
+            QueryPart::Text { value } => value.clone(),
+            QueryPart::Prompt { .. } => String::from("'x'"),
+        })
+        .collect()
 }
 
 /// Describes a validation failure that can be shown and highlighted in the editor.
@@ -2450,6 +3091,23 @@ fn ensure_find_highlight_tag(buffer: &sourceview5::Buffer) {
     buffer.tag_table().add(&highlight_tag);
 }
 
+/// Creates the reusable tag used to show report prompt tokens.
+fn ensure_prompt_token_tag(buffer: &sourceview5::Buffer) {
+    if buffer
+        .tag_table()
+        .lookup(SQL_PROMPT_TOKEN_TAG_NAME)
+        .is_some()
+    {
+        return;
+    }
+
+    let prompt_tag = gtk::TextTag::builder()
+        .name(SQL_PROMPT_TOKEN_TAG_NAME)
+        .background("#e6e6e6")
+        .build();
+    buffer.tag_table().add(&prompt_tag);
+}
+
 /// Clears any prior SQL validation highlight from the editor.
 fn clear_validation_error(buffer: &sourceview5::Buffer) {
     buffer.remove_tag_by_name(SQL_ERROR_TAG_NAME, &buffer.start_iter(), &buffer.end_iter());
@@ -2520,9 +3178,10 @@ mod tests {
     use super::{
         ValidationErrorKind, infer_sql_variant_for_connection,
         infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
+        prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
         validate_sql_safety,
     };
-    use crate::state::{ConnectionProfile, ConnectionType};
+    use crate::state::{ConnectionProfile, ConnectionType, QueryPart};
 
     /// Builds a minimal connection profile for SQL variant inference tests.
     fn test_connection_profile(
@@ -2538,6 +3197,111 @@ mod tests {
             driver_name: driver_name.to_string(),
             fields: Vec::new(),
         }
+    }
+
+    /// Confirms rendered prompt markers are converted into structured query parts.
+    #[test]
+    fn query_part_parser_converts_known_prompt_tokens() {
+        /*
+         * Prompt markers are displayed as plain text in GtkSourceView, but the
+         * saved report must preserve which markers are actual prompt references
+         * so future tooling does not need to reverse-engineer the SQL string.
+         */
+        let parts = query_parts_from_rendered_text(
+            "select * from foo where day >= ??start_date?? and name = ??name??",
+            &[String::from("start_date"), String::from("name")],
+        );
+
+        assert_eq!(
+            parts,
+            vec![
+                QueryPart::Text {
+                    value: String::from("select * from foo where day >= "),
+                },
+                QueryPart::Prompt {
+                    variable_name: String::from("start_date"),
+                },
+                QueryPart::Text {
+                    value: String::from(" and name = "),
+                },
+                QueryPart::Prompt {
+                    variable_name: String::from("name"),
+                },
+            ],
+            "Known prompt markers should become prompt query parts while surrounding SQL stays text."
+        );
+    }
+
+    /// Confirms unknown prompt-looking text remains regular SQL text.
+    #[test]
+    fn query_part_parser_leaves_unknown_prompt_markers_as_text() {
+        /*
+         * A user can type literal question-mark text in SQL. Only prompt names
+         * defined on the report should become structured prompt references.
+         */
+        let parts = query_parts_from_rendered_text(
+            "select '??not_a_prompt??' as marker, ??real_prompt?? as value",
+            &[String::from("real_prompt")],
+        );
+
+        assert_eq!(
+            QueryPart::render(&parts),
+            "select '??not_a_prompt??' as marker, ??real_prompt?? as value",
+            "Parsing should preserve the editor-visible SQL exactly."
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|part| matches!(part, QueryPart::Prompt { variable_name } if variable_name == "real_prompt")),
+            "Only the known report prompt should be saved as a prompt query part."
+        );
+    }
+
+    /// Confirms prompt tokens are replaced before SQL parser validation.
+    #[test]
+    fn validation_sql_replaces_prompt_parts_with_literals() {
+        /*
+         * The SQL parser does not understand Akhsia prompt markers. Validation
+         * should inspect equivalent SQL with harmless literal values while the
+         * report still stores readable query text and structured prompt parts.
+         */
+        let validation_sql = sql_for_validation(
+            &[
+                QueryPart::Text {
+                    value: String::from("select * from orders where order_date >= "),
+                },
+                QueryPart::Prompt {
+                    variable_name: String::from("start_date"),
+                },
+            ],
+            "select * from orders where order_date >= ??start_date??",
+        );
+
+        assert_eq!(
+            validation_sql, "select * from orders where order_date >= 'x'",
+            "Validation SQL should contain parser-safe literals instead of prompt tokens."
+        );
+        assert_safe("Generic SQL", &validation_sql);
+    }
+
+    /// Confirms prompt completion only opens for unfinished prompt markers.
+    #[test]
+    fn prompt_completion_prefix_stops_after_completed_token() {
+        /*
+         * Once the user has closed a prompt marker with the trailing `??`, the
+         * editor should treat that marker as complete instead of continuing to
+         * show prompt-name suggestions at the cursor.
+         */
+        assert_eq!(
+            prompt_completion_prefix_at("select ??pri", "select ??pri".len()),
+            Some(String::from("pri")),
+            "Unfinished prompt marker text should trigger prompt completion."
+        );
+        assert_eq!(
+            prompt_completion_prefix_at("select ??printer_id??", "select ??printer_id??".len()),
+            None,
+            "Completed prompt tokens should not keep the prompt completion popup open."
+        );
     }
 
     /// Asserts that safe-mode validation permits one SQL text.

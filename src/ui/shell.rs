@@ -2,12 +2,12 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::state::{AppState, ReportPreview};
+use crate::state::{AppState, ReportPreview, ReportSelection};
 
 use super::{
-    FormatToolbarComponent, FormatToolbarInput, MainToolbarComponent, MenuBarComponent,
-    MenuBarInput, MenuBarOutput, MenuBarState, ShellCommand, StatusBarComponent, StatusBarInput,
-    StatusBarOutput, WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput,
+    FormatToolbarComponent, FormatToolbarInput, MainToolbarComponent, MainToolbarInput,
+    MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState, ShellCommand, StatusBarComponent,
+    StatusBarInput, StatusBarOutput, WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput,
 };
 
 /// Renders the main desktop shell and coordinates its nested UI components.
@@ -51,6 +51,8 @@ pub(crate) enum ShellOutput {
         report_id: u64,
         preview: ReportPreview,
     },
+    /// Reports the current table-view report element selection.
+    ReportSelectionChanged(Vec<ReportSelection>),
 }
 
 #[relm4::component(pub(crate))]
@@ -116,7 +118,7 @@ impl SimpleComponent for ShellComponent {
             .launch(MenuBarState::from(&state))
             .forward(sender.input_sender(), ShellInput::Menu);
         let main_toolbar = MainToolbarComponent::builder()
-            .launch(())
+            .launch(state.clone())
             .forward(sender.input_sender(), ShellInput::MainToolbarCommand);
         let format_toolbar = FormatToolbarComponent::builder()
             .launch(state.clone())
@@ -212,12 +214,26 @@ impl SimpleComponent for ShellComponent {
                 }
                 WorkspaceOutput::EditQuery => {
                     sender
-                        .output(ShellOutput::Command(ShellCommand::EditQuery))
+                        .output(ShellOutput::Command(ShellCommand::EditQueryAtTab(
+                            super::ReportDialogInitialTab::Query,
+                        )))
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::ManagePrompts => {
+                    sender
+                        .output(ShellOutput::Command(ShellCommand::EditQueryAtTab(
+                            super::ReportDialogInitialTab::Prompts,
+                        )))
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::PreviewCaptured { report_id, preview } => {
                     sender
                         .output(ShellOutput::PreviewCaptured { report_id, preview })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::ReportSelectionChanged(selection) => {
+                    sender
+                        .output(ShellOutput::ReportSelectionChanged(selection))
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::Command(command) => {
@@ -241,6 +257,10 @@ impl ShellComponent {
             .sender()
             .send(StatusBarInput::SyncState(self.state.clone()))
             .expect("status bar component should stay alive for shell lifetime");
+        self.main_toolbar
+            .sender()
+            .send(MainToolbarInput::SyncState(self.state.clone()))
+            .expect("main toolbar component should stay alive for shell lifetime");
         self.format_toolbar
             .sender()
             .send(FormatToolbarInput::SyncState(self.state.clone()))

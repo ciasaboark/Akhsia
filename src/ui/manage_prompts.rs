@@ -6,17 +6,29 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use crate::prompt_validation::{PromptValidationStatus, validate_prompt};
 use crate::state::{PromptDataType, ReportPrompt};
 
 use super::prompt_editor::{show_edit_prompt_window, show_new_prompt_window};
+
+/// Owns a reusable prompt-management split panel and its mutable prompt state.
+#[derive(Clone)]
+pub(crate) struct PromptManagerPanel {
+    /// Root widget that can be embedded in a window or a tab.
+    pub(crate) root: gtk::Box,
+}
 
 /// Opens the report prompt management window.
 pub(crate) fn show_manage_prompts_window(
     parent: &gtk::ApplicationWindow,
     prompts: Vec<ReportPrompt>,
+    prompt_validation: std::collections::HashMap<String, PromptValidationStatus>,
     on_changed: impl Fn(Vec<ReportPrompt>) + 'static,
 ) {
     let application = relm4::main_application();
+    if let Some(display) = gtk::gdk::Display::default() {
+        install_manage_prompts_css(&display);
+    }
     let window = gtk::Window::builder()
         .application(&application)
         .title("Manage Prompts")
@@ -25,7 +37,37 @@ pub(crate) fn show_manage_prompts_window(
         .transient_for(parent)
         .build();
 
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let panel = build_prompt_manager_panel(&window, prompts, prompt_validation, on_changed);
+    root.append(&panel.root);
+    window.set_child(Some(&root));
+
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+
+    window.present();
+}
+
+/// Builds the reusable prompt management split panel.
+pub(crate) fn build_prompt_manager_panel(
+    parent: &gtk::Window,
+    prompts: Vec<ReportPrompt>,
+    prompt_validation: std::collections::HashMap<String, PromptValidationStatus>,
+    on_changed: impl Fn(Vec<ReportPrompt>) + 'static,
+) -> PromptManagerPanel {
     let prompts = Rc::new(RefCell::new(prompts));
+    let prompt_validation = Rc::new(RefCell::new(prompt_validation));
     let selected_index = Rc::new(Cell::new(None::<usize>));
     let on_changed: Rc<dyn Fn(Vec<ReportPrompt>)> = Rc::new(on_changed);
 
@@ -55,26 +97,28 @@ pub(crate) fn show_manage_prompts_window(
     let edit_button = build_flat_icon_button("document-edit-symbolic", "Edit prompt");
 
     let list_panel = build_prompt_list_panel(
-        &window,
+        parent,
         &list,
         &detail_area,
         &move_down_button,
         &move_up_button,
         prompts.clone(),
+        prompt_validation.clone(),
         selected_index.clone(),
         on_changed.clone(),
     );
     let detail_panel = build_prompt_detail_panel(
-        &window,
+        parent,
         &list,
         &detail_area,
         &edit_button,
         &delete_button,
         prompts.clone(),
+        prompt_validation.clone(),
         selected_index.clone(),
         on_changed.clone(),
     );
-    refresh_prompt_list(&list, &prompts.borrow());
+    refresh_prompt_list(&list, &prompts.borrow(), &prompt_validation.borrow());
     refresh_detail_area(&detail_area, None);
     refresh_prompt_action_buttons(
         &move_up_button,
@@ -88,7 +132,6 @@ pub(crate) fn show_manage_prompts_window(
     content.set_start_child(Some(&list_panel));
     content.set_end_child(Some(&detail_panel));
     root.append(&content);
-    window.set_child(Some(&root));
 
     {
         let prompts = prompts.clone();
@@ -115,21 +158,7 @@ pub(crate) fn show_manage_prompts_window(
         });
     }
 
-    let key_controller = gtk::EventControllerKey::new();
-    {
-        let window = window.clone();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                window.close();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    window.add_controller(key_controller);
-
-    window.present();
+    PromptManagerPanel { root }
 }
 
 /// Builds the left side prompt list and its icon-only toolbar.
@@ -140,6 +169,7 @@ fn build_prompt_list_panel(
     move_down_button: &gtk::Button,
     move_up_button: &gtk::Button,
     prompts: Rc<RefCell<Vec<ReportPrompt>>>,
+    prompt_validation: Rc<RefCell<std::collections::HashMap<String, PromptValidationStatus>>>,
     selected_index: Rc<Cell<Option<usize>>>,
     on_changed: Rc<dyn Fn(Vec<ReportPrompt>)>,
 ) -> gtk::Box {
@@ -162,6 +192,7 @@ fn build_prompt_list_panel(
         let list = list.clone();
         let detail_area = detail_area.clone();
         let prompts = prompts.clone();
+        let prompt_validation = prompt_validation.clone();
         let selected_index = selected_index.clone();
         let on_changed = on_changed.clone();
         add_button.connect_clicked(move |_| {
@@ -174,6 +205,7 @@ fn build_prompt_list_panel(
                 let list = list.clone();
                 let detail_area = detail_area.clone();
                 let prompts = prompts.clone();
+                let prompt_validation = prompt_validation.clone();
                 let selected_index = selected_index.clone();
                 let on_changed = on_changed.clone();
                 move |prompt| {
@@ -183,8 +215,9 @@ fn build_prompt_list_panel(
                     selected_index.set(Some(new_index));
                     let snapshot = prompts_mut.clone();
                     drop(prompts_mut);
+                    *prompt_validation.borrow_mut() = validation_snapshot(&snapshot);
 
-                    refresh_prompt_list(&list, &snapshot);
+                    refresh_prompt_list(&list, &snapshot, &prompt_validation.borrow());
                     if let Some(row) = list.row_at_index(new_index as i32) {
                         list.select_row(Some(&row));
                     }
@@ -198,6 +231,7 @@ fn build_prompt_list_panel(
         let list = list.clone();
         let detail_area = detail_area.clone();
         let prompts = prompts.clone();
+        let prompt_validation = prompt_validation.clone();
         let selected_index = selected_index.clone();
         let on_changed = on_changed.clone();
         move_up_button.connect_clicked(move |_| {
@@ -205,8 +239,9 @@ fn build_prompt_list_panel(
                 return;
             };
             let snapshot = move_prompt(&prompts, index, index - 1);
+            *prompt_validation.borrow_mut() = validation_snapshot(&snapshot);
             selected_index.set(Some(index - 1));
-            refresh_prompt_list(&list, &snapshot);
+            refresh_prompt_list(&list, &snapshot, &prompt_validation.borrow());
             if let Some(row) = list.row_at_index((index - 1) as i32) {
                 list.select_row(Some(&row));
             }
@@ -218,6 +253,7 @@ fn build_prompt_list_panel(
         let list = list.clone();
         let detail_area = detail_area.clone();
         let prompts = prompts.clone();
+        let prompt_validation = prompt_validation.clone();
         let selected_index = selected_index.clone();
         let on_changed = on_changed.clone();
         move_down_button.connect_clicked(move |_| {
@@ -229,8 +265,9 @@ fn build_prompt_list_panel(
                 return;
             };
             let snapshot = move_prompt(&prompts, index, index + 1);
+            *prompt_validation.borrow_mut() = validation_snapshot(&snapshot);
             selected_index.set(Some(index + 1));
-            refresh_prompt_list(&list, &snapshot);
+            refresh_prompt_list(&list, &snapshot, &prompt_validation.borrow());
             if let Some(row) = list.row_at_index((index + 1) as i32) {
                 list.select_row(Some(&row));
             }
@@ -263,6 +300,7 @@ fn build_prompt_detail_panel(
     edit_button: &gtk::Button,
     delete_button: &gtk::Button,
     prompts: Rc<RefCell<Vec<ReportPrompt>>>,
+    prompt_validation: Rc<RefCell<std::collections::HashMap<String, PromptValidationStatus>>>,
     selected_index: Rc<Cell<Option<usize>>>,
     on_changed: Rc<dyn Fn(Vec<ReportPrompt>)>,
 ) -> gtk::Box {
@@ -286,6 +324,7 @@ fn build_prompt_detail_panel(
         let list = list.clone();
         let detail_area = detail_area.clone();
         let prompts = prompts.clone();
+        let prompt_validation = prompt_validation.clone();
         let selected_index = selected_index.clone();
         let on_changed = on_changed.clone();
         edit_button.connect_clicked(move |_| {
@@ -304,12 +343,14 @@ fn build_prompt_detail_panel(
                 let list = list.clone();
                 let detail_area = detail_area.clone();
                 let prompts = prompts.clone();
+                let prompt_validation = prompt_validation.clone();
                 let selected_index = selected_index.clone();
                 let on_changed = on_changed.clone();
                 move |updated_prompt| {
                     let snapshot = update_prompt(&prompts, index, updated_prompt);
+                    *prompt_validation.borrow_mut() = validation_snapshot(&snapshot);
                     selected_index.set(Some(index));
-                    refresh_prompt_list(&list, &snapshot);
+                    refresh_prompt_list(&list, &snapshot, &prompt_validation.borrow());
                     if let Some(row) = list.row_at_index(index as i32) {
                         list.select_row(Some(&row));
                     }
@@ -324,6 +365,7 @@ fn build_prompt_detail_panel(
         let list = list.clone();
         let detail_area = detail_area.clone();
         let prompts = prompts.clone();
+        let prompt_validation = prompt_validation.clone();
         let selected_index = selected_index.clone();
         let on_changed = on_changed.clone();
         delete_button.connect_clicked(move |_| {
@@ -341,13 +383,15 @@ fn build_prompt_detail_panel(
                 let list = list.clone();
                 let detail_area = detail_area.clone();
                 let prompts = prompts.clone();
+                let prompt_validation = prompt_validation.clone();
                 let selected_index = selected_index.clone();
                 let on_changed = on_changed.clone();
                 move || {
                     let snapshot = delete_prompt(&prompts, index);
+                    *prompt_validation.borrow_mut() = validation_snapshot(&snapshot);
                     let next_selection = next_selection_after_delete(index, snapshot.len());
                     selected_index.set(next_selection);
-                    refresh_prompt_list(&list, &snapshot);
+                    refresh_prompt_list(&list, &snapshot, &prompt_validation.borrow());
                     if let Some(next_selection) = next_selection
                         && let Some(row) = list.row_at_index(next_selection as i32)
                     {
@@ -407,6 +451,16 @@ fn update_prompt(
     prompts_mut.clone()
 }
 
+/// Revalidates a prompt list after a prompt edit operation.
+fn validation_snapshot(
+    prompts: &[ReportPrompt],
+) -> std::collections::HashMap<String, PromptValidationStatus> {
+    prompts
+        .iter()
+        .map(|prompt| (prompt.variable_name.clone(), validate_prompt(prompt)))
+        .collect()
+}
+
 /// Returns the row that should remain selected after deleting the previous selection.
 fn next_selection_after_delete(deleted_index: usize, remaining_len: usize) -> Option<usize> {
     if remaining_len == 0 {
@@ -434,7 +488,11 @@ fn refresh_prompt_action_buttons(
 }
 
 /// Rebuilds the prompt list from the current in-memory prompt vector.
-fn refresh_prompt_list(list: &gtk::ListBox, prompts: &[ReportPrompt]) {
+fn refresh_prompt_list(
+    list: &gtk::ListBox,
+    prompts: &[ReportPrompt],
+    prompt_validation: &std::collections::HashMap<String, PromptValidationStatus>,
+) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -452,7 +510,10 @@ fn refresh_prompt_list(list: &gtk::ListBox, prompts: &[ReportPrompt]) {
     }
 
     for prompt in prompts {
-        list.append(&build_prompt_row(prompt));
+        let is_invalid = prompt_validation
+            .get(&prompt.variable_name)
+            .is_some_and(|status| !status.is_valid());
+        list.append(&build_prompt_row(prompt, is_invalid));
     }
 }
 
@@ -503,6 +564,72 @@ fn append_data_type_details(detail_area: &gtk::Box, prompt: &ReportPrompt) {
                     .max_length
                     .map(|value| value.to_string())
                     .unwrap_or_else(|| String::from("No maximum length set")),
+            ));
+        }
+        PromptDataType::Number(config) => {
+            detail_area.append(&build_detail_label(
+                "Default Value",
+                config.default_value.as_deref().unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label(
+                "Min Value",
+                config
+                    .min_value
+                    .as_deref()
+                    .unwrap_or("No minimum value required"),
+            ));
+            detail_area.append(&build_detail_label(
+                "Max Value",
+                config
+                    .max_value
+                    .as_deref()
+                    .unwrap_or("No maximum value set"),
+            ));
+        }
+        PromptDataType::Date(config) => {
+            detail_area.append(&build_detail_label(
+                "Default Date Type",
+                config.default_kind.label(),
+            ));
+            detail_area.append(&build_detail_label(
+                "Default Value",
+                config.default_value.as_deref().unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label("Date Format", &config.date_format));
+        }
+        PromptDataType::Time(config) => {
+            detail_area.append(&build_detail_label(
+                "Default Value",
+                config.default_value.as_deref().unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label("Time Format", &config.time_format));
+        }
+        PromptDataType::DateTime(config) => {
+            detail_area.append(&build_detail_label(
+                "Default Date Type",
+                config.date_default_kind.label(),
+            ));
+            detail_area.append(&build_detail_label(
+                "Default Date",
+                config.default_date.as_deref().unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label(
+                "Default Time",
+                config.default_time.as_deref().unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label(
+                "Date-Time Format",
+                &config.date_time_format,
+            ));
+        }
+        PromptDataType::PredefinedValues(config) => {
+            detail_area.append(&build_detail_label(
+                "Default Value",
+                config.values.first().map(String::as_str).unwrap_or(""),
+            ));
+            detail_area.append(&build_detail_label(
+                "Value Count",
+                &config.values.len().to_string(),
             ));
         }
     }
@@ -570,8 +697,11 @@ fn show_delete_prompt_confirmation_dialog(
 }
 
 /// Builds one prompt row for the prompt list.
-fn build_prompt_row(prompt: &ReportPrompt) -> gtk::ListBoxRow {
+fn build_prompt_row(prompt: &ReportPrompt, is_invalid: bool) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
+    if is_invalid {
+        row.add_css_class("prompt-row-invalid");
+    }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.set_margin_top(8);
     content.set_margin_bottom(8);
@@ -615,4 +745,22 @@ fn build_flat_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
     button.set_tooltip_text(Some(tooltip));
     button.add_css_class("flat");
     button
+}
+
+/// Installs prompt manager styles for invalid prompt rows.
+fn install_manage_prompts_css(display: &gtk::gdk::Display) {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        "
+        row.prompt-row-invalid {
+            background-image: none;
+            background-color: #fff0f3;
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(
+        display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 }

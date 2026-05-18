@@ -1,12 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, SystemTime};
 
 use relm4::gtk;
+use relm4::gtk::gdk;
 use relm4::gtk::gio;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
@@ -22,20 +23,27 @@ use crate::import::{
     ImportWarning, ImportedReportDraft, PendingImport, fallback_title_from_path,
     safely_import_cognos_report_from_path,
 };
-use crate::query_execution::{ReportExecutionEvent, ReportExecutionUpdate, spawn_report_execution};
+use crate::prompt_validation::{
+    PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,
+};
+use crate::query_execution::{
+    ConnectionManager, ReportExecutionEvent, ReportExecutionUpdate, build_executable_query,
+};
 use crate::report_storage::{
     PersistedReportPreview, import_report, normalize_report_path, save_report,
 };
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
-    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionState,
-    OpenReportState, QueryResult, ReportDefinition, ReportLayout, ReportPreview, ReportPrompt,
+    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportDefinition, ReportLayout,
+    ReportPreview, ReportPrompt, ReportSelection, selection_to_clipboard_text,
 };
 use crate::ui::{
-    EditReportDraft, NewReportDraft, ShellCommand, ShellComponent, ShellInput, ShellOutput,
-    SqlCompletionMetadataProvider, show_edit_query_dialog, show_imported_report_dialog,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
+    ShellInput, ShellOutput, SqlCompletionMetadataProvider, show_about_window,
+    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
-    unsafe_sql_statement_names,
+    show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -46,6 +54,47 @@ const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
 const EXECUTION_START_DELAY_MS: u64 = 250;
 /// Duration that database metadata remains fresh for SQL completion.
 const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
+const MOUSE_ZOOM_SCROLL_THRESHOLD: f64 = 1.0;
+
+/// Returns a stable path used when deciding whether a report file is already open.
+fn comparable_report_path(path: &Path) -> PathBuf {
+    /*
+     * Open dialogs usually return absolute paths, but loaded reports may have
+     * been created from relative paths or paths passing through symlinks.
+     * Canonicalizing both sides prevents duplicate workspace entries for the
+     * same file while still falling back gracefully if the path cannot be read.
+     */
+    path.canonicalize()
+        .unwrap_or_else(|_| normalize_report_path(path))
+}
+
+/// Returns prompt variable names that are referenced by structured query parts.
+fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for part in &report.query_parts {
+        if let QueryPart::Prompt { variable_name } = part
+            && seen.insert(variable_name.clone())
+        {
+            names.push(variable_name.clone());
+        }
+    }
+    names
+}
+
+/// Returns prompt definitions used by the query, preserving prompt-manager order.
+fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
+    let used_names = used_prompt_names(report)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    report
+        .prompts
+        .iter()
+        .filter(|prompt| used_names.contains(&prompt.variable_name))
+        .cloned()
+        .collect()
+}
 
 /// Owns the top-level application state and shell controller.
 pub(crate) struct AppModel {
@@ -53,10 +102,12 @@ pub(crate) struct AppModel {
     shell: Controller<ShellComponent>,
     accelerators: AppAccelerators,
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
+    connection_manager: ConnectionManager,
     sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
+    mouse_zoom_scroll_accumulator: f64,
     inflight_results: HashMap<(u64, u64), QueryResult>,
     pending_save_flow: Option<PendingSaveFlow>,
 }
@@ -119,8 +170,24 @@ pub(crate) enum AppInput {
     ConnectionProfilesUpdated(Vec<ConnectionProfile>),
     /// Applies one background query execution update to the active report state.
     ExecutionUpdate(ReportExecutionEvent),
+    /// Applies runtime prompt values and continues report execution.
+    PromptValuesSubmitted {
+        report_id: u64,
+        values: HashMap<String, String>,
+    },
+    /// Applies the result of a manual footer connection attempt.
+    ConnectionConnectFinished {
+        connection_name: String,
+        result: Result<(), String>,
+    },
     /// Reports that a Save As dialog was dismissed without choosing a path.
     SaveReportAsCanceled,
+    /// Clears the active report table selection.
+    ClearReportSelection,
+    /// Selects every data cell in the active table-view report.
+    SelectAllReportData,
+    /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
+    MouseWheelZoom { delta_y: f64 },
 }
 
 /// Stores the application-level actions used by keyboard accelerators.
@@ -139,6 +206,7 @@ struct AppAccelerators {
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
     edit_query_action: gio::SimpleAction,
+    show_prompt_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
     about_action: gio::SimpleAction,
     cycle_next_report_action: gio::SimpleAction,
@@ -218,6 +286,9 @@ impl SimpleComponent for AppModel {
             Vec::new()
         });
         state.replace_connection_profiles(loaded_connection_profiles.clone());
+        state.selected_connection_name = loaded_connection_profiles
+            .first()
+            .map(|profile| profile.name.clone());
         let next_connection_id = loaded_connection_profiles
             .iter()
             .map(|profile| profile.id)
@@ -233,12 +304,14 @@ impl SimpleComponent for AppModel {
             shell,
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
+            connection_manager: ConnectionManager::default(),
             sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
                 SQL_METADATA_CACHE_TTL,
             ))),
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
+            mouse_zoom_scroll_accumulator: 0.0,
             inflight_results: HashMap::new(),
             pending_save_flow: None,
         };
@@ -258,6 +331,8 @@ impl SimpleComponent for AppModel {
                 glib::Propagation::Stop
             });
         }
+        install_main_window_keyboard_handler(&root, sender.input_sender().clone());
+        install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
 
         ComponentParts { model, widgets }
     }
@@ -277,6 +352,11 @@ impl SimpleComponent for AppModel {
                 ShellOutput::Command(command) => self.handle_command(command, &sender),
                 ShellOutput::PreviewCaptured { report_id, preview } => {
                     self.update_report_preview(report_id, preview);
+                }
+                ShellOutput::ReportSelectionChanged(selection) => {
+                    self.state.selected_report_elements = selection;
+                    self.sync_shell_state();
+                    self.sync_accelerators();
                 }
             },
             AppInput::Command(command) => self.handle_command(command, &sender),
@@ -305,7 +385,15 @@ impl SimpleComponent for AppModel {
                     .iter_mut()
                     .find(|report| report.id == report_id)
                 {
+                    let prompt_names = prompts
+                        .iter()
+                        .map(|prompt| prompt.variable_name.clone())
+                        .collect::<HashSet<_>>();
+                    report
+                        .prompt_values
+                        .retain(|name, _| prompt_names.contains(name));
                     report.report.prompts = prompts;
+                    report.prompt_validation = validate_report_prompts(&report.report).prompts;
                     report.dirty = true;
                     self.sync_shell_state();
                 }
@@ -342,9 +430,9 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
-                self.state
-                    .replace_connection_profiles(connection_profiles.clone());
-                *self.connection_profiles.borrow_mut() = connection_profiles;
+                self.apply_connection_profile_updates(connection_profiles);
+                self.connection_manager
+                    .sync_profiles(&self.state.connection_profiles);
                 self.sql_metadata_cache.borrow_mut().invalidate_all();
                 self.sync_shell_state();
                 self.sync_accelerators();
@@ -352,14 +440,103 @@ impl SimpleComponent for AppModel {
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event);
             }
+            AppInput::PromptValuesSubmitted { report_id, values } => {
+                self.apply_prompt_values_and_run(report_id, values, &sender);
+            }
+            AppInput::ConnectionConnectFinished {
+                connection_name,
+                result,
+            } => {
+                self.apply_manual_connection_result(connection_name, result);
+            }
             AppInput::SaveReportAsCanceled => {
                 self.pending_save_flow = None;
+            }
+            AppInput::ClearReportSelection => {
+                if self.state.has_report_selection() {
+                    self.state.selected_report_elements.clear();
+                    self.force_active_report_view_rebind();
+                    self.sync_shell_state();
+                    self.sync_accelerators();
+                }
+            }
+            AppInput::SelectAllReportData => {
+                if self.active_table_data_can_select_all() {
+                    self.state.selected_report_elements = vec![ReportSelection::All];
+                    self.force_active_report_view_rebind();
+                    self.sync_shell_state();
+                    self.sync_accelerators();
+                }
+            }
+            AppInput::MouseWheelZoom { delta_y } => {
+                self.apply_mouse_wheel_zoom(delta_y);
             }
         }
     }
 }
 
 impl AppModel {
+    /// Applies connection definition edits and immediately updates open reports.
+    fn apply_connection_profile_updates(&mut self, connection_profiles: Vec<ConnectionProfile>) {
+        let previous_profiles = self.state.connection_profiles.clone();
+        let previous_by_id = previous_profiles
+            .iter()
+            .map(|profile| (profile.id, profile.name.clone()))
+            .collect::<HashMap<_, _>>();
+        let updated_ids = connection_profiles
+            .iter()
+            .map(|profile| profile.id)
+            .collect::<HashSet<_>>();
+        let removed_names = previous_profiles
+            .iter()
+            .filter(|profile| !updated_ids.contains(&profile.id))
+            .map(|profile| profile.name.clone())
+            .collect::<HashSet<_>>();
+
+        for profile in &previous_profiles {
+            if !updated_ids.contains(&profile.id) {
+                self.connection_manager.retire_connection(profile.id);
+            }
+        }
+
+        self.state
+            .replace_connection_profiles(connection_profiles.clone());
+        if self.state.selected_connection_name.is_none() {
+            self.state.selected_connection_name = self
+                .state
+                .connection_profiles
+                .first()
+                .map(|profile| profile.name.clone());
+        }
+        *self.connection_profiles.borrow_mut() = connection_profiles;
+
+        for report in &mut self.state.loaded_reports {
+            let Some(connection_name) = report.active_connection_name.clone() else {
+                continue;
+            };
+            let connection_was_removed = removed_names.contains(&connection_name);
+            let connection_was_renamed = previous_by_id.iter().any(|(id, previous_name)| {
+                previous_name == &connection_name
+                    && self
+                        .state
+                        .connection_profiles
+                        .iter()
+                        .find(|profile| profile.id == *id)
+                        .map(|profile| profile.name.as_str())
+                        != Some(connection_name.as_str())
+            });
+
+            if connection_was_removed || connection_was_renamed {
+                report.active_connection_name = None;
+                report.active_execution_token = None;
+                if matches!(report.execution_state, ExecutionState::Running { .. }) {
+                    report.execution_state = ExecutionState::Idle;
+                }
+                report.dirty = true;
+            }
+        }
+    }
+
     /// Builds the metadata provider used by SQL editor completion dialogs.
     fn sql_completion_metadata_provider(&self) -> SqlCompletionMetadataProvider {
         let connection_profiles = self.connection_profiles.clone();
@@ -443,20 +620,36 @@ impl AppModel {
                 .and_then(|report| report.current_result.as_ref())
                 .is_some(),
         );
+        let active_report_is_table_view = self.state.active_report_is_table_view();
         self.accelerators
             .print_action
-            .set_enabled(has_loaded_report);
-        self.accelerators.undo_action.set_enabled(has_loaded_report);
-        self.accelerators.redo_action.set_enabled(has_loaded_report);
-        self.accelerators.cut_action.set_enabled(has_loaded_report);
-        self.accelerators.copy_action.set_enabled(has_loaded_report);
+            .set_enabled(has_loaded_report && !active_report_is_table_view);
+        self.accelerators
+            .undo_action
+            .set_enabled(has_loaded_report && !active_report_is_table_view);
+        self.accelerators
+            .redo_action
+            .set_enabled(has_loaded_report && !active_report_is_table_view);
+        self.accelerators
+            .cut_action
+            .set_enabled(has_loaded_report && !active_report_is_table_view);
+        self.accelerators
+            .copy_action
+            .set_enabled(if active_report_is_table_view {
+                self.state.active_table_selection_can_copy()
+            } else {
+                has_loaded_report
+            });
         self.accelerators
             .paste_action
-            .set_enabled(has_loaded_report);
+            .set_enabled(has_loaded_report && !active_report_is_table_view);
         self.accelerators.find_action.set_enabled(has_loaded_report);
         self.accelerators
             .edit_query_action
             .set_enabled(has_loaded_report);
+        self.accelerators
+            .show_prompt_action
+            .set_enabled(self.state.active_report_uses_defined_prompt_tokens());
         self.accelerators
             .refresh_data_action
             .set_enabled(active_connection_exists);
@@ -470,14 +663,19 @@ impl AppModel {
     fn handle_command(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) {
         match command {
             ShellCommand::Connect => {
-                if let Some(report_id) = self.state.active_report_id {
-                    self.start_report_execution(report_id, sender);
-                }
+                self.connect_footer_connection(sender);
             }
             ShellCommand::Disconnect => {
                 if let Some(connection_name) =
-                    self.state.active_connection_name().map(str::to_string)
+                    self.state.footer_connection_name().map(str::to_string)
                 {
+                    if let Some(connection_id) = self
+                        .state
+                        .connection_profile_by_name(&connection_name)
+                        .map(|profile| profile.id)
+                    {
+                        self.connection_manager.disconnect(connection_id);
+                    }
                     self.state
                         .connection_runtime_states
                         .insert(connection_name, ConnectionRuntimeState::Disconnected);
@@ -493,16 +691,6 @@ impl AppModel {
                 if let Some(report_id) = self.state.active_report_id {
                     self.cancel_report_execution(report_id);
                 }
-            }
-            ShellCommand::ZoomIn => {
-                self.state
-                    .set_active_report_zoom_percent(self.state.active_zoom_percent() + 10.0);
-                self.sync_shell_state();
-            }
-            ShellCommand::ZoomOut => {
-                self.state
-                    .set_active_report_zoom_percent(self.state.active_zoom_percent() - 10.0);
-                self.sync_shell_state();
             }
             ShellCommand::ApplyZoomPercent(raw_value) => {
                 if let Some(zoom_percent) = parse_zoom_percent(&raw_value) {
@@ -532,30 +720,10 @@ impl AppModel {
                 );
             }
             ShellCommand::EditQuery => {
-                let Some(active_report) = self.state.active_report().cloned() else {
-                    return;
-                };
-                let input_sender = sender.input_sender().clone();
-                let connection_profiles = self.state.connection_profiles.clone();
-                show_edit_query_dialog(
-                    &self.shell_root_window(),
-                    &connection_profiles,
-                    self.sql_completion_metadata_provider(),
-                    EditReportDraft {
-                        title: active_report.report.title.clone(),
-                        description: active_report.report.description.clone(),
-                        sql_variant: active_report.report.sql_variant.clone(),
-                        query_text: active_report.report.query_text.clone(),
-                        safe_mode: active_report.report.safe_mode,
-                        connection_name: active_report.active_connection_name.clone(),
-                    },
-                    move |draft| {
-                        input_sender.emit(AppInput::EditReportQuery {
-                            report_id: active_report.id,
-                            draft,
-                        });
-                    },
-                );
+                self.show_edit_report_dialog(sender, ReportDialogInitialTab::Query);
+            }
+            ShellCommand::EditQueryAtTab(initial_tab) => {
+                self.show_edit_report_dialog(sender, initial_tab);
             }
             ShellCommand::Zoom => {
                 if self.state.has_active_report() {
@@ -586,16 +754,49 @@ impl AppModel {
                     },
                 );
             }
+            ShellCommand::EditActiveConnection => {
+                let Some(connection_name) = self.state.footer_connection_name() else {
+                    return;
+                };
+                let Some(connection_id) = self
+                    .state
+                    .connection_profile_by_name(connection_name)
+                    .map(|profile| profile.id)
+                else {
+                    return;
+                };
+                let input_sender = sender.input_sender().clone();
+                show_edit_connection_window(
+                    &self.shell_root_window(),
+                    connection_id,
+                    self.connection_profiles.clone(),
+                    self.next_connection_id.clone(),
+                    move |connection_profiles| {
+                        input_sender.emit(AppInput::ConnectionProfilesUpdated(connection_profiles));
+                    },
+                );
+            }
             ShellCommand::ManagePrompts => {
                 let Some(active_report) = self.state.active_report() else {
                     return;
                 };
                 let report_id = active_report.id;
                 let prompts = active_report.report.prompts.clone();
+                let validation = active_report.prompt_validation.clone();
                 let input_sender = sender.input_sender().clone();
-                show_manage_prompts_window(&self.shell_root_window(), prompts, move |prompts| {
-                    input_sender.emit(AppInput::UpdateReportPrompts { report_id, prompts });
-                });
+                show_manage_prompts_window(
+                    &self.shell_root_window(),
+                    prompts,
+                    validation,
+                    move |prompts| {
+                        input_sender.emit(AppInput::UpdateReportPrompts { report_id, prompts });
+                    },
+                );
+            }
+            ShellCommand::ShowPrompt => {
+                if let Some(report_id) = self.state.active_report_id {
+                    self.show_report_prompt_window(report_id, sender);
+                }
             }
             ShellCommand::Save => {
                 let active_report_snapshot = self.state.active_report().and_then(|report| {
@@ -646,13 +847,21 @@ impl AppModel {
             }
             ShellCommand::ActivateWindow(report_id) => {
                 self.state.active_report_id = Some(report_id);
+                self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
             ShellCommand::SelectConnection(connection_name) => {
+                self.state.selected_connection_name = connection_name.clone();
                 if let Some(active_report) = self.state.active_report_mut() {
                     active_report.active_connection_name = connection_name;
                 }
                 self.sync_shell_state();
+            }
+            ShellCommand::Copy => {
+                self.copy_active_report_selection_to_clipboard();
+            }
+            ShellCommand::About => {
+                show_about_window(&self.shell_root_window());
             }
             ShellCommand::Exit => self.request_exit_application(sender),
             _ => {}
@@ -669,36 +878,210 @@ impl AppModel {
             .expect("the Akhsia shell should always have an active application window")
     }
 
+    /// Opens the combined report editor on the requested tab.
+    fn show_edit_report_dialog(
+        &self,
+        sender: &ComponentSender<Self>,
+        initial_tab: ReportDialogInitialTab,
+    ) {
+        let Some(active_report) = self.state.active_report().cloned() else {
+            return;
+        };
+        let input_sender = sender.input_sender().clone();
+        let connection_profiles = self.state.connection_profiles.clone();
+        show_edit_query_dialog_at_tab(
+            &self.shell_root_window(),
+            &connection_profiles,
+            self.sql_completion_metadata_provider(),
+            EditReportDraft {
+                title: active_report.report.title.clone(),
+                description: active_report.report.description.clone(),
+                author: active_report.report.author.clone(),
+                sql_variant: active_report.report.sql_variant.clone(),
+                query_text: active_report.report.query_text.clone(),
+                query_parts: active_report.report.query_parts.clone(),
+                prompts: active_report.report.prompts.clone(),
+                safe_mode: active_report.report.safe_mode,
+                connection_name: active_report.active_connection_name.clone(),
+            },
+            active_report.report.prompts.clone(),
+            initial_tab,
+            move |draft| {
+                input_sender.emit(AppInput::EditReportQuery {
+                    report_id: active_report.id,
+                    draft,
+                });
+            },
+        );
+    }
+
+    /// Starts a manual connection attempt for the footer-selected connection.
+    fn connect_footer_connection(&mut self, sender: &ComponentSender<Self>) {
+        let Some(connection_name) = self.state.footer_connection_name().map(str::to_string) else {
+            return;
+        };
+        let Some(connection_profile) = self
+            .state
+            .connection_profile_by_name(&connection_name)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.state
+            .connection_runtime_states
+            .insert(connection_name.clone(), ConnectionRuntimeState::Connecting);
+        self.sync_shell_state();
+
+        let receiver = self.connection_manager.connect(connection_profile);
+        let input_sender = sender.input_sender().clone();
+        glib::timeout_add_local(
+            std::time::Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
+            move || match receiver.try_recv() {
+                Ok(result) => {
+                    input_sender.emit(AppInput::ConnectionConnectFinished {
+                        connection_name: connection_name.clone(),
+                        result,
+                    });
+                    glib::ControlFlow::Break
+                }
+                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(TryRecvError::Disconnected) => {
+                    input_sender.emit(AppInput::ConnectionConnectFinished {
+                        connection_name: connection_name.clone(),
+                        result: Err(String::from("Connection worker stopped before connecting.")),
+                    });
+                    glib::ControlFlow::Break
+                }
+            },
+        );
+    }
+
+    /// Applies the result of a manual footer connection attempt to shell state.
+    fn apply_manual_connection_result(
+        &mut self,
+        connection_name: String,
+        result: Result<(), String>,
+    ) {
+        let runtime_state = match result {
+            Ok(()) => ConnectionRuntimeState::Connected,
+            Err(message) => ConnectionRuntimeState::Failed { message },
+        };
+        self.state
+            .connection_runtime_states
+            .insert(connection_name, runtime_state);
+        self.sync_shell_state();
+        self.sync_accelerators();
+    }
+
+    /// Copies the selected table-view cells for the active report to the clipboard.
+    fn copy_active_report_selection_to_clipboard(&self) {
+        let Some(active_report) = self.state.active_report() else {
+            return;
+        };
+        let Some(query_result) = active_report.current_result.as_deref() else {
+            return;
+        };
+        let Some(text) =
+            selection_to_clipboard_text(query_result, &self.state.selected_report_elements)
+        else {
+            return;
+        };
+
+        let root_window = self.shell_root_window();
+        gtk::prelude::WidgetExt::display(&root_window)
+            .clipboard()
+            .set_text(&text);
+    }
+
+    /// Returns whether the active report can accept table-wide selection.
+    fn active_table_data_can_select_all(&self) -> bool {
+        self.state.active_report_is_table_view()
+            && self
+                .state
+                .active_report()
+                .and_then(|report| report.current_result.as_ref())
+                .is_some_and(|result| !result.columns.is_empty() && !result.rows.is_empty())
+    }
+
+    /// Applies Ctrl-wheel zoom after accumulating smooth-scroll deltas.
+    fn apply_mouse_wheel_zoom(&mut self, delta_y: f64) {
+        if !self.state.has_active_report() || !delta_y.is_finite() {
+            return;
+        }
+
+        self.mouse_zoom_scroll_accumulator += delta_y;
+        if self.mouse_zoom_scroll_accumulator.abs() < MOUSE_ZOOM_SCROLL_THRESHOLD {
+            return;
+        }
+
+        let zoom_delta = if self.mouse_zoom_scroll_accumulator > 0.0 {
+            10.0
+        } else {
+            -10.0
+        };
+        self.mouse_zoom_scroll_accumulator = 0.0;
+        self.state
+            .set_active_report_zoom_percent(self.state.active_zoom_percent() + zoom_delta);
+        self.sync_shell_state();
+    }
+
+    /// Forces the workspace to re-bind recycled table cells after external selection changes.
+    fn force_active_report_view_rebind(&mut self) {
+        let Some(active_report) = self.state.active_report_mut() else {
+            return;
+        };
+        let Some(query_result) = active_report.current_result.as_ref() else {
+            return;
+        };
+
+        /*
+         * Table clicks update the visible recycled cells locally before the
+         * selection reaches AppState. Escape clears selection from the main
+         * window instead, so changing the Arc identity gives the workspace a
+         * cheap invalidation signal without adding global GTK widget handles.
+         */
+        active_report.current_result = Some(Arc::new((**query_result).clone()));
+    }
+
     /// Creates a new in-memory report and makes it the active workspace window.
     fn create_report(&mut self, draft: NewReportDraft, sender: &ComponentSender<Self>) {
         let report_id = self.next_report_id;
         self.next_report_id += 1;
+        let report_definition = ReportDefinition {
+            title: draft.title,
+            description: draft.description,
+            author: draft.author,
+            sql_variant: draft.sql_variant,
+            query_text: draft.query_text.clone(),
+            query_parts: draft.query_parts,
+            safe_mode: draft.safe_mode,
+            connection_name: draft.connection_name.clone(),
+            layout: ReportLayout::Table,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: draft.prompts,
+        };
+        let prompt_validation = validate_report_prompts(&report_definition).prompts;
 
         let report = OpenReportState {
             id: report_id,
-            report: ReportDefinition {
-                title: draft.title,
-                description: draft.description,
-                sql_variant: draft.sql_variant,
-                query_text: draft.query_text,
-                safe_mode: draft.safe_mode,
-                connection_name: draft.connection_name.clone(),
-                layout: ReportLayout::Table,
-                zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
-                prompts: Vec::new(),
-            },
+            report: report_definition,
             active_connection_name: draft.connection_name,
             active_execution_token: None,
             file_path: None,
             dirty: true,
             current_result: None,
+            runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             last_refreshed_at: None,
             execution_state: ExecutionState::Idle,
             preview: None,
+            prompt_values: HashMap::new(),
+            prompt_validation,
         };
 
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
+        self.state.selected_report_elements.clear();
         self.sync_shell_state();
         self.sync_accelerators();
         self.start_report_execution(report_id, sender);
@@ -725,6 +1108,7 @@ impl AppModel {
             title,
             pending_import.draft.description,
             pending_import.draft.sql,
+            pending_import.draft.converted_prompts,
             move |draft| {
                 input_sender.emit(AppInput::CreateReport(draft));
             },
@@ -779,10 +1163,24 @@ impl AppModel {
          */
         report.report.title = draft.title;
         report.report.description = draft.description;
+        report.report.author = draft.author;
         report.report.sql_variant = draft.sql_variant;
-        report.report.query_text = draft.query_text;
+        report.report.query_text = draft.query_text.clone();
+        report.report.query_parts = draft.query_parts;
+        report.report.prompts = draft.prompts;
+        let prompt_names = report
+            .report
+            .prompts
+            .iter()
+            .map(|prompt| prompt.variable_name.clone())
+            .collect::<HashSet<_>>();
+        report
+            .prompt_values
+            .retain(|name, _| prompt_names.contains(name));
         report.report.safe_mode = draft.safe_mode;
         report.active_connection_name = draft.connection_name;
+        report.prompt_values.clear();
+        report.prompt_validation = validate_report_prompts(&report.report).prompts;
         report.dirty = true;
         self.sync_shell_state();
         self.sync_accelerators();
@@ -854,6 +1252,10 @@ impl AppModel {
 
     /// Opens one persisted report file and loads it into application state.
     fn open_report(&mut self, path: PathBuf, sender: &ComponentSender<Self>) {
+        if self.activate_loaded_report_for_path(&path) {
+            return;
+        }
+
         match import_report(&path) {
             Ok(report_definition) => {
                 if let Some(reason) = Self::unsafe_report_reason(&report_definition) {
@@ -873,6 +1275,23 @@ impl AppModel {
                 show_error_dialog(&self.shell_root_window(), "Open Report", &error);
             }
         }
+    }
+
+    /// Activates an already-loaded report whose on-disk path matches the selected path.
+    fn activate_loaded_report_for_path(&mut self, path: &Path) -> bool {
+        let selected_path = comparable_report_path(path);
+        let Some(report_id) = self.state.loaded_reports.iter().find_map(|report| {
+            let report_path = report.file_path()?;
+            (comparable_report_path(report_path) == selected_path).then_some(report.id)
+        }) else {
+            return false;
+        };
+
+        self.state.active_report_id = Some(report_id);
+        self.state.selected_report_elements.clear();
+        self.sync_shell_state();
+        self.sync_accelerators();
+        true
     }
 
     /// Continues opening after any unsafe-report warning has been resolved.
@@ -915,6 +1334,7 @@ impl AppModel {
             .as_deref()
             .and_then(|name| self.state.connection_profile_by_name(name))
             .is_some();
+        let prompt_validation = validate_report_prompts(&report_definition).prompts;
 
         let report = OpenReportState {
             id: report_id,
@@ -924,13 +1344,17 @@ impl AppModel {
             file_path: Some(path),
             dirty: false,
             current_result: None,
+            runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             last_refreshed_at: None,
             execution_state: ExecutionState::Idle,
             preview: None,
+            prompt_values: HashMap::new(),
+            prompt_validation,
         };
 
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
+        self.state.selected_report_elements.clear();
         self.sync_shell_state();
 
         if should_run_initial_query {
@@ -1184,6 +1608,7 @@ impl AppModel {
             .loaded_reports
             .retain(|report| report.id != report_id);
         self.state.active_report_id = self.state.loaded_reports.first().map(|report| report.id);
+        self.state.selected_report_elements.clear();
         self.sync_shell_state();
         self.sync_accelerators();
     }
@@ -1207,6 +1632,7 @@ impl AppModel {
             .unwrap_or(0);
 
         self.state.active_report_id = Some(self.state.loaded_reports[next_index].id);
+        self.state.selected_report_elements.clear();
     }
 
     /// Persists one report definition to the supplied on-disk path.
@@ -1257,6 +1683,18 @@ impl AppModel {
             return;
         };
 
+        if let Some(blocker) = self.prompt_execution_blocker(report_index) {
+            self.show_prompt_execution_error(report_index, blocker);
+            self.sync_shell_state();
+            self.sync_accelerators();
+            return;
+        }
+
+        if self.report_needs_prompt_values(report_index) {
+            self.show_report_prompt_window(report_id, sender);
+            return;
+        }
+
         let Some(connection_name) = self.state.loaded_reports[report_index]
             .active_connection_name
             .clone()
@@ -1280,10 +1718,10 @@ impl AppModel {
         let execution_token = self.next_execution_token;
         self.next_execution_token += 1;
         let host = crate::query_execution::connection_target_label(&connection_profile);
-        let query_text = self.state.loaded_reports[report_index]
-            .report
-            .query_text
-            .clone();
+        let query = build_executable_query(
+            &self.state.loaded_reports[report_index].report,
+            &self.state.loaded_reports[report_index].prompt_values,
+        );
         self.inflight_results
             .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
         self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
@@ -1298,14 +1736,15 @@ impl AppModel {
         self.sync_accelerators();
 
         let input_sender = sender.input_sender().clone();
+        let connection_manager = self.connection_manager.clone();
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(EXECUTION_START_DELAY_MS),
             move || {
-                let receiver = spawn_report_execution(
+                let receiver = connection_manager.enqueue_report_execution(
                     report_id,
                     execution_token,
                     connection_profile,
-                    query_text,
+                    query,
                 );
                 glib::timeout_add_local(
                     std::time::Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
@@ -1331,6 +1770,95 @@ impl AppModel {
                 );
             },
         );
+    }
+
+    /// Returns whether the report has prompt tokens that still need runtime values.
+    fn report_needs_prompt_values(&self, report_index: usize) -> bool {
+        let report = &self.state.loaded_reports[report_index];
+        used_prompts(&report.report)
+            .iter()
+            .any(|prompt| !report.prompt_values.contains_key(&prompt.variable_name))
+    }
+
+    /// Returns the prompt validation issue that should stop execution, if any.
+    fn prompt_execution_blocker(&self, report_index: usize) -> Option<PromptExecutionBlocker> {
+        let report = &self.state.loaded_reports[report_index];
+        let validation_report = crate::prompt_validation::PromptValidationReport {
+            prompts: report.prompt_validation.clone(),
+        };
+        validate_prompt_references(&report.report, &validation_report)
+    }
+
+    /// Shows a prompt-related error in the same floating card used for query failures.
+    fn show_prompt_execution_error(
+        &mut self,
+        report_index: usize,
+        blocker: PromptExecutionBlocker,
+    ) {
+        let actions = if blocker.manage_prompts_only() {
+            vec![ExecutionErrorAction::ManagePrompts]
+        } else {
+            vec![
+                ExecutionErrorAction::EditQuery,
+                ExecutionErrorAction::ManagePrompts,
+            ]
+        };
+        self.state.loaded_reports[report_index].execution_state = ExecutionState::Failed {
+            headline: String::from("Prompt Error"),
+            message: blocker.message(),
+            actions,
+        };
+    }
+
+    /// Opens the runtime prompt window for the supplied report.
+    fn show_report_prompt_window(&self, report_id: u64, sender: &ComponentSender<Self>) {
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+        let prompts = used_prompts(&report.report);
+        if prompts.is_empty() {
+            return;
+        }
+
+        let current_values = report.prompt_values.clone();
+        let input_sender = sender.input_sender().clone();
+        show_prompt_runner_window(
+            &self.shell_root_window(),
+            prompts,
+            current_values,
+            move |values| {
+                input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+            },
+        );
+    }
+
+    /// Stores runtime prompt values and reruns the report using those values.
+    fn apply_prompt_values_and_run(
+        &mut self,
+        report_id: u64,
+        values: HashMap<String, String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+        /*
+         * Prompt answers are runtime session state. They should survive refresh
+         * and Show Prompt during this process, but must not make the report
+         * dirty or be persisted to disk.
+         */
+        report.prompt_values = values;
+        self.start_report_execution(report_id, sender);
     }
 
     /// Applies one background execution update to the matching open report.
@@ -1407,8 +1935,9 @@ impl AppModel {
                 self.inflight_results.remove(&event_key);
                 report.active_execution_token = None;
                 report.execution_state = ExecutionState::Failed {
-                    headline: String::from("Fetching Data"),
+                    headline: String::from("Error Fetching Data"),
                     message: format!("Error: {message}"),
+                    actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
                 };
                 if let Some(connection_name) = active_connection_name {
                     self.state.connection_runtime_states.insert(
@@ -1418,6 +1947,11 @@ impl AppModel {
                         },
                     );
                 }
+            }
+            ReportExecutionUpdate::QueryCancelled => {
+                self.inflight_results.remove(&event_key);
+                report.active_execution_token = None;
+                report.execution_state = ExecutionState::Idle;
             }
         }
 
@@ -1557,6 +2091,7 @@ fn show_import_confirmation_dialog(
     footer.set_halign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label("Cancel");
     let import_button = gtk::Button::with_label("Import");
+    import_button.add_css_class("suggested-action");
     footer.append(&cancel_button);
     footer.append(&import_button);
 
@@ -1567,6 +2102,7 @@ fn show_import_confirmation_dialog(
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&footer);
     dialog.set_child(Some(&root));
+    install_escape_to_close_window(&dialog);
 
     {
         let dialog = dialog.clone();
@@ -1584,6 +2120,100 @@ fn show_import_confirmation_dialog(
     }
 
     dialog.present();
+}
+
+/// Installs Escape-key handling for dialog-style windows that cancel by closing.
+fn install_escape_to_close_window(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+}
+
+/// Installs main-window table selection keyboard handling.
+fn install_main_window_keyboard_handler(
+    window: &gtk::ApplicationWindow,
+    input_sender: relm4::Sender<AppInput>,
+) {
+    let key_controller = gtk::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
+        if key == gdk::Key::Escape {
+            input_sender.emit(AppInput::ClearReportSelection);
+            glib::Propagation::Stop
+        } else if modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+            && matches!(key, gdk::Key::a | gdk::Key::A)
+            && controller
+                .widget()
+                .is_some_and(|widget| !focused_widget_accepts_text(&widget))
+        {
+            input_sender.emit(AppInput::SelectAllReportData);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    window.add_controller(key_controller);
+}
+
+/// Installs Ctrl-wheel zoom handling for the main application window.
+fn install_main_window_scroll_zoom_handler(
+    window: &gtk::ApplicationWindow,
+    input_sender: relm4::Sender<AppInput>,
+) {
+    let scroll_controller =
+        gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    scroll_controller.connect_scroll(move |controller, _, delta_y| {
+        let modifiers = controller.current_event_state();
+        if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+            return glib::Propagation::Proceed;
+        }
+
+        if controller
+            .widget()
+            .is_some_and(|widget| focused_widget_accepts_text(&widget))
+        {
+            return glib::Propagation::Proceed;
+        }
+
+        /*
+         * GTK reports deltas in the effective scroll direction after platform
+         * natural-scroll settings are applied. Positive vertical deltas are
+         * the direction that advances the viewport downward, moving content
+         * upward in the pane; that is the direction we map to zoom in.
+         */
+        input_sender.emit(AppInput::MouseWheelZoom { delta_y });
+        glib::Propagation::Stop
+    });
+    window.add_controller(scroll_controller);
+}
+
+/// Returns whether the active focus target should keep Ctrl+A for text selection.
+fn focused_widget_accepts_text(widget: &gtk::Widget) -> bool {
+    let Some(root) = widget.root() else {
+        return false;
+    };
+    let Ok(window) = root.downcast::<gtk::Window>() else {
+        return false;
+    };
+    let Some(focus) = gtk::prelude::GtkWindowExt::focus(&window) else {
+        return false;
+    };
+
+    focus.is::<gtk::Editable>()
+        || focus.is::<gtk::TextView>()
+        || focus.ancestor(gtk::Entry::static_type()).is_some()
+        || focus.ancestor(gtk::TextView::static_type()).is_some()
 }
 
 /// Builds warning text shown in the import confirmation dialog.
@@ -1614,8 +2244,11 @@ fn import_dialog_warning_text(warning: &ImportWarning, draft: &ImportedReportDra
         ImportWarning::CatalogEntriesDetected => String::from(
             "Cognos catalog entries were detected and will be included as SQL comments.",
         ),
-        ImportWarning::PromptsDetected => String::from(
-            "Cognos prompts were detected. Akhsia does not support report prompts yet.",
+        ImportWarning::PromptsDetected => {
+            String::from("Cognos prompts were detected and converted where possible.")
+        }
+        ImportWarning::UnsupportedPromptsDetected => String::from(
+            "Some Cognos prompts could not be converted and are listed in the SQL comments.",
         ),
     }
 }
@@ -2375,6 +3008,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-paste", &["<Primary>v"]);
     application.set_accels_for_action("app.accel-find", &["<Primary>f"]);
     application.set_accels_for_action("app.accel-edit-query", &["<Primary>q"]);
+    application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
@@ -2472,6 +3106,12 @@ fn install_accelerators(
             "accel-edit-query",
             input_sender.clone(),
             ShellCommand::EditQuery,
+        ),
+        show_prompt_action: install_accelerator_action(
+            &application,
+            "accel-show-prompt",
+            input_sender.clone(),
+            ShellCommand::ShowPrompt,
         ),
         refresh_data_action: install_accelerator_action(
             &application,

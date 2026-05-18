@@ -35,124 +35,92 @@ impl SimpleComponent for FormatToolbarComponent {
             set_margin_start: 6,
             set_margin_end: 6,
 
-            #[name(font_selector)]
-            gtk::ComboBoxText {},
-            #[name(font_size_selector)]
-            gtk::ComboBoxText {},
-            #[name(color_button)]
-            gtk::ColorButton {
-                set_tooltip_text: Some("Font Color"),
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 4,
                 #[watch]
-                set_sensitive: model.state.has_report_selection(),
-            },
-            append = &create_toolbar_separator(),
-            #[name(bold_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Bold Text"),
-                set_child: Some(&gtk::Image::from_icon_name("format-text-bold-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::BoldText));
-                },
-            },
-            #[name(italic_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Italic Text"),
-                set_child: Some(&gtk::Image::from_icon_name("format-text-italic-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::ItalicText));
-                },
-            },
-            #[name(underline_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Underline Text"),
-                set_child: Some(&gtk::Image::from_icon_name("format-text-underline-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::UnderlineText));
-                },
-            },
-            append = &create_toolbar_separator(),
-            #[name(align_left_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Align Left"),
-                set_child: Some(&gtk::Image::from_icon_name("format-justify-left-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignLeft));
-                },
-            },
-            #[name(align_center_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Align Center"),
-                set_child: Some(&gtk::Image::from_icon_name("format-justify-center-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignCenter));
-                },
-            },
-            #[name(align_right_button)]
-            gtk::Button {
-                set_has_frame: true,
-                set_tooltip_text: Some("Align Right"),
-                set_child: Some(&gtk::Image::from_icon_name("format-justify-right-symbolic")),
-                #[watch]
-                set_sensitive: model.state.has_report_selection(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignRight));
-                },
-            },
-            append = &create_toolbar_separator(),
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_spacing: 0,
+                set_visible: !model.state.active_report_is_table_view(),
+
+                #[name(font_selector)]
+                gtk::ComboBoxText {},
+                #[name(font_size_selector)]
+                gtk::ComboBoxText {},
+                #[name(color_button)]
+                gtk::ColorButton {
+                    set_tooltip_text: Some("Font Color"),
                     #[watch]
-                    set_sensitive: model.state.has_active_report(),
-
-                    gtk::Button {
-                        set_has_frame: true,
-                    set_tooltip_text: Some("Zoom Out"),
-                    set_child: Some(&gtk::Image::from_icon_name("zoom-out-symbolic")),
-                    connect_clicked[sender] => move |_| {
-                        sender.input(FormatToolbarInput::Trigger(ShellCommand::ZoomOut));
-                    },
+                    set_sensitive: model.state.has_report_selection(),
                 },
-
-                #[name(zoom_entry)]
-                gtk::Entry {
-                    set_width_chars: 7,
-                    set_max_width_chars: 7,
-                    set_size_request: (72, -1),
-                    #[watch]
-                    set_text: &model.state.active_zoom_percent_text(),
-                    set_tooltip_text: Some("Current Zoom"),
-                    connect_activate[sender] => move |entry| {
-                        sender.input(FormatToolbarInput::Trigger(
-                            ShellCommand::ApplyZoomPercent(entry.text().to_string())
-                        ));
-                    },
-                },
-
+                append = &create_toolbar_separator(),
+                #[name(bold_button)]
                 gtk::Button {
                     set_has_frame: true,
-                    set_tooltip_text: Some("Zoom In"),
-                    set_child: Some(&gtk::Image::from_icon_name("zoom-in-symbolic")),
+                    set_tooltip_text: Some("Bold Text"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-text-bold-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
                     connect_clicked[sender] => move |_| {
-                        sender.input(FormatToolbarInput::Trigger(ShellCommand::ZoomIn));
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::BoldText));
                     },
-                }
-            },
+                },
+                #[name(italic_button)]
+                gtk::Button {
+                    set_has_frame: true,
+                    set_tooltip_text: Some("Italic Text"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-text-italic-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::ItalicText));
+                    },
+                },
+                #[name(underline_button)]
+                gtk::Button {
+                    set_has_frame: true,
+                    set_tooltip_text: Some("Underline Text"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-text-underline-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::UnderlineText));
+                    },
+                },
+                append = &create_toolbar_separator(),
+                #[name(align_left_button)]
+                gtk::Button {
+                    set_has_frame: true,
+                    set_tooltip_text: Some("Align Left"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-justify-left-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignLeft));
+                    },
+                },
+                #[name(align_center_button)]
+                gtk::Button {
+                    set_has_frame: true,
+                    set_tooltip_text: Some("Align Center"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-justify-center-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignCenter));
+                    },
+                },
+                #[name(align_right_button)]
+                gtk::Button {
+                    set_has_frame: true,
+                    set_tooltip_text: Some("Align Right"),
+                    set_child: Some(&gtk::Image::from_icon_name("format-justify-right-symbolic")),
+                    #[watch]
+                    set_sensitive: model.state.has_report_selection(),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignRight));
+                    },
+                },
+                append = &create_toolbar_separator(),
+            }
         }
     }
 

@@ -3,6 +3,7 @@ mod app_settings;
 mod connection_storage;
 mod export;
 mod import;
+mod prompt_validation;
 mod query_execution;
 mod report_storage;
 mod sql_completion;

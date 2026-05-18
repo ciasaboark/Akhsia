@@ -54,7 +54,7 @@ impl SimpleComponent for StatusBarComponent {
                 #[watch]
                 set_selected: connection_choice_index(&model.state),
                 #[watch]
-                set_sensitive: model.state.active_report().is_some(),
+                set_sensitive: !model.state.connection_profiles.is_empty(),
                 connect_selected_notify[sender] => move |dropdown| {
                     sender.input(StatusBarInput::SelectConnection(connection_name_from_dropdown(dropdown)));
                 },
@@ -62,9 +62,9 @@ impl SimpleComponent for StatusBarComponent {
 
             gtk::Image {
                 #[watch]
-                set_icon_name: Some(connection_status_icon_name(model.state.active_connection_runtime_state().as_ref())),
+                set_icon_name: Some(connection_status_icon_name(model.state.footer_connection_runtime_state().as_ref())),
                 #[watch]
-                set_visible: model.state.active_report().is_some(),
+                set_visible: model.state.footer_connection_name().is_some(),
                 #[watch]
                 set_tooltip_text: Some(&model.state.connection_status_text()),
             },
@@ -72,7 +72,7 @@ impl SimpleComponent for StatusBarComponent {
             gtk::Button {
                 add_css_class: "flat",
                 set_tooltip_text: Some("Connect"),
-                set_child: Some(&gtk::Image::from_icon_name("network-connect-symbolic")),
+                set_child: Some(&gtk::Image::from_icon_name("dialog-password-symbolic")),
                 #[watch]
                 set_visible: should_show_connect_button(&model.state),
                 connect_clicked[sender] => move |_| {
@@ -83,7 +83,7 @@ impl SimpleComponent for StatusBarComponent {
             gtk::Button {
                 add_css_class: "flat",
                 set_tooltip_text: Some("Disconnect"),
-                set_child: Some(&gtk::Image::from_icon_name("network-disconnect-symbolic")),
+                set_child: Some(&gtk::Image::from_icon_name("system-log-out-symbolic")),
                 #[watch]
                 set_visible: should_show_disconnect_button(&model.state),
                 connect_clicked[sender] => move |_| {
@@ -93,12 +93,12 @@ impl SimpleComponent for StatusBarComponent {
 
             gtk::Button {
                 add_css_class: "flat",
-                set_tooltip_text: Some("Manage Connections"),
+                set_tooltip_text: Some("Edit Connection"),
                 set_child: Some(&gtk::Image::from_icon_name("document-edit-symbolic")),
                 #[watch]
-                set_visible: model.state.active_report().is_some(),
+                set_visible: model.state.footer_connection_exists(),
                 connect_clicked[sender] => move |_| {
-                    sender.input(StatusBarInput::TriggerCommand(ShellCommand::ManageConnections));
+                    sender.input(StatusBarInput::TriggerCommand(ShellCommand::EditActiveConnection));
                 },
             },
 
@@ -159,7 +159,7 @@ fn connection_choice_labels(state: &AppState) -> Vec<String> {
     let mut labels = vec![String::from("No Connection")];
     labels.extend(state.available_connection_names());
 
-    if let Some(active_connection_name) = state.active_connection_name()
+    if let Some(active_connection_name) = state.footer_connection_name()
         && !labels.iter().any(|value| value == active_connection_name)
     {
         labels.push(active_connection_name.to_string());
@@ -177,7 +177,7 @@ fn sync_connection_choices(connection_choices: &gtk::StringList, state: &AppStat
 
 /// Returns the dropdown index matching the active report connection.
 fn connection_choice_index(state: &AppState) -> u32 {
-    let Some(active_connection_name) = state.active_connection_name() else {
+    let Some(active_connection_name) = state.footer_connection_name() else {
         return 0;
     };
 
@@ -203,20 +203,20 @@ fn connection_name_from_dropdown(dropdown: &gtk::DropDown) -> Option<String> {
 /// Returns the symbolic icon used to represent the active report connection state.
 fn connection_status_icon_name(runtime_state: Option<&ConnectionRuntimeState>) -> &'static str {
     match runtime_state {
-        Some(ConnectionRuntimeState::Connected) => "network-transmit-receive-symbolic",
-        Some(ConnectionRuntimeState::Connecting) => "network-transmit-symbolic",
-        Some(ConnectionRuntimeState::Failed { .. }) => "dialog-error-symbolic",
-        Some(ConnectionRuntimeState::MissingDefinition) => "dialog-warning-symbolic",
-        Some(ConnectionRuntimeState::Disconnected) | None => "network-offline-symbolic",
+        Some(ConnectionRuntimeState::Connected) => "network-wired-symbolic",
+        Some(ConnectionRuntimeState::Connecting) => "network-wired-acquiring-symbolic",
+        Some(ConnectionRuntimeState::Failed { .. }) => "network-error-symbolic",
+        Some(ConnectionRuntimeState::MissingDefinition)
+        | Some(ConnectionRuntimeState::Disconnected)
+        | None => "network-wired-disconnected-symbolic",
     }
 }
 
 /// Returns whether the footer should show the Connect button for the active report.
 fn should_show_connect_button(state: &AppState) -> bool {
-    state.active_report().is_some()
-        && state.active_connection_exists()
+    state.footer_connection_exists()
         && !matches!(
-            state.active_connection_runtime_state(),
+            state.footer_connection_runtime_state(),
             Some(ConnectionRuntimeState::Connected | ConnectionRuntimeState::Connecting)
         )
 }
@@ -224,7 +224,7 @@ fn should_show_connect_button(state: &AppState) -> bool {
 /// Returns whether the footer should show the Disconnect button for the active report.
 fn should_show_disconnect_button(state: &AppState) -> bool {
     matches!(
-        state.active_connection_runtime_state(),
+        state.footer_connection_runtime_state(),
         Some(ConnectionRuntimeState::Connected | ConnectionRuntimeState::Connecting)
     )
 }

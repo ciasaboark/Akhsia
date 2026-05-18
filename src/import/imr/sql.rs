@@ -85,20 +85,20 @@ pub(super) fn locate_sql_regions(sql_blocks: &[String], contents_bytes: &[u8]) -
     regions
 }
 
-/// Rebuilds SQL regions while replacing binary prompt markers with generic tokens.
+/// Rebuilds SQL regions while replacing binary prompt markers with prompt tokens.
 pub(super) fn normalize_sql_blocks(
-    _prompts: &[crate::import::ImportedPrompt],
+    prompts: &[crate::import::ImportedPrompt],
     sql_regions: &[Vec<u8>],
 ) -> Vec<String> {
     sql_regions
         .iter()
-        .map(|region| rebuild_sql_region(region))
+        .map(|region| rebuild_sql_region(region, prompts))
         .filter(|sql| contains_sql_signal(sql))
         .collect()
 }
 
 /// Decodes one SQL byte region and inserts generic prompt markers.
-fn rebuild_sql_region(region: &[u8]) -> String {
+fn rebuild_sql_region(region: &[u8], prompts: &[crate::import::ImportedPrompt]) -> String {
     let mut output = String::new();
     let mut index = 0;
     let whitespace_bytes = [0x09, 0x0A, 0x0D, 0x20];
@@ -109,11 +109,21 @@ fn rebuild_sql_region(region: &[u8]) -> String {
             && region[index + 3] == 0x80
             && region[index + 5] == 0x00
         {
-            output.push_str(&format!(
+            let marker = format!(
                 "%prompt_{:02x}_{:02x}%",
                 region[index + 2],
                 region[index + 4]
-            ));
+            );
+            if let Some(prompt) = prompts
+                .iter()
+                .find(|prompt| prompt.sql_token.as_deref() == Some(marker.as_str()))
+            {
+                output.push_str("??");
+                output.push_str(&prompt.name);
+                output.push_str("??");
+            } else {
+                output.push_str(&marker);
+            }
             index += 6;
             while index < region.len() && !whitespace_bytes.contains(&region[index]) {
                 index += 1;

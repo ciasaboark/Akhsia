@@ -1,11 +1,12 @@
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::Instant;
+use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
-use crate::state::{ConnectionProfile, ConnectionType, ResultColumn, ResultRow};
-
+mod connection_manager;
 mod odbc;
+mod parameters;
 pub(crate) mod sqlite;
+
+pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use parameters::{ExecutableQuery, QueryParameter, build_executable_query};
 
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]
@@ -54,59 +55,8 @@ pub(crate) enum ReportExecutionUpdate {
         /// User-facing failure text.
         message: String,
     },
-}
-
-/// Launches a blocking query execution on a worker thread and returns a receiver
-/// that the GTK main loop can poll without freezing the UI.
-pub(crate) fn spawn_report_execution(
-    report_id: u64,
-    execution_token: u64,
-    connection_profile: ConnectionProfile,
-    query_text: String,
-) -> Receiver<ReportExecutionEvent> {
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        let host = connection_target_label(&connection_profile);
-        let _ = sender.send(ReportExecutionEvent {
-            report_id,
-            execution_token,
-            update: ReportExecutionUpdate::Connecting { host: host.clone() },
-        });
-
-        let started_at = Instant::now();
-        let outcome = run_report_with_connection(
-            &connection_profile,
-            &query_text,
-            &sender,
-            report_id,
-            execution_token,
-        );
-        let duration_ms = started_at.elapsed().as_millis() as u64;
-
-        match outcome {
-            Ok(row_count) => {
-                let _ = sender.send(ReportExecutionEvent {
-                    report_id,
-                    execution_token,
-                    update: ReportExecutionUpdate::Succeeded {
-                        host,
-                        row_count,
-                        duration_ms,
-                    },
-                });
-            }
-            Err(message) => {
-                let _ = sender.send(ReportExecutionEvent {
-                    report_id,
-                    execution_token,
-                    update: ReportExecutionUpdate::Failed { host, message },
-                });
-            }
-        }
-    });
-
-    receiver
+    /// Reports that the query was cancelled without treating it as a report error.
+    QueryCancelled,
 }
 
 /// Returns the user-facing host label shown in progress and error overlays.
@@ -114,36 +64,6 @@ pub(crate) fn connection_target_label(connection_profile: &ConnectionProfile) ->
     field_value(connection_profile, "server")
         .or_else(|| field_value(connection_profile, "database_file"))
         .unwrap_or_else(|| connection_profile.name.clone())
-}
-
-/// Dispatches query execution to the backend implied by the saved connection type.
-fn run_report_with_connection(
-    connection_profile: &ConnectionProfile,
-    query_text: &str,
-    sender: &mpsc::Sender<ReportExecutionEvent>,
-    report_id: u64,
-    execution_token: u64,
-) -> Result<usize, String> {
-    /*
-     * The saved connection type is the single source of truth for the runtime
-     * backend so UI labels and execution strategy cannot silently drift apart.
-     */
-    match connection_profile.connection_type {
-        ConnectionType::Odbc => odbc::execute_query(
-            connection_profile,
-            query_text,
-            sender,
-            report_id,
-            execution_token,
-        ),
-        ConnectionType::Sqlite => sqlite::execute_query(
-            connection_profile,
-            query_text,
-            sender,
-            report_id,
-            execution_token,
-        ),
-    }
 }
 
 /// Returns the first saved field value matching the supplied key.

@@ -3,8 +3,8 @@
 use crate::import::imr::ImrDocument;
 use crate::import::imr::common::contains_sql_signal;
 use crate::import::{
-    ImportContext, ImportSourceKind, ImportWarning, ImportedReportDraft, format_import_sql,
-    imported_description, placeholder_sql_for_missing_query,
+    ImportContext, ImportSourceKind, ImportWarning, ImportedReportDraft, convert_imported_prompts,
+    format_import_sql, imported_description, placeholder_sql_for_missing_query,
 };
 
 /// Builds an Akhsia report draft from parsed Cognos IMR document fields.
@@ -19,6 +19,14 @@ pub(super) fn build_import_draft(
     }
     if !document.prompts.is_empty() {
         warnings.push(ImportWarning::PromptsDetected);
+    }
+    let converted_prompts = convert_imported_prompts(&document.prompts);
+    if converted_prompts
+        .annotated_imported_prompts
+        .iter()
+        .any(|prompt| prompt.import_warning.is_some())
+    {
+        warnings.push(ImportWarning::UnsupportedPromptsDetected);
     }
 
     let sql_body = document
@@ -42,7 +50,7 @@ pub(super) fn build_import_draft(
         ImportSourceKind::Imr,
         &warnings,
         &document.catalog_entries,
-        &document.prompts,
+        &converted_prompts.annotated_imported_prompts,
         &sql_body,
     );
 
@@ -53,6 +61,7 @@ pub(super) fn build_import_draft(
         source_kind: ImportSourceKind::Imr,
         warnings,
         catalog_entries: document.catalog_entries,
-        prompts: document.prompts,
+        prompts: converted_prompts.annotated_imported_prompts,
+        converted_prompts: converted_prompts.prompts,
     }
 }

@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod imr;
 pub(crate) mod iqd;
+mod prompt_conversion;
+
+pub(crate) use prompt_conversion::convert_imported_prompts;
 
 /// Identifies the supported Cognos source formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub(crate) enum ImportWarning {
     CatalogEntriesDetected,
     /// Report prompts were detected and included as SQL comments.
     PromptsDetected,
+    /// Some detected prompts could not be converted into Akhsia prompt definitions.
+    UnsupportedPromptsDetected,
 }
 
 /// Describes one Cognos prompt detected during IMR import.
@@ -56,6 +61,10 @@ pub(crate) struct ImportedPrompt {
     pub(crate) source_path: Option<String>,
     /// Sort order stored by Cognos for picklist prompts when known.
     pub(crate) sort_order: Option<String>,
+    /// Generic SQL marker token found in the imported SQL, when it could be mapped.
+    pub(crate) sql_token: Option<String>,
+    /// Reason this prompt was not converted into an Akhsia prompt.
+    pub(crate) import_warning: Option<String>,
 }
 
 /// Stores the structured output of a pure Cognos import parser.
@@ -75,6 +84,8 @@ pub(crate) struct ImportedReportDraft {
     pub(crate) catalog_entries: Vec<String>,
     /// Prompt metadata extracted from IMR files when available.
     pub(crate) prompts: Vec<ImportedPrompt>,
+    /// Akhsia prompt definitions converted from supported imported prompts.
+    pub(crate) converted_prompts: Vec<crate::state::ReportPrompt>,
 }
 
 /// Stores normalized source context used while formatting imported reports.
@@ -242,6 +253,12 @@ pub(crate) fn format_import_sql(
             if let Some(value) = &prompt.value {
                 lines.push(format!("--   Default value: {value}"));
             }
+            if let Some(sql_token) = &prompt.sql_token {
+                lines.push(format!("--   SQL token: {sql_token}"));
+            }
+            if let Some(import_warning) = &prompt.import_warning {
+                lines.push(format!("--   Import warning: {import_warning}"));
+            }
         }
     }
 
@@ -257,9 +274,12 @@ pub(crate) fn warning_text(warning: &ImportWarning) -> String {
         ImportWarning::CatalogEntriesDetected => {
             String::from("Cognos catalog entries were detected and included as SQL comments.")
         }
-        ImportWarning::PromptsDetected => String::from(
-            "Cognos prompts were detected. Akhsia does not support report prompts yet.",
-        ),
+        ImportWarning::PromptsDetected => {
+            String::from("Cognos prompts were detected and converted where possible.")
+        }
+        ImportWarning::UnsupportedPromptsDetected => {
+            String::from("Some Cognos prompts could not be converted into Akhsia prompts.")
+        }
     }
 }
 
