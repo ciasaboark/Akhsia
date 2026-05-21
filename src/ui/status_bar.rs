@@ -10,6 +10,8 @@ use super::ShellCommand;
 pub(crate) struct StatusBarComponent {
     state: AppState,
     connection_choices: gtk::StringList,
+    schema_choices: gtk::StringList,
+    ignored_schema_selection: Option<String>,
 }
 
 /// Defines the messages consumed by the status bar component.
@@ -19,6 +21,8 @@ pub(crate) enum StatusBarInput {
     SyncState(AppState),
     /// Requests a temporary in-memory connection switch for the active report.
     SelectConnection(Option<String>),
+    /// Requests a temporary in-memory schema switch for the active report.
+    SelectSchema(Option<String>),
     /// Requests a footer command such as connect or disconnect.
     TriggerCommand(ShellCommand),
 }
@@ -28,6 +32,8 @@ pub(crate) enum StatusBarInput {
 pub(crate) enum StatusBarOutput {
     /// Requests that the active report use a different connection in memory.
     SelectConnection(Option<String>),
+    /// Requests that the active report use a different schema in memory.
+    SelectSchema(Option<String>),
     /// Reports a footer command invocation.
     Command(ShellCommand),
 }
@@ -67,6 +73,18 @@ impl SimpleComponent for StatusBarComponent {
                 set_visible: model.state.footer_connection_name().is_some(),
                 #[watch]
                 set_tooltip_text: Some(&model.state.connection_status_text()),
+            },
+
+            #[name(schema_selector)]
+            gtk::DropDown {
+                set_model: Some(&model.schema_choices),
+                #[watch]
+                set_visible: model.state.footer_should_show_schema_selector(),
+                #[watch]
+                set_selected: schema_choice_index(&model.state),
+                connect_selected_notify[sender] => move |dropdown| {
+                    sender.input(StatusBarInput::SelectSchema(schema_name_from_dropdown(dropdown)));
+                },
             },
 
             gtk::Button {
@@ -125,9 +143,15 @@ impl SimpleComponent for StatusBarComponent {
         let initial_labels = connection_choice_labels(&state);
         let initial_label_refs: Vec<&str> = initial_labels.iter().map(String::as_str).collect();
         let connection_choices = gtk::StringList::new(&initial_label_refs);
+        let initial_schema_labels = schema_choice_labels(&state);
+        let initial_schema_label_refs: Vec<&str> =
+            initial_schema_labels.iter().map(String::as_str).collect();
+        let schema_choices = gtk::StringList::new(&initial_schema_label_refs);
         let model = StatusBarComponent {
             state,
             connection_choices,
+            schema_choices,
+            ignored_schema_selection: None,
         };
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -139,10 +163,39 @@ impl SimpleComponent for StatusBarComponent {
             StatusBarInput::SyncState(state) => {
                 self.state = state;
                 sync_connection_choices(&self.connection_choices, &self.state);
+                if sync_schema_choices(&self.schema_choices, &self.state) {
+                    /*
+                     * Replacing the DropDown model can temporarily move GTK's
+                     * selected row to zero before the watched `set_selected`
+                     * restores the report's real schema. Ignore that synthetic
+                     * notification so opening a report does not overwrite the
+                     * schema loaded from the .akh file.
+                     */
+                    self.ignored_schema_selection =
+                        schema_choice_labels(&self.state).into_iter().next();
+                }
             }
             StatusBarInput::SelectConnection(connection_name) => {
+                if self.state.footer_connection_name() == connection_name.as_deref() {
+                    return;
+                }
                 sender
                     .output(StatusBarOutput::SelectConnection(connection_name))
+                    .expect("shell component should stay alive for status bar lifetime");
+            }
+            StatusBarInput::SelectSchema(schema_name) => {
+                if self.ignored_schema_selection.as_deref() == schema_name.as_deref()
+                    && self.state.footer_schema_name() != schema_name.as_deref()
+                {
+                    self.ignored_schema_selection = None;
+                    return;
+                }
+                self.ignored_schema_selection = None;
+                if self.state.footer_schema_name() == schema_name.as_deref() {
+                    return;
+                }
+                sender
+                    .output(StatusBarOutput::SelectSchema(schema_name))
                     .expect("shell component should stay alive for status bar lifetime");
             }
             StatusBarInput::TriggerCommand(command) => {
@@ -171,6 +224,10 @@ fn connection_choice_labels(state: &AppState) -> Vec<String> {
 /// Synchronizes the dropdown model with the current connection list.
 fn sync_connection_choices(connection_choices: &gtk::StringList, state: &AppState) {
     let labels = connection_choice_labels(state);
+    if string_list_matches(connection_choices, &labels) {
+        return;
+    }
+
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     connection_choices.splice(0, connection_choices.n_items(), &label_refs);
 }
@@ -198,6 +255,58 @@ fn connection_name_from_dropdown(dropdown: &gtk::DropDown) -> Option<String> {
     } else {
         Some(value.to_string())
     }
+}
+
+/// Returns the dropdown labels shown in the footer schema picker.
+fn schema_choice_labels(state: &AppState) -> Vec<String> {
+    state.footer_enabled_schema_names()
+}
+
+/// Synchronizes the schema dropdown model with the active connection schemas.
+fn sync_schema_choices(schema_choices: &gtk::StringList, state: &AppState) -> bool {
+    let labels = schema_choice_labels(state);
+    if string_list_matches(schema_choices, &labels) {
+        return false;
+    }
+
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    schema_choices.splice(0, schema_choices.n_items(), &label_refs);
+    true
+}
+
+/// Returns whether a GTK string list already contains the requested labels.
+fn string_list_matches(list: &gtk::StringList, labels: &[String]) -> bool {
+    if list.n_items() != labels.len() as u32 {
+        return false;
+    }
+
+    labels.iter().enumerate().all(|(index, label)| {
+        list.string(index as u32)
+            .as_deref()
+            .is_some_and(|existing| existing == label)
+    })
+}
+
+/// Returns the dropdown index matching the active report schema.
+fn schema_choice_index(state: &AppState) -> u32 {
+    let labels = schema_choice_labels(state);
+    let Some(active_schema_name) = state.footer_schema_name() else {
+        return 0;
+    };
+
+    labels
+        .iter()
+        .position(|schema_name| schema_name == active_schema_name)
+        .map(|index| index as u32)
+        .unwrap_or(0)
+}
+
+/// Converts the currently selected schema dropdown entry into a schema name.
+fn schema_name_from_dropdown(dropdown: &gtk::DropDown) -> Option<String> {
+    let selected_item = dropdown.selected_item()?;
+    let string_object = selected_item.downcast::<gtk::StringObject>().ok()?;
+    let value = string_object.string();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// Returns the symbolic icon used to represent the active report connection state.

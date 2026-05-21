@@ -1,94 +1,661 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::state::ConnectionProfile;
 
-/// Stores the persisted application settings payload.
-#[derive(Debug, Default, Deserialize, Serialize)]
-struct AppSettingsFile {
+/// Stores all persisted application preferences.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AppSettings {
+    /// Preferences used when creating or editing reports.
+    pub(crate) reports: ReportsSettings,
+    /// Preferences used when rendering report layouts.
+    pub(crate) view: ViewSettings,
+    /// Hidden file picker folder history.
+    pub(crate) files: FileSettings,
+    /// Stores the saved DSN-less connection definitions.
+    pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            reports: ReportsSettings::default(),
+            view: ViewSettings::default(),
+            files: FileSettings::default(),
+            connection_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Stores report creation preferences.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct ReportsSettings {
+    /// Default author information inserted into new reports.
+    pub(crate) default_author: AuthorSettings,
+}
+
+impl Default for ReportsSettings {
+    fn default() -> Self {
+        Self {
+            default_author: AuthorSettings::default(),
+        }
+    }
+}
+
+/// Stores default author identity used by new reports.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AuthorSettings {
+    /// Default report author name.
+    pub(crate) name: String,
+    /// Default report author contact information.
+    pub(crate) contact: String,
+}
+
+impl Default for AuthorSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            contact: String::new(),
+        }
+    }
+}
+
+/// Stores report rendering preferences.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct ViewSettings {
+    /// Preferences for the table-first report renderer.
+    pub(crate) table_layout: TableLayoutSettings,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            table_layout: TableLayoutSettings::default(),
+        }
+    }
+}
+
+/// Stores preferences for the table-first report renderer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct TableLayoutSettings {
+    /// Header cell style preference.
+    pub(crate) header: TableTextStylePreference,
+    /// Body cell style preference.
+    pub(crate) body: TableTextStylePreference,
+    /// Whether alternating body row backgrounds should be applied.
+    pub(crate) alternate_body_background_enabled: bool,
+    /// Whether null values should be displayed as text or blank cells.
+    pub(crate) null_display: NullDisplayMode,
+}
+
+impl Default for TableLayoutSettings {
+    fn default() -> Self {
+        Self {
+            header: TableTextStylePreference {
+                enabled: false,
+                style: TextStyleConfig {
+                    background_color: String::from("#eeeeee"),
+                    text_color: String::from("#222222"),
+                    ..TextStyleConfig::default()
+                },
+            },
+            body: TableTextStylePreference::default(),
+            alternate_body_background_enabled: false,
+            null_display: NullDisplayMode::LiteralNull,
+        }
+    }
+}
+
+/// Stores one enableable text style preference.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct TableTextStylePreference {
+    /// Indicates whether the custom style should override the theme.
+    pub(crate) enabled: bool,
+    /// Style values selected by the user.
+    pub(crate) style: TextStyleConfig,
+}
+
+impl Default for TableTextStylePreference {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: TextStyleConfig::default(),
+        }
+    }
+}
+
+/// Stores reusable font and color settings selected by the font style dialog.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct TextStyleConfig {
+    /// Selected font family, or None to use the system/theme default.
+    pub(crate) font_family: Option<String>,
+    /// Selected font size in points, or None to use the system/theme default.
+    pub(crate) size_pt: Option<f64>,
+    /// Indicates whether bold text should be requested.
+    pub(crate) bold: bool,
+    /// Indicates whether italic text should be requested.
+    pub(crate) italic: bool,
+    /// Indicates whether underline decoration should be requested.
+    pub(crate) underline: bool,
+    /// Text color as a CSS hex string.
+    pub(crate) text_color: String,
+    /// Cell/background color as a CSS hex string.
+    pub(crate) background_color: String,
+}
+
+impl Default for TextStyleConfig {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            size_pt: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            text_color: String::from("#111111"),
+            background_color: String::from("#ffffff"),
+        }
+    }
+}
+
+/// Defines how table null values are rendered.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NullDisplayMode {
+    /// Render null values as the literal text NULL.
+    LiteralNull,
+    /// Render null values as blank cells.
+    Blank,
+}
+
+impl Default for NullDisplayMode {
+    fn default() -> Self {
+        Self::LiteralNull
+    }
+}
+
+/// Stores hidden file dialog folder history.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct FileSettings {
+    /// Last folder used by File -> Open.
+    pub(crate) last_open_report_dir: Option<String>,
+    /// Last source folder used by File -> Save As.
+    pub(crate) last_save_report_dir: Option<String>,
+    /// Last folder used by File -> Export.
+    pub(crate) last_export_dir: Option<String>,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        Self {
+            last_open_report_dir: None,
+            last_save_report_dir: None,
+            last_export_dir: None,
+        }
+    }
+}
+
+/// Stores one typed preference value passed through the preference store API.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum PreferenceValue {
+    /// Boolean preference value.
+    Bool(bool),
+    /// String preference value.
+    String(String),
+    /// Optional string preference value.
+    OptionalString(Option<String>),
+    /// Text style preference value.
+    TextStyle(TextStyleConfig),
+    /// Null display mode preference value.
+    NullDisplay(NullDisplayMode),
+}
+
+/// Owns the loaded preferences and persists changes back to disk.
+pub(crate) struct PreferenceStore {
+    path: PathBuf,
+    settings: AppSettings,
+}
+
+impl PreferenceStore {
+    /// Opens the preference store from the default application preference path.
+    pub(crate) fn open() -> Result<Self, String> {
+        Self::open_at(preferences_file_path()?)
+    }
+
+    /// Opens the default store, falling back to an in-memory default store on failure.
+    pub(crate) fn open_or_default() -> Self {
+        match Self::open() {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("{error}");
+                Self {
+                    path: PathBuf::from("preferences.json"),
+                    settings: AppSettings::default(),
+                }
+            }
+        }
+    }
+
+    /// Opens the preference store from one explicit path.
+    pub(crate) fn open_at(path: PathBuf) -> Result<Self, String> {
+        let settings = load_settings_from_path(&path)?;
+        Ok(Self { path, settings })
+    }
+
+    /// Returns an immutable snapshot of the typed settings tree.
+    pub(crate) fn settings(&self) -> &AppSettings {
+        &self.settings
+    }
+
+    /// Returns whether the supplied preference key is supported.
+    #[allow(dead_code)]
+    pub(crate) fn has(&self, key: &str) -> bool {
+        is_known_preference_key(key)
+    }
+
+    /// Returns one preference value by dotted key.
+    #[allow(dead_code)]
+    pub(crate) fn get(&self, key: &str) -> Option<PreferenceValue> {
+        get_preference_value(&self.settings, key)
+    }
+
+    /// Sets one preference value and immediately writes the preferences file.
+    pub(crate) fn set(&mut self, key: &str, value: PreferenceValue) -> Result<(), String> {
+        apply_preference_value(&mut self.settings, key, value)?;
+        self.persist()
+    }
+
+    /// Replaces the stored connection profiles and immediately writes the preferences file.
+    pub(crate) fn set_connection_profiles(
+        &mut self,
+        connection_profiles: Vec<ConnectionProfile>,
+    ) -> Result<(), String> {
+        self.settings.connection_profiles = connection_profiles;
+        self.persist()
+    }
+
+    /// Writes the current settings tree to the configured preferences path.
+    fn persist(&self) -> Result<(), String> {
+        let Some(settings_dir) = self.path.parent() else {
+            return Err(format!(
+                "Unable to determine the parent directory for {}.",
+                self.path.display()
+            ));
+        };
+
+        fs::create_dir_all(settings_dir).map_err(|error| {
+            format!(
+                "Unable to create the application preferences directory {}: {error}",
+                settings_dir.display()
+            )
+        })?;
+
+        let json = serde_json::to_string_pretty(&self.settings)
+            .map_err(|error| format!("Unable to serialize application preferences: {error}"))?;
+        fs::write(&self.path, json).map_err(|error| {
+            format!(
+                "Unable to write application preferences to {}: {error}",
+                self.path.display()
+            )
+        })
+    }
+}
+
+/// Returns one preference value from the typed settings tree.
+#[allow(dead_code)]
+fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceValue> {
+    match key {
+        "reports.default_author.name" => Some(PreferenceValue::String(
+            settings.reports.default_author.name.clone(),
+        )),
+        "reports.default_author.contact" => Some(PreferenceValue::String(
+            settings.reports.default_author.contact.clone(),
+        )),
+        "view.table_layout.header.enabled" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.header.enabled,
+        )),
+        "view.table_layout.header.style" => Some(PreferenceValue::TextStyle(
+            settings.view.table_layout.header.style.clone(),
+        )),
+        "view.table_layout.body.enabled" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.body.enabled,
+        )),
+        "view.table_layout.body.style" => Some(PreferenceValue::TextStyle(
+            settings.view.table_layout.body.style.clone(),
+        )),
+        "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.alternate_body_background_enabled,
+        )),
+        "view.table_layout.null_display" => Some(PreferenceValue::NullDisplay(
+            settings.view.table_layout.null_display,
+        )),
+        "files.last_open_report_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_open_report_dir.clone(),
+        )),
+        "files.last_save_report_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_save_report_dir.clone(),
+        )),
+        "files.last_export_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_export_dir.clone(),
+        )),
+        _ => None,
+    }
+}
+
+/// Applies one preference value to the typed settings tree.
+fn apply_preference_value(
+    settings: &mut AppSettings,
+    key: &str,
+    value: PreferenceValue,
+) -> Result<(), String> {
+    match (key, value) {
+        ("reports.default_author.name", PreferenceValue::String(value)) => {
+            settings.reports.default_author.name = value;
+            Ok(())
+        }
+        ("reports.default_author.contact", PreferenceValue::String(value)) => {
+            settings.reports.default_author.contact = value;
+            Ok(())
+        }
+        ("view.table_layout.header.enabled", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.header.enabled = value;
+            Ok(())
+        }
+        ("view.table_layout.header.style", PreferenceValue::TextStyle(value)) => {
+            settings.view.table_layout.header.style = value;
+            Ok(())
+        }
+        ("view.table_layout.body.enabled", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.body.enabled = value;
+            Ok(())
+        }
+        ("view.table_layout.body.style", PreferenceValue::TextStyle(value)) => {
+            settings.view.table_layout.body.style = value;
+            Ok(())
+        }
+        ("view.table_layout.alternate_body_background_enabled", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.alternate_body_background_enabled = value;
+            Ok(())
+        }
+        ("view.table_layout.null_display", PreferenceValue::NullDisplay(value)) => {
+            settings.view.table_layout.null_display = value;
+            Ok(())
+        }
+        ("files.last_open_report_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_open_report_dir = value;
+            Ok(())
+        }
+        ("files.last_save_report_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_save_report_dir = value;
+            Ok(())
+        }
+        ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_export_dir = value;
+            Ok(())
+        }
+        (key, _) => Err(format!("Unknown or mismatched preference key: {key}")),
+    }
+}
+
+/// Returns whether a dotted preference key is supported by the store.
+#[allow(dead_code)]
+fn is_known_preference_key(key: &str) -> bool {
+    matches!(
+        key,
+        "reports.default_author.name"
+            | "reports.default_author.contact"
+            | "view.table_layout.header.enabled"
+            | "view.table_layout.header.style"
+            | "view.table_layout.body.enabled"
+            | "view.table_layout.body.style"
+            | "view.table_layout.alternate_body_background_enabled"
+            | "view.table_layout.null_display"
+            | "files.last_open_report_dir"
+            | "files.last_save_report_dir"
+            | "files.last_export_dir"
+    )
+}
+
+/// Saves the current connection profiles to the per-user preferences file.
+pub(crate) fn save_connection_profiles(
+    connection_profiles: &[ConnectionProfile],
+) -> Result<(), String> {
+    let mut preference_store = PreferenceStore::open()?;
+    preference_store.set_connection_profiles(connection_profiles.to_vec())
+}
+
+/// Returns the JSON preferences file path used by the application.
+pub(crate) fn preferences_file_path() -> Result<PathBuf, String> {
+    if cfg!(feature = "portable_config") {
+        let executable_path = std::env::current_exe()
+            .map_err(|error| format!("Unable to resolve the executable path: {error}"))?;
+        let executable_dir = executable_path.parent().ok_or_else(|| {
+            format!(
+                "Unable to determine the executable directory for {}.",
+                executable_path.display()
+            )
+        })?;
+
+        return Ok(executable_dir.join("preferences.json"));
+    }
+
+    /*
+     * Use the platform-specific config directory for normal installs. Portable
+     * builds are compiled with the portable_config feature and deliberately keep
+     * preferences beside the executable instead.
+     */
+    let project_dirs = ProjectDirs::from("com", "Akhsia", "Akhsia")
+        .ok_or_else(|| String::from("Unable to resolve the per-user preferences directory."))?;
+    Ok(project_dirs.config_dir().join("preferences.json"))
+}
+
+/// Loads settings from disk, falling back to defaults when no file exists.
+fn load_settings_from_path(path: &Path) -> Result<AppSettings, String> {
+    if path.exists() {
+        return read_settings_file(path);
+    }
+
+    /*
+     * Earlier builds stored connection definitions in settings.json. Read that
+     * file as a migration source so users do not lose existing connections the
+     * first time preferences.json is introduced.
+     */
+    if let Some(legacy_path) = legacy_settings_file_path(path)
+        && legacy_path.exists()
+    {
+        return read_legacy_settings_file(&legacy_path);
+    }
+
+    Ok(AppSettings::default())
+}
+
+/// Reads the current preferences file format from disk.
+fn read_settings_file(path: &Path) -> Result<AppSettings, String> {
+    let json = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "Unable to read application preferences from {}: {error}",
+            path.display()
+        )
+    })?;
+    serde_json::from_str(&json).map_err(|error| {
+        format!(
+            "Unable to parse application preferences from {}: {error}",
+            path.display()
+        )
+    })
+}
+
+/// Reads the legacy settings payload used before preferences were generalized.
+fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
+    let json = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "Unable to read legacy application settings from {}: {error}",
+            path.display()
+        )
+    })?;
+    let settings: LegacySettingsFile = serde_json::from_str(&json).map_err(|error| {
+        format!(
+            "Unable to parse legacy application settings from {}: {error}",
+            path.display()
+        )
+    })?;
+
+    Ok(AppSettings {
+        reports: ReportsSettings::default(),
+        view: ViewSettings::default(),
+        files: FileSettings::default(),
+        connection_profiles: settings.connection_profiles,
+    })
+}
+
+/// Returns the old settings.json path next to the new preferences file.
+fn legacy_settings_file_path(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.join("settings.json"))
+}
+
+/// Stores the legacy settings file shape used by earlier builds.
+#[derive(Debug, Default, Deserialize)]
+struct LegacySettingsFile {
     /// Stores the saved DSN-less connection definitions.
     #[serde(default)]
     connection_profiles: Vec<ConnectionProfile>,
 }
 
-/// Loads the saved connection profiles from the per-user settings file.
-pub(crate) fn load_connection_profiles() -> Result<Vec<ConnectionProfile>, String> {
-    let Some(settings_path) = settings_file_path() else {
-        return Ok(Vec::new());
-    };
+#[cfg(test)]
+mod tests {
+    use super::{AppSettings, NullDisplayMode, PreferenceStore, PreferenceValue, TextStyleConfig};
 
-    if !settings_path.exists() {
-        return Ok(Vec::new());
+    /// Returns a unique preferences path in the system temp directory.
+    fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("akhsia-{test_name}-{}", std::process::id()))
+            .join("preferences.json")
     }
 
-    let json = fs::read_to_string(&settings_path).map_err(|error| {
-        format!(
-            "Unable to read application settings from {}: {error}",
-            settings_path.display()
-        )
-    })?;
-    let settings: AppSettingsFile = serde_json::from_str(&json).map_err(|error| {
-        format!(
-            "Unable to parse application settings from {}: {error}",
-            settings_path.display()
-        )
-    })?;
+    #[test]
+    fn preference_store_uses_defaults_when_file_is_missing() {
+        /*
+         * The first launch on a new machine should not require a preferences
+         * file. Missing settings must use stable defaults so later settings can
+         * be added without migration code for every new field.
+         */
+        let path = temp_preferences_path("defaults");
+        let _ = std::fs::remove_file(&path);
 
-    Ok(settings
-        .connection_profiles
-        .into_iter()
-        .map(|mut profile| {
-            profile.sync_connection_type_from_driver();
-            profile
-        })
-        .collect())
-}
+        let store = PreferenceStore::open_at(path)
+            .expect("Missing preferences should load with default values.");
 
-/// Saves the current connection profiles to the per-user settings file.
-pub(crate) fn save_connection_profiles(
-    connection_profiles: &[ConnectionProfile],
-) -> Result<(), String> {
-    let Some(settings_path) = settings_file_path() else {
-        return Err(String::from(
-            "Unable to resolve the per-user application settings directory.",
-        ));
-    };
-    let Some(settings_dir) = settings_path.parent() else {
-        return Err(format!(
-            "Unable to determine the parent directory for {}.",
-            settings_path.display()
-        ));
-    };
+        assert!(
+            store.settings().connection_profiles.is_empty(),
+            "The default preferences should not create any connection profiles."
+        );
+        assert_eq!(
+            store.settings().view.table_layout.null_display,
+            NullDisplayMode::LiteralNull,
+            "Table cells should show NULL text until the user chooses blank null cells."
+        );
+    }
 
-    fs::create_dir_all(settings_dir).map_err(|error| {
-        format!(
-            "Unable to create the application settings directory {}: {error}",
-            settings_dir.display()
-        )
-    })?;
+    #[test]
+    fn preference_store_persists_connection_profiles_to_disk() {
+        /*
+         * PreferenceStore owns persistence. Callers should not need to remember
+         * a separate save step after replacing stored connection profiles.
+         */
+        let path = temp_preferences_path("set-persists");
+        let _ = std::fs::remove_file(&path);
 
-    let settings = AppSettingsFile {
-        connection_profiles: connection_profiles.to_vec(),
-    };
-    let json = serde_json::to_string_pretty(&settings)
-        .map_err(|error| format!("Unable to serialize application settings: {error}"))?;
-    fs::write(&settings_path, json).map_err(|error| {
-        format!(
-            "Unable to write application settings to {}: {error}",
-            settings_path.display()
-        )
-    })
-}
+        let mut store = PreferenceStore::open_at(path.clone())
+            .expect("A new preference store should open with default values.");
+        store
+            .set_connection_profiles(Vec::new())
+            .expect("Replacing connection profiles should persist the file.");
 
-/// Returns the JSON settings file path used by the application.
-fn settings_file_path() -> Option<PathBuf> {
-    /*
-     * Use the platform-specific config directory so saved connections live in
-     * the normal per-user settings area instead of beside the executable.
-     */
-    let project_dirs = ProjectDirs::from("com", "Akhsia", "Akhsia")?;
-    Some(project_dirs.config_dir().join("settings.json"))
+        let reloaded = PreferenceStore::open_at(path)
+            .expect("The preferences file written by set_connection_profiles() should reload.");
+
+        assert_eq!(
+            serde_json::to_value(reloaded.settings()).expect("settings should serialize"),
+            serde_json::to_value(AppSettings::default())
+                .expect("default settings should serialize"),
+            "The persisted settings should reload as the same typed default tree."
+        );
+    }
+
+    #[test]
+    fn preference_store_sets_and_persists_typed_values() {
+        /*
+         * Settings are exposed through dotted keys so UI code can be generic
+         * while the persisted data remains a typed tree. Verify a string,
+         * boolean, enum, and structured text style all round-trip.
+         */
+        let path = temp_preferences_path("typed-values");
+        let _ = std::fs::remove_file(&path);
+        let mut style = TextStyleConfig::default();
+        style.font_family = Some(String::from("Serif"));
+        style.bold = true;
+        style.background_color = String::from("#abcdef");
+
+        let mut store = PreferenceStore::open_at(path.clone())
+            .expect("A new preference store should open with default values.");
+        store
+            .set(
+                "reports.default_author.name",
+                PreferenceValue::String(String::from("Jonathan Nelson")),
+            )
+            .expect("Author name should be a supported string preference.");
+        store
+            .set(
+                "view.table_layout.header.enabled",
+                PreferenceValue::Bool(true),
+            )
+            .expect("Header style enablement should be a supported boolean preference.");
+        store
+            .set(
+                "view.table_layout.header.style",
+                PreferenceValue::TextStyle(style.clone()),
+            )
+            .expect("Header text style should be a supported structured preference.");
+        store
+            .set(
+                "view.table_layout.null_display",
+                PreferenceValue::NullDisplay(NullDisplayMode::Blank),
+            )
+            .expect("Null display should be a supported enum preference.");
+
+        let reloaded = PreferenceStore::open_at(path)
+            .expect("The preferences file written by set() should reload.");
+
+        assert_eq!(
+            reloaded.get("reports.default_author.name"),
+            Some(PreferenceValue::String(String::from("Jonathan Nelson"))),
+            "String preferences should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.header.enabled"),
+            Some(PreferenceValue::Bool(true)),
+            "Boolean preferences should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.header.style"),
+            Some(PreferenceValue::TextStyle(style)),
+            "Structured text style preferences should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.null_display"),
+            Some(PreferenceValue::NullDisplay(NullDisplayMode::Blank)),
+            "Enum preferences should round-trip through preferences.json."
+        );
+    }
 }

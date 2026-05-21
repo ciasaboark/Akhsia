@@ -155,6 +155,7 @@ mod tests {
             query_parts,
             safe_mode: true,
             connection_name: None,
+            selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),

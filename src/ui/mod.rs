@@ -1,10 +1,12 @@
 mod about_window;
+mod font_style_dialog;
 mod format_toolbar;
 mod main_toolbar;
 mod manage_connections;
 mod manage_prompts;
 mod menu_bar;
 mod new_report_dialog;
+mod preferences_window;
 mod prompt_editor;
 mod prompt_runner;
 mod shell;
@@ -24,10 +26,14 @@ pub(crate) use new_report_dialog::{
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_new_report_dialog,
     unsafe_sql_statement_names,
 };
+pub(crate) use preferences_window::show_preferences_window;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
-pub(crate) use workspace::{WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput};
+pub(crate) use workspace::{
+    ReportViewActionState, ReportViewCapabilities, WorkspaceHostComponent, WorkspaceInput,
+    WorkspaceOutput, action_state_for_state, capabilities_for_state,
+};
 
 /// Identifies shell actions that are already wired in the UI even when they are still stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +53,7 @@ pub(crate) enum ShellCommand {
     Copy,
     Paste,
     Find,
+    Preferences,
     Zoom,
     EditQuery,
     EditQueryAtTab(ReportDialogInitialTab),
@@ -69,6 +76,7 @@ pub(crate) enum ShellCommand {
     ApplyZoomPercent(String),
     ActivateWindow(u64),
     SelectConnection(Option<String>),
+    SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
     CycleNextReport,
     CancelRefresh,

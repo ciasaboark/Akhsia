@@ -6,7 +6,10 @@ use relm4::prelude::*;
 
 use crate::state::{AppState, ReportLayout};
 
-use super::ShellCommand;
+use super::{
+    ReportViewActionState, ReportViewCapabilities, ShellCommand, action_state_for_state,
+    capabilities_for_state,
+};
 
 /// Captures the shell state needed to render menu toggles correctly.
 #[derive(Clone, Debug)]
@@ -33,10 +36,10 @@ pub(crate) struct MenuBarState {
     pub(crate) active_report_id: Option<u64>,
     /// Records which renderer the active report currently uses.
     pub(crate) active_report_layout: Option<ReportLayout>,
-    /// Indicates whether the active report is currently displayed as a table.
-    pub(crate) active_report_is_table_view: bool,
-    /// Indicates whether the active table selection can be copied.
-    pub(crate) active_table_selection_can_copy: bool,
+    /// Declares which shell actions the active report renderer supports.
+    pub(crate) active_view_capabilities: ReportViewCapabilities,
+    /// Declares which active renderer actions are currently available.
+    pub(crate) active_view_actions: ReportViewActionState,
 }
 
 /// Stores the data required to render one entry in the Window menu.
@@ -72,8 +75,8 @@ impl From<&AppState> for MenuBarState {
                 .collect(),
             active_report_id: value.active_report_id,
             active_report_layout: value.active_report_layout(),
-            active_report_is_table_view: value.active_report_is_table_view(),
-            active_table_selection_can_copy: value.active_table_selection_can_copy(),
+            active_view_capabilities: capabilities_for_state(value),
+            active_view_actions: action_state_for_state(value),
         }
     }
 }
@@ -108,6 +111,7 @@ pub(crate) struct MenuBarComponent {
     no_reports_open_action: gio::SimpleAction,
     activate_window_action: gio::SimpleAction,
     file_menu: gio::Menu,
+    view_menu: gio::Menu,
     window_menu: gio::Menu,
     edit_menu: gio::Menu,
 }
@@ -159,11 +163,13 @@ impl SimpleComponent for MenuBarComponent {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let file_menu = build_file_menu(state.active_report_is_table_view);
+        let file_menu = build_file_menu(state.active_view_capabilities);
+        let view_menu = build_view_menu(state.active_view_capabilities);
         let window_menu = build_window_menu();
-        let edit_menu = build_edit_menu(state.active_report_is_table_view);
+        let edit_menu = build_edit_menu(state.active_view_capabilities);
         let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(
             &file_menu,
+            &view_menu,
             &window_menu,
             &edit_menu,
         )));
@@ -258,6 +264,12 @@ impl SimpleComponent for MenuBarComponent {
             "find",
             sender.input_sender(),
             ShellCommand::Find,
+        );
+        install_command_action(
+            &action_group,
+            "preferences",
+            sender.input_sender(),
+            ShellCommand::Preferences,
         );
         let zoom_action = install_command_action(
             &action_group,
@@ -420,6 +432,7 @@ impl SimpleComponent for MenuBarComponent {
             no_reports_open_action,
             activate_window_action,
             file_menu,
+            view_menu,
             window_menu,
             edit_menu,
         };
@@ -503,23 +516,22 @@ impl MenuBarComponent {
         self.export_action
             .set_enabled(self.state.active_report_can_export);
         self.print_action
-            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+            .set_enabled(self.state.active_view_actions.can_print);
         self.undo_action
-            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+            .set_enabled(self.state.active_view_actions.can_format);
         self.redo_action
-            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+            .set_enabled(self.state.active_view_actions.can_format);
         self.cut_action
-            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
+            .set_enabled(self.state.active_view_actions.can_cut);
         self.copy_action
-            .set_enabled(if self.state.active_report_is_table_view {
-                self.state.active_table_selection_can_copy
-            } else {
-                self.state.has_loaded_report
-            });
+            .set_enabled(self.state.active_view_actions.can_copy);
         self.paste_action
-            .set_enabled(self.state.has_loaded_report && !self.state.active_report_is_table_view);
-        self.find_action.set_enabled(self.state.has_loaded_report);
-        self.zoom_action.set_enabled(self.state.has_loaded_report);
+            .set_enabled(self.state.active_view_actions.can_paste);
+        self.find_action
+            .set_enabled(self.state.active_view_actions.can_find);
+        self.zoom_action.set_enabled(
+            self.state.has_loaded_report && self.state.active_view_capabilities.supports_zoom,
+        );
         self.table_layout_action
             .set_enabled(self.state.has_loaded_report);
         self.page_layout_action.set_enabled(false);
@@ -549,13 +561,14 @@ impl MenuBarComponent {
         self.no_reports_open_action.set_enabled(false);
         self.activate_window_action
             .set_enabled(self.state.has_loaded_report);
-        rebuild_file_menu(&self.file_menu, self.state.active_report_is_table_view);
+        rebuild_file_menu(&self.file_menu, self.state.active_view_capabilities);
+        rebuild_view_menu(&self.view_menu, self.state.active_view_capabilities);
         rebuild_window_menu(
             &self.window_menu,
             &self.state.open_reports,
             self.state.active_report_id,
         );
-        rebuild_edit_menu(&self.edit_menu, self.state.active_report_is_table_view);
+        rebuild_edit_menu(&self.edit_menu, self.state.active_view_capabilities);
     }
 }
 
@@ -602,13 +615,14 @@ fn install_activate_window_action(
 /// Builds the menu model used by the popover menu bar.
 fn build_menu_model(
     file_menu: &gio::Menu,
+    view_menu: &gio::Menu,
     window_menu: &gio::Menu,
     edit_menu: &gio::Menu,
 ) -> gio::Menu {
     let root = gio::Menu::new();
     root.append_submenu(Some("_File"), file_menu);
     root.append_submenu(Some("_Edit"), edit_menu);
-    root.append_submenu(Some("_View"), &build_view_menu());
+    root.append_submenu(Some("_View"), view_menu);
     root.append_submenu(Some("_Report"), &build_report_menu());
     root.append_submenu(Some("_Connection"), &build_database_menu());
     root.append_submenu(Some("_Window"), window_menu);
@@ -617,14 +631,14 @@ fn build_menu_model(
 }
 
 /// Builds the File menu for document lifecycle commands.
-fn build_file_menu(active_report_is_table_view: bool) -> gio::Menu {
+fn build_file_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
     let menu = gio::Menu::new();
-    populate_file_menu(&menu, active_report_is_table_view);
+    populate_file_menu(&menu, capabilities);
     menu
 }
 
 /// Populates the File menu for the active renderer.
-fn populate_file_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
+fn populate_file_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     append_menu_action_with_accel(&menu, "_New", "menu.new", "<Primary>n");
     append_menu_action_with_accel(&menu, "_Open", "menu.open", "<Primary>o");
     append_menu_action(&menu, "_Import", "menu.import");
@@ -633,7 +647,7 @@ fn populate_file_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
     append_menu_action_with_accel(&menu, "_Save", "menu.save", "<Primary>s");
     append_menu_action_with_accel(&menu, "Save _As", "menu.save-as", "<Primary><Shift>s");
     append_menu_action_with_accel(&menu, "_Export", "menu.export", "<Primary>e");
-    if !active_report_is_table_view {
+    if capabilities.supports_print {
         menu.append_section(None, &gio::Menu::new());
         append_menu_action_with_accel(&menu, "_Print", "menu.print", "<Primary>p");
     }
@@ -642,49 +656,70 @@ fn populate_file_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
 }
 
 /// Rebuilds the File menu when the active renderer changes command availability.
-fn rebuild_file_menu(file_menu: &gio::Menu, active_report_is_table_view: bool) {
+fn rebuild_file_menu(file_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     file_menu.remove_all();
-    populate_file_menu(file_menu, active_report_is_table_view);
+    populate_file_menu(file_menu, capabilities);
 }
 
 /// Builds the Edit menu for editor and clipboard commands.
-fn build_edit_menu(active_report_is_table_view: bool) -> gio::Menu {
+fn build_edit_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
     let menu = gio::Menu::new();
-    populate_edit_menu(&menu, active_report_is_table_view);
+    populate_edit_menu(&menu, capabilities);
     menu
 }
 
 /// Populates the Edit menu for the active renderer.
-fn populate_edit_menu(menu: &gio::Menu, active_report_is_table_view: bool) {
-    if !active_report_is_table_view {
+fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+    if capabilities.supports_formatting {
         append_menu_action_with_accel(menu, "_Undo", "menu.undo", "<Primary>z");
         append_menu_action_with_accel(menu, "_Redo", "menu.redo", "<Primary><Shift>z");
         menu.append_section(None, &gio::Menu::new());
+    }
+    if capabilities.supports_cut {
         append_menu_action_with_accel(menu, "Cu_t", "menu.cut", "<Primary>x");
     }
-    append_menu_action_with_accel(menu, "_Copy", "menu.copy", "<Primary>c");
-    if !active_report_is_table_view {
+    if capabilities.supports_copy {
+        append_menu_action_with_accel(menu, "_Copy", "menu.copy", "<Primary>c");
+    }
+    if capabilities.supports_paste {
         append_menu_action_with_accel(menu, "_Paste", "menu.paste", "<Primary>v");
     }
+    if capabilities.supports_find {
+        menu.append_section(None, &gio::Menu::new());
+        append_menu_action_with_accel(menu, "_Find", "menu.find", "<Primary>f");
+    }
     menu.append_section(None, &gio::Menu::new());
-    append_menu_action_with_accel(menu, "_Find", "menu.find", "<Primary>f");
+    append_menu_action(menu, "_Preferences", "menu.preferences");
 }
 
 /// Rebuilds the Edit menu when the active renderer changes command availability.
-fn rebuild_edit_menu(edit_menu: &gio::Menu, active_report_is_table_view: bool) {
+fn rebuild_edit_menu(edit_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     edit_menu.remove_all();
-    populate_edit_menu(edit_menu, active_report_is_table_view);
+    populate_edit_menu(edit_menu, capabilities);
 }
 
 /// Builds the View menu including toolbar visibility toggles.
-fn build_view_menu() -> gio::Menu {
+fn build_view_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
     let menu = gio::Menu::new();
-    append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
-    append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
+    populate_view_menu(&menu, capabilities);
+    menu
+}
+
+/// Populates the View menu based on the active renderer capabilities.
+fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+    append_menu_radio(menu, "_Table Layout", "menu.table-layout");
+    append_menu_radio(menu, "_Page Layout", "menu.page-layout");
     menu.append_section(None, &gio::Menu::new());
     menu.append_submenu(Some("_Toolbars"), &build_toolbars_menu());
-    append_menu_action(&menu, "_Zoom", "menu.zoom");
-    menu
+    if capabilities.supports_zoom {
+        append_menu_action(menu, "_Zoom", "menu.zoom");
+    }
+}
+
+/// Rebuilds the View menu when renderer-specific commands change.
+fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+    view_menu.remove_all();
+    populate_view_menu(view_menu, capabilities);
 }
 
 /// Builds the nested Toolbars submenu using checkmark items.

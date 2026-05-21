@@ -4,7 +4,7 @@ use relm4::prelude::*;
 
 use crate::state::AppState;
 
-use super::ShellCommand;
+use super::{ShellCommand, action_state_for_state, capabilities_for_state};
 
 /// Renders the format toolbar and derives control state from the shared app snapshot.
 pub(crate) struct FormatToolbarComponent {
@@ -39,7 +39,7 @@ impl SimpleComponent for FormatToolbarComponent {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 4,
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_formatting,
 
                 #[name(font_selector)]
                 gtk::ComboBoxText {},
@@ -49,7 +49,7 @@ impl SimpleComponent for FormatToolbarComponent {
                 gtk::ColorButton {
                     set_tooltip_text: Some("Font Color"),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                 },
                 append = &create_toolbar_separator(),
                 #[name(bold_button)]
@@ -58,7 +58,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Bold Text"),
                     set_child: Some(&gtk::Image::from_icon_name("format-text-bold-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::BoldText));
                     },
@@ -69,7 +69,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Italic Text"),
                     set_child: Some(&gtk::Image::from_icon_name("format-text-italic-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::ItalicText));
                     },
@@ -80,7 +80,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Underline Text"),
                     set_child: Some(&gtk::Image::from_icon_name("format-text-underline-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::UnderlineText));
                     },
@@ -92,7 +92,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Align Left"),
                     set_child: Some(&gtk::Image::from_icon_name("format-justify-left-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignLeft));
                     },
@@ -103,7 +103,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Align Center"),
                     set_child: Some(&gtk::Image::from_icon_name("format-justify-center-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignCenter));
                     },
@@ -114,7 +114,7 @@ impl SimpleComponent for FormatToolbarComponent {
                     set_tooltip_text: Some("Align Right"),
                     set_child: Some(&gtk::Image::from_icon_name("format-justify-right-symbolic")),
                     #[watch]
-                    set_sensitive: model.state.has_report_selection(),
+                    set_sensitive: action_state_for_state(&model.state).can_format,
                     connect_clicked[sender] => move |_| {
                         sender.input(FormatToolbarInput::Trigger(ShellCommand::AlignRight));
                     },

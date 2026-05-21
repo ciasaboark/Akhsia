@@ -8,8 +8,32 @@ pub(crate) struct ResultColumn {
 /// Stores one row returned by the current query result set.
 #[derive(Clone, Debug)]
 pub(crate) struct ResultRow {
-    /// Column values rendered as strings for the current proof-of-concept UI.
-    pub(crate) values: Vec<String>,
+    /// Column values preserving whether the database returned SQL NULL.
+    pub(crate) values: Vec<ResultCell>,
+}
+
+/// Stores one cell returned by the current query result set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResultCell {
+    /// Renderable text when the database returned a non-null value.
+    pub(crate) text: Option<String>,
+}
+
+impl ResultCell {
+    /// Builds a cell containing a non-null database value.
+    pub(crate) fn value(text: String) -> Self {
+        Self { text: Some(text) }
+    }
+
+    /// Builds a cell representing SQL NULL.
+    pub(crate) fn null() -> Self {
+        Self { text: None }
+    }
+
+    /// Returns the legacy literal text used when nulls should stay visible.
+    pub(crate) fn text_or_null(&self) -> &str {
+        self.text.as_deref().unwrap_or("NULL")
+    }
 }
 
 /// Stores the runtime data returned by executing a report query.

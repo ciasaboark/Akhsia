@@ -20,7 +20,7 @@ pub(crate) fn export_query_result_to_xlsx(
         let worksheet_row = (row_index + 1) as u32;
         for (column_index, value) in row.values.iter().enumerate() {
             worksheet
-                .write_string(worksheet_row, column_index as u16, value)
+                .write_string(worksheet_row, column_index as u16, value.text_or_null())
                 .map_err(|error| format!("Unable to write XLSX cell: {error}"))?;
         }
     }
@@ -33,7 +33,7 @@ pub(crate) fn export_query_result_to_xlsx(
 #[cfg(test)]
 mod tests {
     use super::export_query_result_to_xlsx;
-    use crate::state::{QueryResult, ResultColumn, ResultRow};
+    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
 
     /// Builds a small representative query result for export tests.
     fn sample_query_result() -> QueryResult {
@@ -48,10 +48,16 @@ mod tests {
             ],
             rows: vec![
                 ResultRow {
-                    values: vec![String::from("1"), String::from("alpha")],
+                    values: vec![
+                        ResultCell::value(String::from("1")),
+                        ResultCell::value(String::from("alpha")),
+                    ],
                 },
                 ResultRow {
-                    values: vec![String::from("2"), String::from("bravo")],
+                    values: vec![
+                        ResultCell::value(String::from("2")),
+                        ResultCell::value(String::from("bravo")),
+                    ],
                 },
             ],
             row_count: 2,

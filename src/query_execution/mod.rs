@@ -1,7 +1,7 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
 mod connection_manager;
-mod odbc;
+pub(crate) mod odbc;
 mod parameters;
 pub(crate) mod sqlite;
 
@@ -96,6 +96,8 @@ mod tests {
                 ConnectionType::Sqlite => String::from("SQLite"),
             },
             fields,
+            schemas: Vec::new(),
+            schemas_fetched: false,
         }
     }
 

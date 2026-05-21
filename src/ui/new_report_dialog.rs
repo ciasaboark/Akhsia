@@ -63,6 +63,8 @@ pub(crate) struct NewReportDraft {
     pub(crate) safe_mode: bool,
     /// Saved connection name initially associated with the report.
     pub(crate) connection_name: Option<String>,
+    /// Saved schema name used by the reserved schema token.
+    pub(crate) selected_schema: Option<String>,
 }
 
 /// Stores the existing report values used to pre-populate the edit-query dialog.
@@ -86,6 +88,8 @@ pub(crate) struct EditReportDraft {
     pub(crate) safe_mode: bool,
     /// Saved connection name currently associated with the report.
     pub(crate) connection_name: Option<String>,
+    /// Saved schema name used by the reserved schema token.
+    pub(crate) selected_schema: Option<String>,
 }
 
 /// Stores the current SQL validation state for the dialog.
@@ -138,6 +142,8 @@ struct SqlKeywordCompletion {
     metadata_provider: SqlCompletionMetadataProvider,
     /// Prompt variable names available to insert in the current report query.
     prompt_names: Rc<RefCell<Vec<String>>>,
+    /// Whether the selected connection can provide a reserved schema token.
+    schema_prompt_available: Rc<RefCell<bool>>,
 }
 
 /// Distinguishes between create-report and edit-query dialog behavior.
@@ -172,6 +178,7 @@ pub(crate) fn show_new_report_dialog<F>(
             prompts: Vec::new(),
             safe_mode: true,
             connection_name: None,
+            selected_schema: None,
         }),
         Vec::new(),
         ReportDialogMode::Create(Rc::new(on_create)),
@@ -206,6 +213,7 @@ pub(crate) fn show_imported_report_dialog<F>(
             prompts: prompts.clone(),
             safe_mode: true,
             connection_name: None,
+            selected_schema: None,
         }),
         prompts,
         ReportDialogMode::Create(Rc::new(on_create)),
@@ -239,6 +247,7 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
             prompts: prompts.clone(),
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
+            selected_schema: draft.selected_schema,
         }),
         prompts,
         ReportDialogMode::Edit(Rc::new(on_accept)),
@@ -315,6 +324,11 @@ fn show_report_query_dialog(
         metadata_provider,
         prompt_names_state.clone(),
     );
+    update_schema_prompt_completion_availability(
+        &keyword_completion,
+        connection_profiles,
+        &connection_selector,
+    );
     install_insert_prompt_button(
         &prompt_insert_button,
         &editor_buffer,
@@ -345,7 +359,11 @@ fn show_report_query_dialog(
     );
     install_keyword_completion_variant_updates(&variant_selector, &keyword_completion);
     update_keyword_completion_connection(&keyword_completion, &connection_selector);
-    install_keyword_completion_connection_updates(&connection_selector, &keyword_completion);
+    install_keyword_completion_connection_updates(
+        &connection_selector,
+        &keyword_completion,
+        connection_profiles,
+    );
     update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
     let validation_row = build_validation_row();
     let submit_button_holder = Rc::new(RefCell::new(None::<gtk::Button>));
@@ -821,6 +839,7 @@ fn install_keyword_completion(
         connection_name: Rc::new(RefCell::new(None)),
         metadata_provider,
         prompt_names,
+        schema_prompt_available: Rc::new(RefCell::new(false)),
     };
 
     {
@@ -891,12 +910,34 @@ fn update_keyword_completion_connection(
 fn install_keyword_completion_connection_updates(
     connection_selector: &gtk::ComboBoxText,
     completion: &SqlKeywordCompletion,
+    connection_profiles: &[ConnectionProfile],
 ) {
     let completion = completion.clone();
+    let connection_profiles = connection_profiles.to_vec();
     connection_selector.connect_changed(move |selector| {
         update_keyword_completion_connection(&completion, selector);
+        update_schema_prompt_completion_availability(&completion, &connection_profiles, selector);
         completion.popover.popdown();
     });
+}
+
+/// Updates whether `??schema??` should be offered for the selected connection.
+fn update_schema_prompt_completion_availability(
+    completion: &SqlKeywordCompletion,
+    connection_profiles: &[ConnectionProfile],
+    connection_selector: &gtk::ComboBoxText,
+) {
+    let has_enabled_schema = active_connection_name(connection_selector)
+        .and_then(|connection_name| {
+            connection_profiles
+                .iter()
+                .find(|profile| profile.name == connection_name)
+                .map(|profile| profile.schemas.iter().any(|schema| schema.enabled))
+        })
+        .unwrap_or(false);
+    completion
+        .schema_prompt_available
+        .replace(has_enabled_schema);
 }
 
 /// Installs keyboard navigation for the SQL keyword completion popover.
@@ -992,6 +1033,11 @@ fn refresh_prompt_token_highlights(editor_buffer: &sourceview5::Buffer, prompt_n
             editor_buffer.apply_tag_by_name(SQL_PROMPT_TOKEN_TAG_NAME, &start, &end);
         }
     }
+    for (start_offset, _) in sql_text.match_indices("??schema??") {
+        let start = editor_buffer.iter_at_offset(start_offset as i32);
+        let end = editor_buffer.iter_at_offset((start_offset + "??schema??".len()) as i32);
+        editor_buffer.apply_tag_by_name(SQL_PROMPT_TOKEN_TAG_NAME, &start, &end);
+    }
 }
 
 /// Deletes an entire rendered prompt token when backspace is pressed beside it.
@@ -1008,7 +1054,7 @@ fn delete_prompt_token_near_cursor(
         )
         .to_string();
     let Some((start_offset, end_offset)) =
-        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names)
+        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names, true)
     else {
         return false;
     };
@@ -1024,8 +1070,14 @@ fn prompt_token_span_around_offset(
     sql_text: &str,
     cursor_offset: usize,
     prompt_names: &[String],
+    include_schema: bool,
 ) -> Option<(usize, usize)> {
-    for prompt_name in prompt_names {
+    let mut token_names = prompt_names.to_vec();
+    if include_schema {
+        token_names.push(String::from("schema"));
+    }
+
+    for prompt_name in token_names {
         let token_text = format!("??{prompt_name}??");
         for (start, _) in sql_text.match_indices(&token_text) {
             let end = start + token_text.len();
@@ -1049,10 +1101,19 @@ fn update_keyword_completion_popup(
     completion: &SqlKeywordCompletion,
     force_open: bool,
 ) {
+    if !editor_can_show_completion_popup(editor_view) {
+        completion.popover.popdown();
+        return;
+    }
+
     if let Some(prompt_prefix) = current_prompt_completion_prefix(editor_buffer) {
-        let matches = completion
-            .prompt_names
-            .borrow()
+        let mut prompt_names = completion.prompt_names.borrow().clone();
+        if *completion.schema_prompt_available.borrow()
+            && !prompt_names.iter().any(|name| name == "schema")
+        {
+            prompt_names.push(String::from("schema"));
+        }
+        let matches = prompt_names
             .iter()
             .filter(|prompt_name| {
                 prompt_name
@@ -1112,6 +1173,18 @@ fn update_keyword_completion_popup(
     }
     point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
     completion.popover.popup();
+}
+
+/// Returns whether the SQL editor is attached deeply enough for popup windows.
+fn editor_can_show_completion_popup(editor_view: &sourceview5::View) -> bool {
+    /*
+     * Imported reports set the editor buffer while the dialog is still being
+     * constructed. That emits `changed` before GTK has attached the editor to a
+     * realized native surface; attempting to open a Popover at that point can
+     * abort inside GDK popup creation. User-triggered completion only needs to
+     * work after the editor is mapped, so skip early programmatic updates.
+     */
+    editor_view.root().is_some() && editor_view.is_mapped()
 }
 
 /// Returns whether the cursor is immediately after a qualifier dot.
@@ -2493,6 +2566,7 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
             prompts: draft.prompts,
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
+            selected_schema: draft.selected_schema,
         }),
     }
 }
@@ -2673,6 +2747,7 @@ fn current_draft(
                 Some(value.to_string())
             }
         }),
+        selected_schema: None,
     }
 }
 
@@ -2695,15 +2770,19 @@ fn query_parts_from_rendered_text(query_text: &str, prompt_names: &[String]) -> 
         let prompt_name = &query_text[name_start..end];
         let token_end = end + 2;
 
-        if prompt_names.iter().any(|name| name == prompt_name) {
+        if prompt_name == "schema" || prompt_names.iter().any(|name| name == prompt_name) {
             if start > text_start {
                 parts.push(QueryPart::Text {
                     value: query_text[text_start..start].to_string(),
                 });
             }
-            parts.push(QueryPart::Prompt {
-                variable_name: prompt_name.to_string(),
-            });
+            if prompt_name == "schema" {
+                parts.push(QueryPart::SelectedSchema);
+            } else {
+                parts.push(QueryPart::Prompt {
+                    variable_name: prompt_name.to_string(),
+                });
+            }
             text_start = token_end;
         }
         search_start = token_end;
@@ -2756,6 +2835,7 @@ fn current_sql_draft(
                 Some(value.to_string())
             }
         }),
+        selected_schema: None,
     }
 }
 
@@ -2806,6 +2886,7 @@ fn sql_for_validation(query_parts: &[QueryPart], fallback_query_text: &str) -> S
         .map(|part| match part {
             QueryPart::Text { value } => value.clone(),
             QueryPart::Prompt { .. } => String::from("'x'"),
+            QueryPart::SelectedSchema => String::from("schema_name"),
         })
         .collect()
 }
@@ -3196,6 +3277,8 @@ mod tests {
             connection_type,
             driver_name: driver_name.to_string(),
             fields: Vec::new(),
+            schemas: Vec::new(),
+            schemas_fetched: false,
         }
     }
 
@@ -3229,6 +3312,32 @@ mod tests {
                 },
             ],
             "Known prompt markers should become prompt query parts while surrounding SQL stays text."
+        );
+    }
+
+    /// Confirms the reserved schema marker is saved as its own query part.
+    #[test]
+    fn query_part_parser_converts_reserved_schema_token() {
+        /*
+         * The schema token is not a user-managed prompt. It must be structurally
+         * distinct so execution can substitute an identifier instead of trying
+         * to bind it as a normal SQL parameter.
+         */
+        let parts = query_parts_from_rendered_text(
+            "select * from ??schema??.device_log where id = ??printer_id??",
+            &[String::from("printer_id")],
+        );
+
+        assert!(
+            parts
+                .iter()
+                .any(|part| matches!(part, QueryPart::SelectedSchema)),
+            "The reserved schema token should become a SelectedSchema query part."
+        );
+        assert_eq!(
+            QueryPart::render(&parts),
+            "select * from ??schema??.device_log where id = ??printer_id??",
+            "Rendering query parts should preserve the editor-visible schema marker."
         );
     }
 
@@ -3280,6 +3389,33 @@ mod tests {
         assert_eq!(
             validation_sql, "select * from orders where order_date >= 'x'",
             "Validation SQL should contain parser-safe literals instead of prompt tokens."
+        );
+        assert_safe("Generic SQL", &validation_sql);
+    }
+
+    /// Confirms schema tokens become parser-safe identifiers during validation.
+    #[test]
+    fn validation_sql_replaces_schema_parts_with_identifier() {
+        /*
+         * `??schema??` is rendered as prompt-like text for users, but the SQL
+         * parser needs a plausible identifier during validation.
+         */
+        let validation_sql = sql_for_validation(
+            &[
+                QueryPart::Text {
+                    value: String::from("select * from "),
+                },
+                QueryPart::SelectedSchema,
+                QueryPart::Text {
+                    value: String::from(".device_log"),
+                },
+            ],
+            "select * from ??schema??.device_log",
+        );
+
+        assert_eq!(
+            validation_sql, "select * from schema_name.device_log",
+            "Validation SQL should contain a parser-safe identifier for the selected schema."
         );
         assert_safe("Generic SQL", &validation_sql);
     }

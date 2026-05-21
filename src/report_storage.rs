@@ -29,6 +29,7 @@ pub(crate) fn save_report(
             query_parts: report.query_parts.clone(),
             safe_mode: report.safe_mode,
             connection_name: report.connection_name.clone(),
+            selected_schema: report.selected_schema.clone(),
             layout: report.layout,
             prompts: report.prompts.clone(),
         },
@@ -145,6 +146,7 @@ fn import_report_v1(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         query_parts: QueryPart::from_query_text(stored_report.report.query_text),
         safe_mode: stored_report.report.safe_mode,
         connection_name: stored_report.report.connection_name,
+        selected_schema: None,
         layout: ReportLayout::Table,
         zoom_percent: stored_report.report.zoom_percent,
         prompts: Vec::new(),
@@ -178,6 +180,7 @@ fn import_report_v2(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         query_parts: QueryPart::from_query_text(stored_report.report.query_text),
         safe_mode: stored_report.report.safe_mode,
         connection_name: stored_report.report.connection_name,
+        selected_schema: None,
         layout: stored_report.report.layout,
         zoom_percent: stored_report.report.zoom_percent,
         prompts: stored_report.report.prompts,
@@ -211,9 +214,10 @@ fn import_report_v3(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         author: stored_report.report.author,
         sql_variant: stored_report.report.sql_variant,
         query_text: stored_report.report.query_text,
-        query_parts: stored_report.report.query_parts,
+        query_parts: QueryPart::normalize_reserved_schema_tokens(stored_report.report.query_parts),
         safe_mode: stored_report.report.safe_mode,
         connection_name: stored_report.report.connection_name,
+        selected_schema: stored_report.report.selected_schema,
         layout: stored_report.report.layout,
         zoom_percent: stored_report.report.zoom_percent,
         prompts: stored_report.report.prompts,
@@ -251,6 +255,9 @@ struct StoredReportBody {
     /// Saved connection name used to look up the preferred runtime connection.
     #[serde(skip_serializing_if = "Option::is_none")]
     connection_name: Option<String>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_schema: Option<String>,
     /// Saved workspace layout engine used when reopening the report.
     layout: ReportLayout,
     /// Prompt variables defined for the report query.
@@ -362,6 +369,9 @@ struct StoredReportBodyV3Imported {
     /// Saved connection name used to look up the preferred runtime connection.
     #[serde(default)]
     connection_name: Option<String>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(default)]
+    selected_schema: Option<String>,
     /// Saved workspace layout engine.
     layout: ReportLayout,
     /// Saved document zoom percentage.
@@ -493,6 +503,7 @@ mod tests {
             query_parts: QueryPart::from_query_text(String::from("select 1")),
             safe_mode: true,
             connection_name: None,
+            selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
@@ -560,6 +571,7 @@ mod tests {
             ],
             safe_mode: true,
             connection_name: None,
+            selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![crate::state::ReportPrompt {

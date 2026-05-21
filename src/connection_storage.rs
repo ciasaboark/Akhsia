@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
-use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+use crate::state::{
+    ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+    ConnectionType,
+};
 
-const CURRENT_CONNECTION_SCHEMA_VERSION: u32 = 2;
+const CURRENT_CONNECTION_SCHEMA_VERSION: u32 = 3;
 
 /// Exports one sanitized connection definition to the newest `.akc` file format.
 pub(crate) fn export_connection(path: &Path, connection: &ConnectionProfile) -> Result<(), String> {
@@ -24,15 +27,15 @@ pub(crate) fn export_connection(path: &Path, connection: &ConnectionProfile) -> 
 }
 
 /// Builds the newest export payload for one connection after applying sanitization rules.
-fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV2, String> {
-    Ok(StoredAkcFileV2 {
+fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV3, String> {
+    Ok(StoredAkcFileV3 {
         schema_version: CURRENT_CONNECTION_SCHEMA_VERSION,
         exported_at: export_timestamp()?,
         created_with: CreatedWith {
             app_name: String::from("Akhsia"),
             app_version: String::from(env!("CARGO_PKG_VERSION")),
         },
-        connection: StoredConnectionV2 {
+        connection: StoredConnectionV3 {
             name: connection.name.clone(),
             description: connection.description.clone(),
             connection_type: connection.connection_type,
@@ -43,6 +46,12 @@ fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV2, 
                 .filter(|field| !field.exclude_from_export)
                 .map(StoredConnectionFieldV1::from)
                 .collect(),
+            schemas: connection
+                .schemas
+                .iter()
+                .map(StoredConnectionSchemaV3::from)
+                .collect(),
+            schemas_fetched: connection.schemas_fetched,
         },
     })
 }
@@ -65,6 +74,7 @@ pub(crate) fn import_connection(path: &Path) -> Result<ConnectionProfile, String
     match schema_version {
         1 => import_akc_v1(raw_value),
         2 => import_akc_v2(raw_value),
+        3 => import_akc_v3(raw_value),
         _ => Err(format!(
             "Connection schema version {schema_version} is not supported by this build."
         )),
@@ -89,6 +99,8 @@ fn import_akc_v1(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        schemas: Vec::new(),
+        schemas_fetched: false,
     })
 }
 
@@ -110,6 +122,36 @@ fn import_akc_v2(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        schemas: Vec::new(),
+        schemas_fetched: false,
+    })
+}
+
+/// Imports schema version 3 and returns the current in-memory connection model.
+fn import_akc_v3(raw_value: serde_json::Value) -> Result<ConnectionProfile, String> {
+    let stored_connection: StoredAkcFileV3 = serde_json::from_value(raw_value)
+        .map_err(|error| format!("Unable to decode v3 connection file: {error}"))?;
+    validate_imported_connection(&stored_connection.connection)?;
+
+    Ok(ConnectionProfile {
+        id: 0,
+        name: stored_connection.connection.name,
+        description: stored_connection.connection.description,
+        connection_type: stored_connection.connection.connection_type,
+        driver_name: stored_connection.connection.driver_name,
+        fields: stored_connection
+            .connection
+            .fields
+            .into_iter()
+            .map(ConnectionFieldValue::from)
+            .collect(),
+        schemas: stored_connection
+            .connection
+            .schemas
+            .into_iter()
+            .map(ConnectionSchema::from)
+            .collect(),
+        schemas_fetched: stored_connection.connection.schemas_fetched,
     })
 }
 
@@ -229,6 +271,19 @@ struct StoredAkcFileV2 {
     connection: StoredConnectionV2,
 }
 
+/// Stores the newest `.akc` file payload.
+#[derive(Debug, Deserialize, Serialize)]
+struct StoredAkcFileV3 {
+    /// Declares which connection schema this file follows.
+    schema_version: u32,
+    /// Records when the connection was exported.
+    exported_at: String,
+    /// Identifies the application build that created the export.
+    created_with: CreatedWith,
+    /// Stores the portable connection definition.
+    connection: StoredConnectionV3,
+}
+
 /// Stores metadata about which application build wrote the export file.
 #[derive(Debug, Deserialize, Serialize)]
 struct CreatedWith {
@@ -270,6 +325,29 @@ struct StoredConnectionV2 {
     fields: Vec<StoredConnectionFieldV1>,
 }
 
+/// Stores the portable connection definition for schema version 3.
+#[derive(Debug, Deserialize, Serialize)]
+struct StoredConnectionV3 {
+    /// User-facing connection name.
+    name: String,
+    /// Optional connection description.
+    #[serde(default)]
+    description: Option<String>,
+    /// Internal execution backend used by the current build.
+    connection_type: ConnectionType,
+    /// Selected driver description shown in the UI.
+    driver_name: String,
+    /// Portable connection fields retained after export sanitization.
+    #[serde(default)]
+    fields: Vec<StoredConnectionFieldV1>,
+    /// User-added and database-discovered schema entries.
+    #[serde(default)]
+    schemas: Vec<StoredConnectionSchemaV3>,
+    /// Indicates whether schema discovery had already been attempted.
+    #[serde(default)]
+    schemas_fetched: bool,
+}
+
 /// Exposes the common fields shared by importable connection schema versions.
 trait ImportedConnectionView {
     fn name(&self) -> &str;
@@ -292,6 +370,20 @@ impl ImportedConnectionView for StoredConnectionV1 {
 }
 
 impl ImportedConnectionView for StoredConnectionV2 {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn driver_name(&self) -> &str {
+        &self.driver_name
+    }
+
+    fn fields(&self) -> &[StoredConnectionFieldV1] {
+        &self.fields
+    }
+}
+
+impl ImportedConnectionView for StoredConnectionV3 {
     fn name(&self) -> &str {
         &self.name
     }
@@ -348,6 +440,41 @@ impl From<StoredConnectionFieldV1> for ConnectionFieldValue {
             required: field.required,
             mask_in_ui: field.mask_in_ui,
             exclude_from_export: field.exclude_from_export,
+        }
+    }
+}
+
+/// Stores one schema entry for schema version 3 connection exports.
+#[derive(Debug, Deserialize, Serialize)]
+struct StoredConnectionSchemaV3 {
+    /// Database-specific schema name.
+    name: String,
+    /// Whether this schema is enabled for report schema pickers.
+    #[serde(default)]
+    enabled: bool,
+    /// Whether the schema was user-added or database-discovered.
+    #[serde(default)]
+    source: ConnectionSchemaSource,
+}
+
+impl From<&ConnectionSchema> for StoredConnectionSchemaV3 {
+    /// Converts one in-memory schema entry into the portable export representation.
+    fn from(schema: &ConnectionSchema) -> Self {
+        Self {
+            name: schema.name.clone(),
+            enabled: schema.enabled,
+            source: schema.source,
+        }
+    }
+}
+
+impl From<StoredConnectionSchemaV3> for ConnectionSchema {
+    /// Converts one imported schema entry into the current in-memory model.
+    fn from(schema: StoredConnectionSchemaV3) -> Self {
+        Self {
+            name: schema.name,
+            enabled: schema.enabled,
+            source: schema.source,
         }
     }
 }
@@ -414,6 +541,12 @@ mod tests {
                     exclude_from_export: true,
                 },
             ],
+            schemas: vec![ConnectionSchema {
+                name: String::from("PUBLIC"),
+                enabled: true,
+                source: ConnectionSchemaSource::User,
+            }],
+            schemas_fetched: true,
         }
     }
 
@@ -497,6 +630,32 @@ mod tests {
     }
 
     #[test]
+    fn export_payload_uses_v3_and_includes_schemas() {
+        /*
+         * Schema selection is part of the portable connection definition in v3.
+         * This test keeps the export schema version and the serialized schema
+         * list tied together so future changes do not silently drop that data.
+         */
+        let connection = sample_connection();
+        let export_file = build_export_file(&connection)
+            .expect("Connection export payload should build cleanly with schemas.");
+
+        assert_eq!(
+            export_file.schema_version, 3,
+            "Connection exports should use schema version 3 after schema metadata was added."
+        );
+        assert_eq!(
+            export_file.connection.schemas.len(),
+            1,
+            "The sample connection's enabled schema should be included in v3 exports."
+        );
+        assert_eq!(
+            export_file.connection.schemas[0].name, "PUBLIC",
+            "The exported schema entry should retain the schema name."
+        );
+    }
+
+    #[test]
     fn v1_import_defaults_missing_connection_type_to_odbc() {
         /*
          * Version 1 exports predate the connection_type field entirely, so the
@@ -525,6 +684,10 @@ mod tests {
             imported_connection.connection_type,
             ConnectionType::Odbc,
             "Version 1 connection imports should default their missing connection_type to odbc."
+        );
+        assert!(
+            imported_connection.schemas.is_empty(),
+            "Version 1 connection imports should upgrade with an empty schema list."
         );
     }
 
@@ -556,6 +719,97 @@ mod tests {
         assert!(
             import_error.contains("v2 connection file"),
             "The v2 import failure should come from decoding the missing connection_type field."
+        );
+    }
+
+    #[test]
+    fn v2_import_defaults_schema_fields_to_empty() {
+        /*
+         * Version 2 exports predate schema selection. The v2 importer should
+         * remain strict about connection_type while still upgrading into the
+         * v3 in-memory model with no schema entries.
+         */
+        let raw_value = serde_json::json!({
+            "schema_version": 2,
+            "exported_at": "2026-05-13T12:00:00Z",
+            "created_with": {
+                "app_name": "Akhsia",
+                "app_version": "0.1.0"
+            },
+            "connection": {
+                "name": "SQLite Legacy",
+                "description": null,
+                "connection_type": "sqlite",
+                "driver_name": "SQLite",
+                "fields": []
+            }
+        });
+
+        let imported_connection = import_akc_v2(raw_value)
+            .expect("Version 2 imports with connection_type should still be supported.");
+
+        assert!(
+            imported_connection.schemas.is_empty(),
+            "Version 2 connection imports should upgrade with an empty schema list."
+        );
+        assert!(
+            !imported_connection.schemas_fetched,
+            "Version 2 connection imports should not claim schemas were discovered."
+        );
+    }
+
+    #[test]
+    fn v3_import_restores_schema_metadata() {
+        /*
+         * Version 3 files can carry both manually-added and database-discovered
+         * schema entries. Import should preserve the enabled state and source
+         * so the manage-schemas UI can continue from the exported settings.
+         */
+        let raw_value = serde_json::json!({
+            "schema_version": 3,
+            "exported_at": "2026-05-13T12:00:00Z",
+            "created_with": {
+                "app_name": "Akhsia",
+                "app_version": "0.1.0"
+            },
+            "connection": {
+                "name": "Snowflake",
+                "description": null,
+                "connection_type": "odbc",
+                "driver_name": "SnowflakeDSIIDriver",
+                "fields": [],
+                "schemas": [
+                    {
+                        "name": "PUBLIC",
+                        "enabled": true,
+                        "source": "user"
+                    },
+                    {
+                        "name": "INFORMATION_SCHEMA",
+                        "enabled": false,
+                        "source": "found"
+                    }
+                ],
+                "schemas_fetched": true
+            }
+        });
+
+        let imported_connection =
+            import_akc_v3(raw_value).expect("Version 3 imports should restore schema metadata.");
+
+        assert_eq!(
+            imported_connection.schemas.len(),
+            2,
+            "Version 3 imports should retain all exported schema entries."
+        );
+        assert!(
+            imported_connection.schemas_fetched,
+            "Version 3 imports should retain whether discovery had already been attempted."
+        );
+        assert_eq!(
+            imported_connection.schemas[1].source,
+            ConnectionSchemaSource::Found,
+            "Version 3 imports should retain the source of discovered schemas."
         );
     }
 }

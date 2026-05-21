@@ -3,6 +3,9 @@ name = "akhsia"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+portable_config = []
+
 [dependencies]
 cfb = "0.10"
 directories = "6"

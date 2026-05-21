@@ -16,6 +16,7 @@ use crate::connection_storage::{
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
 
+mod schemas;
 mod sqlite;
 
 /// Human-readable driver label used for the built-in SQLite connection type.
@@ -402,6 +403,20 @@ fn build_connection_detail_panel(
         detail_panel.append(&sqlite_details);
     }
 
+    detail_panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    detail_panel.append(&schemas::build_detail_section(
+        &profile,
+        schemas::SchemaUiContext {
+            window: window.clone(),
+            connection_profiles: connection_profiles.clone(),
+            next_connection_id: next_connection_id.clone(),
+            on_changed: on_changed.clone(),
+            selected_connection_id: selected_connection_id.clone(),
+            list_box: list_box.clone(),
+            detail_panel: detail_panel.clone(),
+        },
+    ));
+
     let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     footer_spacer.set_vexpand(true);
     detail_panel.append(&footer_spacer);
@@ -773,6 +788,8 @@ fn show_connection_editor_dialog(
                         connection_type,
                         driver_name,
                         fields,
+                        schemas: Vec::new(),
+                        schemas_fetched: false,
                     });
                     new_id
                 }
@@ -787,6 +804,13 @@ fn show_connection_editor_dialog(
                         connection.connection_type = connection_type;
                         connection.driver_name = driver_name;
                         connection.fields = fields;
+                        /*
+                         * Driver/field edits can point the profile at a different
+                         * backend, so previously discovered schemas are no longer
+                         * trustworthy after saving connection settings.
+                         */
+                        connection.schemas.clear();
+                        connection.schemas_fetched = false;
                     }
                     existing_profile.id
                 }

@@ -1,0 +1,300 @@
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::glib;
+use relm4::gtk::prelude::*;
+
+use crate::app_settings::{
+    AppSettings, NullDisplayMode, PreferenceValue, TableTextStylePreference,
+};
+
+use super::font_style_dialog::show_font_style_dialog;
+
+/// Opens the application Preferences window.
+pub(crate) fn show_preferences_window<F>(
+    parent: &gtk::ApplicationWindow,
+    settings: AppSettings,
+    on_change: F,
+) where
+    F: Fn(String, PreferenceValue) + 'static,
+{
+    let on_change = Rc::new(on_change);
+    let window = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("Preferences")
+        .default_width(720)
+        .default_height(560)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let notebook = gtk::Notebook::new();
+    notebook.set_hexpand(true);
+    notebook.set_vexpand(true);
+    notebook.append_page(
+        &build_reports_page(&settings, on_change.clone()),
+        Some(&gtk::Label::new(Some("Reports"))),
+    );
+    notebook.append_page(
+        &build_layouts_page(&window, &settings, on_change),
+        Some(&gtk::Label::new(Some("Layouts"))),
+    );
+
+    window.set_child(Some(&notebook));
+    install_preferences_escape_handler(&window);
+    window.present();
+}
+
+/// Builds the Reports preferences page.
+fn build_reports_page(
+    settings: &AppSettings,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::ScrolledWindow {
+    let page = preferences_page();
+    page.append(&section_header("Author Information"));
+    page.append(&text_preference_row(
+        "Author Name",
+        Some("Used to pre-fill the Author field when creating a new report."),
+        &settings.reports.default_author.name,
+        "reports.default_author.name",
+        on_change.clone(),
+    ));
+    page.append(&text_preference_row(
+        "Author Contact",
+        Some("Optional contact information for the report author or owner."),
+        &settings.reports.default_author.contact,
+        "reports.default_author.contact",
+        on_change,
+    ));
+    scrolling_page(page)
+}
+
+/// Builds the Layouts preferences page.
+fn build_layouts_page(
+    window: &gtk::Window,
+    settings: &AppSettings,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::ScrolledWindow {
+    let page = preferences_page();
+    page.append(&section_header("Table Layout"));
+    page.append(&subsection_header("Header Style"));
+    page.append(&text_style_preference_row(
+        window,
+        "Custom Header Font",
+        "Title",
+        "view.table_layout.header.enabled",
+        "view.table_layout.header.style",
+        &settings.view.table_layout.header,
+        on_change.clone(),
+    ));
+
+    page.append(&subsection_header("Body Style"));
+    page.append(&text_style_preference_row(
+        window,
+        "Custom Body Font",
+        "body text",
+        "view.table_layout.body.enabled",
+        "view.table_layout.body.style",
+        &settings.view.table_layout.body,
+        on_change.clone(),
+    ));
+    page.append(&bool_preference_row(
+        "Alternate background colors",
+        "view.table_layout.alternate_body_background_enabled",
+        settings.view.table_layout.alternate_body_background_enabled,
+        on_change.clone(),
+    ));
+
+    page.append(&subsection_header("Data Display"));
+    page.append(&null_display_row(
+        settings.view.table_layout.null_display,
+        on_change,
+    ));
+    scrolling_page(page)
+}
+
+/// Builds the common page container used by preference tabs.
+fn preferences_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    page.set_margin_top(18);
+    page.set_margin_bottom(18);
+    page.set_margin_start(22);
+    page.set_margin_end(22);
+    page
+}
+
+/// Wraps a page in a vertical scroller.
+fn scrolling_page(page: gtk::Box) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_child(Some(&page));
+    scroller
+}
+
+/// Builds one section header.
+fn section_header(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.add_css_class("title-3");
+    label
+}
+
+/// Builds one subsection header.
+fn subsection_header(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.add_css_class("heading");
+    label
+}
+
+/// Builds one text-entry preference row.
+fn text_preference_row(
+    title: &str,
+    hint: Option<&str>,
+    value: &str,
+    key: &'static str,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let label = gtk::Label::new(Some(title));
+    label.set_xalign(0.0);
+    label.add_css_class("heading");
+    row.append(&label);
+
+    let entry = gtk::Entry::new();
+    entry.set_text(value);
+    entry.connect_changed(move |entry| {
+        on_change(
+            key.to_string(),
+            PreferenceValue::String(entry.text().to_string()),
+        );
+    });
+    row.append(&entry);
+
+    if let Some(hint) = hint {
+        let hint_label = gtk::Label::new(Some(hint));
+        hint_label.set_xalign(0.0);
+        hint_label.set_wrap(true);
+        hint_label.add_css_class("dim-label");
+        hint_label.add_css_class("caption");
+        row.append(&hint_label);
+    }
+    row
+}
+
+/// Builds one simple boolean preference row.
+fn bool_preference_row(
+    title: &str,
+    key: &'static str,
+    active: bool,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let check = gtk::CheckButton::with_label(title);
+    check.set_active(active);
+    check.connect_toggled(move |check| {
+        on_change(key.to_string(), PreferenceValue::Bool(check.is_active()));
+    });
+    row.append(&check);
+    row
+}
+
+/// Builds the combined checkbox and gear row for one text style preference.
+fn text_style_preference_row(
+    window: &gtk::Window,
+    label: &str,
+    preview_text: &'static str,
+    enabled_key: &'static str,
+    style_key: &'static str,
+    preference: &TableTextStylePreference,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_hexpand(true);
+
+    let check = gtk::CheckButton::with_label(label);
+    check.set_active(preference.enabled);
+    check.set_hexpand(true);
+    let button = gtk::Button::from_icon_name("emblem-system-symbolic");
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some("Edit font style"));
+    button.set_sensitive(preference.enabled);
+    check.connect_toggled({
+        let on_change = on_change.clone();
+        let button = button.clone();
+        move |check| {
+            button.set_sensitive(check.is_active());
+            on_change(
+                enabled_key.to_string(),
+                PreferenceValue::Bool(check.is_active()),
+            );
+        }
+    });
+    row.append(&check);
+
+    let style = preference.style.clone();
+    button.connect_clicked({
+        let window = window.clone();
+        let on_change = on_change.clone();
+        move |_| {
+            let on_change = on_change.clone();
+            show_font_style_dialog(
+                &window,
+                "Font Style",
+                style.clone(),
+                preview_text,
+                move |style| {
+                    on_change(style_key.to_string(), PreferenceValue::TextStyle(style));
+                },
+            );
+        }
+    });
+    row.append(&button);
+    row
+}
+
+/// Builds the null display preference row.
+fn null_display_row(
+    current: NullDisplayMode,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let title = gtk::Label::new(Some("Null Values"));
+    title.set_xalign(0.0);
+    title.add_css_class("heading");
+    row.append(&title);
+
+    let combo = gtk::ComboBoxText::new();
+    combo.append(Some("literal_null"), "Show NULL");
+    combo.append(Some("blank"), "Leave blank");
+    combo.set_active_id(Some(match current {
+        NullDisplayMode::LiteralNull => "literal_null",
+        NullDisplayMode::Blank => "blank",
+    }));
+    combo.connect_changed(move |combo| {
+        let value = match combo.active_id().as_deref() {
+            Some("blank") => NullDisplayMode::Blank,
+            _ => NullDisplayMode::LiteralNull,
+        };
+        on_change(
+            String::from("view.table_layout.null_display"),
+            PreferenceValue::NullDisplay(value),
+        );
+    });
+    row.append(&combo);
+    row
+}
+
+/// Installs Escape handling for closing the Preferences window.
+fn install_preferences_escape_handler(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    let window_for_key = window.clone();
+    key_controller.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            window_for_key.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(key_controller);
+}

@@ -7,7 +7,7 @@ use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{ExecutableQuery, QueryParameter};
 use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
-use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
+use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 const SQLITE_ROW_CHUNK_SIZE: usize = 100;
 
@@ -83,7 +83,7 @@ pub(crate) fn execute_query_on_connection(
     {
         let mut values = Vec::with_capacity(columns.len());
         for column_index in 0..columns.len() {
-            values.push(sqlite_value_to_string(row.get_ref(column_index).map_err(
+            values.push(sqlite_value_to_cell(row.get_ref(column_index).map_err(
                 |error| format!("Unable to read a SQLite cell value: {error}"),
             )?));
         }
@@ -221,23 +221,23 @@ fn field_value(connection_profile: &ConnectionProfile, key: &str) -> Option<Stri
 }
 
 /// Converts one rusqlite value reference into the string-oriented report result model.
-fn sqlite_value_to_string(value: ValueRef<'_>) -> String {
+fn sqlite_value_to_cell(value: ValueRef<'_>) -> ResultCell {
     match value {
-        ValueRef::Null => String::from("NULL"),
-        ValueRef::Integer(value) => value.to_string(),
-        ValueRef::Real(value) => value.to_string(),
-        ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
-        ValueRef::Blob(value) => format!("<{} bytes>", value.len()),
+        ValueRef::Null => ResultCell::null(),
+        ValueRef::Integer(value) => ResultCell::value(value.to_string()),
+        ValueRef::Real(value) => ResultCell::value(value.to_string()),
+        ValueRef::Text(value) => ResultCell::value(String::from_utf8_lossy(value).into_owned()),
+        ValueRef::Blob(value) => ResultCell::value(format!("<{} bytes>", value.len())),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        execute_query, inspect_metadata, sqlite_number_parameter_value, sqlite_value_to_string,
+        execute_query, inspect_metadata, sqlite_number_parameter_value, sqlite_value_to_cell,
     };
     use crate::query_execution::{ExecutableQuery, QueryParameter, ReportExecutionUpdate};
-    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType, ResultCell};
     use rusqlite::Connection;
     use rusqlite::types::{Value, ValueRef};
     use std::fs;
@@ -247,12 +247,21 @@ mod tests {
 
     #[test]
     fn sqlite_values_are_rendered_into_user_visible_strings() {
-        assert_eq!(sqlite_value_to_string(ValueRef::Null), "NULL");
-        assert_eq!(sqlite_value_to_string(ValueRef::Integer(42)), "42");
-        assert_eq!(sqlite_value_to_string(ValueRef::Real(3.5)), "3.5");
-        assert_eq!(sqlite_value_to_string(ValueRef::Text(b"hello")), "hello");
+        assert_eq!(sqlite_value_to_cell(ValueRef::Null).text, None);
         assert_eq!(
-            sqlite_value_to_string(ValueRef::Blob(&[1, 2, 3])),
+            sqlite_value_to_cell(ValueRef::Integer(42)).text_or_null(),
+            "42"
+        );
+        assert_eq!(
+            sqlite_value_to_cell(ValueRef::Real(3.5)).text_or_null(),
+            "3.5"
+        );
+        assert_eq!(
+            sqlite_value_to_cell(ValueRef::Text(b"hello")).text_or_null(),
+            "hello"
+        );
+        assert_eq!(
+            sqlite_value_to_cell(ValueRef::Blob(&[1, 2, 3])).text_or_null(),
             "<3 bytes>"
         );
     }
@@ -305,6 +314,8 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            schemas: Vec::new(),
+            schemas_fetched: false,
         }
     }
 
@@ -421,7 +432,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             rows[0].values,
-            vec![String::from("O'Brien")],
+            vec![ResultCell::value(String::from("O'Brien"))],
             "Fetched row values should come from the bound parameter query result."
         );
 

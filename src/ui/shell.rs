@@ -195,6 +195,13 @@ impl SimpleComponent for ShellComponent {
                         )))
                         .expect("app component should stay alive for shell lifetime");
                 }
+                StatusBarOutput::SelectSchema(schema_name) => {
+                    sender
+                        .output(ShellOutput::Command(ShellCommand::SelectSchema(
+                            schema_name,
+                        )))
+                        .expect("app component should stay alive for shell lifetime");
+                }
                 StatusBarOutput::Command(command) => {
                     sender
                         .output(ShellOutput::Command(command))
@@ -224,6 +231,11 @@ impl SimpleComponent for ShellComponent {
                         .output(ShellOutput::Command(ShellCommand::EditQueryAtTab(
                             super::ReportDialogInitialTab::Prompts,
                         )))
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::ManageConnections => {
+                    sender
+                        .output(ShellOutput::Command(ShellCommand::ManageConnections))
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::PreviewCaptured { report_id, preview } => {

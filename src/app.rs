@@ -13,7 +13,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::app_settings::load_connection_profiles;
+use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::export::{
     CsvExportOptions, ExportFormat, csv::dialog::show_csv_export_options_dialog,
     csv::export_query_result_to_csv, dialog::show_export_save_dialog, normalize_export_path,
@@ -40,9 +40,10 @@ use crate::state::{
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
-    ShellInput, ShellOutput, SqlCompletionMetadataProvider, show_about_window,
-    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
-    show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
+    ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
+    capabilities_for_state, show_about_window, show_edit_connection_window,
+    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
+    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
     show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
@@ -83,6 +84,32 @@ fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
     names
 }
 
+/// Returns whether the report query references the reserved selected-schema token.
+fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
+    report
+        .query_parts
+        .iter()
+        .any(|part| matches!(part, QueryPart::SelectedSchema))
+}
+
+/// Returns enabled schema names for the supplied connection profile.
+fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
+    let mut names = profile
+        .schemas
+        .iter()
+        .filter(|schema| schema.enabled)
+        .map(|schema| schema.name.trim())
+        .filter(|name| !name.is_empty())
+        .fold(Vec::new(), |mut names, name| {
+            if !names.iter().any(|existing: &String| existing == name) {
+                names.push(name.to_string());
+            }
+            names
+        });
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
 /// Returns prompt definitions used by the query, preserving prompt-manager order.
 fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
     let used_names = used_prompt_names(report)
@@ -103,6 +130,7 @@ pub(crate) struct AppModel {
     accelerators: AppAccelerators,
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
     connection_manager: ConnectionManager,
+    preference_store: PreferenceStore,
     sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
@@ -188,6 +216,8 @@ pub(crate) enum AppInput {
     SelectAllReportData,
     /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
     MouseWheelZoom { delta_y: f64 },
+    /// Applies one preference change from the Preferences window.
+    PreferenceChanged { key: String, value: PreferenceValue },
 }
 
 /// Stores the application-level actions used by keyboard accelerators.
@@ -281,10 +311,18 @@ impl SimpleComponent for AppModel {
         register_accelerators(&root);
 
         let mut state = AppState::default();
-        let loaded_connection_profiles = load_connection_profiles().unwrap_or_else(|error| {
-            eprintln!("{error}");
-            Vec::new()
-        });
+        let preference_store = PreferenceStore::open_or_default();
+        state.settings = preference_store.settings().clone();
+        let loaded_connection_profiles = preference_store
+            .settings()
+            .connection_profiles
+            .iter()
+            .cloned()
+            .map(|mut profile| {
+                profile.sync_connection_type_from_driver();
+                profile
+            })
+            .collect::<Vec<_>>();
         state.replace_connection_profiles(loaded_connection_profiles.clone());
         state.selected_connection_name = loaded_connection_profiles
             .first()
@@ -305,6 +343,7 @@ impl SimpleComponent for AppModel {
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
             connection_manager: ConnectionManager::default(),
+            preference_store,
             sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
                 SQL_METADATA_CACHE_TTL,
             ))),
@@ -430,6 +469,12 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set_connection_profiles(connection_profiles.clone())
+                {
+                    eprintln!("{error}");
+                }
                 self.apply_connection_profile_updates(connection_profiles);
                 self.connection_manager
                     .sync_profiles(&self.state.connection_profiles);
@@ -470,6 +515,14 @@ impl SimpleComponent for AppModel {
             }
             AppInput::MouseWheelZoom { delta_y } => {
                 self.apply_mouse_wheel_zoom(delta_y);
+            }
+            AppInput::PreferenceChanged { key, value } => {
+                if let Err(error) = self.preference_store.set(&key, value) {
+                    eprintln!("{error}");
+                } else {
+                    self.state.settings = self.preference_store.settings().clone();
+                    self.sync_shell_state();
+                }
             }
         }
     }
@@ -528,11 +581,36 @@ impl AppModel {
 
             if connection_was_removed || connection_was_renamed {
                 report.active_connection_name = None;
+                report.active_schema_name = None;
                 report.active_execution_token = None;
                 if matches!(report.execution_state, ExecutionState::Running { .. }) {
                     report.execution_state = ExecutionState::Idle;
                 }
                 report.dirty = true;
+            }
+        }
+
+        let schema_resolutions = self
+            .state
+            .loaded_reports
+            .iter()
+            .map(|report| {
+                (
+                    report.id,
+                    self.resolve_report_schema(
+                        report.active_connection_name.as_deref(),
+                        report
+                            .active_schema_name
+                            .as_deref()
+                            .or(report.report.selected_schema.as_deref()),
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        for report in &mut self.state.loaded_reports {
+            if let Some(resolved_schema) = schema_resolutions.get(&report.id) {
+                report.active_schema_name = resolved_schema.clone();
+                report.report.selected_schema = resolved_schema.clone();
             }
         }
     }
@@ -620,30 +698,29 @@ impl AppModel {
                 .and_then(|report| report.current_result.as_ref())
                 .is_some(),
         );
-        let active_report_is_table_view = self.state.active_report_is_table_view();
+        let view_capabilities = capabilities_for_state(&self.state);
+        let view_action_state = action_state_for_state(&self.state);
         self.accelerators
             .print_action
-            .set_enabled(has_loaded_report && !active_report_is_table_view);
+            .set_enabled(view_action_state.can_print);
         self.accelerators
             .undo_action
-            .set_enabled(has_loaded_report && !active_report_is_table_view);
+            .set_enabled(has_loaded_report && view_capabilities.supports_formatting);
         self.accelerators
             .redo_action
-            .set_enabled(has_loaded_report && !active_report_is_table_view);
+            .set_enabled(has_loaded_report && view_capabilities.supports_formatting);
         self.accelerators
             .cut_action
-            .set_enabled(has_loaded_report && !active_report_is_table_view);
+            .set_enabled(view_action_state.can_cut);
         self.accelerators
             .copy_action
-            .set_enabled(if active_report_is_table_view {
-                self.state.active_table_selection_can_copy()
-            } else {
-                has_loaded_report
-            });
+            .set_enabled(view_action_state.can_copy);
         self.accelerators
             .paste_action
-            .set_enabled(has_loaded_report && !active_report_is_table_view);
-        self.accelerators.find_action.set_enabled(has_loaded_report);
+            .set_enabled(view_action_state.can_paste);
+        self.accelerators
+            .find_action
+            .set_enabled(view_action_state.can_find);
         self.accelerators
             .edit_query_action
             .set_enabled(has_loaded_report);
@@ -803,6 +880,12 @@ impl AppModel {
                     report.file_path().map(|path| {
                         let mut report_definition = report.report.clone();
                         report_definition.connection_name = report.active_connection_name.clone();
+                        report_definition.selected_schema =
+                            if report_uses_selected_schema(&report_definition) {
+                                report.active_schema_name.clone()
+                            } else {
+                                None
+                            };
                         let preview = report
                             .preview
                             .as_ref()
@@ -817,6 +900,8 @@ impl AppModel {
                     } else if let Some(active_report) = self.state.active_report_mut() {
                         active_report.report.connection_name =
                             active_report.active_connection_name.clone();
+                        active_report.report.selected_schema =
+                            active_report.active_schema_name.clone();
                         active_report.dirty = false;
                         self.sync_shell_state();
                     }
@@ -852,16 +937,47 @@ impl AppModel {
             }
             ShellCommand::SelectConnection(connection_name) => {
                 self.state.selected_connection_name = connection_name.clone();
+                let selected_schema =
+                    self.default_schema_for_connection(connection_name.as_deref());
                 if let Some(active_report) = self.state.active_report_mut() {
                     active_report.active_connection_name = connection_name;
+                    active_report.active_schema_name = selected_schema;
                 }
                 self.sync_shell_state();
+            }
+            ShellCommand::SelectSchema(schema_name) => {
+                let mut changed_report_id = None;
+                if let Some(active_report) = self.state.active_report_mut() {
+                    if active_report.active_schema_name == schema_name {
+                        self.sync_shell_state();
+                        self.sync_accelerators();
+                        return;
+                    }
+                    active_report.active_schema_name = schema_name;
+                    active_report.report.selected_schema = active_report.active_schema_name.clone();
+                    active_report.dirty = true;
+                    changed_report_id = Some(active_report.id);
+                }
+                self.sync_shell_state();
+                if let Some(report_id) = changed_report_id {
+                    self.request_report_refresh(report_id, sender);
+                }
             }
             ShellCommand::Copy => {
                 self.copy_active_report_selection_to_clipboard();
             }
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
+            }
+            ShellCommand::Preferences => {
+                let input_sender = sender.input_sender().clone();
+                show_preferences_window(
+                    &self.shell_root_window(),
+                    self.preference_store.settings().clone(),
+                    move |key, value| {
+                        input_sender.emit(AppInput::PreferenceChanged { key, value });
+                    },
+                );
             }
             ShellCommand::Exit => self.request_exit_application(sender),
             _ => {}
@@ -903,6 +1019,7 @@ impl AppModel {
                 prompts: active_report.report.prompts.clone(),
                 safe_mode: active_report.report.safe_mode,
                 connection_name: active_report.active_connection_name.clone(),
+                selected_schema: active_report.active_schema_name.clone(),
             },
             active_report.report.prompts.clone(),
             initial_tab,
@@ -972,6 +1089,37 @@ impl AppModel {
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
         self.sync_accelerators();
+    }
+
+    /// Returns the best schema selection for one connection name.
+    fn default_schema_for_connection(&self, connection_name: Option<&str>) -> Option<String> {
+        let connection_name = connection_name?;
+        let profile = self.state.connection_profile_by_name(connection_name)?;
+        enabled_schema_names(profile).into_iter().next()
+    }
+
+    /// Resolves a saved schema name against the currently available connection schemas.
+    fn resolve_report_schema(
+        &self,
+        connection_name: Option<&str>,
+        saved_schema: Option<&str>,
+    ) -> Option<String> {
+        let connection_name = connection_name?;
+        let profile = self.state.connection_profile_by_name(connection_name)?;
+        let enabled_names = enabled_schema_names(profile);
+        if enabled_names.is_empty() {
+            return None;
+        }
+        if let Some(saved_schema) = saved_schema
+            .map(str::trim)
+            .filter(|schema| !schema.is_empty())
+            && let Some(enabled_schema) = enabled_names
+                .iter()
+                .find(|schema| schema.as_str() == saved_schema)
+        {
+            return Some(enabled_schema.clone());
+        }
+        enabled_names.into_iter().next()
     }
 
     /// Copies the selected table-view cells for the active report to the clipboard.
@@ -1048,6 +1196,10 @@ impl AppModel {
     fn create_report(&mut self, draft: NewReportDraft, sender: &ComponentSender<Self>) {
         let report_id = self.next_report_id;
         self.next_report_id += 1;
+        let active_schema_name = self.resolve_report_schema(
+            draft.connection_name.as_deref(),
+            draft.selected_schema.as_deref(),
+        );
         let report_definition = ReportDefinition {
             title: draft.title,
             description: draft.description,
@@ -1057,6 +1209,7 @@ impl AppModel {
             query_parts: draft.query_parts,
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name.clone(),
+            selected_schema: active_schema_name.clone(),
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: draft.prompts,
@@ -1067,6 +1220,7 @@ impl AppModel {
             id: report_id,
             report: report_definition,
             active_connection_name: draft.connection_name,
+            active_schema_name,
             active_execution_token: None,
             file_path: None,
             dirty: true,
@@ -1147,6 +1301,10 @@ impl AppModel {
         draft: EditReportDraft,
         sender: &ComponentSender<Self>,
     ) {
+        let active_schema_name = self.resolve_report_schema(
+            draft.connection_name.as_deref(),
+            draft.selected_schema.as_deref(),
+        );
         let Some(report) = self
             .state
             .loaded_reports
@@ -1179,6 +1337,8 @@ impl AppModel {
             .retain(|name, _| prompt_names.contains(name));
         report.report.safe_mode = draft.safe_mode;
         report.active_connection_name = draft.connection_name;
+        report.active_schema_name = active_schema_name.clone();
+        report.report.selected_schema = active_schema_name;
         report.prompt_values.clear();
         report.prompt_validation = validate_report_prompts(&report.report).prompts;
         report.dirty = true;
@@ -1330,6 +1490,12 @@ impl AppModel {
         let report_id = self.next_report_id;
         self.next_report_id += 1;
         let connection_name = report_definition.connection_name.clone();
+        let active_schema_name = self.resolve_report_schema(
+            connection_name.as_deref(),
+            report_definition.selected_schema.as_deref(),
+        );
+        let mut report_definition = report_definition;
+        report_definition.selected_schema = active_schema_name.clone();
         let should_run_initial_query = connection_name
             .as_deref()
             .and_then(|name| self.state.connection_profile_by_name(name))
@@ -1340,6 +1506,7 @@ impl AppModel {
             id: report_id,
             report: report_definition,
             active_connection_name: connection_name,
+            active_schema_name,
             active_execution_token: None,
             file_path: Some(path),
             dirty: false,
@@ -1649,6 +1816,11 @@ impl AppModel {
 
         let mut report_definition = report.report.clone();
         report_definition.connection_name = report.active_connection_name.clone();
+        report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
+            report.active_schema_name.clone()
+        } else {
+            None
+        };
         let preview = report
             .preview
             .as_ref()
@@ -1663,6 +1835,7 @@ impl AppModel {
         {
             report.file_path = Some(path);
             report.report.connection_name = report.active_connection_name.clone();
+            report.report.selected_schema = report_definition.selected_schema;
             report.dirty = false;
         }
 
@@ -1685,6 +1858,13 @@ impl AppModel {
 
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
+            self.sync_shell_state();
+            self.sync_accelerators();
+            return;
+        }
+
+        if self.schema_execution_blocker(report_index).is_some() {
+            self.show_schema_execution_error(report_index);
             self.sync_shell_state();
             self.sync_accelerators();
             return;
@@ -1718,6 +1898,12 @@ impl AppModel {
         let execution_token = self.next_execution_token;
         self.next_execution_token += 1;
         let host = crate::query_execution::connection_target_label(&connection_profile);
+        let selected_schema = self.state.loaded_reports[report_index]
+            .active_schema_name
+            .clone();
+        self.state.loaded_reports[report_index]
+            .report
+            .selected_schema = selected_schema;
         let query = build_executable_query(
             &self.state.loaded_reports[report_index].report,
             &self.state.loaded_reports[report_index].prompt_values,
@@ -1789,6 +1975,15 @@ impl AppModel {
         validate_prompt_references(&report.report, &validation_report)
     }
 
+    /// Returns whether schema-token execution should be blocked for this report.
+    fn schema_execution_blocker(&self, report_index: usize) -> Option<()> {
+        let report = &self.state.loaded_reports[report_index];
+        if !report_uses_selected_schema(&report.report) {
+            return None;
+        }
+        report.active_schema_name.is_none().then_some(())
+    }
+
     /// Shows a prompt-related error in the same floating card used for query failures.
     fn show_prompt_execution_error(
         &mut self,
@@ -1807,6 +2002,20 @@ impl AppModel {
             headline: String::from("Prompt Error"),
             message: blocker.message(),
             actions,
+        };
+    }
+
+    /// Shows the missing-schema error card for reports using the reserved schema token.
+    fn show_schema_execution_error(&mut self, report_index: usize) {
+        self.state.loaded_reports[report_index].execution_state = ExecutionState::Failed {
+            headline: String::from("Schema Error"),
+            message: String::from(
+                "This report uses the reserved ??schema?? token, but the selected connection does not have any enabled schemas.",
+            ),
+            actions: vec![
+                ExecutionErrorAction::EditQuery,
+                ExecutionErrorAction::ManageConnections,
+            ],
         };
     }
 

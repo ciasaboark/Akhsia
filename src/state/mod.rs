@@ -12,11 +12,14 @@ mod report_selection;
 mod ui_state;
 
 pub(crate) use app_state::AppState;
-pub(crate) use connection_profile::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+pub(crate) use connection_profile::{
+    ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+    ConnectionType,
+};
 pub(crate) use connection_runtime_state::ConnectionRuntimeState;
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
 pub(crate) use open_report_state::OpenReportState;
-pub(crate) use query_result::{QueryResult, ResultColumn, ResultRow};
+pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
 pub(crate) use report_definition::{QueryPart, ReportDefinition};
 pub(crate) use report_layout::ReportLayout;
 pub(crate) use report_preview::ReportPreview;

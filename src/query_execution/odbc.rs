@@ -8,7 +8,7 @@ use odbc_api::{ConnectionOptions, Cursor, Environment, IntoParameter};
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{ExecutableQuery, QueryParameter};
-use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
+use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 static ODBC_ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
 
@@ -65,6 +65,34 @@ pub(crate) fn connect(
     environment
         .connect_with_connection_string(&connection_string, ConnectionOptions::default())
         .map_err(|error| format!("Unable to connect: {error}"))
+}
+
+/// Attempts to discover schemas for ODBC drivers that have a known metadata query.
+pub(crate) fn discover_schema_names(
+    connection_profile: &ConnectionProfile,
+) -> Result<Vec<String>, String> {
+    if !connection_profile
+        .driver_name
+        .to_ascii_lowercase()
+        .contains("snowflake")
+    {
+        return Ok(Vec::new());
+    }
+
+    /*
+     * Snowflake exposes schemas through INFORMATION_SCHEMA for the selected
+     * database. The connection profile already carries Database=..., so this
+     * avoids issuing a separate USE statement, which some ODBC paths reject.
+     */
+    let connection = connect(connection_profile)?;
+    match connection.execute(
+        "select schema_name from information_schema.schemata order by schema_name",
+        (),
+    ) {
+        Ok(Some(cursor)) => read_first_text_column(cursor),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(format!("Unable to discover schemas: {error}")),
+    }
 }
 
 /// Executes a query against an existing ODBC connection.
@@ -192,14 +220,14 @@ fn read_result_set(
 
             for column_index in 0..batch.num_cols() {
                 /*
-                 * Preserve the proof-of-concept behavior from the CLI runner so
-                 * null cells remain visible and byte-oriented ODBC buffers do
-                 * not fail the whole execution on imperfect UTF-8.
+                 * Keep SQL NULL distinct from a real text value of "NULL" so
+                 * renderers can decide whether null cells should be visible or
+                 * blank without corrupting the result payload.
                  */
                 let value = batch
                     .at(column_index, row_index)
-                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                    .unwrap_or_else(|| String::from("NULL"));
+                    .map(|bytes| ResultCell::value(String::from_utf8_lossy(bytes).into_owned()))
+                    .unwrap_or_else(ResultCell::null);
                 values.push(value);
             }
 
@@ -215,6 +243,36 @@ fn read_result_set(
     }
 
     Ok(rows_read)
+}
+
+/// Reads the first text column from a small metadata query.
+fn read_first_text_column(mut cursor: impl Cursor) -> Result<Vec<String>, String> {
+    let batch_size = 100;
+    let max_cell_width = 1024;
+    let mut row_set = TextRowSet::for_cursor(batch_size, &mut cursor, Some(max_cell_width))
+        .map_err(|error| format!("Unable to allocate the schema result buffer: {error}"))?;
+    let mut row_set_cursor = cursor
+        .bind_buffer(&mut row_set)
+        .map_err(|error| format!("Unable to bind the schema result buffer: {error}"))?;
+    let mut values = Vec::new();
+
+    while let Some(batch) = row_set_cursor
+        .fetch()
+        .map_err(|error| format!("Unable to fetch schema rows: {error}"))?
+    {
+        for row_index in 0..batch.num_rows() {
+            if let Some(bytes) = batch.at(0, row_index) {
+                let value = String::from_utf8_lossy(bytes).trim().to_string();
+                if !value.is_empty() {
+                    values.push(value);
+                }
+            }
+        }
+    }
+
+    values.sort_by_key(|value| value.to_ascii_lowercase());
+    values.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    Ok(values)
 }
 
 /// Returns the first saved field value matching the supplied key.
@@ -289,6 +347,8 @@ mod tests {
                     exclude_from_export: false,
                 },
             ],
+            schemas: Vec::new(),
+            schemas_fetched: false,
         }
     }
 

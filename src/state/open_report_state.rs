@@ -18,6 +18,8 @@ pub(crate) struct OpenReportState {
     pub(crate) report: ReportDefinition,
     /// Tracks the currently selected connection name for this open report session.
     pub(crate) active_connection_name: Option<String>,
+    /// Tracks the schema selected for the reserved schema query token.
+    pub(crate) active_schema_name: Option<String>,
     /// Tracks the most recent in-flight execution token for stale-result filtering.
     pub(crate) active_execution_token: Option<u64>,
     /// Tracks the known on-disk file path when the report has been saved before.

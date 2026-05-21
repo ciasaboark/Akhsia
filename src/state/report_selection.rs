@@ -92,7 +92,7 @@ pub(crate) fn selection_to_clipboard_text(
             .get(row)
             .and_then(|result_row| result_row.values.get(column))
         {
-            output.push_str(value);
+            output.push_str(value.text_or_null());
         }
     }
 
@@ -264,7 +264,7 @@ mod tests {
     use super::{
         ReportSelection, TableSelectionMode, apply_table_selection, selection_to_clipboard_text,
     };
-    use crate::state::{QueryResult, ResultColumn, ResultRow};
+    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
 
     /// Builds a small query result used by copy serialization tests.
     fn query_result() -> QueryResult {
@@ -283,16 +283,16 @@ mod tests {
             rows: vec![
                 ResultRow {
                     values: vec![
-                        String::from("1"),
-                        String::from("alpha"),
-                        String::from("a.local"),
+                        ResultCell::value(String::from("1")),
+                        ResultCell::value(String::from("alpha")),
+                        ResultCell::value(String::from("a.local")),
                     ],
                 },
                 ResultRow {
                     values: vec![
-                        String::from("2"),
-                        String::from("beta"),
-                        String::from("b.local"),
+                        ResultCell::value(String::from("2")),
+                        ResultCell::value(String::from("beta")),
+                        ResultCell::value(String::from("b.local")),
                     ],
                 },
             ],

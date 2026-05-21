@@ -3,6 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use relm4::gtk::glib;
 
+use crate::app_settings::{AppSettings, NullDisplayMode, TableTextStylePreference};
+
 use super::{
     ConnectionProfile, ConnectionRuntimeState, OpenReportState, QueryPart, ReportLayout,
     ReportSelection, UiState,
@@ -13,6 +15,8 @@ use super::{
 pub(crate) struct AppState {
     /// Tracks UI-centric shell flags such as toolbar visibility.
     pub(crate) ui: UiState,
+    /// Stores the currently loaded application preferences that affect rendering.
+    pub(crate) settings: AppSettings,
     /// Stores the saved application connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
     /// Tracks runtime connection state keyed by connection name.
@@ -115,8 +119,17 @@ impl AppState {
 
     /// Returns the connection currently selected by the footer controls.
     pub(crate) fn footer_connection_name(&self) -> Option<&str> {
-        self.active_connection_name()
-            .or(self.selected_connection_name.as_deref())
+        /*
+         * When a report is active, the footer is editing that report's
+         * runtime connection. Falling back to the last global footer selection
+         * would make a report with no valid connection appear to have one, and
+         * selecting that visible value would be ignored as a no-op.
+         */
+        if let Some(active_report) = self.active_report() {
+            return active_report.active_connection_name();
+        }
+
+        self.selected_connection_name.as_deref()
     }
 
     /// Returns whether the footer currently points at a saved connection profile.
@@ -229,6 +242,21 @@ impl AppState {
         )
     }
 
+    /// Returns how SQL NULL values should be rendered in table layout cells.
+    pub(crate) fn view_table_null_display(&self) -> NullDisplayMode {
+        self.settings.view.table_layout.null_display
+    }
+
+    /// Returns the custom table header style preference.
+    pub(crate) fn view_table_header_style(&self) -> TableTextStylePreference {
+        self.settings.view.table_layout.header.clone()
+    }
+
+    /// Returns the custom table body style preference.
+    pub(crate) fn view_table_body_style(&self) -> TableTextStylePreference {
+        self.settings.view.table_layout.body.clone()
+    }
+
     /// Returns whether the active table view can copy selected report values.
     pub(crate) fn active_table_selection_can_copy(&self) -> bool {
         self.active_report_is_table_view()
@@ -264,8 +292,56 @@ impl AppState {
                 QueryPart::Prompt { variable_name } => {
                     defined_prompts.contains(variable_name.as_str())
                 }
-                QueryPart::Text { .. } => false,
+                QueryPart::Text { .. } | QueryPart::SelectedSchema => false,
             })
+    }
+
+    /// Returns enabled schema names for the footer-selected connection.
+    pub(crate) fn footer_enabled_schema_names(&self) -> Vec<String> {
+        let Some(active_report) = self.active_report() else {
+            return Vec::new();
+        };
+        if !active_report
+            .report
+            .query_parts
+            .iter()
+            .any(|part| matches!(part, QueryPart::SelectedSchema))
+        {
+            return Vec::new();
+        }
+        let Some(connection_name) = self.footer_connection_name() else {
+            return Vec::new();
+        };
+        let Some(profile) = self.connection_profile_by_name(connection_name) else {
+            return Vec::new();
+        };
+
+        profile
+            .schemas
+            .iter()
+            .filter(|schema| schema.enabled)
+            .map(|schema| schema.name.clone())
+            .fold(Vec::new(), |mut names, name| {
+                if !names.iter().any(|existing| existing == &name) {
+                    names.push(name);
+                }
+                names
+            })
+    }
+
+    /// Returns whether the footer should show the schema selector.
+    pub(crate) fn footer_should_show_schema_selector(&self) -> bool {
+        !self.footer_enabled_schema_names().is_empty()
+    }
+
+    /// Returns the active schema name if it is still enabled for the selected connection.
+    pub(crate) fn footer_schema_name(&self) -> Option<&str> {
+        let enabled_names = self.footer_enabled_schema_names();
+        let schema_name = self.active_report()?.active_schema_name.as_deref()?;
+        enabled_names
+            .iter()
+            .any(|name| name == schema_name)
+            .then_some(schema_name)
     }
 
     /// Returns the active report zoom percentage, defaulting to 100% when none exists.
@@ -307,6 +383,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             ui: UiState::default(),
+            settings: AppSettings::default(),
             connection_profiles: Vec::new(),
             connection_runtime_states: HashMap::new(),
             selected_connection_name: None,

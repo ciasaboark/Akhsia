@@ -7,7 +7,7 @@ use relm4::prelude::*;
 
 use crate::state::AppState;
 
-use super::ShellCommand;
+use super::{ShellCommand, action_state_for_state, capabilities_for_state};
 
 /// Renders the compact main toolbar and forwards button clicks as shell commands.
 pub(crate) struct MainToolbarComponent {
@@ -64,9 +64,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Print"),
                 set_child: Some(&gtk::Image::from_icon_name("document-print-symbolic")),
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_print,
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: action_state_for_state(&model.state).can_print,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Print));
                 },
@@ -77,9 +77,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Cut"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-cut-symbolic")),
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_cut,
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: action_state_for_state(&model.state).can_cut,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Cut));
                 },
@@ -89,11 +89,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Copy"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-copy-symbolic")),
                 #[watch]
-                set_sensitive: if model.state.active_report_is_table_view() {
-                    model.state.active_table_selection_can_copy()
-                } else {
-                    model.state.has_active_report()
-                },
+                set_visible: capabilities_for_state(&model.state).supports_copy,
+                #[watch]
+                set_sensitive: action_state_for_state(&model.state).can_copy,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Copy));
                 },
@@ -103,9 +101,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Paste"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-paste-symbolic")),
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_paste,
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: action_state_for_state(&model.state).can_paste,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Paste));
                 },
@@ -116,9 +114,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Undo"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-undo-symbolic")),
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_formatting,
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: action_state_for_state(&model.state).can_format,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Undo));
                 },
@@ -128,9 +126,9 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Redo"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-redo-symbolic")),
                 #[watch]
-                set_visible: !model.state.active_report_is_table_view(),
+                set_visible: capabilities_for_state(&model.state).supports_formatting,
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: action_state_for_state(&model.state).can_format,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Redo));
                 },
@@ -166,7 +164,8 @@ impl SimpleComponent for MainToolbarComponent {
                 set_tooltip_text: Some("Zoom"),
                 set_child: Some(&gtk::Image::from_icon_name("edit-find-symbolic")),
                 #[watch]
-                set_sensitive: model.state.has_active_report(),
+                set_sensitive: model.state.has_active_report()
+                    && capabilities_for_state(&model.state).supports_zoom,
             },
         }
     }

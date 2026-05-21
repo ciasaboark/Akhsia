@@ -27,6 +27,12 @@ pub(crate) struct ConnectionProfile {
     pub(crate) driver_name: String,
     /// Provider-specific connection fields collected from the user.
     pub(crate) fields: Vec<ConnectionFieldValue>,
+    /// Schema entries the user can enable for reports using this connection.
+    #[serde(default)]
+    pub(crate) schemas: Vec<ConnectionSchema>,
+    /// Indicates whether schema discovery has already been attempted for this connection.
+    #[serde(default)]
+    pub(crate) schemas_fetched: bool,
 }
 
 impl ConnectionProfile {
@@ -47,6 +53,30 @@ impl ConnectionProfile {
          */
         self.connection_type = Self::inferred_connection_type(&self.driver_name);
     }
+}
+
+/// Identifies where one schema entry came from.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ConnectionSchemaSource {
+    /// Schema name was added manually by the user.
+    #[default]
+    User,
+    /// Schema name was discovered from the database connection.
+    Found,
+}
+
+/// Stores one selectable schema name for a connection profile.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct ConnectionSchema {
+    /// Database-specific schema name shown to the user.
+    pub(crate) name: String,
+    /// Whether this schema should be available in report-level schema pickers.
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    /// Records whether the entry was manually added or discovered.
+    #[serde(default)]
+    pub(crate) source: ConnectionSchemaSource,
 }
 
 /// Stores one editable field in a connection profile.

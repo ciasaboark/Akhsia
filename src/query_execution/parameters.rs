@@ -42,6 +42,11 @@ pub(crate) fn build_executable_query(
                 sql.push('?');
                 params.push(parameter_for_prompt(report, prompt_values, variable_name));
             }
+            QueryPart::SelectedSchema => {
+                if let Some(schema_name) = report.selected_schema.as_deref() {
+                    sql.push_str(schema_name);
+                }
+            }
         }
     }
 
@@ -97,6 +102,7 @@ mod tests {
             query_parts,
             safe_mode: true,
             connection_name: Some(String::from("Reporting")),
+            selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![
@@ -204,6 +210,38 @@ mod tests {
                 params: Vec::new(),
             },
             "Reports without structured prompt parts should keep executing their stored query text unchanged."
+        );
+    }
+
+    #[test]
+    fn selected_schema_parts_are_substituted_as_sql_identifiers() {
+        /*
+         * Schema names are identifiers, not values, so database drivers cannot
+         * bind them through `?` parameters. The renderer substitutes the
+         * selected schema string while keeping normal prompts parameterized.
+         */
+        let mut report = report_with_parts(vec![
+            QueryPart::Text {
+                value: String::from("select * from "),
+            },
+            QueryPart::SelectedSchema,
+            QueryPart::Text {
+                value: String::from(".device_log where name = "),
+            },
+            QueryPart::Prompt {
+                variable_name: String::from("name"),
+            },
+        ]);
+        report.selected_schema = Some(String::from("PUBLIC"));
+        let values = HashMap::from([(String::from("name"), String::from("Printer"))]);
+
+        assert_eq!(
+            build_executable_query(&report, &values),
+            ExecutableQuery {
+                sql: String::from("select * from PUBLIC.device_log where name = ?"),
+                params: vec![QueryParameter::Text(String::from("Printer"))],
+            },
+            "Only schema identifiers should be substituted into SQL; prompt values should remain parameters."
         );
     }
 }

@@ -41,7 +41,7 @@ fn write_query_result_csv<W: std::io::Write>(
 
     for row in &query_result.rows {
         writer
-            .write_record(row.values.iter().map(String::as_str))
+            .write_record(row.values.iter().map(|value| value.text_or_null()))
             .map_err(|error| format!("Unable to write CSV row: {error}"))?;
     }
 
@@ -68,7 +68,7 @@ fn export_query_result_to_csv_bytes(
 mod tests {
     use super::{export_query_result_to_csv, export_query_result_to_csv_bytes};
     use crate::export::csv::options::{CsvExportOptions, CsvQuoteStyle};
-    use crate::state::{QueryResult, ResultColumn, ResultRow};
+    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
 
     /// Builds a small representative query result for export tests.
     fn sample_query_result() -> QueryResult {
@@ -83,10 +83,16 @@ mod tests {
             ],
             rows: vec![
                 ResultRow {
-                    values: vec![String::from("1"), String::from("alpha")],
+                    values: vec![
+                        ResultCell::value(String::from("1")),
+                        ResultCell::value(String::from("alpha")),
+                    ],
                 },
                 ResultRow {
-                    values: vec![String::from("2"), String::from("bravo,charlie")],
+                    values: vec![
+                        ResultCell::value(String::from("2")),
+                        ResultCell::value(String::from("bravo,charlie")),
+                    ],
                 },
             ],
             row_count: 2,

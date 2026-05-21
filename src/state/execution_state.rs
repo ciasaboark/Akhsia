@@ -5,6 +5,8 @@ pub(crate) enum ExecutionErrorAction {
     EditQuery,
     /// Open the prompt manager for the active report.
     ManagePrompts,
+    /// Open the connection manager for the active connection.
+    ManageConnections,
     /// Retry the active report execution.
     Retry,
 }

@@ -15,6 +15,10 @@ use relm4::RelmApp;
 
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
+    /*
+     * The stable application id lets GTK/GIO route later launches in the same
+     * user session back to the existing application instance where supported.
+     */
     let application = RelmApp::new("com.akhsia.desktop");
     application.run::<AppModel>(());
 }
