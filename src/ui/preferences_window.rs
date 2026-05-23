@@ -5,7 +5,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::app_settings::{
-    AppSettings, NullDisplayMode, PreferenceValue, TableTextStylePreference,
+    AppSettings, NullDisplayMode, PreferenceValue, TableMinimapMode, TableTextStylePreference,
 };
 
 use super::font_style_dialog::show_font_style_dialog;
@@ -77,6 +77,13 @@ fn build_layouts_page(
 ) -> gtk::ScrolledWindow {
     let page = preferences_page();
     page.append(&section_header("Table Layout"));
+    page.append(&bool_preference_row(
+        "Show report title",
+        "view.table_layout.show_report_title",
+        settings.view.table_layout.show_report_title,
+        on_change.clone(),
+    ));
+
     page.append(&subsection_header("Header Style"));
     page.append(&text_style_preference_row(
         window,
@@ -108,6 +115,11 @@ fn build_layouts_page(
     page.append(&subsection_header("Data Display"));
     page.append(&null_display_row(
         settings.view.table_layout.null_display,
+        on_change.clone(),
+    ));
+    page.append(&subsection_header("Minimap"));
+    page.append(&minimap_mode_row(
+        settings.view.table_layout.minimap_mode,
         on_change,
     ));
     scrolling_page(page)
@@ -279,6 +291,38 @@ fn null_display_row(
         on_change(
             String::from("view.table_layout.null_display"),
             PreferenceValue::NullDisplay(value),
+        );
+    });
+    row.append(&combo);
+    row
+}
+
+/// Builds the minimap type preference row.
+fn minimap_mode_row(
+    current: TableMinimapMode,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let title = gtk::Label::new(Some("Type"));
+    title.set_xalign(0.0);
+    title.add_css_class("heading");
+    row.append(&title);
+
+    let combo = gtk::ComboBoxText::new();
+    combo.append(Some("simplified"), "Simplified");
+    combo.append(Some("true_layout"), "True layout");
+    combo.set_active_id(Some(match current {
+        TableMinimapMode::Simplified => "simplified",
+        TableMinimapMode::TrueLayout => "true_layout",
+    }));
+    combo.connect_changed(move |combo| {
+        let value = match combo.active_id().as_deref() {
+            Some("true_layout") => TableMinimapMode::TrueLayout,
+            _ => TableMinimapMode::Simplified,
+        };
+        on_change(
+            String::from("view.table_layout.minimap_mode"),
+            PreferenceValue::TableMinimapMode(value),
         );
     });
     row.append(&combo);

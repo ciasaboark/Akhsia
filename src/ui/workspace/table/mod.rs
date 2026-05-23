@@ -9,11 +9,17 @@ use relm4::gtk::prelude::*;
 
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
-use crate::app_settings::{NullDisplayMode, TableTextStylePreference, TextStyleConfig};
+use crate::app_settings::{
+    NullDisplayMode, TableMinimapMode, TableTextStylePreference, TextStyleConfig,
+};
 use crate::state::{
     QueryResult, ReportSelection, ResultCell, TableSelectionMode, apply_table_selection,
-    column_is_selected, data_cell_is_selected, row_is_selected, selection_to_clipboard_text,
+    column_is_selected, data_cell_is_selected, header_cell_is_selected,
+    next_column_gutter_selection, next_select_all_target, row_is_selected,
+    selection_to_clipboard_text,
 };
+
+mod minimap;
 
 /// Capability declaration owned by the digital-first table layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
@@ -21,6 +27,7 @@ pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
     supports_zoom: true,
     supports_selection: true,
     supports_select_all: true,
+    supports_minimap: true,
     ..ReportViewCapabilities::NONE
 };
 
@@ -36,6 +43,8 @@ const COLUMN_MIN_WIDTH_PX: i32 = 72;
 const ROW_SELECTOR_WIDTH_PX: i32 = 28;
 /// Header hit area used to select a whole column without disturbing row recycling.
 const COLUMN_SELECTOR_HIT_HEIGHT_PX: f64 = 28.0;
+/// Top strip inside each header cell that selects the whole column body.
+const HEADER_GUTTER_HIT_HEIGHT_PX: f64 = 8.0;
 /// Lowest font point size accepted by generated table CSS.
 const TABLE_STYLE_MIN_FONT_SIZE_PT: f64 = 1.0;
 /// Highest font point size accepted by generated table CSS.
@@ -77,22 +86,22 @@ pub(super) fn build_result_widget(
     null_display: NullDisplayMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
+    show_minimap: bool,
+    minimap_mode: TableMinimapMode,
     selected_elements: &[ReportSelection],
     input_sender: relm4::Sender<WorkspaceInput>,
-) -> gtk::ScrolledWindow {
+) -> gtk::Widget {
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
-    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-    scroller.set_margin_start(12);
-    scroller.set_margin_end(12);
-    scroller.set_margin_bottom(12);
+    scroller.set_policy(gtk::PolicyType::Always, gtk::PolicyType::Always);
+    scroller.set_overlay_scrolling(false);
 
     if query_result.columns.is_empty() {
         scroller.set_child(Some(&build_placeholder_label(
             "The query completed without returning a result set.",
         )));
-        return scroller;
+        return scroller.upcast();
     }
 
     let sampled_column_widths = measure_sampled_column_widths(
@@ -129,7 +138,13 @@ pub(super) fn build_result_widget(
     column_view.add_css_class("digital-first-view");
     column_view.set_show_row_separators(false);
     column_view.set_single_click_activate(false);
-    apply_table_runtime_css(&column_view, zoom_percent, header_style, body_style);
+    apply_table_runtime_css(
+        &column_view,
+        query_result.columns.len(),
+        zoom_percent,
+        header_style,
+        body_style,
+    );
 
     column_view.append_column(&build_row_selector_column(
         selected_elements.clone(),
@@ -139,7 +154,7 @@ pub(super) fn build_result_widget(
     ));
 
     for (column_index, column) in query_result.columns.iter().enumerate() {
-        column_view.append_column(&build_result_column(
+        let result_column = build_result_column(
             column.name.as_str(),
             column_index,
             sampled_column_widths[column_index],
@@ -147,7 +162,16 @@ pub(super) fn build_result_widget(
             anchor.clone(),
             cell_bindings.clone(),
             input_sender.clone(),
-        ));
+        );
+        column_view.append_column(&result_column);
+    }
+    refresh_header_selection_styles(&column_view, &selected_elements.borrow());
+    {
+        let column_view = column_view.clone();
+        let selected_elements = selected_elements.clone();
+        glib::idle_add_local_once(move || {
+            refresh_header_selection_styles(&column_view, &selected_elements.borrow());
+        });
     }
     install_column_header_selection(
         &column_view,
@@ -161,8 +185,44 @@ pub(super) fn build_result_widget(
     install_table_copy_shortcut(&scroller, query_result, selected_elements.clone());
     refresh_table_selection_styles(&cell_bindings, &selected_elements.borrow());
 
-    scroller.set_child(Some(&column_view));
-    scroller
+    if show_minimap {
+        column_view
+            .set_margin_end(minimap::MINIMAP_WIDTH_PX + minimap::MINIMAP_SCROLLBAR_MARGIN_PX);
+        scroller.set_child(Some(&column_view));
+        build_minimap_overlay(&scroller, &column_view, minimap_mode).upcast()
+    } else {
+        scroller.set_child(Some(&column_view));
+        scroller.upcast()
+    }
+}
+
+/// Overlays the minimap rail over reserved space inside the normal scroller.
+fn build_minimap_overlay(
+    scroller: &gtk::ScrolledWindow,
+    column_view: &gtk::ColumnView,
+    minimap_mode: TableMinimapMode,
+) -> gtk::Overlay {
+    /*
+     * Keep GtkScrolledWindow's native scrollbar and adjustment behavior intact.
+     * The table content reserves blank space on the right, while this overlay
+     * paints the minimap into that space without becoming part of the scrolled
+     * table widget tree.
+     */
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
+    overlay.set_child(Some(scroller));
+
+    let horizontal_adjustment = column_view
+        .hadjustment()
+        .unwrap_or_else(|| scroller.hadjustment());
+    let vertical_adjustment = column_view
+        .vadjustment()
+        .unwrap_or_else(|| scroller.vadjustment());
+    let minimap = minimap::build(minimap_mode, &horizontal_adjustment, &vertical_adjustment);
+    overlay.add_overlay(&minimap);
+
+    overlay
 }
 
 /// Returns the text one table cell should display for the current null preference.
@@ -350,8 +410,12 @@ fn install_column_header_selection(
         if y <= COLUMN_SELECTOR_HIT_HEIGHT_PX {
             if x < f64::from(ROW_SELECTOR_WIDTH_PX) {
                 set_widget_cursor(&widget, "pointer");
-            } else if column_from_view_x(x, &motion_column_widths).is_some() {
+            } else if y <= HEADER_GUTTER_HIT_HEIGHT_PX
+                && column_from_view_x(x, &motion_column_widths).is_some()
+            {
                 set_widget_cursor(&widget, "down-arrow");
+            } else if column_from_view_x(x, &motion_column_widths).is_some() {
+                set_widget_cursor(&widget, "pointer");
             } else {
                 widget.set_cursor(None);
             }
@@ -364,39 +428,65 @@ fn install_column_header_selection(
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_PRIMARY);
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let header_column_view = column_view.clone();
     click.connect_pressed(move |gesture, _, x, y| {
         if y > COLUMN_SELECTOR_HIT_HEIGHT_PX {
             return;
         }
 
-        let target = if x < f64::from(ROW_SELECTOR_WIDTH_PX) {
-            ReportSelection::All
+        let is_corner_click = x < f64::from(ROW_SELECTOR_WIDTH_PX);
+        let modifiers = gesture.current_event_state();
+        let next_selection = if is_corner_click {
+            vec![next_select_all_target(&selected_elements.borrow())]
         } else {
             let Some(column) = column_from_view_x(x, &column_widths) else {
                 return;
             };
-            ReportSelection::Column { column }
-        };
-        let modifiers = gesture.current_event_state();
-        let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-            TableSelectionMode::Extend
-        } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-            TableSelectionMode::Toggle
-        } else {
-            TableSelectionMode::Replace
-        };
-        let next_selection = apply_table_selection(
-            &selected_elements.borrow(),
-            anchor.borrow().as_ref(),
-            target.clone(),
-            mode,
-        );
+            let target = if y <= HEADER_GUTTER_HIT_HEIGHT_PX {
+                ReportSelection::Column { column }
+            } else {
+                ReportSelection::HeaderCell { row: 0, column }
+            };
+            let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                TableSelectionMode::Extend
+            } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                TableSelectionMode::Toggle
+            } else {
+                TableSelectionMode::Replace
+            };
 
-        if !matches!(mode, TableSelectionMode::Extend) {
-            *anchor.borrow_mut() = Some(target);
+            if y <= HEADER_GUTTER_HIT_HEIGHT_PX && matches!(mode, TableSelectionMode::Replace) {
+                let selection = next_column_gutter_selection(&selected_elements.borrow(), column);
+                *anchor.borrow_mut() = Some(target);
+                selection
+            } else {
+                let selection = apply_table_selection(
+                    &selected_elements.borrow(),
+                    anchor.borrow().as_ref(),
+                    target.clone(),
+                    mode,
+                );
+                if !matches!(mode, TableSelectionMode::Extend) {
+                    *anchor.borrow_mut() = Some(target);
+                }
+                selection
+            }
+        };
+        if is_corner_click {
+            *anchor.borrow_mut() = Some(
+                if matches!(
+                    next_selection.first(),
+                    Some(ReportSelection::AllWithHeaders)
+                ) {
+                    ReportSelection::AllWithHeaders
+                } else {
+                    ReportSelection::All
+                },
+            );
         }
         *selected_elements.borrow_mut() = next_selection.clone();
         refresh_table_selection_styles(&cell_bindings, &next_selection);
+        refresh_header_selection_styles(&header_column_view, &next_selection);
         input_sender.emit(WorkspaceInput::SelectReportElements(next_selection));
     });
     column_view.add_controller(click);
@@ -497,6 +587,58 @@ fn set_selection_class<W: IsA<gtk::Widget>>(widget: &W, is_selected: bool) {
         widget.add_css_class("selected-report-cell");
     } else {
         widget.remove_css_class("selected-report-cell");
+    }
+}
+
+/// Adds or removes per-column header selected styling on rendered header buttons.
+fn refresh_header_selection_styles(column_view: &gtk::ColumnView, selection: &[ReportSelection]) {
+    let buttons = collect_header_buttons(column_view);
+    let result_column_count = column_view.columns().n_items().saturating_sub(1) as usize;
+    let has_corner_header = buttons.len() > result_column_count;
+    if has_corner_header {
+        column_view.remove_css_class("header-offset-0");
+        column_view.add_css_class("header-offset-1");
+    } else {
+        column_view.remove_css_class("header-offset-1");
+        column_view.add_css_class("header-offset-0");
+    }
+
+    let mut any_header_selected = false;
+    for column_index in 0..result_column_count {
+        let class_name = format!("selected-header-column-{column_index}");
+        if header_cell_is_selected(selection, 0, column_index) {
+            column_view.add_css_class(&class_name);
+            any_header_selected = true;
+        } else {
+            column_view.remove_css_class(&class_name);
+        }
+    }
+
+    if any_header_selected {
+        column_view.add_css_class("headers-selected");
+    } else {
+        column_view.remove_css_class("headers-selected");
+    }
+}
+
+/// Returns rendered header buttons in widget traversal order.
+fn collect_header_buttons(column_view: &gtk::ColumnView) -> Vec<gtk::Button> {
+    let mut buttons = Vec::new();
+    collect_buttons_from_widget(column_view.upcast_ref(), &mut buttons);
+    buttons
+}
+
+/// Recursively collects button descendants from one widget subtree.
+fn collect_buttons_from_widget(widget: &gtk::Widget, buttons: &mut Vec<gtk::Button>) {
+    if let Ok(button) = widget.clone().downcast::<gtk::Button>() {
+        buttons.push(button);
+        return;
+    }
+
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        collect_buttons_from_widget(&widget, buttons);
+        child = widget.next_sibling();
     }
 }
 
@@ -683,6 +825,7 @@ fn scale_table_dimension(value: i32, zoom_percent: f64) -> i32 {
 /// Applies runtime-only table CSS for zoom and optional custom text styles.
 fn apply_table_runtime_css(
     column_view: &gtk::ColumnView,
+    column_count: usize,
     zoom_percent: f64,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
@@ -727,6 +870,20 @@ fn apply_table_runtime_css(
             }}
             ",
             text_style_css(&body_style.style, Some(zoom_percent))
+        ));
+    }
+
+    for column_index in 0..column_count {
+        let header_position = column_index + 1;
+        css.push_str(&format!(
+            "
+            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}),
+            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}) label {{
+                background-image: none;
+                background-color: #006c66;
+                color: #ffffff;
+            }}
+            "
         ));
     }
 

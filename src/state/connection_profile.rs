@@ -27,6 +27,9 @@ pub(crate) struct ConnectionProfile {
     pub(crate) driver_name: String,
     /// Provider-specific connection fields collected from the user.
     pub(crate) fields: Vec<ConnectionFieldValue>,
+    /// Whether this connection should expose schema selection features.
+    #[serde(default)]
+    pub(crate) supports_schemas: bool,
     /// Schema entries the user can enable for reports using this connection.
     #[serde(default)]
     pub(crate) schemas: Vec<ConnectionSchema>,

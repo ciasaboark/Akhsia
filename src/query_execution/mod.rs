@@ -96,6 +96,7 @@ mod tests {
                 ConnectionType::Sqlite => String::from("SQLite"),
             },
             fields,
+            supports_schemas: connection_type == ConnectionType::Odbc,
             schemas: Vec::new(),
             schemas_fetched: false,
         }

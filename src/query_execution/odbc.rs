@@ -347,6 +347,7 @@ mod tests {
                     exclude_from_export: false,
                 },
             ],
+            supports_schemas: true,
             schemas: Vec::new(),
             schemas_fetched: false,
         }

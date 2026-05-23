@@ -46,6 +46,7 @@ fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV3, 
                 .filter(|field| !field.exclude_from_export)
                 .map(StoredConnectionFieldV1::from)
                 .collect(),
+            supports_schemas: connection.supports_schemas,
             schemas: connection
                 .schemas
                 .iter()
@@ -99,6 +100,7 @@ fn import_akc_v1(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        supports_schemas: false,
         schemas: Vec::new(),
         schemas_fetched: false,
     })
@@ -122,6 +124,7 @@ fn import_akc_v2(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        supports_schemas: false,
         schemas: Vec::new(),
         schemas_fetched: false,
     })
@@ -145,6 +148,7 @@ fn import_akc_v3(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        supports_schemas: stored_connection.connection.supports_schemas,
         schemas: stored_connection
             .connection
             .schemas
@@ -340,6 +344,9 @@ struct StoredConnectionV3 {
     /// Portable connection fields retained after export sanitization.
     #[serde(default)]
     fields: Vec<StoredConnectionFieldV1>,
+    /// Whether this connection should expose schema selection features.
+    #[serde(default)]
+    supports_schemas: bool,
     /// User-added and database-discovered schema entries.
     #[serde(default)]
     schemas: Vec<StoredConnectionSchemaV3>,
@@ -541,6 +548,7 @@ mod tests {
                     exclude_from_export: true,
                 },
             ],
+            supports_schemas: true,
             schemas: vec![ConnectionSchema {
                 name: String::from("PUBLIC"),
                 enabled: true,

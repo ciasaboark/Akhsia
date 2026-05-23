@@ -592,6 +592,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
         }

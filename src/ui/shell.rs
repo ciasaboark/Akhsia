@@ -44,6 +44,8 @@ pub(crate) enum ShellOutput {
     SetMainToolbarVisible(bool),
     /// Requests a change in format toolbar visibility.
     SetFormatToolbarVisible(bool),
+    /// Requests a change in table minimap visibility.
+    SetTableMinimapVisible(bool),
     /// Reports a shell command invocation.
     Command(ShellCommand),
     /// Publishes one captured report preview back to the app model.
@@ -173,6 +175,13 @@ impl SimpleComponent for ShellComponent {
                     self.state.ui.show_format_toolbar = is_visible;
                     sender
                         .output(ShellOutput::SetFormatToolbarVisible(is_visible))
+                        .expect("app component should stay alive for shell lifetime");
+                    self.push_child_state();
+                }
+                MenuBarOutput::SetTableMinimapVisible(is_visible) => {
+                    self.state.settings.view.table_layout.show_minimap = is_visible;
+                    sender
+                        .output(ShellOutput::SetTableMinimapVisible(is_visible))
                         .expect("app component should stay alive for shell lifetime");
                     self.push_child_state();
                 }

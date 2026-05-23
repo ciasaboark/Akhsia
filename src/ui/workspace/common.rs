@@ -19,6 +19,8 @@ pub(crate) struct ReportViewCapabilities {
     pub(crate) supports_select_all: bool,
     /// Whether the view supports direct formatting of selected content.
     pub(crate) supports_formatting: bool,
+    /// Whether the view can show a compact scroll-position minimap.
+    pub(crate) supports_minimap: bool,
 }
 
 impl ReportViewCapabilities {
@@ -33,6 +35,7 @@ impl ReportViewCapabilities {
         supports_selection: false,
         supports_select_all: false,
         supports_formatting: false,
+        supports_minimap: false,
     };
 }
 

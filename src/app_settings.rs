@@ -86,6 +86,12 @@ impl Default for ViewSettings {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct TableLayoutSettings {
+    /// Whether the report title should be rendered above table results.
+    pub(crate) show_report_title: bool,
+    /// Whether the table minimap rail should be shown beside table results.
+    pub(crate) show_minimap: bool,
+    /// Determines whether the minimap represents vertical scroll only or the full table surface.
+    pub(crate) minimap_mode: TableMinimapMode,
     /// Header cell style preference.
     pub(crate) header: TableTextStylePreference,
     /// Body cell style preference.
@@ -99,6 +105,9 @@ pub(crate) struct TableLayoutSettings {
 impl Default for TableLayoutSettings {
     fn default() -> Self {
         Self {
+            show_report_title: false,
+            show_minimap: false,
+            minimap_mode: TableMinimapMode::Simplified,
             header: TableTextStylePreference {
                 enabled: false,
                 style: TextStyleConfig {
@@ -111,6 +120,22 @@ impl Default for TableLayoutSettings {
             alternate_body_background_enabled: false,
             null_display: NullDisplayMode::LiteralNull,
         }
+    }
+}
+
+/// Defines how the table minimap maps table content into its small viewport.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TableMinimapMode {
+    /// Show a vertical-only overview where the highlighted viewport is always full width.
+    Simplified,
+    /// Show the visible viewport relative to both the full width and full height.
+    TrueLayout,
+}
+
+impl Default for TableMinimapMode {
+    fn default() -> Self {
+        Self::Simplified
     }
 }
 
@@ -189,8 +214,10 @@ impl Default for NullDisplayMode {
 pub(crate) struct FileSettings {
     /// Last folder used by File -> Open.
     pub(crate) last_open_report_dir: Option<String>,
-    /// Last source folder used by File -> Save As.
+    /// Last destination folder used by File -> Save As.
     pub(crate) last_save_report_dir: Option<String>,
+    /// Last folder used by File -> Import.
+    pub(crate) last_import_report_dir: Option<String>,
     /// Last folder used by File -> Export.
     pub(crate) last_export_dir: Option<String>,
 }
@@ -200,6 +227,7 @@ impl Default for FileSettings {
         Self {
             last_open_report_dir: None,
             last_save_report_dir: None,
+            last_import_report_dir: None,
             last_export_dir: None,
         }
     }
@@ -219,6 +247,8 @@ pub(crate) enum PreferenceValue {
     TextStyle(TextStyleConfig),
     /// Null display mode preference value.
     NullDisplay(NullDisplayMode),
+    /// Table minimap mode preference value.
+    TableMinimapMode(TableMinimapMode),
 }
 
 /// Owns the loaded preferences and persists changes back to disk.
@@ -334,6 +364,15 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.body.style" => Some(PreferenceValue::TextStyle(
             settings.view.table_layout.body.style.clone(),
         )),
+        "view.table_layout.show_report_title" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.show_report_title,
+        )),
+        "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.show_minimap,
+        )),
+        "view.table_layout.minimap_mode" => Some(PreferenceValue::TableMinimapMode(
+            settings.view.table_layout.minimap_mode,
+        )),
         "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
             settings.view.table_layout.alternate_body_background_enabled,
         )),
@@ -345,6 +384,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         )),
         "files.last_save_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_save_report_dir.clone(),
+        )),
+        "files.last_import_report_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_import_report_dir.clone(),
         )),
         "files.last_export_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_export_dir.clone(),
@@ -384,6 +426,18 @@ fn apply_preference_value(
             settings.view.table_layout.body.style = value;
             Ok(())
         }
+        ("view.table_layout.show_report_title", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_report_title = value;
+            Ok(())
+        }
+        ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_minimap = value;
+            Ok(())
+        }
+        ("view.table_layout.minimap_mode", PreferenceValue::TableMinimapMode(value)) => {
+            settings.view.table_layout.minimap_mode = value;
+            Ok(())
+        }
         ("view.table_layout.alternate_body_background_enabled", PreferenceValue::Bool(value)) => {
             settings.view.table_layout.alternate_body_background_enabled = value;
             Ok(())
@@ -398,6 +452,10 @@ fn apply_preference_value(
         }
         ("files.last_save_report_dir", PreferenceValue::OptionalString(value)) => {
             settings.files.last_save_report_dir = value;
+            Ok(())
+        }
+        ("files.last_import_report_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_import_report_dir = value;
             Ok(())
         }
         ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
@@ -419,10 +477,14 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.header.style"
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
+            | "view.table_layout.show_report_title"
+            | "view.table_layout.show_minimap"
+            | "view.table_layout.minimap_mode"
             | "view.table_layout.alternate_body_background_enabled"
             | "view.table_layout.null_display"
             | "files.last_open_report_dir"
             | "files.last_save_report_dir"
+            | "files.last_import_report_dir"
             | "files.last_export_dir"
     )
 }
@@ -534,7 +596,10 @@ struct LegacySettingsFile {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, NullDisplayMode, PreferenceStore, PreferenceValue, TextStyleConfig};
+    use super::{
+        AppSettings, NullDisplayMode, PreferenceStore, PreferenceValue, TableMinimapMode,
+        TextStyleConfig,
+    };
 
     /// Returns a unique preferences path in the system temp directory.
     fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {
@@ -564,6 +629,19 @@ mod tests {
             store.settings().view.table_layout.null_display,
             NullDisplayMode::LiteralNull,
             "Table cells should show NULL text until the user chooses blank null cells."
+        );
+        assert!(
+            !store.settings().view.table_layout.show_report_title,
+            "Table layout should omit the report title by default to keep the digital-first view compact."
+        );
+        assert!(
+            !store.settings().view.table_layout.show_minimap,
+            "The table minimap should start hidden so the default table view keeps all horizontal space for data."
+        );
+        assert_eq!(
+            store.settings().view.table_layout.minimap_mode,
+            TableMinimapMode::Simplified,
+            "The table minimap should default to the simplified vertical overview."
         );
     }
 
@@ -633,6 +711,30 @@ mod tests {
                 PreferenceValue::NullDisplay(NullDisplayMode::Blank),
             )
             .expect("Null display should be a supported enum preference.");
+        store
+            .set(
+                "view.table_layout.show_report_title",
+                PreferenceValue::Bool(true),
+            )
+            .expect("Report title visibility should be a supported boolean preference.");
+        store
+            .set(
+                "view.table_layout.show_minimap",
+                PreferenceValue::Bool(true),
+            )
+            .expect("Table minimap visibility should be a supported boolean preference.");
+        store
+            .set(
+                "view.table_layout.minimap_mode",
+                PreferenceValue::TableMinimapMode(TableMinimapMode::TrueLayout),
+            )
+            .expect("Table minimap mode should be a supported enum preference.");
+        store
+            .set(
+                "files.last_import_report_dir",
+                PreferenceValue::OptionalString(Some(String::from("/tmp/imports"))),
+            )
+            .expect("Import folder history should be a supported optional string preference.");
 
         let reloaded = PreferenceStore::open_at(path)
             .expect("The preferences file written by set() should reload.");
@@ -656,6 +758,30 @@ mod tests {
             reloaded.get("view.table_layout.null_display"),
             Some(PreferenceValue::NullDisplay(NullDisplayMode::Blank)),
             "Enum preferences should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.show_report_title"),
+            Some(PreferenceValue::Bool(true)),
+            "Table report-title visibility should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.show_minimap"),
+            Some(PreferenceValue::Bool(true)),
+            "Table minimap visibility should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.minimap_mode"),
+            Some(PreferenceValue::TableMinimapMode(
+                TableMinimapMode::TrueLayout
+            )),
+            "Table minimap mode should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("files.last_import_report_dir"),
+            Some(PreferenceValue::OptionalString(Some(String::from(
+                "/tmp/imports"
+            )))),
+            "Hidden file chooser folder history should round-trip through preferences.json."
         );
     }
 }

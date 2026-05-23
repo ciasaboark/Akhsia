@@ -14,6 +14,30 @@ use crate::state::{ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, 
 /// Maximum time to wait for schema discovery before reporting a timeout.
 const SCHEMA_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Number of enabled schema names shown inline in the connection detail pane.
+const DETAIL_SCHEMA_PREVIEW_LIMIT: usize = 3;
+
+/// Owns the reusable schema-management panel embedded in the connection editor.
+#[derive(Clone)]
+pub(super) struct SchemaManagerPanel {
+    /// Root widget containing the schema toolbar, list, and status message.
+    pub(super) root: gtk::Box,
+    /// Connection profile id represented by this panel.
+    profile_id: u64,
+    /// Shared schema editing context.
+    context: SchemaUiContext,
+    /// List container rebuilt as schemas are edited or refreshed.
+    list_box: gtk::Box,
+    /// Bottom status label used when refresh errors should not replace the list.
+    status_label: gtk::Label,
+    /// Refresh action button.
+    refresh_button: gtk::Button,
+    /// Select-all action button.
+    select_all_button: gtk::Button,
+    /// Select-none action button.
+    select_none_button: gtk::Button,
+}
+
 /// Tracks whether the schema manager list should show data, loading, or an inline error.
 #[derive(Clone, Debug, Default)]
 enum SchemaListState {
@@ -43,53 +67,55 @@ pub(super) struct SchemaUiContext {
     pub(super) list_box: gtk::Box,
     /// Right-side connection detail container.
     pub(super) detail_panel: gtk::Box,
+    /// Whether edits should be written to app settings immediately.
+    pub(super) persist_immediately: bool,
 }
 
 /// Builds the schemas detail section shown in the connection detail pane.
-pub(super) fn build_detail_section(
-    profile: &ConnectionProfile,
-    context: SchemaUiContext,
-) -> gtk::Box {
+pub(super) fn build_detail_section(profile: &ConnectionProfile) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     root.set_hexpand(true);
 
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    header.set_hexpand(true);
     let title = gtk::Label::new(Some("Schemas"));
     title.add_css_class("heading");
     title.set_xalign(0.0);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    let edit_button = super::build_icon_button("document-edit-symbolic", "Manage schemas");
 
-    header.append(&title);
-    header.append(&spacer);
-    header.append(&edit_button);
-    root.append(&header);
+    root.append(&title);
 
     let enabled_names = enabled_schema_names(profile);
+    let summary = compact_schema_summary(&enabled_names, DETAIL_SCHEMA_PREVIEW_LIMIT);
+    let label = gtk::Label::new(Some(&summary));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
     if enabled_names.is_empty() {
-        let empty = gtk::Label::new(Some("No schemas enabled."));
-        empty.add_css_class("dim-label");
-        empty.set_xalign(0.0);
-        root.append(&empty);
-    } else {
-        for name in enabled_names {
-            let label = gtk::Label::new(Some(&name));
-            label.set_xalign(0.0);
-            root.append(&label);
-        }
+        label.add_css_class("dim-label");
     }
-
-    {
-        let context = context.clone();
-        let profile_id = profile.id;
-        edit_button.connect_clicked(move |_| {
-            show_schema_manager_window(profile_id, context.clone());
-        });
-    }
+    root.append(&label);
 
     root
+}
+
+/// Returns whether a selected driver is known to support real schemas.
+pub(super) fn driver_is_known_schema_capable(driver_name: &str) -> bool {
+    if super::sqlite::is_sqlite_driver(driver_name) {
+        return false;
+    }
+
+    let lower = driver_name.to_ascii_lowercase();
+    lower.contains("snowflake")
+        || lower.contains("postgres")
+        || lower.contains("psqlodbc")
+        || lower.contains("sql server")
+        || lower.contains("msodbcsql")
+        || lower.contains("oracle")
+        || lower.contains("db2")
+        || lower.contains("ibm data server")
+        || lower.contains("redshift")
+        || lower.contains("trino")
+        || lower.contains("presto")
+        || lower.contains("databricks")
+        || lower.contains("spark")
+        || lower.contains("duckdb")
 }
 
 /// Returns enabled schema names with exact duplicate names removed in display order.
@@ -104,18 +130,33 @@ fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
     names
 }
 
-/// Opens the standalone schema manager window for one connection profile.
-fn show_schema_manager_window(profile_id: u64, context: SchemaUiContext) {
-    let application = relm4::main_application();
-    let window = gtk::Window::builder()
-        .application(&application)
-        .title("Manage Schemas")
-        .default_width(640)
-        .default_height(560)
-        .modal(true)
-        .transient_for(&context.window)
-        .build();
+/// Formats enabled schema names into a short single-line summary.
+fn compact_schema_summary(names: &[String], preview_limit: usize) -> String {
+    if names.is_empty() {
+        return "No schemas enabled.".to_string();
+    }
 
+    /*
+     * The detail pane should stay readable even for Snowflake databases with
+     * dozens of schemas enabled. Showing a short prefix keeps the section
+     * scannable while still making it clear that more schemas are available.
+     */
+    let visible_count = names.len().min(preview_limit.max(1));
+    let mut summary = names
+        .iter()
+        .take(visible_count)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let remaining_count = names.len().saturating_sub(visible_count);
+    if remaining_count > 0 {
+        summary.push_str(&format!(", +{remaining_count} more"));
+    }
+    summary
+}
+
+/// Builds the reusable schema manager panel for a connection profile.
+pub(super) fn build_manager_panel(profile_id: u64, context: SchemaUiContext) -> SchemaManagerPanel {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     root.set_margin_top(10);
     root.set_margin_bottom(10);
@@ -157,9 +198,6 @@ fn show_schema_manager_window(profile_id: u64, context: SchemaUiContext) {
     root.append(&toolbar);
     root.append(&scroller);
     root.append(&status_label);
-    window.set_child(Some(&root));
-    super::install_escape_to_close(&window);
-
     rebuild_schema_list(profile_id, &list_box, &context, SchemaListState::Ready);
 
     {
@@ -210,19 +248,48 @@ fn show_schema_manager_window(profile_id: u64, context: SchemaUiContext) {
         });
     }
 
-    if should_auto_fetch_schemas(profile_id, &context) {
+    SchemaManagerPanel {
+        root,
+        profile_id,
+        context,
+        list_box,
+        status_label,
+        refresh_button,
+        select_all_button,
+        select_none_button,
+    }
+}
+
+impl SchemaManagerPanel {
+    /// Starts lazy schema discovery when it has not already been attempted.
+    pub(super) fn refresh_if_needed(&self) {
+        if should_auto_fetch_schemas(self.profile_id, &self.context) {
+            self.refresh();
+        }
+    }
+
+    /// Starts schema discovery immediately.
+    pub(super) fn refresh(&self) {
         refresh_found_schemas(
-            profile_id,
-            context.clone(),
-            list_box.clone(),
-            status_label.clone(),
-            refresh_button.clone(),
-            select_all_button.clone(),
-            select_none_button.clone(),
+            self.profile_id,
+            self.context.clone(),
+            self.list_box.clone(),
+            self.status_label.clone(),
+            self.refresh_button.clone(),
+            self.select_all_button.clone(),
+            self.select_none_button.clone(),
         );
     }
 
-    window.present();
+    /// Rebuilds the schema rows from the current profile state.
+    pub(super) fn rebuild(&self) {
+        rebuild_schema_list(
+            self.profile_id,
+            &self.list_box,
+            &self.context,
+            SchemaListState::Ready,
+        );
+    }
 }
 
 /// Returns whether opening the manager should start the first schema discovery run.
@@ -612,6 +679,7 @@ fn show_schema_refresh_error(
     status_label: &gtk::Label,
     context: &SchemaUiContext,
 ) {
+    mark_schema_refresh_attempted(profile_id, context);
     if has_found_schemas(profile_id, context) {
         rebuild_schema_list(profile_id, list_box, context, SchemaListState::Ready);
         status_label.set_label(&format!("Error fetching schemas: {error}"));
@@ -624,6 +692,19 @@ fn show_schema_refresh_error(
             SchemaListState::EmptyFoundError(error.to_string()),
         );
     }
+}
+
+/// Marks schema discovery as attempted even when the refresh failed.
+fn mark_schema_refresh_attempted(profile_id: u64, context: &SchemaUiContext) {
+    if let Some(profile) = context
+        .connection_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        profile.schemas_fetched = true;
+    }
+    persist_and_notify(context);
 }
 
 /// Returns whether the profile currently has any discovered schema entries.
@@ -681,7 +762,9 @@ fn apply_discovered_schemas(
 
 /// Persists connection changes and notifies the main app model.
 fn persist_and_notify(context: &SchemaUiContext) {
-    super::persist_connection_profiles(&context.connection_profiles);
+    if context.persist_immediately {
+        super::persist_connection_profiles(&context.connection_profiles);
+    }
     (context.on_changed)(context.connection_profiles.borrow().clone());
 }
 
@@ -696,4 +779,59 @@ fn refresh_parent_panes(context: &SchemaUiContext) {
         context.selected_connection_id.clone(),
         &context.window,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compact_schema_summary, driver_is_known_schema_capable};
+
+    #[test]
+    fn compact_schema_summary_limits_visible_names_and_reports_remaining_count() {
+        let names = vec![
+            "schema_1".to_string(),
+            "schema_2".to_string(),
+            "schema_3".to_string(),
+            "schema_4".to_string(),
+            "schema_5".to_string(),
+            "schema_6".to_string(),
+        ];
+
+        /*
+         * The manage-connections detail pane should not grow vertically with
+         * every enabled schema. Keep the first few names visible, then show a
+         * deterministic count so users know the list is intentionally compact.
+         */
+        assert_eq!(
+            compact_schema_summary(&names, 3),
+            "schema_1, schema_2, schema_3, +3 more"
+        );
+    }
+
+    #[test]
+    fn compact_schema_summary_uses_empty_state_when_no_schemas_are_enabled() {
+        /*
+         * A connection can have discovered schemas without any enabled schemas.
+         * The detail pane should describe that state directly instead of
+         * rendering a blank section that looks like a UI bug.
+         */
+        assert_eq!(compact_schema_summary(&[], 3), "No schemas enabled.");
+    }
+
+    #[test]
+    fn known_schema_capable_driver_detection_uses_conservative_whitelist() {
+        /*
+         * SQLite and unknown ODBC drivers should not auto-enable schema support.
+         * Users can still opt into schemas manually for unknown drivers, but
+         * automatic enabling should be limited to driver families where Akhsia
+         * knows database.schema.table-style namespaces are commonly supported.
+         */
+        assert!(!driver_is_known_schema_capable("SQLite"));
+        assert!(!driver_is_known_schema_capable("SomeVendorOdbcDriver"));
+        assert!(driver_is_known_schema_capable("SnowflakeDSIIDriver"));
+        assert!(driver_is_known_schema_capable("PostgreSQL Unicode"));
+        assert!(driver_is_known_schema_capable(
+            "ODBC Driver 18 for SQL Server"
+        ));
+        assert!(driver_is_known_schema_capable("Databricks SQL Warehouse"));
+    }
 }

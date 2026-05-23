@@ -14,7 +14,7 @@ use crate::connection_storage::{
     default_connection_export_filename, export_connection, import_connection,
     normalize_connection_export_path,
 };
-use crate::state::{ConnectionFieldValue, ConnectionProfile};
+use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
 
 mod schemas;
 mod sqlite;
@@ -404,18 +404,7 @@ fn build_connection_detail_panel(
     }
 
     detail_panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    detail_panel.append(&schemas::build_detail_section(
-        &profile,
-        schemas::SchemaUiContext {
-            window: window.clone(),
-            connection_profiles: connection_profiles.clone(),
-            next_connection_id: next_connection_id.clone(),
-            on_changed: on_changed.clone(),
-            selected_connection_id: selected_connection_id.clone(),
-            list_box: list_box.clone(),
-            detail_panel: detail_panel.clone(),
-        },
-    ));
+    detail_panel.append(&schemas::build_detail_section(&profile));
 
     let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     footer_spacer.set_vexpand(true);
@@ -624,6 +613,20 @@ fn show_connection_editor_dialog(
     form.attach(&description_label, 0, 2, 1, 1);
     form.attach(&description_entry, 1, 2, 1, 1);
 
+    let supports_schemas_check = gtk::CheckButton::with_label("This database supports schemas");
+    supports_schemas_check.set_tooltip_text(Some(
+        "Enable when this connection has a real schema namespace between database/catalog and table.",
+    ));
+    let initial_driver_name = selected_driver_name(&driver_selector);
+    supports_schemas_check.set_visible(!sqlite::is_sqlite_driver(&initial_driver_name));
+    supports_schemas_check.set_active(
+        editing_profile
+            .as_ref()
+            .map(|profile| profile.supports_schemas)
+            .unwrap_or_else(|| schemas::driver_is_known_schema_capable(&initial_driver_name)),
+    );
+    form.attach(&supports_schemas_check, 1, 3, 1, 1);
+
     let dynamic_fields_host = gtk::Box::new(gtk::Orientation::Vertical, 8);
     dynamic_fields_host.set_vexpand(false);
     let status_label = gtk::Label::new(None);
@@ -634,13 +637,26 @@ fn show_connection_editor_dialog(
     required_hint.set_xalign(0.0);
     required_hint.add_css_class("dim-label");
 
-    root.append(&form);
-    root.append(&required_hint);
-    root.append(&dynamic_fields_host);
-    root.append(&status_label);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    footer_spacer.set_vexpand(true);
-    root.append(&footer_spacer);
+    let connection_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    connection_page.set_margin_top(8);
+    connection_page.set_margin_bottom(8);
+    connection_page.set_margin_start(8);
+    connection_page.set_margin_end(8);
+    connection_page.set_hexpand(true);
+    connection_page.set_vexpand(true);
+    connection_page.append(&form);
+    connection_page.append(&required_hint);
+    connection_page.append(&dynamic_fields_host);
+    connection_page.append(&status_label);
+    let connection_page_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    connection_page_spacer.set_vexpand(true);
+    connection_page.append(&connection_page_spacer);
+
+    let notebook = gtk::Notebook::new();
+    notebook.set_hexpand(true);
+    notebook.set_vexpand(true);
+    notebook.append_page(&connection_page, Some(&gtk::Label::new(Some("Connection"))));
+    root.append(&notebook);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -682,6 +698,37 @@ fn show_connection_editor_dialog(
         Some(update_create_button.clone()),
     );
     update_create_button();
+
+    let schema_draft_profile_id = editing_profile
+        .as_ref()
+        .map(|profile| profile.id)
+        .unwrap_or(0);
+    let schema_draft_profiles = Rc::new(RefCell::new(vec![editor_profile_from_controls(
+        schema_draft_profile_id,
+        &driver_selector,
+        &name_entry,
+        &description_entry,
+        &supports_schemas_check,
+        &field_widgets,
+        editing_profile.as_ref(),
+    )]));
+    let schema_context = schemas::SchemaUiContext {
+        window: dialog.clone(),
+        connection_profiles: schema_draft_profiles.clone(),
+        next_connection_id: Rc::new(Cell::new(schema_draft_profile_id + 1)),
+        on_changed: Rc::new(|_| {}),
+        selected_connection_id: Rc::new(RefCell::new(Some(schema_draft_profile_id))),
+        list_box: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        detail_panel: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        persist_immediately: false,
+    };
+    let schema_panel = schemas::build_manager_panel(schema_draft_profile_id, schema_context);
+    notebook.append_page(&schema_panel.root, Some(&gtk::Label::new(Some("Schemas"))));
+    update_schema_tab_visibility(
+        &notebook,
+        &schema_panel.root,
+        supports_schemas_check.is_active(),
+    );
     name_entry.connect_changed({
         let update_create_button = update_create_button.clone();
         move |_| update_create_button()
@@ -693,16 +740,75 @@ fn show_connection_editor_dialog(
         let initial_field_values = initial_field_values.clone();
         let parent = parent.clone();
         let update_create_button = update_create_button.clone();
+        let notebook = notebook.clone();
+        let schema_panel = schema_panel.clone();
+        let schema_draft_profiles = schema_draft_profiles.clone();
+        let supports_schemas_check = supports_schemas_check.clone();
         driver_selector.connect_changed(move |selector| {
+            let driver_name = selected_driver_name(selector);
             rebuild_dynamic_fields(
                 &parent,
                 &dynamic_fields_host,
                 &field_widgets,
-                &selected_driver_name(selector),
+                &driver_name,
                 &initial_field_values,
                 Some(update_create_button.clone()),
             );
+            reset_discovered_schema_draft(schema_draft_profile_id, &schema_draft_profiles);
+            schema_panel.rebuild();
+            let is_sqlite = sqlite::is_sqlite_driver(&driver_name);
+            supports_schemas_check.set_visible(!is_sqlite);
+            supports_schemas_check
+                .set_active(!is_sqlite && schemas::driver_is_known_schema_capable(&driver_name));
+            update_schema_tab_visibility(
+                &notebook,
+                &schema_panel.root,
+                supports_schemas_check.is_active(),
+            );
             update_create_button();
+        });
+    }
+
+    {
+        let notebook = notebook.clone();
+        let schema_panel = schema_panel.clone();
+        supports_schemas_check.connect_toggled(move |checkbox| {
+            update_schema_tab_visibility(&notebook, &schema_panel.root, checkbox.is_active());
+        });
+    }
+
+    {
+        let driver_selector = driver_selector.clone();
+        let name_entry = name_entry.clone();
+        let description_entry = description_entry.clone();
+        let field_widgets = field_widgets.clone();
+        let editing_profile = editing_profile.clone();
+        let schema_draft_profiles = schema_draft_profiles.clone();
+        let schema_panel = schema_panel.clone();
+        let supports_schemas_check = supports_schemas_check.clone();
+        let notebook_for_signal = notebook.clone();
+        notebook.connect_switch_page(move |_, _, page_num| {
+            let Some(active_page) = notebook_for_signal.nth_page(Some(page_num)) else {
+                return;
+            };
+            if active_page != schema_panel.root {
+                return;
+            }
+
+            update_schema_draft_profile(
+                schema_draft_profile_id,
+                &schema_draft_profiles,
+                editor_profile_from_controls(
+                    schema_draft_profile_id,
+                    &driver_selector,
+                    &name_entry,
+                    &description_entry,
+                    &supports_schemas_check,
+                    &field_widgets,
+                    editing_profile.as_ref(),
+                ),
+            );
+            schema_panel.refresh_if_needed();
         });
     }
 
@@ -725,9 +831,11 @@ fn show_connection_editor_dialog(
         let driver_selector = driver_selector.clone();
         let name_entry = name_entry.clone();
         let description_entry = description_entry.clone();
+        let supports_schemas_check = supports_schemas_check.clone();
         let field_widgets = field_widgets.clone();
         let status_label = status_label.clone();
         let editing_profile = editing_profile.clone();
+        let schema_draft_profiles = schema_draft_profiles.clone();
         create_button.connect_clicked(move |_| {
             let name = name_entry.text().trim().to_string();
             if name.is_empty() {
@@ -777,6 +885,30 @@ fn show_connection_editor_dialog(
             let driver_name = selected_driver_name(&driver_selector);
             let connection_type = ConnectionProfile::inferred_connection_type(&driver_name);
             let description = optional_text(description_entry.text().trim());
+            let supports_schemas = supports_schemas_check.is_visible()
+                && supports_schemas_check.is_active()
+                && connection_type == crate::state::ConnectionType::Odbc;
+            let schema_state = schema_draft_profiles
+                .borrow()
+                .iter()
+                .find(|profile| profile.id == schema_draft_profile_id)
+                .cloned();
+            let schemas = if supports_schemas {
+                schema_state
+                    .as_ref()
+                    .map(|profile| profile.schemas.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let schemas_fetched = if supports_schemas {
+                schema_state
+                    .as_ref()
+                    .map(|profile| profile.schemas_fetched)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             let selected_id = match &mode {
                 ConnectionEditorMode::Add => {
                     let new_id = next_connection_id.get();
@@ -788,8 +920,9 @@ fn show_connection_editor_dialog(
                         connection_type,
                         driver_name,
                         fields,
-                        schemas: Vec::new(),
-                        schemas_fetched: false,
+                        supports_schemas,
+                        schemas,
+                        schemas_fetched,
                     });
                     new_id
                 }
@@ -804,13 +937,9 @@ fn show_connection_editor_dialog(
                         connection.connection_type = connection_type;
                         connection.driver_name = driver_name;
                         connection.fields = fields;
-                        /*
-                         * Driver/field edits can point the profile at a different
-                         * backend, so previously discovered schemas are no longer
-                         * trustworthy after saving connection settings.
-                         */
-                        connection.schemas.clear();
-                        connection.schemas_fetched = false;
+                        connection.supports_schemas = supports_schemas;
+                        connection.schemas = schemas;
+                        connection.schemas_fetched = schemas_fetched;
                     }
                     existing_profile.id
                 }
@@ -1562,6 +1691,103 @@ fn current_field_values(
         .iter()
         .map(|widget| (widget.template().key.clone(), widget.value()))
         .collect()
+}
+
+/// Builds a draft profile from the current connection editor controls.
+fn editor_profile_from_controls(
+    profile_id: u64,
+    driver_selector: &gtk::ComboBox,
+    name_entry: &gtk::Entry,
+    description_entry: &gtk::Entry,
+    supports_schemas_check: &gtk::CheckButton,
+    field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
+    existing_profile: Option<&ConnectionProfile>,
+) -> ConnectionProfile {
+    let driver_name = selected_driver_name(driver_selector);
+    let connection_type = ConnectionProfile::inferred_connection_type(&driver_name);
+    let fields = field_widgets
+        .borrow()
+        .iter()
+        .map(|widget| {
+            let template = widget.template().clone();
+            ConnectionFieldValue {
+                key: template.key.clone(),
+                label: template.display_label(),
+                value: widget.value(),
+                required: template.required,
+                mask_in_ui: template.mask_in_ui,
+                exclude_from_export: template.exclude_from_export,
+            }
+        })
+        .collect();
+
+    ConnectionProfile {
+        id: profile_id,
+        name: name_entry.text().trim().to_string(),
+        description: optional_text(description_entry.text().trim()),
+        connection_type,
+        driver_name,
+        fields,
+        supports_schemas: supports_schemas_check.is_visible()
+            && supports_schemas_check.is_active()
+            && connection_type == crate::state::ConnectionType::Odbc,
+        schemas: existing_profile
+            .map(|profile| profile.schemas.clone())
+            .unwrap_or_default(),
+        schemas_fetched: existing_profile
+            .map(|profile| profile.schemas_fetched)
+            .unwrap_or(false),
+    }
+}
+
+/// Replaces non-schema draft profile fields while preserving schema edits.
+fn update_schema_draft_profile(
+    profile_id: u64,
+    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
+    mut updated_profile: ConnectionProfile,
+) {
+    if let Some(profile) = schema_draft_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        updated_profile.schemas = profile.schemas.clone();
+        updated_profile.schemas_fetched = profile.schemas_fetched;
+        *profile = updated_profile;
+    }
+}
+
+/// Clears auto-discovered schemas after the selected driver changes.
+fn reset_discovered_schema_draft(
+    profile_id: u64,
+    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
+) {
+    if let Some(profile) = schema_draft_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        profile
+            .schemas
+            .retain(|schema| schema.source == ConnectionSchemaSource::User);
+        profile.schemas_fetched = false;
+    }
+}
+
+/// Shows or removes the schema tab based on the editor checkbox state.
+fn update_schema_tab_visibility(
+    notebook: &gtk::Notebook,
+    schema_page: &gtk::Box,
+    supports_schemas: bool,
+) {
+    let page_num = notebook.page_num(schema_page);
+    if supports_schemas {
+        if page_num.is_none() {
+            notebook.append_page(schema_page, Some(&gtk::Label::new(Some("Schemas"))));
+        }
+    } else if let Some(page_num) = page_num {
+        notebook.remove_page(Some(page_num));
+    }
 }
 
 /// Returns the option index for a choice field, defaulting to the first entry.

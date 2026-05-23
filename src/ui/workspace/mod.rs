@@ -15,7 +15,7 @@ pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
-use crate::app_settings::{NullDisplayMode, TableTextStylePreference};
+use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, QueryResult, ReportLayout, ReportPreview,
     ReportSelection,
@@ -87,6 +87,8 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_report_layout: Option<ReportLayout>,
     rendered_zoom_percent: Option<f64>,
     rendered_null_display: Option<NullDisplayMode>,
+    rendered_show_table_minimap: Option<bool>,
+    rendered_table_minimap_mode: Option<TableMinimapMode>,
     rendered_header_style: Option<TableTextStylePreference>,
     rendered_body_style: Option<TableTextStylePreference>,
     rendered_result: Option<Arc<QueryResult>>,
@@ -245,7 +247,7 @@ impl SimpleComponent for WorkspaceHostComponent {
         footer_spacer.set_hexpand(true);
         overlay_footer.append(&footer_spacer);
 
-        let edit_query_button = gtk::Button::with_label("Edit Query");
+        let edit_query_button = gtk::Button::with_label("Edit Report");
         edit_query_button.set_halign(gtk::Align::End);
         edit_query_button.add_css_class("workspace-overlay-secondary");
         {
@@ -309,6 +311,8 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_report_layout: None,
             rendered_zoom_percent: None,
             rendered_null_display: None,
+            rendered_show_table_minimap: None,
+            rendered_table_minimap_mode: None,
             rendered_header_style: None,
             rendered_body_style: None,
             rendered_result: None,
@@ -403,12 +407,10 @@ impl WorkspaceHostComponent {
         let active_report = self.state.active_report();
         let has_active_report = active_report.is_some();
 
-        self.title_label.set_label(
-            active_report
-                .map(|report| report.title())
-                .unwrap_or("No Report Open"),
-        );
-        self.title_label.set_visible(has_active_report);
+        self.title_label
+            .set_label(active_report.map(|report| report.title()).unwrap_or(""));
+        self.title_label
+            .set_visible(active_report_title_visible(&self.state));
         self.active_report_host.set_visible(has_active_report);
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
@@ -459,6 +461,8 @@ impl WorkspaceHostComponent {
             self.rendered_report_layout = None;
             self.rendered_zoom_percent = None;
             self.rendered_null_display = None;
+            self.rendered_show_table_minimap = None;
+            self.rendered_table_minimap_mode = None;
             self.rendered_header_style = None;
             self.rendered_body_style = None;
             self.rendered_result = None;
@@ -485,6 +489,8 @@ impl WorkspaceHostComponent {
             active_report.report.layout,
             active_report.normalized_runtime_zoom_percent(),
             self.state.view_table_null_display(),
+            self.state.view_table_show_minimap(),
+            self.state.view_table_minimap_mode(),
             &self.state.view_table_header_style(),
             &self.state.view_table_body_style(),
             active_report.current_result.as_deref(),
@@ -496,6 +502,8 @@ impl WorkspaceHostComponent {
         self.rendered_report_layout = Some(active_report.report.layout);
         self.rendered_zoom_percent = Some(active_report.normalized_runtime_zoom_percent());
         self.rendered_null_display = Some(self.state.view_table_null_display());
+        self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
+        self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
         self.rendered_result = active_report.current_result.clone();
@@ -520,6 +528,14 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_null_display != Some(self.state.view_table_null_display()) {
+            return true;
+        }
+
+        if self.rendered_show_table_minimap != Some(self.state.view_table_show_minimap()) {
+            return true;
+        }
+
+        if self.rendered_table_minimap_mode != Some(self.state.view_table_minimap_mode()) {
             return true;
         }
 
@@ -643,6 +659,22 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns whether the report title label should be shown above the active renderer.
+fn active_report_title_visible(state: &AppState) -> bool {
+    let Some(active_report) = state.active_report() else {
+        return false;
+    };
+
+    match active_report.report.layout {
+        /*
+         * The table layout owns this preference because the page renderer will
+         * eventually have its own print-oriented title/header behavior.
+         */
+        ReportLayout::Table => state.view_table_show_report_title(),
+        ReportLayout::Page => true,
+    }
+}
+
 /// Returns whether the active overlay should show the progress row.
 fn active_overlay_shows_progress(state: &AppState) -> bool {
     matches!(
@@ -744,6 +776,8 @@ fn build_active_report_widget(
     layout: ReportLayout,
     zoom_percent: f64,
     null_display: NullDisplayMode,
+    show_table_minimap: bool,
+    table_minimap_mode: TableMinimapMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     query_result: Option<&QueryResult>,
@@ -758,10 +792,11 @@ fn build_active_report_widget(
                 null_display,
                 header_style,
                 body_style,
+                show_table_minimap,
+                table_minimap_mode,
                 selected_elements,
                 input_sender,
-            )
-            .upcast(),
+            ),
             None => {
                 build_placeholder_label("No data has been fetched for this report yet.").upcast()
             }
@@ -924,16 +959,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: transparent;
         }
 
-        box.table-result-cell.selected-report-cell,
-        box.table-result-cell.selected-report-cell label,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell label,
-        button.selected-report-cell {
-            background-image: none;
-            background-color: #d8ebff;
-            color: @theme_fg_color;
-        }
-
         columnview.digital-first-view header button {
             font-weight: 700;
         }
@@ -967,6 +992,10 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: alpha(@theme_fg_color, 0.04);
         }
 
+        columnview.digital-first-view header button.table-header-clickable {
+            border-top: 6px solid alpha(@theme_fg_color, 0.14);
+        }
+
         label.table-row-selector-cell {
             color: alpha(@theme_fg_color, 0.55);
         }
@@ -976,6 +1005,43 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         display,
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let selection_provider = gtk::CssProvider::new();
+    selection_provider.load_from_data(
+        "
+        box.table-result-cell.selected-report-cell,
+        box.table-result-cell.selected-report-cell label,
+        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell,
+        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell label,
+        button.selected-report-cell {
+            background-image: none;
+            background-color: #b8eee6;
+            color: #2b2f33;
+        }
+
+        button.selected-report-header-cell,
+        button.selected-report-header-cell label,
+        columnview.digital-first-view header button.selected-report-header-cell,
+        columnview.digital-first-view header button.selected-report-header-cell label,
+        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell,
+        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell label {
+            background-image: none;
+            background-color: #006c66;
+            color: #ffffff;
+        }
+        ",
+    );
+    /*
+     * Runtime table preferences are installed at application priority after
+     * the base workspace CSS. Selection colors must sit above those generated
+     * custom font/background rules, so use GTK's user-priority provider instead
+     * of browser-style !important declarations.
+     */
+    gtk::style_context_add_provider_for_display(
+        display,
+        &selection_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER,
     );
 }
 

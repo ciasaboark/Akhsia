@@ -3,7 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use relm4::gtk::glib;
 
-use crate::app_settings::{AppSettings, NullDisplayMode, TableTextStylePreference};
+use crate::app_settings::{
+    AppSettings, NullDisplayMode, TableMinimapMode, TableTextStylePreference,
+};
 
 use super::{
     ConnectionProfile, ConnectionRuntimeState, OpenReportState, QueryPart, ReportLayout,
@@ -77,13 +79,6 @@ impl AppState {
         self.loaded_reports
             .iter_mut()
             .find(|report| report.id == active_report_id)
-    }
-
-    /// Returns whether the active report can be saved directly to a known path.
-    pub(crate) fn active_report_can_save(&self) -> bool {
-        self.active_report()
-            .map(OpenReportState::has_known_file_path)
-            .unwrap_or(false)
     }
 
     /// Returns whether the active report is using a live connected connection.
@@ -247,6 +242,21 @@ impl AppState {
         self.settings.view.table_layout.null_display
     }
 
+    /// Returns whether the table renderer should show the report title above the table.
+    pub(crate) fn view_table_show_report_title(&self) -> bool {
+        self.settings.view.table_layout.show_report_title
+    }
+
+    /// Returns whether the table renderer should show the minimap rail.
+    pub(crate) fn view_table_show_minimap(&self) -> bool {
+        self.settings.view.table_layout.show_minimap
+    }
+
+    /// Returns how the table renderer should map content into the minimap.
+    pub(crate) fn view_table_minimap_mode(&self) -> TableMinimapMode {
+        self.settings.view.table_layout.minimap_mode
+    }
+
     /// Returns the custom table header style preference.
     pub(crate) fn view_table_header_style(&self) -> TableTextStylePreference {
         self.settings.view.table_layout.header.clone()
@@ -315,6 +325,9 @@ impl AppState {
         let Some(profile) = self.connection_profile_by_name(connection_name) else {
             return Vec::new();
         };
+        if !profile.supports_schemas {
+            return Vec::new();
+        }
 
         profile
             .schemas

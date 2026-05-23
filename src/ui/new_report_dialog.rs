@@ -275,7 +275,7 @@ fn show_report_query_dialog(
     let application = relm4::main_application();
     let (dialog_title, submit_label) = match mode {
         ReportDialogMode::Create(_) => ("New Report", "Create Report"),
-        ReportDialogMode::Edit(_) => ("Edit Query", "Apply Changes"),
+        ReportDialogMode::Edit(_) => ("Edit Report", "Apply Changes"),
     };
     let is_create_mode = matches!(mode, ReportDialogMode::Create(_));
     let dialog = gtk::Window::builder()
@@ -299,7 +299,8 @@ fn show_report_query_dialog(
         pending_debounce: None,
     }));
 
-    let (metadata_grid, title_entry, description_entry, author_entry) = build_metadata_grid();
+    let (metadata_page, title_entry, title_required_label, description_entry, author_entry) =
+        build_metadata_page();
     let variant_selector = build_variant_selector();
     let connection_selector = build_connection_selector(connection_profiles);
     let safe_mode_check = gtk::CheckButton::with_label("Safe Mode");
@@ -348,6 +349,7 @@ fn show_report_query_dialog(
         &safe_mode_check,
         &editor_buffer,
     );
+    update_title_required_label(&title_required_label, &title_entry);
     refresh_prompt_token_highlights(&editor_buffer, &prompt_names_state.borrow());
     install_prompt_token_highlight_updates(&editor_buffer, prompt_names_state.clone());
     update_keyword_completion(
@@ -433,12 +435,13 @@ fn show_report_query_dialog(
         &validation_row,
         &prompt_state,
         &submit_button_holder,
+        &title_required_label,
         submit_label,
         mode,
     );
 
     let notebook = build_dialog_notebook(
-        &metadata_grid,
+        &metadata_page,
         &header_row,
         &editor,
         &validation_row,
@@ -579,17 +582,28 @@ fn apply_initial_draft(
     editor_buffer.set_text(&initial_draft.query_text);
 }
 
-/// Builds the report metadata inputs shown on the Info tab.
-fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer, gtk::Entry) {
-    let grid = gtk::Grid::new();
-    grid.set_column_spacing(8);
-    grid.set_row_spacing(6);
+/// Builds the full-width report metadata inputs shown on the Info tab.
+fn build_metadata_page() -> (
+    gtk::Box,
+    gtk::Entry,
+    gtk::Label,
+    gtk::TextBuffer,
+    gtk::Entry,
+) {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    page.set_hexpand(true);
+    page.set_vexpand(true);
 
     let title_label = gtk::Label::new(Some("Title"));
     title_label.set_xalign(0.0);
     let title_entry = gtk::Entry::new();
     title_entry.set_hexpand(true);
     title_entry.set_tooltip_text(Some("Enter the report title."));
+    let title_required_label = gtk::Label::new(Some("Required"));
+    title_required_label.add_css_class("report-required-message");
+    title_required_label.set_xalign(0.0);
+
+    let title_section = build_title_section(&title_label, &title_entry, &title_required_label);
 
     let author_label = gtk::Label::new(Some("Author"));
     author_label.set_xalign(0.0);
@@ -597,37 +611,79 @@ fn build_metadata_grid() -> (gtk::Grid, gtk::Entry, gtk::TextBuffer, gtk::Entry)
     author_entry.set_hexpand(true);
     author_entry.set_tooltip_text(Some("Optionally enter report author or owner information."));
 
+    let author_section = build_labeled_entry_section(&author_label, &author_entry);
+
     let description_label = gtk::Label::new(Some("Description"));
     description_label.set_xalign(0.0);
-    description_label.set_valign(gtk::Align::Start);
     let description_buffer = gtk::TextBuffer::new(None);
     let description_view = gtk::TextView::with_buffer(&description_buffer);
     description_view.set_wrap_mode(gtk::WrapMode::WordChar);
-    description_view.set_vexpand(false);
+    description_view.set_top_margin(6);
+    description_view.set_bottom_margin(6);
+    description_view.set_left_margin(6);
+    description_view.set_right_margin(6);
+    description_view.set_vexpand(true);
     description_view.set_hexpand(true);
-    description_view.set_size_request(-1, 48);
     description_view.set_tooltip_text(Some("Optionally describe what this report shows."));
 
     let description_scroller = gtk::ScrolledWindow::new();
+    description_scroller.add_css_class("report-description-editor");
     description_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-    description_scroller.set_min_content_height(48);
-    description_scroller.set_vexpand(false);
+    description_scroller.set_min_content_height(180);
+    description_scroller.set_vexpand(true);
     description_scroller.set_hexpand(true);
     description_scroller.set_child(Some(&description_view));
 
-    grid.attach(&title_label, 0, 0, 1, 1);
-    grid.attach(&title_entry, 1, 0, 1, 1);
-    grid.attach(&author_label, 0, 1, 1, 1);
-    grid.attach(&author_entry, 1, 1, 1, 1);
-    grid.attach(&description_label, 0, 2, 1, 1);
-    grid.attach(&description_scroller, 1, 2, 1, 1);
+    let description_section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    description_section.set_hexpand(true);
+    description_section.set_vexpand(true);
+    description_section.append(&description_label);
+    description_section.append(&description_scroller);
 
-    (grid, title_entry, description_buffer, author_entry)
+    page.append(&title_section);
+    page.append(&author_section);
+    page.append(&description_section);
+
+    (
+        page,
+        title_entry,
+        title_required_label,
+        description_buffer,
+        author_entry,
+    )
+}
+
+/// Builds the title section with its required-field validation message.
+fn build_title_section(
+    label: &gtk::Label,
+    entry: &gtk::Entry,
+    required_label: &gtk::Label,
+) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    section.set_hexpand(true);
+    section.append(label);
+    section.append(entry);
+    section.append(required_label);
+    section
+}
+
+/// Builds one full-width single-line metadata field section.
+fn build_labeled_entry_section(label: &gtk::Label, entry: &gtk::Entry) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    section.set_hexpand(true);
+    section.append(label);
+    section.append(entry);
+    section
+}
+
+/// Shows the title required message only when the title entry is blank.
+fn update_title_required_label(required_label: &gtk::Label, title_entry: &gtk::Entry) {
+    required_label.set_visible(title_entry.text().trim().is_empty());
 }
 
 /// Builds the tabbed container for Info, Query, and Prompts pages.
 fn build_dialog_notebook(
-    metadata_grid: &gtk::Grid,
+    metadata_page: &gtk::Box,
     header_row: &gtk::Box,
     editor: &gtk::Overlay,
     validation_row: &gtk::Label,
@@ -642,7 +698,7 @@ fn build_dialog_notebook(
     info_page.set_margin_bottom(8);
     info_page.set_margin_start(8);
     info_page.set_margin_end(8);
-    info_page.append(metadata_grid);
+    info_page.append(metadata_page);
 
     let query_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     query_page.set_margin_top(8);
@@ -932,7 +988,9 @@ fn update_schema_prompt_completion_availability(
             connection_profiles
                 .iter()
                 .find(|profile| profile.name == connection_name)
-                .map(|profile| profile.schemas.iter().any(|schema| schema.enabled))
+                .map(|profile| {
+                    profile.supports_schemas && profile.schemas.iter().any(|schema| schema.enabled)
+                })
         })
         .unwrap_or(false);
     completion
@@ -2118,6 +2176,22 @@ fn install_sql_editor_css() {
         .sql-keyword-completion-list row {
             border-radius: 4px;
         }
+
+        .report-description-editor {
+            background-color: @theme_base_color;
+            border: 1px solid @borders;
+            border-radius: 6px;
+        }
+
+        .report-description-editor textview,
+        .report-description-editor textview text {
+            background-color: @theme_base_color;
+        }
+
+        .report-required-message {
+            color: #b00020;
+            font-size: 0.9em;
+        }
         ",
     );
     gtk::style_context_add_provider_for_display(
@@ -2357,6 +2431,7 @@ fn build_action_bar(
     validation_status_label: &gtk::Label,
     prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
     submit_button_holder: &Rc<RefCell<Option<gtk::Button>>>,
+    title_required_label: &gtk::Label,
     submit_label: &str,
     mode: ReportDialogMode,
 ) -> gtk::Box {
@@ -2479,7 +2554,9 @@ fn build_action_bar(
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
         let prompt_state = prompt_state.clone();
+        let title_required_label = title_required_label.clone();
         title_entry.clone().connect_changed(move |_| {
+            update_title_required_label(&title_required_label, &title_entry);
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
@@ -3277,6 +3354,7 @@ mod tests {
             connection_type,
             driver_name: driver_name.to_string(),
             fields: Vec::new(),
+            supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
         }

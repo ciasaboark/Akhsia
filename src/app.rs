@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, SystemTime};
 
+use directories::BaseDirs;
 use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::gio;
@@ -36,7 +37,7 @@ use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, ReportDefinition, ReportLayout,
-    ReportPreview, ReportPrompt, ReportSelection, selection_to_clipboard_text,
+    ReportPreview, ReportPrompt, next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
@@ -70,6 +71,35 @@ fn comparable_report_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| normalize_report_path(path))
 }
 
+/// Returns the configured dialog folder, falling back to the user's home folder.
+fn configured_dialog_dir(configured_path: Option<&str>) -> Option<PathBuf> {
+    configured_path
+        .and_then(|path| valid_directory_path(Path::new(path)))
+        .or_else(user_home_dir)
+}
+
+/// Returns the folder Save As should start from for one report.
+fn save_as_dialog_dir(
+    report: &OpenReportState,
+    configured_save_dir: Option<&str>,
+) -> Option<PathBuf> {
+    report
+        .file_path()
+        .and_then(Path::parent)
+        .and_then(valid_directory_path)
+        .or_else(|| configured_dialog_dir(configured_save_dir))
+}
+
+/// Returns the supplied path when it is an existing directory.
+fn valid_directory_path(path: &Path) -> Option<PathBuf> {
+    path.is_dir().then(|| path.to_path_buf())
+}
+
+/// Returns the current user's home directory for file chooser fallbacks.
+fn user_home_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
 /// Returns prompt variable names that are referenced by structured query parts.
 fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -94,6 +124,10 @@ fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
 
 /// Returns enabled schema names for the supplied connection profile.
 fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
+    if !profile.supports_schemas {
+        return Vec::new();
+    }
+
     let mut names = profile
         .schemas
         .iter()
@@ -235,6 +269,7 @@ struct AppAccelerators {
     copy_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
+    preferences_action: gio::SimpleAction,
     edit_query_action: gio::SimpleAction,
     show_prompt_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
@@ -388,6 +423,9 @@ impl SimpleComponent for AppModel {
                     self.state.ui.show_format_toolbar = is_visible;
                     self.sync_shell_state();
                 }
+                ShellOutput::SetTableMinimapVisible(is_visible) => {
+                    self.set_table_minimap_visible(is_visible);
+                }
                 ShellOutput::Command(command) => self.handle_command(command, &sender),
                 ShellOutput::PreviewCaptured { report_id, preview } => {
                     self.update_report_preview(report_id, preview);
@@ -507,7 +545,8 @@ impl SimpleComponent for AppModel {
             }
             AppInput::SelectAllReportData => {
                 if self.active_table_data_can_select_all() {
-                    self.state.selected_report_elements = vec![ReportSelection::All];
+                    self.state.selected_report_elements =
+                        vec![next_select_all_target(&self.state.selected_report_elements)];
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
                     self.sync_accelerators();
@@ -678,7 +717,6 @@ impl AppModel {
     /// Synchronizes accelerator enablement with the current application state.
     fn sync_accelerators(&self) {
         let has_loaded_report = !self.state.loaded_reports.is_empty();
-        let active_report_can_save = self.state.active_report_can_save();
         let active_connection_exists = self.state.active_connection_exists();
 
         self.accelerators.new_action.set_enabled(true);
@@ -686,9 +724,7 @@ impl AppModel {
         self.accelerators
             .close_action
             .set_enabled(has_loaded_report);
-        self.accelerators
-            .save_action
-            .set_enabled(active_report_can_save);
+        self.accelerators.save_action.set_enabled(has_loaded_report);
         self.accelerators
             .save_as_action
             .set_enabled(has_loaded_report);
@@ -721,6 +757,7 @@ impl AppModel {
         self.accelerators
             .find_action
             .set_enabled(view_action_state.can_find);
+        self.accelerators.preferences_action.set_enabled(true);
         self.accelerators
             .edit_query_action
             .set_enabled(has_loaded_report);
@@ -812,10 +849,24 @@ impl AppModel {
                 }
             }
             ShellCommand::Open => {
-                show_open_report_dialog(&self.shell_root_window(), sender.input_sender().clone());
+                let initial_dir = configured_dialog_dir(
+                    self.state.settings.files.last_open_report_dir.as_deref(),
+                );
+                show_open_report_dialog(
+                    &self.shell_root_window(),
+                    initial_dir.as_deref(),
+                    sender.input_sender().clone(),
+                );
             }
             ShellCommand::Import => {
-                show_import_report_dialog(&self.shell_root_window(), sender.input_sender().clone());
+                let initial_dir = configured_dialog_dir(
+                    self.state.settings.files.last_import_report_dir.as_deref(),
+                );
+                show_import_report_dialog(
+                    &self.shell_root_window(),
+                    initial_dir.as_deref(),
+                    sender.input_sender().clone(),
+                );
             }
             ShellCommand::Close => {
                 self.request_close_active_report(sender);
@@ -876,42 +927,67 @@ impl AppModel {
                 }
             }
             ShellCommand::Save => {
-                let active_report_snapshot = self.state.active_report().and_then(|report| {
-                    report.file_path().map(|path| {
-                        let mut report_definition = report.report.clone();
-                        report_definition.connection_name = report.active_connection_name.clone();
-                        report_definition.selected_schema =
-                            if report_uses_selected_schema(&report_definition) {
-                                report.active_schema_name.clone()
-                            } else {
-                                None
-                            };
-                        let preview = report
-                            .preview
-                            .as_ref()
-                            .and_then(PersistedReportPreview::from_report_preview);
-                        (path.to_path_buf(), report_definition, preview)
-                    })
+                let Some(active_report) = self.state.active_report() else {
+                    return;
+                };
+
+                if !active_report.has_known_file_path() {
+                    let initial_dir = save_as_dialog_dir(
+                        active_report,
+                        self.state.settings.files.last_save_report_dir.as_deref(),
+                    );
+                    show_save_as_dialog(
+                        &self.shell_root_window(),
+                        active_report,
+                        initial_dir.as_deref(),
+                        sender.input_sender().clone(),
+                    );
+                    return;
+                }
+
+                let active_report_snapshot = active_report.file_path().map(|path| {
+                    let mut report_definition = active_report.report.clone();
+                    report_definition.connection_name =
+                        active_report.active_connection_name.clone();
+                    report_definition.selected_schema =
+                        if report_uses_selected_schema(&report_definition) {
+                            active_report.active_schema_name.clone()
+                        } else {
+                            None
+                        };
+                    let preview = active_report
+                        .preview
+                        .as_ref()
+                        .and_then(PersistedReportPreview::from_report_preview);
+                    (path.to_path_buf(), report_definition, preview)
                 });
 
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
                     if let Err(error) = save_report(&file_path, &report_definition, preview) {
                         eprintln!("{error}");
-                    } else if let Some(active_report) = self.state.active_report_mut() {
+                        return;
+                    }
+
+                    if let Some(active_report) = self.state.active_report_mut() {
                         active_report.report.connection_name =
                             active_report.active_connection_name.clone();
                         active_report.report.selected_schema =
                             active_report.active_schema_name.clone();
                         active_report.dirty = false;
-                        self.sync_shell_state();
                     }
+                    self.sync_shell_state();
                 }
             }
             ShellCommand::SaveAs => {
                 if let Some(active_report) = self.state.active_report() {
+                    let initial_dir = save_as_dialog_dir(
+                        active_report,
+                        self.state.settings.files.last_save_report_dir.as_deref(),
+                    );
                     show_save_as_dialog(
                         &self.shell_root_window(),
                         active_report,
+                        initial_dir.as_deref(),
                         sender.input_sender().clone(),
                     );
                 }
@@ -1247,6 +1323,10 @@ impl AppModel {
         pending_import: PendingImport,
         sender: &ComponentSender<Self>,
     ) {
+        self.remember_file_dialog_parent(
+            "files.last_import_report_dir",
+            &pending_import.source_path,
+        );
         let title = pending_import
             .draft
             .title
@@ -1413,6 +1493,7 @@ impl AppModel {
     /// Opens one persisted report file and loads it into application state.
     fn open_report(&mut self, path: PathBuf, sender: &ComponentSender<Self>) {
         if self.activate_loaded_report_for_path(&path) {
+            self.remember_file_dialog_parent("files.last_open_report_dir", &path);
             return;
         }
 
@@ -1487,6 +1568,7 @@ impl AppModel {
         report_definition: ReportDefinition,
         sender: &ComponentSender<Self>,
     ) {
+        self.remember_file_dialog_parent("files.last_open_report_dir", &path);
         let report_id = self.next_report_id;
         self.next_report_id += 1;
         let connection_name = report_definition.connection_name.clone();
@@ -1752,9 +1834,14 @@ impl AppModel {
                 continue;
             }
 
+            let initial_dir = save_as_dialog_dir(
+                &report,
+                self.state.settings.files.last_save_report_dir.as_deref(),
+            );
             show_save_as_dialog(
                 &self.shell_root_window(),
                 &report,
+                initial_dir.as_deref(),
                 sender.input_sender().clone(),
             );
             return;
@@ -1826,6 +1913,7 @@ impl AppModel {
             .as_ref()
             .and_then(PersistedReportPreview::from_report_preview);
         save_report(&path, &report_definition, preview)?;
+        let remembered_path = path.clone();
 
         if let Some(report) = self
             .state
@@ -1839,9 +1927,46 @@ impl AppModel {
             report.dirty = false;
         }
 
+        self.remember_file_dialog_parent("files.last_save_report_dir", &remembered_path);
         self.sync_shell_state();
         self.sync_accelerators();
         Ok(())
+    }
+
+    /// Remembers the parent folder for a file chooser preference key.
+    fn remember_file_dialog_parent(&mut self, key: &'static str, path: &Path) {
+        let Some(parent) = path.parent().filter(|parent| parent.is_dir()) else {
+            return;
+        };
+
+        let value = parent.to_string_lossy().to_string();
+        if let Err(error) = self
+            .preference_store
+            .set(key, PreferenceValue::OptionalString(Some(value)))
+        {
+            eprintln!("{error}");
+            return;
+        }
+
+        /*
+         * The shell renders from AppState, not directly from PreferenceStore.
+         * Keep the state snapshot in sync after persistence succeeds so the
+         * next dialog opened in this process uses the updated folder.
+         */
+        self.state.settings = self.preference_store.settings().clone();
+    }
+
+    /// Persists and applies the table minimap visibility preference.
+    fn set_table_minimap_visible(&mut self, is_visible: bool) {
+        if let Err(error) = self.preference_store.set(
+            "view.table_layout.show_minimap",
+            PreferenceValue::Bool(is_visible),
+        ) {
+            eprintln!("{error}");
+            return;
+        }
+        self.state.settings = self.preference_store.settings().clone();
+        self.sync_shell_state();
     }
 
     /// Starts a background query execution for the supplied report id when a
@@ -2169,8 +2294,27 @@ impl AppModel {
     }
 }
 
+/// Applies an initial folder to a file chooser when the folder is valid.
+fn set_file_chooser_current_folder(dialog: &gtk::FileChooserDialog, folder: Option<&Path>) {
+    let Some(folder) = folder else {
+        return;
+    };
+
+    let file = gio::File::for_path(folder);
+    if let Err(error) = dialog.set_current_folder(Some(&file)) {
+        eprintln!(
+            "Unable to set file chooser folder to {}: {error}",
+            folder.display()
+        );
+    }
+}
+
 /// Opens the report picker used by both the File menu and empty workspace state.
-fn show_open_report_dialog(parent: &gtk::ApplicationWindow, input_sender: relm4::Sender<AppInput>) {
+fn show_open_report_dialog(
+    parent: &gtk::ApplicationWindow,
+    initial_dir: Option<&Path>,
+    input_sender: relm4::Sender<AppInput>,
+) {
     let dialog = gtk::FileChooserDialog::builder()
         .title("Open Report")
         .transient_for(parent)
@@ -2181,6 +2325,7 @@ fn show_open_report_dialog(parent: &gtk::ApplicationWindow, input_sender: relm4:
     dialog.add_button("Open", gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&report_file_filter());
+    set_file_chooser_current_folder(&dialog, initial_dir);
 
     dialog.connect_response(move |dialog, response| {
         if response == gtk::ResponseType::Accept
@@ -2197,6 +2342,7 @@ fn show_open_report_dialog(parent: &gtk::ApplicationWindow, input_sender: relm4:
 /// Opens the Cognos import picker for `.imr` and `.iqd` files.
 fn show_import_report_dialog(
     parent: &gtk::ApplicationWindow,
+    initial_dir: Option<&Path>,
     input_sender: relm4::Sender<AppInput>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
@@ -2209,6 +2355,7 @@ fn show_import_report_dialog(
     dialog.add_button("Import", gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&cognos_import_file_filter());
+    set_file_chooser_current_folder(&dialog, initial_dir);
 
     let parent_window = parent.clone();
     dialog.connect_response(move |dialog, response| {
@@ -2925,6 +3072,7 @@ fn show_zoom_dialog(
 fn show_save_as_dialog(
     parent: &gtk::ApplicationWindow,
     report: &OpenReportState,
+    initial_dir: Option<&Path>,
     input_sender: relm4::Sender<AppInput>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
@@ -2944,9 +3092,13 @@ fn show_save_as_dialog(
      */
     dialog.set_current_name(&report.suggested_file_name());
 
+    let mut selected_existing_file = false;
     if let Some(existing_path) = report.file_path() {
         let existing_file = gio::File::for_path(existing_path);
-        let _ = dialog.set_file(&existing_file);
+        selected_existing_file = dialog.set_file(&existing_file).is_ok();
+    }
+    if !selected_existing_file {
+        set_file_chooser_current_folder(&dialog, initial_dir);
     }
     dialog.add_filter(&report_file_filter());
 
@@ -3216,6 +3368,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-copy", &["<Primary>c"]);
     application.set_accels_for_action("app.accel-paste", &["<Primary>v"]);
     application.set_accels_for_action("app.accel-find", &["<Primary>f"]);
+    application.set_accels_for_action("app.accel-preferences", &["<Primary>comma"]);
     application.set_accels_for_action("app.accel-edit-query", &["<Primary>q"]);
     application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
@@ -3309,6 +3462,12 @@ fn install_accelerators(
             "accel-find",
             input_sender.clone(),
             ShellCommand::Find,
+        ),
+        preferences_action: install_accelerator_action(
+            &application,
+            "accel-preferences",
+            input_sender.clone(),
+            ShellCommand::Preferences,
         ),
         edit_query_action: install_accelerator_action(
             &application,

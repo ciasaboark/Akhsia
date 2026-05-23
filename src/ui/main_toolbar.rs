@@ -46,6 +46,16 @@ impl SimpleComponent for MainToolbarComponent {
                 sender.input_sender().clone(),
                 ShellCommand::New,
             ),
+            gtk::Button {
+                set_has_frame: true,
+                set_tooltip_text: Some("Save"),
+                set_child: Some(&gtk::Image::from_icon_name("media-floppy-symbolic")),
+                #[watch]
+                set_sensitive: model.state.has_active_report(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(MainToolbarInput::Trigger(ShellCommand::Save));
+                },
+            },
             append = &create_toolbar_button(
                 "document-open-symbolic",
                 "Open",
@@ -136,7 +146,7 @@ impl SimpleComponent for MainToolbarComponent {
             append = &create_toolbar_separator(),
             append = &create_toolbar_button(
                 "accessories-text-editor-symbolic",
-                "Edit Query",
+                "Edit Report",
                 sender.input_sender().clone(),
                 ShellCommand::EditQuery,
             ),

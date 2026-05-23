@@ -30,6 +30,7 @@ pub(crate) use report_prompt::{
 };
 pub(crate) use report_selection::{
     ReportSelection, TableSelectionMode, apply_table_selection, column_is_selected,
-    data_cell_is_selected, row_is_selected, selection_to_clipboard_text,
+    data_cell_is_selected, header_cell_is_selected, next_column_gutter_selection,
+    next_select_all_target, row_is_selected, selection_to_clipboard_text,
 };
 pub(crate) use ui_state::UiState;

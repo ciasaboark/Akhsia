@@ -12,9 +12,18 @@ mod ui;
 
 use app::AppModel;
 use relm4::RelmApp;
+use relm4::gtk::glib;
 
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
+    /*
+     * GTK reads this before window creation to decide whether to use
+     * client-side decorations. Setting it before RelmApp initialization keeps
+     * all Akhsia windows on host-provided titlebars where the platform/theme
+     * honors GTK_CSD.
+     */
+    let _ = glib::setenv("GTK_CSD", "0", false);
+
     /*
      * The stable application id lets GTK/GIO route later launches in the same
      * user session back to the existing application instance where supported.
