@@ -1,15 +1,22 @@
+use std::rc::Rc;
+
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::common::{
     AxisMetrics, MINIMAP_MIN_HORIZONTAL_VIEWPORT_PX, MINIMAP_MIN_VERTICAL_VIEWPORT_PX,
-    MinimapViewportRect, adjustment_axis_rect, draw_placeholder_minimap,
+    MinimapViewportRect, adjustment_axis_rect,
 };
+use super::tiles::{MinimapTileSet, diff, diff_renderer, renderer};
+use crate::app_settings::{MINIMAP_DIFF_SENSITIVITY_MAX, MINIMAP_DIFF_SENSITIVITY_MIN};
 
 /// Builds the scaled minimap, which maps the full table surface into the rail.
 pub(super) fn build(
     horizontal_adjustment: &gtk::Adjustment,
     vertical_adjustment: &gtk::Adjustment,
+    show_diff: bool,
+    diff_sensitivity: f64,
+    tiles: Rc<MinimapTileSet>,
 ) -> gtk::DrawingArea {
     let minimap = super::base_drawing_area();
     let horizontal_adjustment = horizontal_adjustment.clone();
@@ -35,12 +42,30 @@ pub(super) fn build(
             f64::from(width),
             f64::from(height),
         );
-        draw_placeholder_minimap(context, f64::from(width), f64::from(height), viewport);
+        if show_diff {
+            diff_renderer::draw(
+                context,
+                &tiles,
+                renderer::tile_render_area_for_scaled(f64::from(width), f64::from(height)),
+                diff_config(diff_sensitivity),
+            );
+        } else {
+            renderer::draw_scaled(context, &tiles, f64::from(width), f64::from(height));
+        }
+        renderer::draw_viewport(context, viewport);
     });
 
     super::queue_redraw_on_adjustment_changes(&minimap, &horizontal_adjustment);
     super::queue_redraw_on_adjustment_changes(&minimap, &vertical_adjustment);
     minimap
+}
+
+/// Builds the diff-renderer config from persisted user preferences.
+fn diff_config(sensitivity: f64) -> diff::DiffMinimapConfig {
+    diff::DiffMinimapConfig {
+        group_size: diff::DEFAULT_DIFF_CONFIG.group_size,
+        sensitivity: sensitivity.clamp(MINIMAP_DIFF_SENSITIVITY_MIN, MINIMAP_DIFF_SENSITIVITY_MAX),
+    }
 }
 
 /// Calculates the scaled minimap viewport rectangle from table scroll metrics.

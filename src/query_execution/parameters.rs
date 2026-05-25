@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::state::{PromptDataType, QueryPart, ReportDefinition};
+use crate::state::{PromptDataType, QueryPart, ReportDefinition, ReportQuery};
 
 /// Stores one runtime query parameter value after prompt tokens are resolved.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,9 +25,37 @@ pub(crate) fn build_executable_query(
     report: &ReportDefinition,
     prompt_values: &HashMap<String, String>,
 ) -> ExecutableQuery {
-    if report.query_parts.is_empty() {
+    if let Some(query) = report.queries.first() {
+        return build_executable_query_for_query(report, query, prompt_values);
+    }
+
+    build_executable_query_from_parts(
+        report,
+        &report.query_text,
+        &report.query_parts,
+        prompt_values,
+    )
+}
+
+/// Renders a selected named report query into executable SQL plus parameters.
+pub(crate) fn build_executable_query_for_query(
+    report: &ReportDefinition,
+    query: &ReportQuery,
+    prompt_values: &HashMap<String, String>,
+) -> ExecutableQuery {
+    build_executable_query_from_parts(report, &query.query_text, &query.query_parts, prompt_values)
+}
+
+/// Renders query text/parts into executable SQL using report-level prompt metadata.
+fn build_executable_query_from_parts(
+    report: &ReportDefinition,
+    query_text: &str,
+    query_parts: &[QueryPart],
+    prompt_values: &HashMap<String, String>,
+) -> ExecutableQuery {
+    if query_parts.is_empty() {
         return ExecutableQuery {
-            sql: report.query_text.clone(),
+            sql: query_text.to_string(),
             params: Vec::new(),
         };
     }
@@ -35,7 +63,7 @@ pub(crate) fn build_executable_query(
     let mut sql = String::new();
     let mut params = Vec::new();
 
-    for part in &report.query_parts {
+    for part in query_parts {
         match part {
             QueryPart::Text { value } => sql.push_str(value),
             QueryPart::Prompt { variable_name } => {
@@ -87,7 +115,7 @@ mod tests {
     use super::{ExecutableQuery, QueryParameter, build_executable_query};
     use crate::state::{
         PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportDefinition,
-        ReportLayout, ReportPrompt,
+        ReportLayout, ReportPrompt, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -102,6 +130,7 @@ mod tests {
             query_parts,
             safe_mode: true,
             connection_name: Some(String::from("Reporting")),
+            queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -242,6 +271,41 @@ mod tests {
                 params: vec![QueryParameter::Text(String::from("Printer"))],
             },
             "Only schema identifiers should be substituted into SQL; prompt values should remain parameters."
+        );
+    }
+
+    #[test]
+    fn selected_report_query_is_rendered_with_report_level_prompt_metadata() {
+        /*
+         * Multi-query execution will call the renderer once for each selected
+         * query. Prompt definitions and prompt values stay report-level, so the
+         * per-query renderer must use the selected query text/parts while still
+         * consulting the parent report to decide which values are numeric.
+         */
+        let report = report_with_parts(Vec::new());
+        let query = ReportQuery {
+            name: String::from("Details"),
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select * from people where age >= ??age??"),
+            query_parts: vec![
+                QueryPart::Text {
+                    value: String::from("select * from people where age >= "),
+                },
+                QueryPart::Prompt {
+                    variable_name: String::from("age"),
+                },
+            ],
+            connection_name: Some(String::from("Reporting")),
+        };
+        let values = HashMap::from([(String::from("age"), String::from("37"))]);
+
+        assert_eq!(
+            super::build_executable_query_for_query(&report, &query, &values),
+            ExecutableQuery {
+                sql: String::from("select * from people where age >= ?"),
+                params: vec![QueryParameter::Number(String::from("37"))],
+            },
+            "Selected query rendering should use the query's SQL while keeping report-level prompt type handling."
         );
     }
 }

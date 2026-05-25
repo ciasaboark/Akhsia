@@ -9,6 +9,7 @@ mod new_report_dialog;
 mod preferences_window;
 mod prompt_editor;
 mod prompt_runner;
+mod report_editor;
 mod shell;
 mod status_bar;
 mod workspace;

@@ -213,7 +213,7 @@ impl AppState {
         let Some(last_refreshed_at) = active_report.last_refreshed_at else {
             return String::new();
         };
-        let Some(result) = active_report.current_result.as_ref() else {
+        let Some(result) = active_report.active_query_result() else {
             return String::new();
         };
 
@@ -257,6 +257,16 @@ impl AppState {
         self.settings.view.table_layout.minimap_mode
     }
 
+    /// Returns whether the table minimap should draw row-group diff highlights.
+    pub(crate) fn view_table_minimap_show_diff(&self) -> bool {
+        self.settings.view.table_layout.minimap_show_diff
+    }
+
+    /// Returns the sensitivity used by the table minimap diff renderer.
+    pub(crate) fn view_table_minimap_diff_sensitivity(&self) -> f64 {
+        self.settings.view.table_layout.minimap_diff_sensitivity
+    }
+
     /// Returns the custom table header style preference.
     pub(crate) fn view_table_header_style(&self) -> TableTextStylePreference {
         self.settings.view.table_layout.header.clone()
@@ -272,7 +282,7 @@ impl AppState {
         self.active_report_is_table_view()
             && self
                 .active_report()
-                .and_then(|report| report.current_result.as_ref())
+                .and_then(|report| report.active_query_result())
                 .is_some()
             && self.has_report_selection()
     }
@@ -296,8 +306,8 @@ impl AppState {
 
         active_report
             .report
-            .query_parts
-            .iter()
+            .all_query_parts()
+            .into_iter()
             .any(|part| match part {
                 QueryPart::Prompt { variable_name } => {
                     defined_prompts.contains(variable_name.as_str())
@@ -313,8 +323,8 @@ impl AppState {
         };
         if !active_report
             .report
-            .query_parts
-            .iter()
+            .all_query_parts()
+            .into_iter()
             .any(|part| matches!(part, QueryPart::SelectedSchema))
         {
             return Vec::new();

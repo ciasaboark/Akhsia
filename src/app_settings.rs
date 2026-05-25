@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::ConnectionProfile;
 
+/// Lowest allowed minimap diff sensitivity value.
+pub(crate) const MINIMAP_DIFF_SENSITIVITY_MIN: f64 = 0.1;
+/// Highest allowed minimap diff sensitivity value.
+pub(crate) const MINIMAP_DIFF_SENSITIVITY_MAX: f64 = 1.0;
+
 /// Stores all persisted application preferences.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -92,6 +97,10 @@ pub(crate) struct TableLayoutSettings {
     pub(crate) show_minimap: bool,
     /// Determines whether the minimap represents vertical scroll only or the full table surface.
     pub(crate) minimap_mode: TableMinimapMode,
+    /// Whether the minimap should draw row-group diff highlight bands.
+    pub(crate) minimap_show_diff: bool,
+    /// Sensitivity for minimap row-group diff highlights.
+    pub(crate) minimap_diff_sensitivity: f64,
     /// Header cell style preference.
     pub(crate) header: TableTextStylePreference,
     /// Body cell style preference.
@@ -108,6 +117,8 @@ impl Default for TableLayoutSettings {
             show_report_title: false,
             show_minimap: false,
             minimap_mode: TableMinimapMode::Simplified,
+            minimap_show_diff: false,
+            minimap_diff_sensitivity: 0.8,
             header: TableTextStylePreference {
                 enabled: false,
                 style: TextStyleConfig {
@@ -249,6 +260,8 @@ pub(crate) enum PreferenceValue {
     NullDisplay(NullDisplayMode),
     /// Table minimap mode preference value.
     TableMinimapMode(TableMinimapMode),
+    /// Floating point preference value.
+    Float(f64),
 }
 
 /// Owns the loaded preferences and persists changes back to disk.
@@ -373,6 +386,12 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.minimap_mode" => Some(PreferenceValue::TableMinimapMode(
             settings.view.table_layout.minimap_mode,
         )),
+        "view.table_layout.minimap_show_diff" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.minimap_show_diff,
+        )),
+        "view.table_layout.minimap_diff_sensitivity" => Some(PreferenceValue::Float(
+            settings.view.table_layout.minimap_diff_sensitivity,
+        )),
         "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
             settings.view.table_layout.alternate_body_background_enabled,
         )),
@@ -438,6 +457,15 @@ fn apply_preference_value(
             settings.view.table_layout.minimap_mode = value;
             Ok(())
         }
+        ("view.table_layout.minimap_show_diff", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.minimap_show_diff = value;
+            Ok(())
+        }
+        ("view.table_layout.minimap_diff_sensitivity", PreferenceValue::Float(value)) => {
+            settings.view.table_layout.minimap_diff_sensitivity =
+                value.clamp(MINIMAP_DIFF_SENSITIVITY_MIN, MINIMAP_DIFF_SENSITIVITY_MAX);
+            Ok(())
+        }
         ("view.table_layout.alternate_body_background_enabled", PreferenceValue::Bool(value)) => {
             settings.view.table_layout.alternate_body_background_enabled = value;
             Ok(())
@@ -480,6 +508,8 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.show_report_title"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
+            | "view.table_layout.minimap_show_diff"
+            | "view.table_layout.minimap_diff_sensitivity"
             | "view.table_layout.alternate_body_background_enabled"
             | "view.table_layout.null_display"
             | "files.last_open_report_dir"
@@ -643,6 +673,15 @@ mod tests {
             TableMinimapMode::Simplified,
             "The table minimap should default to the simplified vertical overview."
         );
+        assert!(
+            !store.settings().view.table_layout.minimap_show_diff,
+            "The minimap diff overlay should start disabled because it adds visual emphasis only when the user asks for it."
+        );
+        assert_eq!(
+            store.settings().view.table_layout.minimap_diff_sensitivity,
+            0.8,
+            "The stored diff sensitivity should default to a moderately high threshold before the user adjusts it."
+        );
     }
 
     #[test]
@@ -731,6 +770,20 @@ mod tests {
             .expect("Table minimap mode should be a supported enum preference.");
         store
             .set(
+                "view.table_layout.minimap_show_diff",
+                PreferenceValue::Bool(true),
+            )
+            .expect("Table minimap diff visibility should be a supported boolean preference.");
+        store
+            .set(
+                "view.table_layout.minimap_diff_sensitivity",
+                PreferenceValue::Float(0.35),
+            )
+            .expect(
+                "Table minimap diff sensitivity should be a supported floating-point preference.",
+            );
+        store
+            .set(
                 "files.last_import_report_dir",
                 PreferenceValue::OptionalString(Some(String::from("/tmp/imports"))),
             )
@@ -775,6 +828,16 @@ mod tests {
                 TableMinimapMode::TrueLayout
             )),
             "Table minimap mode should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.minimap_show_diff"),
+            Some(PreferenceValue::Bool(true)),
+            "Table minimap diff visibility should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.minimap_diff_sensitivity"),
+            Some(PreferenceValue::Float(0.35)),
+            "Table minimap diff sensitivity should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("files.last_import_report_dir"),

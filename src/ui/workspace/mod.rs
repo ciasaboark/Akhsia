@@ -42,7 +42,7 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
     let capabilities = capabilities_for_state(state);
     let has_loaded_result = state
         .active_report()
-        .and_then(|report| report.current_result.as_ref())
+        .and_then(|report| report.active_query_result())
         .is_some();
 
     /*
@@ -79,6 +79,15 @@ struct PreviewDimensions {
     height: i32,
 }
 
+/// Stores one query tab's scroll offsets across a workspace rebuild.
+#[derive(Clone, Copy, Debug, Default)]
+struct TableViewportSnapshot {
+    /// Horizontal scroll offset inside the query table scroller.
+    horizontal_value: f64,
+    /// Vertical scroll offset inside the query table scroller.
+    vertical_value: f64,
+}
+
 /// Hosts the active report view and centered execution overlay.
 pub(crate) struct WorkspaceHostComponent {
     state: AppState,
@@ -89,9 +98,15 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_null_display: Option<NullDisplayMode>,
     rendered_show_table_minimap: Option<bool>,
     rendered_table_minimap_mode: Option<TableMinimapMode>,
+    rendered_table_minimap_show_diff: Option<bool>,
+    rendered_table_minimap_diff_sensitivity: Option<f64>,
     rendered_header_style: Option<TableTextStylePreference>,
     rendered_body_style: Option<TableTextStylePreference>,
-    rendered_result: Option<Arc<QueryResult>>,
+    rendered_active_query_index: Option<usize>,
+    rendered_query_results: Vec<Option<Arc<QueryResult>>>,
+    rendered_query_stack: Option<gtk::Stack>,
+    rendered_query_tab_bar: Option<gtk::Box>,
+    rendered_table_viewports: Vec<Option<TableViewportSnapshot>>,
     title_label: gtk::Label,
     active_report_host: gtk::Box,
     empty_workspace_frame: gtk::Frame,
@@ -129,6 +144,8 @@ pub(crate) enum WorkspaceInput {
     TriggerCommand(ShellCommand),
     /// Reports one table selection interaction from the rendered result view.
     SelectReportElements(Vec<ReportSelection>),
+    /// Selects the active query tab in the current report view.
+    SelectQueryTab { report_id: u64, query_index: usize },
 }
 
 /// Reports workspace-level events back to the shell.
@@ -153,6 +170,8 @@ pub(crate) enum WorkspaceOutput {
     Command(ShellCommand),
     /// Reports the active table-view selected elements.
     ReportSelectionChanged(Vec<ReportSelection>),
+    /// Reports that a table-layout query tab was selected.
+    QueryTabSelected { report_id: u64, query_index: usize },
 }
 
 #[relm4::component(pub(crate))]
@@ -313,9 +332,15 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_null_display: None,
             rendered_show_table_minimap: None,
             rendered_table_minimap_mode: None,
+            rendered_table_minimap_show_diff: None,
+            rendered_table_minimap_diff_sensitivity: None,
             rendered_header_style: None,
             rendered_body_style: None,
-            rendered_result: None,
+            rendered_active_query_index: None,
+            rendered_query_results: Vec::new(),
+            rendered_query_stack: None,
+            rendered_query_tab_bar: None,
+            rendered_table_viewports: Vec::new(),
             title_label,
             active_report_host,
             empty_workspace_frame,
@@ -397,6 +422,17 @@ impl SimpleComponent for WorkspaceHostComponent {
                     .output(WorkspaceOutput::ReportSelectionChanged(selection))
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::SelectQueryTab {
+                report_id,
+                query_index,
+            } => {
+                sender
+                    .output(WorkspaceOutput::QueryTabSelected {
+                        report_id,
+                        query_index,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
         }
     }
 }
@@ -463,9 +499,15 @@ impl WorkspaceHostComponent {
             self.rendered_null_display = None;
             self.rendered_show_table_minimap = None;
             self.rendered_table_minimap_mode = None;
+            self.rendered_table_minimap_show_diff = None;
+            self.rendered_table_minimap_diff_sensitivity = None;
             self.rendered_header_style = None;
             self.rendered_body_style = None;
-            self.rendered_result = None;
+            self.rendered_active_query_index = None;
+            self.rendered_query_results.clear();
+            self.rendered_query_stack = None;
+            self.rendered_query_tab_bar = None;
+            self.rendered_table_viewports.clear();
             self.active_report_host
                 .remove_css_class("workspace-unsafe-report");
             clear_children(&self.active_report_host);
@@ -481,9 +523,11 @@ impl WorkspaceHostComponent {
         }
 
         if !self.should_rebuild_active_report_view(active_report) {
+            self.update_rendered_active_query_tab(active_report.active_query_index);
             return;
         }
 
+        let previous_viewports = self.capture_rendered_table_viewports();
         clear_children(&self.active_report_host);
         let content = build_active_report_widget(
             active_report.report.layout,
@@ -491,22 +535,39 @@ impl WorkspaceHostComponent {
             self.state.view_table_null_display(),
             self.state.view_table_show_minimap(),
             self.state.view_table_minimap_mode(),
+            self.state.view_table_minimap_show_diff(),
+            self.state.view_table_minimap_diff_sensitivity(),
             &self.state.view_table_header_style(),
             &self.state.view_table_body_style(),
-            active_report.current_result.as_deref(),
-            &self.state.selected_report_elements,
+            active_report.id,
+            &active_report
+                .report
+                .queries_for_storage()
+                .into_iter()
+                .map(|query| query.name)
+                .collect::<Vec<_>>(),
+            active_report.active_query_index,
+            &table_query_views(active_report),
             self.input_sender.clone(),
         );
-        self.active_report_host.append(&content);
+        self.active_report_host.append(&content.widget);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
         self.rendered_zoom_percent = Some(active_report.normalized_runtime_zoom_percent());
         self.rendered_null_display = Some(self.state.view_table_null_display());
         self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
         self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
+        self.rendered_table_minimap_show_diff = Some(self.state.view_table_minimap_show_diff());
+        self.rendered_table_minimap_diff_sensitivity =
+            Some(self.state.view_table_minimap_diff_sensitivity());
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
-        self.rendered_result = active_report.current_result.clone();
+        self.rendered_active_query_index = Some(active_report.active_query_index);
+        self.rendered_query_results = table_query_result_arcs(active_report);
+        self.rendered_query_stack = content.query_stack;
+        self.rendered_query_tab_bar = content.query_tab_bar;
+        self.rendered_table_viewports = previous_viewports;
+        self.restore_rendered_table_viewports();
         self.schedule_preview_capture();
     }
 
@@ -539,6 +600,17 @@ impl WorkspaceHostComponent {
             return true;
         }
 
+        if self.rendered_table_minimap_show_diff != Some(self.state.view_table_minimap_show_diff())
+        {
+            return true;
+        }
+
+        if self.rendered_table_minimap_diff_sensitivity
+            != Some(self.state.view_table_minimap_diff_sensitivity())
+        {
+            return true;
+        }
+
         if self.rendered_header_style != Some(self.state.view_table_header_style()) {
             return true;
         }
@@ -547,13 +619,93 @@ impl WorkspaceHostComponent {
             return true;
         }
 
-        match (&self.rendered_result, &active_report.current_result) {
-            (None, None) => false,
-            (Some(_), None) | (None, Some(_)) => true,
-            (Some(existing_result), Some(next_result)) => {
-                !Arc::ptr_eq(existing_result, next_result)
-            }
+        let next_results = table_query_result_arcs(active_report);
+        if self.rendered_query_results.len() != next_results.len() {
+            return true;
         }
+
+        self.rendered_query_results
+            .iter()
+            .zip(next_results.iter())
+            .any(|(existing, next)| match (existing, next) {
+                (None, None) => false,
+                (Some(_), None) | (None, Some(_)) => true,
+                (Some(existing_result), Some(next_result)) => {
+                    !Arc::ptr_eq(existing_result, next_result)
+                }
+            })
+    }
+
+    /// Updates the rendered table stack and tab styling without rebuilding child tables.
+    fn update_rendered_active_query_tab(&mut self, active_query_index: usize) {
+        if self.rendered_active_query_index == Some(active_query_index) {
+            return;
+        }
+
+        if let Some(stack) = &self.rendered_query_stack {
+            stack.set_visible_child_name(&table_query_stack_child_name(active_query_index));
+        }
+
+        if let Some(tab_bar) = &self.rendered_query_tab_bar {
+            refresh_query_tab_bar_active_state(tab_bar, active_query_index);
+        }
+
+        /*
+         * Switching stack children should be cheap and should preserve the
+         * off-screen child widgets. Capture a preview after the new child is
+         * visible so report-switching thumbnails stay accurate.
+         */
+        self.rendered_active_query_index = Some(active_query_index);
+        self.schedule_preview_capture();
+    }
+
+    /// Captures scroll offsets from the currently rendered query table stack.
+    fn capture_rendered_table_viewports(&self) -> Vec<Option<TableViewportSnapshot>> {
+        let Some(stack) = &self.rendered_query_stack else {
+            return Vec::new();
+        };
+
+        (0..self.rendered_query_results.len())
+            .map(|query_index| {
+                stack
+                    .child_by_name(&table_query_stack_child_name(query_index))
+                    .and_then(|child| find_scrolled_window(&child))
+                    .map(|scroller| TableViewportSnapshot {
+                        horizontal_value: scroller.hadjustment().value(),
+                        vertical_value: scroller.vadjustment().value(),
+                    })
+            })
+            .collect()
+    }
+
+    /// Restores scroll offsets onto the rebuilt query table stack.
+    fn restore_rendered_table_viewports(&self) {
+        let Some(stack) = self.rendered_query_stack.clone() else {
+            return;
+        };
+        let snapshots = self.rendered_table_viewports.clone();
+
+        /*
+         * Newly-created ColumnView children may not have final adjustment
+         * bounds until GTK completes a layout pass. Restoring on idle keeps the
+         * requested values from being clamped against incomplete scroll ranges.
+         */
+        glib::idle_add_local_once(move || {
+            for (query_index, snapshot) in snapshots.into_iter().enumerate() {
+                let Some(snapshot) = snapshot else {
+                    continue;
+                };
+                let Some(scroller) = stack
+                    .child_by_name(&table_query_stack_child_name(query_index))
+                    .and_then(|child| find_scrolled_window(&child))
+                else {
+                    continue;
+                };
+
+                set_adjustment_value(&scroller.hadjustment(), snapshot.horizontal_value);
+                set_adjustment_value(&scroller.vadjustment(), snapshot.vertical_value);
+            }
+        });
     }
 
     /// Schedules one delayed preview capture after the current GTK frame settles.
@@ -615,6 +767,86 @@ impl WorkspaceHostComponent {
     }
 }
 
+/// Stores the result and selection snapshot needed to render one query tab.
+struct TableQueryView<'a> {
+    /// Structured result data for this query, when it has completed.
+    result: Option<&'a QueryResult>,
+    /// Table selection state belonging to this query tab.
+    selection: &'a [ReportSelection],
+}
+
+/// Stores a freshly built active report widget and optional table tab controls.
+struct BuiltActiveReportWidget {
+    /// Root widget that should be appended into the workspace host.
+    widget: gtk::Widget,
+    /// Table query stack used for cheap active-tab switching.
+    query_stack: Option<gtk::Stack>,
+    /// Bottom query tab bar used for cheap active-tab styling.
+    query_tab_bar: Option<gtk::Box>,
+}
+
+/// Returns table-rendering snapshots for every query tab in an open report.
+fn table_query_views(active_report: &crate::state::OpenReportState) -> Vec<TableQueryView<'_>> {
+    if active_report.query_states.is_empty() {
+        return vec![TableQueryView {
+            result: None,
+            selection: &[],
+        }];
+    }
+
+    active_report
+        .query_states
+        .iter()
+        .map(|query_state| TableQueryView {
+            result: query_state.current_result.as_deref(),
+            selection: query_state.selection.as_slice(),
+        })
+        .collect()
+}
+
+/// Returns result arcs for change detection across every query tab.
+fn table_query_result_arcs(
+    active_report: &crate::state::OpenReportState,
+) -> Vec<Option<Arc<QueryResult>>> {
+    if active_report.query_states.is_empty() {
+        return vec![None];
+    }
+
+    active_report
+        .query_states
+        .iter()
+        .map(|query_state| query_state.current_result.clone())
+        .collect()
+}
+
+/// Recursively finds the first scrolled window below a widget.
+fn find_scrolled_window(widget: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if let Ok(scroller) = widget.clone().downcast::<gtk::ScrolledWindow>() {
+        return Some(scroller);
+    }
+
+    let mut child = widget.first_child();
+    while let Some(current_child) = child {
+        child = current_child.next_sibling();
+        if let Some(scroller) = find_scrolled_window(&current_child) {
+            return Some(scroller);
+        }
+    }
+
+    None
+}
+
+/// Sets one adjustment value while respecting the adjustment's current bounds.
+fn set_adjustment_value(adjustment: &gtk::Adjustment, value: f64) {
+    /*
+     * Adjustment values are constrained by upper - page_size. Clamping here
+     * keeps restored scroll positions legal even if the refreshed query has
+     * fewer rows/columns than before.
+     */
+    let max_value = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+    adjustment.set_value(value.clamp(adjustment.lower(), max_value));
+}
+
 /// Renders a paintable into one texture at the requested preview dimensions.
 fn render_paintable_to_texture(
     renderer: &gtk::gsk::Renderer,
@@ -644,11 +876,11 @@ fn report_is_unsafe(active_report: &crate::state::OpenReportState) -> bool {
         return true;
     }
 
-    !unsafe_sql_statement_names(
-        &active_report.report.sql_variant,
-        &active_report.report.query_text,
-    )
-    .is_empty()
+    active_report
+        .report
+        .queries_for_storage()
+        .iter()
+        .any(|query| !unsafe_sql_statement_names(&query.sql_variant, &query.query_text).is_empty())
 }
 
 /// Returns whether the active report currently wants the centered overlay visible.
@@ -778,14 +1010,88 @@ fn build_active_report_widget(
     null_display: NullDisplayMode,
     show_table_minimap: bool,
     table_minimap_mode: TableMinimapMode,
+    table_minimap_show_diff: bool,
+    table_minimap_diff_sensitivity: f64,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
-    query_result: Option<&QueryResult>,
-    selected_elements: &[ReportSelection],
+    report_id: u64,
+    query_names: &[String],
+    active_query_index: usize,
+    query_views: &[TableQueryView<'_>],
     input_sender: relm4::Sender<WorkspaceInput>,
-) -> gtk::Widget {
+) -> BuiltActiveReportWidget {
     match layout {
-        ReportLayout::Table => match query_result {
+        ReportLayout::Table => {
+            let query_stack = build_table_query_stack(
+                query_views,
+                active_query_index,
+                zoom_percent,
+                null_display,
+                header_style,
+                body_style,
+                show_table_minimap,
+                table_minimap_mode,
+                table_minimap_show_diff,
+                table_minimap_diff_sensitivity,
+                input_sender.clone(),
+            );
+            build_table_query_tab_widget(
+                query_stack.clone().upcast(),
+                Some(query_stack),
+                report_id,
+                query_names,
+                active_query_index,
+                input_sender,
+            )
+        }
+        /*
+         * The page renderer is intentionally stubbed for now so reports can
+         * persist the preference before the print-oriented renderer lands.
+         */
+        ReportLayout::Page => BuiltActiveReportWidget {
+            widget: build_placeholder_label("Page layout is not implemented yet.").upcast(),
+            query_stack: None,
+            query_tab_bar: None,
+        },
+    }
+}
+
+/// Builds a table-view stack containing one rendered child per report query.
+fn build_table_query_stack(
+    query_views: &[TableQueryView<'_>],
+    active_query_index: usize,
+    zoom_percent: f64,
+    null_display: NullDisplayMode,
+    header_style: &TableTextStylePreference,
+    body_style: &TableTextStylePreference,
+    show_table_minimap: bool,
+    table_minimap_mode: TableMinimapMode,
+    table_minimap_show_diff: bool,
+    table_minimap_diff_sensitivity: f64,
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> gtk::Stack {
+    let stack = gtk::Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+
+    let views = if query_views.is_empty() {
+        vec![TableQueryView {
+            result: None,
+            selection: &[],
+        }]
+    } else {
+        query_views
+            .iter()
+            .map(|view| TableQueryView {
+                result: view.result,
+                selection: view.selection,
+            })
+            .collect()
+    };
+
+    for (query_index, query_view) in views.iter().enumerate() {
+        let child_name = table_query_stack_child_name(query_index);
+        let child = match query_view.result {
             Some(query_result) => table::build_result_widget(
                 query_result,
                 zoom_percent,
@@ -794,19 +1100,72 @@ fn build_active_report_widget(
                 body_style,
                 show_table_minimap,
                 table_minimap_mode,
-                selected_elements,
-                input_sender,
+                table_minimap_show_diff,
+                table_minimap_diff_sensitivity,
+                query_view.selection,
+                input_sender.clone(),
             ),
             None => {
-                build_placeholder_label("No data has been fetched for this report yet.").upcast()
+                build_placeholder_label("No data has been fetched for this query yet.").upcast()
             }
-        },
-        /*
-         * The page renderer is intentionally stubbed for now so reports can
-         * persist the preference before the print-oriented renderer lands.
-         */
-        ReportLayout::Page => {
-            build_placeholder_label("Page layout is not implemented yet.").upcast()
+        };
+        stack.add_named(&child, Some(&child_name));
+    }
+
+    let visible_child_name = table_query_stack_child_name(active_query_index.min(views.len() - 1));
+    stack.set_visible_child_name(&visible_child_name);
+    stack
+}
+
+/// Returns the stable child name used by the table query stack.
+fn table_query_stack_child_name(query_index: usize) -> String {
+    format!("query-{query_index}")
+}
+
+/// Wraps the active table query view with the bottom query tab strip.
+fn build_table_query_tab_widget(
+    content: gtk::Widget,
+    query_stack: Option<gtk::Stack>,
+    report_id: u64,
+    query_names: &[String],
+    active_query_index: usize,
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> BuiltActiveReportWidget {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    content.set_vexpand(true);
+    root.append(&content);
+
+    let tab_sender = input_sender.clone();
+    let tab_bar = table::build_query_tab_bar(query_names, active_query_index, move |query_index| {
+        tab_sender.emit(WorkspaceInput::SelectQueryTab {
+            report_id,
+            query_index,
+        });
+    });
+    root.append(&tab_bar);
+    BuiltActiveReportWidget {
+        widget: root.upcast(),
+        query_stack,
+        query_tab_bar: Some(tab_bar),
+    }
+}
+
+/// Refreshes which tab button receives the active-tab CSS class.
+fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: usize) {
+    let mut child = tab_bar.first_child();
+    let mut index = 0usize;
+
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(button) = widget.downcast::<gtk::Button>() {
+            if index == active_query_index {
+                button.add_css_class("active-query-tab");
+            } else {
+                button.remove_css_class("active-query-tab");
+            }
+            index += 1;
         }
     }
 }
@@ -998,6 +1357,29 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         label.table-row-selector-cell {
             color: alpha(@theme_fg_color, 0.55);
+        }
+
+        drawingarea.table-minimap {
+            background-image: none;
+            background-color: @theme_bg_color;
+            box-shadow: 0 4px 14px alpha(black, 0.18);
+        }
+
+        box.table-query-tab-bar {
+            padding: 4px 8px 0 8px;
+            border-top: 1px solid alpha(@theme_fg_color, 0.16);
+            background-color: @theme_bg_color;
+        }
+
+        button.table-query-tab {
+            border-radius: 0;
+            padding: 4px 12px;
+        }
+
+        button.table-query-tab.active-query-tab {
+            background-image: none;
+            background-color: alpha(@accent_color, 0.20);
+            box-shadow: inset 0 -2px @accent_color;
         }
         ",
     );

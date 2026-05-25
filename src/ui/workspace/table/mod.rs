@@ -20,6 +20,9 @@ use crate::state::{
 };
 
 mod minimap;
+mod query_tabs;
+
+pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
@@ -88,6 +91,8 @@ pub(super) fn build_result_widget(
     body_style: &TableTextStylePreference,
     show_minimap: bool,
     minimap_mode: TableMinimapMode,
+    minimap_show_diff: bool,
+    minimap_diff_sensitivity: f64,
     selected_elements: &[ReportSelection],
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> gtk::Widget {
@@ -186,10 +191,23 @@ pub(super) fn build_result_widget(
     refresh_table_selection_styles(&cell_bindings, &selected_elements.borrow());
 
     if show_minimap {
+        let minimap_tiles = Rc::new(minimap::table_tiles(
+            query_result,
+            &sampled_column_widths,
+            null_display,
+        ));
         column_view
             .set_margin_end(minimap::MINIMAP_WIDTH_PX + minimap::MINIMAP_SCROLLBAR_MARGIN_PX);
         scroller.set_child(Some(&column_view));
-        build_minimap_overlay(&scroller, &column_view, minimap_mode).upcast()
+        build_minimap_overlay(
+            &scroller,
+            &column_view,
+            minimap_mode,
+            minimap_show_diff,
+            minimap_diff_sensitivity,
+            minimap_tiles,
+        )
+        .upcast()
     } else {
         scroller.set_child(Some(&column_view));
         scroller.upcast()
@@ -201,6 +219,9 @@ fn build_minimap_overlay(
     scroller: &gtk::ScrolledWindow,
     column_view: &gtk::ColumnView,
     minimap_mode: TableMinimapMode,
+    minimap_show_diff: bool,
+    minimap_diff_sensitivity: f64,
+    minimap_tiles: Rc<minimap::MinimapTileSet>,
 ) -> gtk::Overlay {
     /*
      * Keep GtkScrolledWindow's native scrollbar and adjustment behavior intact.
@@ -213,13 +234,23 @@ fn build_minimap_overlay(
     overlay.set_vexpand(true);
     overlay.set_child(Some(scroller));
 
-    let horizontal_adjustment = column_view
-        .hadjustment()
-        .unwrap_or_else(|| scroller.hadjustment());
-    let vertical_adjustment = column_view
-        .vadjustment()
-        .unwrap_or_else(|| scroller.vadjustment());
-    let minimap = minimap::build(minimap_mode, &horizontal_adjustment, &vertical_adjustment);
+    let horizontal_adjustment = scroller.hadjustment();
+    let vertical_adjustment = scroller.vadjustment();
+    /*
+     * Force the virtualized ColumnView to share the ScrolledWindow adjustment
+     * objects. If GTK keeps separate adjustment instances, minimap clicks can
+     * move one offset while native wheel input later resumes from the other.
+     */
+    column_view.set_hadjustment(Some(&horizontal_adjustment));
+    column_view.set_vadjustment(Some(&vertical_adjustment));
+    let minimap = minimap::build(
+        minimap_mode,
+        &horizontal_adjustment,
+        &vertical_adjustment,
+        minimap_show_diff,
+        minimap_diff_sensitivity,
+        minimap_tiles,
+    );
     overlay.add_overlay(&minimap);
 
     overlay

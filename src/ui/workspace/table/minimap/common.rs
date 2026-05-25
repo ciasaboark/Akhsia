@@ -1,5 +1,3 @@
-use relm4::gtk;
-
 /// Width of the first minimap placeholder rail.
 pub(crate) const MINIMAP_WIDTH_PX: i32 = 108;
 /// Conservative right margin to keep the minimap clear of the native scrollbar.
@@ -58,33 +56,4 @@ pub(super) fn adjustment_axis_rect(
     };
 
     (edge_padding + position, viewport_size)
-}
-
-/// Draws the temporary minimap background and one highlighted viewport rectangle.
-pub(super) fn draw_placeholder_minimap(
-    context: &gtk::cairo::Context,
-    width: f64,
-    height: f64,
-    viewport: MinimapViewportRect,
-) {
-    context.set_source_rgba(1.0, 0.0, 0.0, 0.20);
-    context.rectangle(0.0, 0.0, width, height);
-    let _ = context.fill();
-
-    if viewport.width <= 0.0 || viewport.height <= 0.0 {
-        return;
-    }
-
-    context.set_source_rgba(0.00, 0.42, 0.40, 0.32);
-    context.rectangle(viewport.x, viewport.y, viewport.width, viewport.height);
-    let _ = context.fill();
-
-    context.set_source_rgba(0.00, 0.42, 0.40, 0.75);
-    context.rectangle(
-        viewport.x + 0.5,
-        viewport.y + 0.5,
-        (viewport.width - 1.0).max(1.0),
-        (viewport.height - 1.0).max(1.0),
-    );
-    let _ = context.stroke();
 }

@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ use crate::prompt_validation::{
 };
 use crate::query_execution::{
     ConnectionManager, ReportExecutionEvent, ReportExecutionUpdate, build_executable_query,
+    build_executable_query_for_query, initial_query_execution_order, refresh_query_execution_order,
 };
 use crate::report_storage::{
     PersistedReportPreview, import_report, normalize_report_path, save_report,
@@ -37,7 +38,8 @@ use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, ReportDefinition, ReportLayout,
-    ReportPreview, ReportPrompt, next_select_all_target, selection_to_clipboard_text,
+    ReportPreview, ReportPrompt, ReportQuery, ReportSelection, next_select_all_target,
+    selection_to_clipboard_text,
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
@@ -104,7 +106,7 @@ fn user_home_dir() -> Option<PathBuf> {
 fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
-    for part in &report.query_parts {
+    for part in report.all_query_parts() {
         if let QueryPart::Prompt { variable_name } = part
             && seen.insert(variable_name.clone())
         {
@@ -116,10 +118,103 @@ fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
 
 /// Returns whether the report query references the reserved selected-schema token.
 fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
-    report
-        .query_parts
+    selected_schema_query_name(report).is_some()
+}
+
+/// Returns the first query name that references the reserved selected-schema token.
+fn selected_schema_query_name(report: &ReportDefinition) -> Option<String> {
+    if report.queries.is_empty() {
+        return report
+            .query_parts
+            .iter()
+            .any(|part| matches!(part, QueryPart::SelectedSchema))
+            .then(|| ReportDefinition::DEFAULT_QUERY_NAME.to_string());
+    }
+
+    report.queries.iter().find_map(|query| {
+        query
+            .query_parts
+            .iter()
+            .any(|part| matches!(part, QueryPart::SelectedSchema))
+            .then(|| query.name.clone())
+    })
+}
+
+/// Returns unique unsafe SQL statement names detected across every report query.
+fn unsafe_statement_names_for_report(report: &ReportDefinition) -> Vec<String> {
+    let mut unsafe_statements = Vec::new();
+    for query in report_queries_for_review(report) {
+        unsafe_statements.extend(unsafe_sql_statement_names(
+            &query.sql_variant,
+            &query.query_text,
+        ));
+    }
+    unsafe_statements.sort();
+    unsafe_statements.dedup();
+    unsafe_statements
+}
+
+/// Returns query entries that should be used by review-only report checks.
+fn report_queries_for_review(report: &ReportDefinition) -> Vec<ReportQuery> {
+    if report.queries.is_empty() {
+        return vec![ReportQuery::default_from_legacy(
+            report.sql_variant.clone(),
+            report.query_text.clone(),
+            report.query_parts.clone(),
+            report.connection_name.clone(),
+        )];
+    }
+
+    report.queries.clone()
+}
+
+/// Builds the SQL text shown in unsafe-report warning dialogs.
+fn report_sql_text_for_review(report: &ReportDefinition) -> String {
+    let queries = report_queries_for_review(report);
+    if queries.len() == 1 {
+        return queries
+            .first()
+            .map(|query| query.query_text.clone())
+            .unwrap_or_default();
+    }
+
+    queries
         .iter()
-        .any(|part| matches!(part, QueryPart::SelectedSchema))
+        .map(|query| {
+            let query_name = if query.name.trim().is_empty() {
+                ReportDefinition::DEFAULT_QUERY_NAME
+            } else {
+                query.name.trim()
+            };
+            format!("-- Query: {query_name}\n{}", query.query_text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Returns the first query connection that is not defined in app settings.
+fn missing_query_connection_for_report(
+    report: &ReportDefinition,
+    connection_profiles: &[ConnectionProfile],
+) -> Option<(String, String)> {
+    report_queries_for_review(report)
+        .into_iter()
+        .find_map(|query| {
+            let connection_name = query.connection_name?;
+            if connection_profiles
+                .iter()
+                .any(|profile| profile.name == connection_name)
+            {
+                return None;
+            }
+
+            let query_name = if query.name.trim().is_empty() {
+                ReportDefinition::DEFAULT_QUERY_NAME.to_string()
+            } else {
+                query.name.trim().to_string()
+            };
+            Some((query_name, connection_name))
+        })
 }
 
 /// Returns enabled schema names for the supplied connection profile.
@@ -170,7 +265,9 @@ pub(crate) struct AppModel {
     next_report_id: u64,
     next_execution_token: u64,
     mouse_zoom_scroll_accumulator: f64,
-    inflight_results: HashMap<(u64, u64), QueryResult>,
+    inflight_results: HashMap<(u64, u64, usize), QueryResult>,
+    inflight_query_indices: HashMap<(u64, u64), usize>,
+    pending_execution_batches: HashMap<(u64, u64), VecDeque<usize>>,
     pending_save_flow: Option<PendingSaveFlow>,
 }
 
@@ -320,6 +417,217 @@ enum UnsafeReportReason {
     UnsafeSqlDetected { unsafe_statements: Vec<String> },
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{
+        execution_connection_name, missing_query_connection_for_report, report_definition_for_save,
+        report_sql_text_for_review, unsafe_statement_names_for_report,
+    };
+    use crate::state::{
+        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportDefinition,
+        ReportLayout, ReportQuery,
+    };
+    use std::collections::HashMap;
+
+    /// Builds a minimal report with the supplied query list.
+    fn report_with_queries(queries: Vec<ReportQuery>) -> ReportDefinition {
+        let first_query = queries.first().cloned().unwrap_or_else(|| {
+            ReportQuery::default_from_legacy(
+                String::from("Generic SQL"),
+                String::from("select 1"),
+                QueryPart::from_query_text(String::from("select 1")),
+                None,
+            )
+        });
+
+        ReportDefinition {
+            title: String::from("Unsafe Scan Test"),
+            description: None,
+            author: None,
+            sql_variant: first_query.sql_variant.clone(),
+            query_text: first_query.query_text.clone(),
+            query_parts: first_query.query_parts.clone(),
+            safe_mode: true,
+            connection_name: first_query.connection_name.clone(),
+            queries,
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        }
+    }
+
+    /// Builds one named report query for unsafe-review tests.
+    fn report_query(name: &str, sql: &str) -> ReportQuery {
+        ReportQuery {
+            name: name.to_string(),
+            sql_variant: String::from("Generic SQL"),
+            query_text: sql.to_string(),
+            query_parts: QueryPart::from_query_text(sql.to_string()),
+            connection_name: None,
+        }
+    }
+
+    /// Builds one named report query that references a saved connection name.
+    fn connected_report_query(name: &str, sql: &str, connection_name: &str) -> ReportQuery {
+        ReportQuery {
+            connection_name: Some(connection_name.to_string()),
+            ..report_query(name, sql)
+        }
+    }
+
+    /// Builds a minimal connection profile for report-open warning tests.
+    fn test_connection_profile(name: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: 1,
+            name: name.to_string(),
+            description: None,
+            connection_type: ConnectionType::Sqlite,
+            driver_name: String::from("SQLite"),
+            fields: Vec::new(),
+            supports_schemas: false,
+            schemas: Vec::new(),
+            schemas_fetched: false,
+        }
+    }
+
+    /// Checks that unsafe review scans every named query, not just legacy fields.
+    #[test]
+    fn unsafe_statement_names_for_report_scan_all_queries() {
+        /*
+         * Multi-query reports still carry legacy single-query fields for old
+         * storage/editor compatibility. The unsafe warning must not trust those
+         * fields because a later query tab can contain destructive SQL while
+         * the first/legacy query is harmless.
+         */
+        let report = report_with_queries(vec![
+            report_query("Query 1", "select 1"),
+            report_query("Cleanup", "delete from audit_log"),
+        ]);
+
+        assert_eq!(
+            unsafe_statement_names_for_report(&report),
+            vec![String::from("DELETE")],
+            "Unsafe SQL in a non-first query should still trigger report-level risk handling."
+        );
+    }
+
+    /// Checks that unsafe warning dialogs show all query text for review.
+    #[test]
+    fn report_sql_text_for_review_includes_query_names() {
+        /*
+         * The unsafe open/refresh dialogs ask the user to review the exact SQL
+         * before continuing. With multiple query tabs, showing only the legacy
+         * query text would hide the query that actually caused the warning.
+         */
+        let report = report_with_queries(vec![
+            report_query("Query 1", "select 1"),
+            report_query("Cleanup", "delete from audit_log"),
+        ]);
+
+        let review_text = report_sql_text_for_review(&report);
+
+        assert!(
+            review_text.contains("-- Query: Query 1\nselect 1"),
+            "The warning dialog should show the first query with its query name."
+        );
+        assert!(
+            review_text.contains("-- Query: Cleanup\ndelete from audit_log"),
+            "The warning dialog should show later query tabs instead of only the legacy SQL field."
+        );
+    }
+
+    /// Checks that open-time missing-connection warnings inspect every query.
+    #[test]
+    fn missing_query_connection_for_report_scans_later_queries() {
+        /*
+         * Multi-query files may have a valid first query and an invalid later
+         * query. The open warning should catch that before execution rather
+         * than relying on the legacy top-level connection field.
+         */
+        let report = report_with_queries(vec![
+            connected_report_query("Query 1", "select 1", "Local"),
+            connected_report_query("Archive", "select 2", "Missing Warehouse"),
+        ]);
+
+        assert_eq!(
+            missing_query_connection_for_report(&report, &[test_connection_profile("Local")]),
+            Some((String::from("Archive"), String::from("Missing Warehouse"))),
+            "The first missing connection should identify the specific query that references it."
+        );
+    }
+
+    /// Checks that footer-selected connections override stale saved query values.
+    #[test]
+    fn execution_connection_name_prefers_runtime_footer_selection() {
+        /*
+         * Opening an old file can leave query-level connection names pointing
+         * at missing definitions. Once the user chooses a connection in the
+         * footer, execution should use that runtime choice instead of the stale
+         * saved query connection.
+         */
+        let report_definition = report_with_queries(vec![connected_report_query(
+            "Query 1",
+            "select 1",
+            "Missing Warehouse",
+        )]);
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        assert_eq!(
+            execution_connection_name(&open_report, 0).as_deref(),
+            Some("Local"),
+            "Runtime footer selection should be the connection used for execution."
+        );
+    }
+
+    /// Checks that saving persists the runtime connection override into queries.
+    #[test]
+    fn report_definition_for_save_applies_runtime_connection_to_query_entries() {
+        /*
+         * The footer connection selector changes the in-memory report session.
+         * Saving after that change should not write the old query connection
+         * back to disk, otherwise reopening the report would resurrect the
+         * stale connection name.
+         */
+        let report_definition = report_with_queries(vec![
+            connected_report_query("Query 1", "select 1", "Missing Warehouse"),
+            connected_report_query("Audit", "select 2", "Missing Warehouse"),
+        ]);
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        let saved_report = report_definition_for_save(&open_report);
+
+        assert_eq!(
+            saved_report.connection_name.as_deref(),
+            Some("Local"),
+            "Compatibility connection field should match the runtime footer connection."
+        );
+        assert!(
+            saved_report
+                .queries
+                .iter()
+                .all(|query| query.connection_name.as_deref() == Some("Local")),
+            "Every query should persist the runtime footer connection override."
+        );
+    }
+}
+
 #[relm4::component(pub(crate))]
 impl SimpleComponent for AppModel {
     type Init = ();
@@ -387,6 +695,8 @@ impl SimpleComponent for AppModel {
             next_execution_token: 1,
             mouse_zoom_scroll_accumulator: 0.0,
             inflight_results: HashMap::new(),
+            inflight_query_indices: HashMap::new(),
+            pending_execution_batches: HashMap::new(),
             pending_save_flow: None,
         };
         let widgets = view_output!();
@@ -431,9 +741,15 @@ impl SimpleComponent for AppModel {
                     self.update_report_preview(report_id, preview);
                 }
                 ShellOutput::ReportSelectionChanged(selection) => {
-                    self.state.selected_report_elements = selection;
+                    self.apply_active_report_selection(selection);
                     self.sync_shell_state();
                     self.sync_accelerators();
+                }
+                ShellOutput::QueryTabSelected {
+                    report_id,
+                    query_index,
+                } => {
+                    self.select_report_query_tab(report_id, query_index);
                 }
             },
             AppInput::Command(command) => self.handle_command(command, &sender),
@@ -521,7 +837,7 @@ impl SimpleComponent for AppModel {
                 self.sync_accelerators();
             }
             AppInput::ExecutionUpdate(event) => {
-                self.apply_execution_update(event);
+                self.apply_execution_update(event, &sender);
             }
             AppInput::PromptValuesSubmitted { report_id, values } => {
                 self.apply_prompt_values_and_run(report_id, values, &sender);
@@ -687,10 +1003,7 @@ impl AppModel {
 
     /// Returns why a report should be treated as unsafe before execution.
     fn unsafe_report_reason(report_definition: &ReportDefinition) -> Option<UnsafeReportReason> {
-        let unsafe_statements = unsafe_sql_statement_names(
-            &report_definition.sql_variant,
-            &report_definition.query_text,
-        );
+        let unsafe_statements = unsafe_statement_names_for_report(report_definition);
 
         if !report_definition.safe_mode {
             Some(UnsafeReportReason::SafeModeDisabled { unsafe_statements })
@@ -731,7 +1044,7 @@ impl AppModel {
         self.accelerators.export_action.set_enabled(
             self.state
                 .active_report()
-                .and_then(|report| report.current_result.as_ref())
+                .and_then(|report| report.active_query_result())
                 .is_some(),
         );
         let view_capabilities = capabilities_for_state(&self.state);
@@ -946,15 +1259,7 @@ impl AppModel {
                 }
 
                 let active_report_snapshot = active_report.file_path().map(|path| {
-                    let mut report_definition = active_report.report.clone();
-                    report_definition.connection_name =
-                        active_report.active_connection_name.clone();
-                    report_definition.selected_schema =
-                        if report_uses_selected_schema(&report_definition) {
-                            active_report.active_schema_name.clone()
-                        } else {
-                            None
-                        };
+                    let report_definition = report_definition_for_save(active_report);
                     let preview = active_report
                         .preview
                         .as_ref()
@@ -969,10 +1274,7 @@ impl AppModel {
                     }
 
                     if let Some(active_report) = self.state.active_report_mut() {
-                        active_report.report.connection_name =
-                            active_report.active_connection_name.clone();
-                        active_report.report.selected_schema =
-                            active_report.active_schema_name.clone();
+                        apply_saved_runtime_fields(active_report, &report_definition);
                         active_report.dirty = false;
                     }
                     self.sync_shell_state();
@@ -994,7 +1296,7 @@ impl AppModel {
             }
             ShellCommand::Export => {
                 if let Some(active_report) = self.state.active_report()
-                    && active_report.current_result.is_some()
+                    && active_report.active_query_result().is_some()
                 {
                     let input_sender = sender.input_sender().clone();
                     show_export_save_dialog(
@@ -1089,9 +1391,25 @@ impl AppModel {
                 title: active_report.report.title.clone(),
                 description: active_report.report.description.clone(),
                 author: active_report.report.author.clone(),
-                sql_variant: active_report.report.sql_variant.clone(),
-                query_text: active_report.report.query_text.clone(),
-                query_parts: active_report.report.query_parts.clone(),
+                sql_variant: active_report
+                    .report
+                    .queries
+                    .first()
+                    .map(|query| query.sql_variant.clone())
+                    .unwrap_or_else(|| active_report.report.sql_variant.clone()),
+                query_text: active_report
+                    .report
+                    .queries
+                    .first()
+                    .map(|query| query.query_text.clone())
+                    .unwrap_or_else(|| active_report.report.query_text.clone()),
+                query_parts: active_report
+                    .report
+                    .queries
+                    .first()
+                    .map(|query| query.query_parts.clone())
+                    .unwrap_or_else(|| active_report.report.query_parts.clone()),
+                queries: active_report.report.queries_for_storage(),
                 prompts: active_report.report.prompts.clone(),
                 safe_mode: active_report.report.safe_mode,
                 connection_name: active_report.active_connection_name.clone(),
@@ -1203,7 +1521,7 @@ impl AppModel {
         let Some(active_report) = self.state.active_report() else {
             return;
         };
-        let Some(query_result) = active_report.current_result.as_deref() else {
+        let Some(query_result) = active_report.active_query_result().map(AsRef::as_ref) else {
             return;
         };
         let Some(text) =
@@ -1224,7 +1542,7 @@ impl AppModel {
             && self
                 .state
                 .active_report()
-                .and_then(|report| report.current_result.as_ref())
+                .and_then(|report| report.active_query_result())
                 .is_some_and(|result| !result.columns.is_empty() && !result.rows.is_empty())
     }
 
@@ -1255,17 +1573,52 @@ impl AppModel {
         let Some(active_report) = self.state.active_report_mut() else {
             return;
         };
-        let Some(query_result) = active_report.current_result.as_ref() else {
-            return;
-        };
-
         /*
          * Table clicks update the visible recycled cells locally before the
          * selection reaches AppState. Escape clears selection from the main
          * window instead, so changing the Arc identity gives the workspace a
          * cheap invalidation signal without adding global GTK widget handles.
          */
-        active_report.current_result = Some(Arc::new((**query_result).clone()));
+        active_report.replace_active_query_result_for_rebind();
+    }
+
+    /// Stores one table selection on the active report query tab.
+    fn apply_active_report_selection(&mut self, selection: Vec<ReportSelection>) {
+        self.state.selected_report_elements = selection.clone();
+        let Some(active_report) = self.state.active_report_mut() else {
+            return;
+        };
+        if let Some(query_state) = active_report
+            .query_states
+            .get_mut(active_report.active_query_index)
+        {
+            query_state.selection = selection;
+        }
+    }
+
+    /// Selects one query result tab for the active report.
+    fn select_report_query_tab(&mut self, report_id: u64, query_index: usize) {
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+
+        if query_index >= report.query_states.len() {
+            return;
+        }
+
+        report.active_query_index = query_index;
+        self.state.selected_report_elements = report
+            .query_states
+            .get(query_index)
+            .map(|query_state| query_state.selection.clone())
+            .unwrap_or_default();
+        self.sync_shell_state();
+        self.sync_accelerators();
     }
 
     /// Creates a new in-memory report and makes it the active workspace window.
@@ -1276,6 +1629,16 @@ impl AppModel {
             draft.connection_name.as_deref(),
             draft.selected_schema.as_deref(),
         );
+        let queries = if draft.queries.is_empty() {
+            vec![crate::state::ReportQuery::default_from_legacy(
+                draft.sql_variant.clone(),
+                draft.query_text.clone(),
+                draft.query_parts.clone(),
+                draft.connection_name.clone(),
+            )]
+        } else {
+            draft.queries
+        };
         let report_definition = ReportDefinition {
             title: draft.title,
             description: draft.description,
@@ -1285,6 +1648,7 @@ impl AppModel {
             query_parts: draft.query_parts,
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name.clone(),
+            queries,
             selected_schema: active_schema_name.clone(),
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -1292,22 +1656,15 @@ impl AppModel {
         };
         let prompt_validation = validate_report_prompts(&report_definition).prompts;
 
-        let report = OpenReportState {
-            id: report_id,
-            report: report_definition,
-            active_connection_name: draft.connection_name,
+        let report = OpenReportState::new(
+            report_id,
+            report_definition,
+            draft.connection_name,
             active_schema_name,
-            active_execution_token: None,
-            file_path: None,
-            dirty: true,
-            current_result: None,
-            runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
-            last_refreshed_at: None,
-            execution_state: ExecutionState::Idle,
-            preview: None,
-            prompt_values: HashMap::new(),
+            None,
+            true,
             prompt_validation,
-        };
+        );
 
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
@@ -1402,9 +1759,17 @@ impl AppModel {
         report.report.title = draft.title;
         report.report.description = draft.description;
         report.report.author = draft.author;
-        report.report.sql_variant = draft.sql_variant;
-        report.report.query_text = draft.query_text.clone();
-        report.report.query_parts = draft.query_parts;
+        report.report.queries = if draft.queries.is_empty() {
+            vec![ReportQuery::default_from_legacy(
+                draft.sql_variant,
+                draft.query_text.clone(),
+                draft.query_parts,
+                draft.connection_name.clone(),
+            )]
+        } else {
+            draft.queries
+        };
+        report.report.sync_legacy_query_fields_from_first_query();
         report.report.prompts = draft.prompts;
         let prompt_names = report
             .report
@@ -1416,11 +1781,12 @@ impl AppModel {
             .prompt_values
             .retain(|name, _| prompt_names.contains(name));
         report.report.safe_mode = draft.safe_mode;
-        report.active_connection_name = draft.connection_name;
+        report.active_connection_name = report.report.connection_name.clone();
         report.active_schema_name = active_schema_name.clone();
         report.report.selected_schema = active_schema_name;
         report.prompt_values.clear();
         report.prompt_validation = validate_report_prompts(&report.report).prompts;
+        report.sync_query_states_to_report();
         report.dirty = true;
         self.sync_shell_state();
         self.sync_accelerators();
@@ -1465,8 +1831,12 @@ impl AppModel {
          */
         report.active_execution_token = None;
         self.inflight_results
+            .retain(|(existing_report_id, _, _), _| *existing_report_id != report_id);
+        self.inflight_query_indices
             .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
-        report.execution_state = if let Some(result) = report.current_result.as_ref() {
+        self.pending_execution_batches
+            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
+        report.execution_state = if let Some(result) = report.active_query_result() {
             ExecutionState::Succeeded {
                 row_count: result.row_count,
                 duration_ms: 0,
@@ -1476,7 +1846,7 @@ impl AppModel {
         };
 
         if let Some(connection_name) = report.active_connection_name.clone() {
-            let runtime_state = if report.current_result.is_some() {
+            let runtime_state = if report.active_query_result().is_some() {
                 ConnectionRuntimeState::Connected
             } else {
                 ConnectionRuntimeState::Disconnected
@@ -1542,14 +1912,12 @@ impl AppModel {
         report_definition: ReportDefinition,
         sender: &ComponentSender<Self>,
     ) {
-        if let Some(connection_name) = report_definition.connection_name.clone()
-            && self
-                .state
-                .connection_profile_by_name(&connection_name)
-                .is_none()
+        if let Some((query_name, connection_name)) =
+            missing_query_connection_for_report(&report_definition, &self.state.connection_profiles)
         {
             show_missing_connection_warning_dialog(
                 &self.shell_root_window(),
+                &query_name,
                 &connection_name,
                 path,
                 report_definition,
@@ -1571,35 +1939,28 @@ impl AppModel {
         self.remember_file_dialog_parent("files.last_open_report_dir", &path);
         let report_id = self.next_report_id;
         self.next_report_id += 1;
-        let connection_name = report_definition.connection_name.clone();
+        let connection_name = initial_report_connection_name(&report_definition);
         let active_schema_name = self.resolve_report_schema(
             connection_name.as_deref(),
             report_definition.selected_schema.as_deref(),
         );
         let mut report_definition = report_definition;
         report_definition.selected_schema = active_schema_name.clone();
-        let should_run_initial_query = connection_name
-            .as_deref()
-            .and_then(|name| self.state.connection_profile_by_name(name))
-            .is_some();
+        let should_run_initial_query = report_has_known_initial_connection(
+            &report_definition,
+            &self.state.connection_profiles,
+        );
         let prompt_validation = validate_report_prompts(&report_definition).prompts;
 
-        let report = OpenReportState {
-            id: report_id,
-            report: report_definition,
-            active_connection_name: connection_name,
+        let report = OpenReportState::new(
+            report_id,
+            report_definition,
+            connection_name,
             active_schema_name,
-            active_execution_token: None,
-            file_path: Some(path),
-            dirty: false,
-            current_result: None,
-            runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
-            last_refreshed_at: None,
-            execution_state: ExecutionState::Idle,
-            preview: None,
-            prompt_values: HashMap::new(),
+            Some(path),
+            false,
             prompt_validation,
-        };
+        );
 
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
@@ -1658,7 +2019,7 @@ impl AppModel {
         let Some(query_result) = self
             .state
             .active_report()
-            .and_then(|report| report.current_result.as_ref())
+            .and_then(|report| report.active_query_result())
         else {
             return;
         };
@@ -1673,7 +2034,7 @@ impl AppModel {
         let Some(query_result) = self
             .state
             .active_report()
-            .and_then(|report| report.current_result.as_ref())
+            .and_then(|report| report.active_query_result())
         else {
             return;
         };
@@ -1901,13 +2262,7 @@ impl AppModel {
             return Ok(());
         };
 
-        let mut report_definition = report.report.clone();
-        report_definition.connection_name = report.active_connection_name.clone();
-        report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
-            report.active_schema_name.clone()
-        } else {
-            None
-        };
+        let report_definition = report_definition_for_save(&report);
         let preview = report
             .preview
             .as_ref()
@@ -1922,8 +2277,7 @@ impl AppModel {
             .find(|report| report.id == report_id)
         {
             report.file_path = Some(path);
-            report.report.connection_name = report.active_connection_name.clone();
-            report.report.selected_schema = report_definition.selected_schema;
+            apply_saved_runtime_fields(report, &report_definition);
             report.dirty = false;
         }
 
@@ -1988,8 +2342,8 @@ impl AppModel {
             return;
         }
 
-        if self.schema_execution_blocker(report_index).is_some() {
-            self.show_schema_execution_error(report_index);
+        if let Some(query_name) = self.schema_execution_blocker(report_index) {
+            self.show_schema_execution_error(report_index, &query_name);
             self.sync_shell_state();
             self.sync_accelerators();
             return;
@@ -2000,11 +2354,94 @@ impl AppModel {
             return;
         }
 
-        let Some(connection_name) = self.state.loaded_reports[report_index]
-            .active_connection_name
-            .clone()
+        let execution_token = self.next_execution_token;
+        self.next_execution_token += 1;
+        let selected_schema = self.state.loaded_reports[report_index]
+            .active_schema_name
+            .clone();
+        self.state.loaded_reports[report_index]
+            .report
+            .selected_schema = selected_schema;
+
+        let query_count = self.state.loaded_reports[report_index]
+            .query_states
+            .len()
+            .max(self.state.loaded_reports[report_index].report.queries.len())
+            .max(1);
+        let has_loaded_results = self.state.loaded_reports[report_index]
+            .query_states
+            .iter()
+            .any(|query_state| query_state.current_result.is_some());
+        let active_query_index = self.state.loaded_reports[report_index].active_query_index;
+        let execution_order = if has_loaded_results {
+            refresh_query_execution_order(query_count, active_query_index)
+        } else {
+            initial_query_execution_order(query_count)
+        };
+
+        self.inflight_results
+            .retain(|(existing_report_id, _, _), _| *existing_report_id != report_id);
+        self.inflight_query_indices
+            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
+        self.pending_execution_batches
+            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
+        self.pending_execution_batches.insert(
+            (report_id, execution_token),
+            execution_order.into_iter().collect(),
+        );
+
+        self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
+        self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
+            headline: String::from("Fetching Data"),
+            detail: String::from("Preparing query batch"),
+        };
+        self.sync_shell_state();
+        self.sync_accelerators();
+
+        self.enqueue_next_report_query_execution(report_id, execution_token, sender);
+    }
+
+    /// Enqueues the next query in a report execution batch, if any remain.
+    fn enqueue_next_report_query_execution(
+        &mut self,
+        report_id: u64,
+        execution_token: u64,
+        sender: &ComponentSender<Self>,
+    ) -> bool {
+        let Some(query_index) = self
+            .pending_execution_batches
+            .get_mut(&(report_id, execution_token))
+            .and_then(VecDeque::pop_front)
         else {
-            return;
+            return false;
+        };
+
+        let Some(report_index) = self
+            .state
+            .loaded_reports
+            .iter()
+            .position(|report| report.id == report_id)
+        else {
+            return false;
+        };
+
+        if self.state.loaded_reports[report_index].active_execution_token != Some(execution_token) {
+            return false;
+        }
+
+        let query_name = report_query_name(&self.state.loaded_reports[report_index], query_index);
+        let Some(connection_name) =
+            execution_connection_name(&self.state.loaded_reports[report_index], query_index)
+        else {
+            self.fail_report_execution_before_enqueue(
+                report_index,
+                execution_token,
+                query_name,
+                String::from("No connection is selected."),
+            );
+            self.sync_shell_state();
+            self.sync_accelerators();
+            return false;
         };
 
         let Some(connection_profile) = self
@@ -2015,34 +2452,51 @@ impl AppModel {
             self.state
                 .connection_runtime_states
                 .insert(connection_name, ConnectionRuntimeState::MissingDefinition);
+            self.fail_report_execution_before_enqueue(
+                report_index,
+                execution_token,
+                query_name,
+                String::from("The selected connection no longer exists."),
+            );
             self.sync_shell_state();
             self.sync_accelerators();
-            return;
+            return false;
         };
 
-        let execution_token = self.next_execution_token;
-        self.next_execution_token += 1;
         let host = crate::query_execution::connection_target_label(&connection_profile);
-        let selected_schema = self.state.loaded_reports[report_index]
-            .active_schema_name
-            .clone();
-        self.state.loaded_reports[report_index]
-            .report
-            .selected_schema = selected_schema;
-        let query = build_executable_query(
-            &self.state.loaded_reports[report_index].report,
-            &self.state.loaded_reports[report_index].prompt_values,
-        );
-        self.inflight_results
-            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
-        self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
-        self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
-            headline: String::from("Fetching Data"),
-            detail: format!("Connecting to {host}"),
+        let query = {
+            let report = &self.state.loaded_reports[report_index];
+            report
+                .report
+                .queries
+                .get(query_index)
+                .map(|report_query| {
+                    build_executable_query_for_query(
+                        &report.report,
+                        report_query,
+                        &report.prompt_values,
+                    )
+                })
+                .unwrap_or_else(|| build_executable_query(&report.report, &report.prompt_values))
         };
-        self.state
-            .connection_runtime_states
-            .insert(connection_name.clone(), ConnectionRuntimeState::Connecting);
+
+        let running_state = ExecutionState::Running {
+            headline: String::from("Fetching Data"),
+            detail: format!("Connecting to {host} for query \"{query_name}\""),
+        };
+        {
+            let report = &mut self.state.loaded_reports[report_index];
+            report.execution_state = running_state.clone();
+            if let Some(query_state) = report.query_states.get_mut(query_index) {
+                query_state.execution_state = running_state;
+            }
+        }
+        self.inflight_query_indices
+            .insert((report_id, execution_token), query_index);
+        self.state.connection_runtime_states.insert(
+            connection_profile.name.clone(),
+            ConnectionRuntimeState::Connecting,
+        );
         self.sync_shell_state();
         self.sync_accelerators();
 
@@ -2081,6 +2535,32 @@ impl AppModel {
                 );
             },
         );
+        true
+    }
+
+    /// Fails one execution batch before a worker query has been enqueued.
+    fn fail_report_execution_before_enqueue(
+        &mut self,
+        report_index: usize,
+        execution_token: u64,
+        query_name: String,
+        message: String,
+    ) {
+        let report_id = self.state.loaded_reports[report_index].id;
+        self.pending_execution_batches
+            .remove(&(report_id, execution_token));
+        self.inflight_query_indices
+            .remove(&(report_id, execution_token));
+        self.inflight_results
+            .retain(|(existing_report_id, existing_token, _), _| {
+                *existing_report_id != report_id || *existing_token != execution_token
+            });
+        self.state.loaded_reports[report_index].active_execution_token = None;
+        self.state.loaded_reports[report_index].execution_state = ExecutionState::Failed {
+            headline: String::from("Error Fetching Data"),
+            message: format!("Query \"{query_name}\": {message}"),
+            actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
+        };
     }
 
     /// Returns whether the report has prompt tokens that still need runtime values.
@@ -2100,13 +2580,16 @@ impl AppModel {
         validate_prompt_references(&report.report, &validation_report)
     }
 
-    /// Returns whether schema-token execution should be blocked for this report.
-    fn schema_execution_blocker(&self, report_index: usize) -> Option<()> {
+    /// Returns the query name that should block execution for a missing schema.
+    fn schema_execution_blocker(&self, report_index: usize) -> Option<String> {
         let report = &self.state.loaded_reports[report_index];
         if !report_uses_selected_schema(&report.report) {
             return None;
         }
-        report.active_schema_name.is_none().then_some(())
+        if report.active_schema_name.is_some() {
+            return None;
+        }
+        selected_schema_query_name(&report.report)
     }
 
     /// Shows a prompt-related error in the same floating card used for query failures.
@@ -2131,11 +2614,11 @@ impl AppModel {
     }
 
     /// Shows the missing-schema error card for reports using the reserved schema token.
-    fn show_schema_execution_error(&mut self, report_index: usize) {
+    fn show_schema_execution_error(&mut self, report_index: usize, query_name: &str) {
         self.state.loaded_reports[report_index].execution_state = ExecutionState::Failed {
             headline: String::from("Schema Error"),
-            message: String::from(
-                "This report uses the reserved ??schema?? token, but the selected connection does not have any enabled schemas.",
+            message: format!(
+                "Query \"{query_name}\" uses the reserved ??schema?? token, but the selected connection does not have any enabled schemas.",
             ),
             actions: vec![
                 ExecutionErrorAction::EditQuery,
@@ -2196,32 +2679,57 @@ impl AppModel {
     }
 
     /// Applies one background execution update to the matching open report.
-    fn apply_execution_update(&mut self, event: ReportExecutionEvent) {
+    fn apply_execution_update(
+        &mut self,
+        event: ReportExecutionEvent,
+        sender: &ComponentSender<Self>,
+    ) {
         let event_key = (event.report_id, event.execution_token);
-        let Some(report) = self
+        let query_index = self
+            .inflight_query_indices
+            .get(&event_key)
+            .copied()
+            .unwrap_or_else(|| {
+                self.state
+                    .loaded_reports
+                    .iter()
+                    .find(|report| report.id == event.report_id)
+                    .map(|report| report.active_query_index)
+                    .unwrap_or(0)
+            });
+        let result_key = (event.report_id, event.execution_token, query_index);
+        let Some(report_index) = self
             .state
             .loaded_reports
-            .iter_mut()
-            .find(|report| report.id == event.report_id)
+            .iter()
+            .position(|report| report.id == event.report_id)
         else {
             return;
         };
 
-        if report.active_execution_token != Some(event.execution_token) {
+        if self.state.loaded_reports[report_index].active_execution_token
+            != Some(event.execution_token)
+        {
             return;
         }
 
+        let report = &mut self.state.loaded_reports[report_index];
         let active_connection_name = report.active_connection_name.clone();
+        let query_name = report_query_name(report, query_index);
+        let mut enqueue_next_query = false;
         match event.update {
             ReportExecutionUpdate::Connecting { host } => {
                 report.execution_state = ExecutionState::Running {
                     headline: String::from("Fetching Data"),
-                    detail: format!("Connecting to {host}"),
+                    detail: format!("Connecting to {host} for query \"{query_name}\""),
                 };
+                if let Some(query_state) = report.query_states.get_mut(query_index) {
+                    query_state.execution_state = report.execution_state.clone();
+                }
             }
             ReportExecutionUpdate::Started { columns } => {
                 self.inflight_results.insert(
-                    event_key,
+                    result_key,
                     QueryResult {
                         columns,
                         rows: Vec::new(),
@@ -2230,14 +2738,17 @@ impl AppModel {
                 );
             }
             ReportExecutionUpdate::RowsChunk { rows, rows_read } => {
-                if let Some(result) = self.inflight_results.get_mut(&event_key) {
+                if let Some(result) = self.inflight_results.get_mut(&result_key) {
                     result.row_count = rows_read;
                     result.rows.extend(rows);
                 }
                 report.execution_state = ExecutionState::Running {
                     headline: String::from("Fetching Data"),
-                    detail: format!("Fetched {rows_read} rows"),
+                    detail: format!("Query \"{query_name}\" fetched {rows_read} rows"),
                 };
+                if let Some(query_state) = report.query_states.get_mut(query_index) {
+                    query_state.execution_state = report.execution_state.clone();
+                }
             }
             ReportExecutionUpdate::Succeeded {
                 row_count,
@@ -2246,19 +2757,40 @@ impl AppModel {
             } => {
                 let result = self
                     .inflight_results
-                    .remove(&event_key)
+                    .remove(&result_key)
                     .unwrap_or(QueryResult {
                         columns: Vec::new(),
                         rows: Vec::new(),
                         row_count,
                     });
-                report.current_result = Some(Arc::new(result));
+                let result = Arc::new(result);
+                if let Some(query_state) = report.query_states.get_mut(query_index) {
+                    query_state.current_result = Some(result.clone());
+                    query_state.execution_state = ExecutionState::Succeeded {
+                        row_count,
+                        duration_ms,
+                    };
+                }
                 report.last_refreshed_at = Some(SystemTime::now());
-                report.active_execution_token = None;
-                report.execution_state = ExecutionState::Succeeded {
-                    row_count,
-                    duration_ms,
-                };
+                self.inflight_query_indices.remove(&event_key);
+                if self
+                    .pending_execution_batches
+                    .get(&event_key)
+                    .is_some_and(|pending| !pending.is_empty())
+                {
+                    report.execution_state = ExecutionState::Running {
+                        headline: String::from("Fetching Data"),
+                        detail: String::from("Fetching remaining queries"),
+                    };
+                    enqueue_next_query = true;
+                } else {
+                    self.pending_execution_batches.remove(&event_key);
+                    report.active_execution_token = None;
+                    report.execution_state = ExecutionState::Succeeded {
+                        row_count,
+                        duration_ms,
+                    };
+                }
                 if let Some(connection_name) = active_connection_name {
                     self.state
                         .connection_runtime_states
@@ -2266,13 +2798,18 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::Failed { message, .. } => {
-                self.inflight_results.remove(&event_key);
+                self.inflight_results.remove(&result_key);
+                self.inflight_query_indices.remove(&event_key);
+                self.pending_execution_batches.remove(&event_key);
                 report.active_execution_token = None;
                 report.execution_state = ExecutionState::Failed {
                     headline: String::from("Error Fetching Data"),
-                    message: format!("Error: {message}"),
+                    message: format!("Query \"{query_name}\": Error: {message}"),
                     actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
                 };
+                if let Some(query_state) = report.query_states.get_mut(query_index) {
+                    query_state.execution_state = report.execution_state.clone();
+                }
                 if let Some(connection_name) = active_connection_name {
                     self.state.connection_runtime_states.insert(
                         connection_name,
@@ -2283,15 +2820,113 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::QueryCancelled => {
-                self.inflight_results.remove(&event_key);
+                self.inflight_results.remove(&result_key);
+                self.inflight_query_indices.remove(&event_key);
+                self.pending_execution_batches.remove(&event_key);
                 report.active_execution_token = None;
                 report.execution_state = ExecutionState::Idle;
+                if let Some(query_state) = report.query_states.get_mut(query_index) {
+                    query_state.execution_state = ExecutionState::Idle;
+                }
             }
         }
 
+        if enqueue_next_query {
+            self.enqueue_next_report_query_execution(
+                event.report_id,
+                event.execution_token,
+                sender,
+            );
+        }
         self.sync_shell_state();
         self.sync_accelerators();
     }
+}
+
+/// Returns the display name for one query index in an open report.
+fn report_query_name(report: &OpenReportState, query_index: usize) -> String {
+    report
+        .report
+        .queries
+        .get(query_index)
+        .map(|query| query.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(ReportDefinition::DEFAULT_QUERY_NAME)
+        .to_string()
+}
+
+/// Returns the connection that should be used for one query execution.
+fn execution_connection_name(report: &OpenReportState, query_index: usize) -> Option<String> {
+    /*
+     * Footer connection changes are runtime overrides for the whole open
+     * report. Query-level saved values remain useful when a report is first
+     * opened, but they must not trap execution on a stale connection after the
+     * user has selected a different footer connection.
+     */
+    report.active_connection_name.clone().or_else(|| {
+        report
+            .report
+            .queries
+            .get(query_index)
+            .and_then(|query| query.connection_name.clone())
+    })
+}
+
+/// Returns the saved connection that should initialize one open report session.
+fn initial_report_connection_name(report: &ReportDefinition) -> Option<String> {
+    report
+        .queries
+        .first()
+        .and_then(|query| query.connection_name.clone())
+        .or_else(|| report.connection_name.clone())
+}
+
+/// Returns whether one connection name refers to a currently defined profile.
+fn connection_name_exists(
+    connection_profiles: &[ConnectionProfile],
+    connection_name: &str,
+) -> bool {
+    connection_profiles
+        .iter()
+        .any(|profile| profile.name == connection_name)
+}
+
+/// Returns whether a report should automatically execute after opening.
+fn report_has_known_initial_connection(
+    report: &ReportDefinition,
+    connection_profiles: &[ConnectionProfile],
+) -> bool {
+    initial_report_connection_name(report)
+        .as_deref()
+        .is_some_and(|connection_name| connection_name_exists(connection_profiles, connection_name))
+}
+
+/// Applies the runtime connection override to report fields before saving.
+fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
+    let mut report_definition = report.report.clone();
+    if let Some(active_connection_name) = report.active_connection_name.clone() {
+        report_definition.connection_name = Some(active_connection_name.clone());
+        for query in &mut report_definition.queries {
+            query.connection_name = Some(active_connection_name.clone());
+        }
+    } else {
+        report_definition.connection_name = None;
+    }
+    report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
+        report.active_schema_name.clone()
+    } else {
+        None
+    };
+    report_definition.sync_legacy_query_fields_from_first_query();
+    report_definition
+}
+
+/// Applies saved runtime compatibility fields back to the open report state.
+fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &ReportDefinition) {
+    report.report.connection_name = saved_definition.connection_name.clone();
+    report.report.selected_schema = saved_definition.selected_schema.clone();
+    report.report.queries = saved_definition.queries.clone();
+    report.report.sync_legacy_query_fields_from_first_query();
 }
 
 /// Applies an initial folder to a file chooser when the folder is valid.
@@ -2631,6 +3266,7 @@ fn current_import_timestamp() -> String {
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
     parent: &gtk::ApplicationWindow,
+    query_name: &str,
     connection_name: &str,
     path: PathBuf,
     report_definition: ReportDefinition,
@@ -2652,7 +3288,7 @@ fn show_missing_connection_warning_dialog(
     root.set_margin_end(12);
 
     let message = gtk::Label::new(Some(&format!(
-        "This report was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
+        "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
     )));
     message.set_wrap(true);
     message.set_xalign(0.0);
@@ -2707,7 +3343,7 @@ fn show_unsafe_report_open_dialog(
         "Unsafe Report",
         "Warning. This report contains unsafe SQL",
         &unsafe_open_message(&reason),
-        &report_definition.query_text,
+        &report_sql_text_for_review(&report_definition),
         "Open Anyway",
     );
 
@@ -2746,7 +3382,7 @@ fn show_unsafe_report_refresh_dialog(
         "Unsafe Report Refresh",
         "Warning. Refreshing this report may modify data",
         &unsafe_refresh_message(&reason),
-        &report_definition.query_text,
+        &report_sql_text_for_review(report_definition),
         "Refresh",
     );
 

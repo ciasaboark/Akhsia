@@ -55,6 +55,8 @@ pub(crate) enum ShellOutput {
     },
     /// Reports the current table-view report element selection.
     ReportSelectionChanged(Vec<ReportSelection>),
+    /// Reports that a table-layout query tab was selected.
+    QueryTabSelected { report_id: u64, query_index: usize },
 }
 
 #[relm4::component(pub(crate))]
@@ -255,6 +257,17 @@ impl SimpleComponent for ShellComponent {
                 WorkspaceOutput::ReportSelectionChanged(selection) => {
                     sender
                         .output(ShellOutput::ReportSelectionChanged(selection))
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::QueryTabSelected {
+                    report_id,
+                    query_index,
+                } => {
+                    sender
+                        .output(ShellOutput::QueryTabSelected {
+                            report_id,
+                            query_index,
+                        })
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::Command(command) => {

@@ -60,7 +60,7 @@ impl From<&AppState> for MenuBarState {
             has_loaded_report: !value.loaded_reports.is_empty(),
             active_report_can_export: value
                 .active_report()
-                .and_then(|report| report.current_result.as_ref())
+                .and_then(|report| report.active_query_result())
                 .is_some(),
             active_report_uses_prompts: value.active_report_uses_defined_prompt_tokens(),
             active_connection_exists: value.active_connection_exists(),

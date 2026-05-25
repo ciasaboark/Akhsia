@@ -3,11 +3,37 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::{ExecutionState, QueryResult, ReportDefinition, ReportPreview};
+use super::{ExecutionState, QueryResult, ReportDefinition, ReportPreview, ReportSelection};
 use crate::prompt_validation::PromptValidationStatus;
 
 /// Default runtime zoom applied when an open report has not been adjusted.
 pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;
+
+/// Stores runtime state for one named query tab within an open report.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct OpenReportQueryState {
+    /// Query index in the report definition at the time this state was created.
+    pub(crate) query_index: usize,
+    /// Current result set for this query tab during this application session.
+    pub(crate) current_result: Option<Arc<QueryResult>>,
+    /// Query-local execution state reserved for per-tab scheduling.
+    pub(crate) execution_state: ExecutionState,
+    /// Query-local table selection used once result tabs are rendered independently.
+    pub(crate) selection: Vec<ReportSelection>,
+}
+
+impl OpenReportQueryState {
+    /// Creates empty runtime state for one report query index.
+    fn new(query_index: usize) -> Self {
+        Self {
+            query_index,
+            current_result: None,
+            execution_state: ExecutionState::Idle,
+            selection: Vec::new(),
+        }
+    }
+}
 
 /// Stores the runtime state for one report currently opened in the application.
 #[derive(Clone, Debug)]
@@ -26,8 +52,10 @@ pub(crate) struct OpenReportState {
     pub(crate) file_path: Option<PathBuf>,
     /// Indicates whether the open report has unsaved in-memory changes.
     pub(crate) dirty: bool,
-    /// Stores the current query results returned during this application session.
-    pub(crate) current_result: Option<Arc<QueryResult>>,
+    /// Active query tab index within the table/page report view.
+    pub(crate) active_query_index: usize,
+    /// Runtime state for each named query in report order.
+    pub(crate) query_states: Vec<OpenReportQueryState>,
     /// Stores the unsaved table/page zoom for this application session.
     pub(crate) runtime_zoom_percent: f64,
     /// Records when the current result set was last fetched successfully.
@@ -43,6 +71,36 @@ pub(crate) struct OpenReportState {
 }
 
 impl OpenReportState {
+    /// Builds an open-report state with query runtime slots initialized.
+    pub(crate) fn new(
+        id: u64,
+        report: ReportDefinition,
+        active_connection_name: Option<String>,
+        active_schema_name: Option<String>,
+        file_path: Option<PathBuf>,
+        dirty: bool,
+        prompt_validation: HashMap<String, PromptValidationStatus>,
+    ) -> Self {
+        let query_states = Self::initial_query_states(&report);
+        Self {
+            id,
+            report,
+            active_connection_name,
+            active_schema_name,
+            active_execution_token: None,
+            file_path,
+            dirty,
+            active_query_index: 0,
+            query_states,
+            runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            last_refreshed_at: None,
+            execution_state: ExecutionState::Idle,
+            preview: None,
+            prompt_values: HashMap::new(),
+            prompt_validation,
+        }
+    }
+
     /// Returns the display title used by shell widgets.
     pub(crate) fn title(&self) -> &str {
         self.report.title.as_str()
@@ -83,5 +141,193 @@ impl OpenReportState {
         }
 
         self.runtime_zoom_percent.clamp(5.0, 500.0)
+    }
+
+    /// Returns the current result for the active query tab.
+    pub(crate) fn active_query_result(&self) -> Option<&Arc<QueryResult>> {
+        self.query_states
+            .get(self.active_query_index)
+            .and_then(|query_state| query_state.current_result.as_ref())
+    }
+
+    /// Stores a freshly fetched result for the active query tab.
+    pub(crate) fn set_active_query_result(&mut self, result: Arc<QueryResult>) {
+        if let Some(query_state) = self.query_states.get_mut(self.active_query_index) {
+            query_state.current_result = Some(result);
+        }
+    }
+
+    /// Replaces the active query result so recycled GTK cells re-bind selection state.
+    pub(crate) fn replace_active_query_result_for_rebind(&mut self) -> Option<()> {
+        let query_result = self.active_query_result()?.clone();
+        let next_result = Arc::new((*query_result).clone());
+        self.set_active_query_result(next_result);
+        Some(())
+    }
+
+    /// Resizes query runtime slots after query definitions are added or removed.
+    pub(crate) fn sync_query_states_to_report(&mut self) {
+        let desired_len = Self::query_count_for_report(&self.report);
+        if desired_len == 0 {
+            self.query_states.clear();
+            self.active_query_index = 0;
+            return;
+        }
+
+        if self.query_states.len() < desired_len {
+            let start_index = self.query_states.len();
+            self.query_states
+                .extend((start_index..desired_len).map(OpenReportQueryState::new));
+        } else {
+            self.query_states.truncate(desired_len);
+        }
+
+        for (index, state) in self.query_states.iter_mut().enumerate() {
+            state.query_index = index;
+        }
+        self.ensure_active_query_index_is_valid();
+    }
+
+    /// Resets stale active query indices to the first query tab.
+    pub(crate) fn ensure_active_query_index_is_valid(&mut self) {
+        let desired_len = self.query_states.len();
+        if desired_len == 0 || self.active_query_index >= desired_len {
+            self.active_query_index = 0;
+        }
+    }
+
+    /// Returns initialized query runtime slots for the supplied report definition.
+    fn initial_query_states(report: &ReportDefinition) -> Vec<OpenReportQueryState> {
+        (0..Self::query_count_for_report(report))
+            .map(OpenReportQueryState::new)
+            .collect()
+    }
+
+    /// Returns the number of query runtime slots required by one report.
+    fn query_count_for_report(report: &ReportDefinition) -> usize {
+        report.queries.len().max(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_RUNTIME_ZOOM_PERCENT, OpenReportState};
+    use crate::state::{QueryPart, ReportDefinition, ReportLayout, ReportQuery};
+    use std::collections::HashMap;
+
+    /// Builds a report definition with the requested number of named queries.
+    fn report_with_query_count(query_count: usize) -> ReportDefinition {
+        let queries = (0..query_count)
+            .map(|index| ReportQuery {
+                name: format!("Query {}", index + 1),
+                sql_variant: String::from("Generic SQL"),
+                query_text: format!("select {index}"),
+                query_parts: QueryPart::from_query_text(format!("select {index}")),
+                connection_name: None,
+            })
+            .collect();
+
+        ReportDefinition {
+            title: String::from("Runtime Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries,
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            zoom_percent: DEFAULT_RUNTIME_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        }
+    }
+
+    /// Checks that opening a multi-query report creates one runtime slot per query.
+    #[test]
+    fn open_report_state_initializes_runtime_state_for_each_query() {
+        /*
+         * The table layout cannot safely grow per-query tabs later if the open
+         * report only has one global result slot. Initialize the runtime state
+         * in report-query order as soon as the report enters memory.
+         */
+        let report = report_with_query_count(3);
+        let state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+
+        assert_eq!(
+            state.query_states.len(),
+            3,
+            "Each saved query should have a matching runtime slot."
+        );
+        assert_eq!(
+            state.active_query_index, 0,
+            "Newly opened reports should start on the first query tab."
+        );
+    }
+
+    /// Checks that legacy reports still receive one runtime slot.
+    #[test]
+    fn open_report_state_initializes_one_runtime_state_for_legacy_query_fields() {
+        /*
+         * Legacy reports upgraded in memory can briefly have empty query lists
+         * during compatibility paths. The runtime still needs one slot so the
+         * existing table renderer can display the legacy result.
+         */
+        let report = report_with_query_count(0);
+        let state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+
+        assert_eq!(
+            state.query_states.len(),
+            1,
+            "Compatibility reports with no query list should still allocate one runtime query state."
+        );
+    }
+
+    /// Checks that runtime slots can be resized after query edits.
+    #[test]
+    fn open_report_state_syncs_query_states_after_query_list_changes() {
+        /*
+         * The report editor can add, delete, or reorder queries before the
+         * workspace is rebuilt. Syncing the runtime slots keeps indices valid
+         * and prevents stale active-tab indices after deleting the last tab.
+         */
+        let report = report_with_query_count(3);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+        state.active_query_index = 2;
+        state.report.queries.truncate(1);
+
+        state.sync_query_states_to_report();
+
+        assert_eq!(
+            state.query_states.len(),
+            1,
+            "Runtime query state should shrink when query definitions are deleted."
+        );
+        assert_eq!(
+            state.active_query_index, 0,
+            "The active query index should reset when it no longer points at an existing query."
+        );
+    }
+
+    /// Checks that stale active query indices are normalized defensively.
+    #[test]
+    fn open_report_state_resets_invalid_active_query_index_to_first_query() {
+        /*
+         * The active query index is not currently persisted, but it likely will
+         * be once query tabs become richer. A malformed or future .akh file
+         * should not be able to leave the workspace pointing past the query
+         * runtime slots.
+         */
+        let report = report_with_query_count(2);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+        state.active_query_index = 99;
+
+        state.ensure_active_query_index_is_valid();
+
+        assert_eq!(
+            state.active_query_index, 0,
+            "Invalid active query indices should be reset to the first query tab."
+        );
     }
 }

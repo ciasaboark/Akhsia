@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,16 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
 use crate::sql_completion::{SqlMetadata, complete_sql};
-use crate::state::{ConnectionProfile, ConnectionType, QueryPart, ReportPrompt};
+use crate::state::{
+    ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
+};
 
 use super::manage_prompts::build_prompt_manager_panel;
+use super::report_editor::query_tab::{
+    QueryEditorState, QueryListBehavior, build_query_list_panel, initial_queries_for_dialog,
+    install_query_list_handlers,
+};
+use super::report_editor::query_validation::{first_duplicate_query_name, query_names_are_unique};
 
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
 const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
@@ -57,6 +64,8 @@ pub(crate) struct NewReportDraft {
     pub(crate) query_text: String,
     /// Structured query parts that identify prompt tokens unambiguously.
     pub(crate) query_parts: Vec<QueryPart>,
+    /// Ordered named queries contained in the report draft.
+    pub(crate) queries: Vec<ReportQuery>,
     /// Prompt definitions created with the report.
     pub(crate) prompts: Vec<ReportPrompt>,
     /// Whether non-SELECT or mutating SQL should be rejected.
@@ -82,6 +91,8 @@ pub(crate) struct EditReportDraft {
     pub(crate) query_text: String,
     /// Structured query parts currently stored by the report.
     pub(crate) query_parts: Vec<QueryPart>,
+    /// Ordered named queries currently stored by the report.
+    pub(crate) queries: Vec<ReportQuery>,
     /// Prompt definitions currently stored by the report.
     pub(crate) prompts: Vec<ReportPrompt>,
     /// Whether non-SELECT or mutating SQL should be rejected.
@@ -90,6 +101,16 @@ pub(crate) struct EditReportDraft {
     pub(crate) connection_name: Option<String>,
     /// Saved schema name used by the reserved schema token.
     pub(crate) selected_schema: Option<String>,
+}
+
+/// Builds the single numbered query used by current single-editor dialog paths.
+fn default_draft_query(
+    sql_variant: String,
+    query_text: String,
+    query_parts: Vec<QueryPart>,
+    connection_name: Option<String>,
+) -> ReportQuery {
+    ReportQuery::default_from_legacy(sql_variant, query_text, query_parts, connection_name)
 }
 
 /// Stores the current SQL validation state for the dialog.
@@ -164,6 +185,8 @@ pub(crate) fn show_new_report_dialog<F>(
 ) where
     F: Fn(NewReportDraft) + 'static,
 {
+    let query_text = String::new();
+    let query_parts = QueryPart::from_query_text(query_text.clone());
     show_report_query_dialog(
         parent,
         connection_profiles,
@@ -173,8 +196,14 @@ pub(crate) fn show_new_report_dialog<F>(
             description: None,
             author: None,
             sql_variant: String::from("Generic SQL"),
-            query_text: String::new(),
-            query_parts: QueryPart::from_query_text(String::new()),
+            query_text: query_text.clone(),
+            query_parts: query_parts.clone(),
+            queries: vec![default_draft_query(
+                String::from("Generic SQL"),
+                query_text,
+                query_parts,
+                None,
+            )],
             prompts: Vec::new(),
             safe_mode: true,
             connection_name: None,
@@ -199,26 +228,44 @@ pub(crate) fn show_imported_report_dialog<F>(
 ) where
     F: Fn(NewReportDraft) + 'static,
 {
+    let draft = build_imported_report_draft(title, description, query_text, prompts.clone());
     show_report_query_dialog(
         parent,
         connection_profiles,
         metadata_provider,
-        Some(NewReportDraft {
-            title,
-            description: (!description.trim().is_empty()).then_some(description),
-            author: None,
-            sql_variant: String::from("Generic SQL"),
-            query_text: query_text.clone(),
-            query_parts: QueryPart::from_query_text(query_text),
-            prompts: prompts.clone(),
-            safe_mode: true,
-            connection_name: None,
-            selected_schema: None,
-        }),
+        Some(draft),
         prompts,
         ReportDialogMode::Create(Rc::new(on_create)),
         ReportDialogInitialTab::Info,
     );
+}
+
+/// Converts one imported Cognos/IQD SQL payload into the report editor draft.
+fn build_imported_report_draft(
+    title: String,
+    description: String,
+    query_text: String,
+    prompts: Vec<ReportPrompt>,
+) -> NewReportDraft {
+    let query_parts = QueryPart::from_query_text(query_text.clone());
+    NewReportDraft {
+        title,
+        description: (!description.trim().is_empty()).then_some(description),
+        author: None,
+        sql_variant: String::from("Generic SQL"),
+        query_text: query_text.clone(),
+        query_parts: query_parts.clone(),
+        queries: vec![default_draft_query(
+            String::from("Generic SQL"),
+            query_text,
+            query_parts,
+            None,
+        )],
+        prompts,
+        safe_mode: true,
+        connection_name: None,
+        selected_schema: None,
+    }
 }
 
 /// Opens the shared query editor for one existing report on a specific tab.
@@ -244,6 +291,7 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
             sql_variant: draft.sql_variant,
             query_text: draft.query_text.clone(),
             query_parts: draft.query_parts,
+            queries: draft.queries,
             prompts: prompts.clone(),
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
@@ -298,6 +346,30 @@ fn show_report_query_dialog(
         last_validation_at: Instant::now() - Duration::from_millis(VALIDATION_MAX_INTERVAL_MS),
         pending_debounce: None,
     }));
+    let initial_queries = initial_draft
+        .as_ref()
+        .map(|draft| {
+            initial_queries_for_dialog(
+                &draft.queries,
+                &draft.sql_variant,
+                &draft.query_text,
+                &draft.query_parts,
+                draft.connection_name.clone(),
+            )
+        })
+        .unwrap_or_else(|| {
+            initial_queries_for_dialog(
+                &[],
+                "Generic SQL",
+                "",
+                &QueryPart::from_query_text(String::new()),
+                None,
+            )
+        });
+    let query_editor_state = QueryEditorState {
+        queries: Rc::new(RefCell::new(initial_queries)),
+        active_index: Rc::new(Cell::new(0)),
+    };
 
     let (metadata_page, title_entry, title_required_label, description_entry, author_entry) =
         build_metadata_page();
@@ -316,7 +388,6 @@ fn show_report_query_dialog(
         &connection_selector,
         &variant_selector,
         &prompt_insert_button,
-        &safe_mode_check,
     );
     let (editor, editor_buffer, editor_view) = build_sql_editor();
     let keyword_completion = install_keyword_completion(
@@ -394,6 +465,7 @@ fn show_report_query_dialog(
             let connection_selector = connection_selector.clone();
             let safe_mode_check = safe_mode_check.clone();
             let editor_buffer = editor_buffer.clone();
+            let query_editor_state = query_editor_state.clone();
             move |prompts| {
                 let prompt_names = prompts
                     .iter()
@@ -407,6 +479,7 @@ fn show_report_query_dialog(
                     update_create_button_sensitivity(
                         button,
                         &current_draft(
+                            &query_editor_state,
                             &title_entry,
                             &description_entry,
                             &author_entry,
@@ -423,6 +496,7 @@ fn show_report_query_dialog(
     );
     let action_bar = build_action_bar(
         &dialog,
+        &query_editor_state,
         &title_entry,
         &description_entry,
         &author_entry,
@@ -439,9 +513,83 @@ fn show_report_query_dialog(
         submit_label,
         mode,
     );
+    let query_list_panel = build_query_list_panel(&query_editor_state);
+    {
+        let query_editor_state_for_save = query_editor_state.clone();
+        let variant_selector_for_save = variant_selector.clone();
+        let connection_selector_for_save = connection_selector.clone();
+        let editor_buffer_for_save = editor_buffer.clone();
+        let prompt_state_for_save = prompt_state.clone();
+        let on_save_active = Rc::new(move || {
+            save_active_query_from_controls(
+                &query_editor_state_for_save,
+                &variant_selector_for_save,
+                &connection_selector_for_save,
+                &editor_buffer_for_save,
+                &prompt_state_for_save,
+            );
+        });
+
+        let variant_selector_for_load = variant_selector.clone();
+        let connection_selector_for_load = connection_selector.clone();
+        let editor_buffer_for_load = editor_buffer.clone();
+        let prompt_names_state_for_load = prompt_names_state.clone();
+        let on_load_query = Rc::new(move |query: ReportQuery| {
+            load_query_into_controls(
+                &query,
+                &variant_selector_for_load,
+                &connection_selector_for_load,
+                &editor_buffer_for_load,
+            );
+            refresh_prompt_token_highlights(
+                &editor_buffer_for_load,
+                &prompt_names_state_for_load.borrow(),
+            );
+        });
+
+        let submit_button_holder_for_refresh = submit_button_holder.clone();
+        let query_editor_state_for_refresh = query_editor_state.clone();
+        let title_entry_for_refresh = title_entry.clone();
+        let description_entry_for_refresh = description_entry.clone();
+        let author_entry_for_refresh = author_entry.clone();
+        let variant_selector_for_refresh = variant_selector.clone();
+        let connection_selector_for_refresh = connection_selector.clone();
+        let safe_mode_check_for_refresh = safe_mode_check.clone();
+        let editor_buffer_for_refresh = editor_buffer.clone();
+        let prompt_state_for_refresh = prompt_state.clone();
+        let on_refresh_submit = Rc::new(move || {
+            if let Some(button) = submit_button_holder_for_refresh.borrow().as_ref() {
+                update_create_button_sensitivity(
+                    button,
+                    &current_draft(
+                        &query_editor_state_for_refresh,
+                        &title_entry_for_refresh,
+                        &description_entry_for_refresh,
+                        &author_entry_for_refresh,
+                        &variant_selector_for_refresh,
+                        &connection_selector_for_refresh,
+                        &safe_mode_check_for_refresh,
+                        &editor_buffer_for_refresh,
+                        &prompt_state_for_refresh,
+                    ),
+                );
+            }
+        });
+
+        prompt_insert_button.set_sensitive(!prompt_names_state.borrow().is_empty());
+        install_query_list_handlers(QueryListBehavior {
+            parent: dialog.clone(),
+            panel: query_list_panel.clone(),
+            query_editor_state: query_editor_state.clone(),
+            on_save_active,
+            on_load_query,
+            on_refresh_submit,
+        });
+    }
 
     let notebook = build_dialog_notebook(
         &metadata_page,
+        &query_list_panel.root,
         &header_row,
         &editor,
         &validation_row,
@@ -684,6 +832,7 @@ fn update_title_required_label(required_label: &gtk::Label, title_entry: &gtk::E
 /// Builds the tabbed container for Info, Query, and Prompts pages.
 fn build_dialog_notebook(
     metadata_page: &gtk::Box,
+    query_list_panel: &gtk::Box,
     header_row: &gtk::Box,
     editor: &gtk::Overlay,
     validation_row: &gtk::Label,
@@ -700,14 +849,20 @@ fn build_dialog_notebook(
     info_page.set_margin_end(8);
     info_page.append(metadata_page);
 
-    let query_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let query_page = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     query_page.set_margin_top(8);
     query_page.set_margin_bottom(8);
     query_page.set_margin_start(8);
     query_page.set_margin_end(8);
-    query_page.append(header_row);
-    query_page.append(editor);
-    query_page.append(validation_row);
+    query_page.append(query_list_panel);
+
+    let query_editor_area = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    query_editor_area.set_hexpand(true);
+    query_editor_area.set_vexpand(true);
+    query_editor_area.append(header_row);
+    query_editor_area.append(editor);
+    query_editor_area.append(validation_row);
+    query_page.append(&query_editor_area);
 
     let prompts_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     prompts_page.set_vexpand(true);
@@ -720,12 +875,57 @@ fn build_dialog_notebook(
     notebook
 }
 
+/// Copies the current editor controls into the active query draft.
+fn save_active_query_from_controls(
+    query_editor_state: &QueryEditorState,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    editor_buffer: &sourceview5::Buffer,
+    prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
+) {
+    let active_index = query_editor_state.active_index.get();
+    let mut queries = query_editor_state.queries.borrow_mut();
+    let Some(query) = queries.get_mut(active_index) else {
+        return;
+    };
+
+    let prompt_names = prompt_state
+        .borrow()
+        .iter()
+        .map(|prompt| prompt.variable_name.clone())
+        .collect::<Vec<_>>();
+    query.sql_variant = variant_selector
+        .active_text()
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| String::from("Generic SQL"));
+    query.connection_name = active_connection_name(connection_selector);
+    query.query_text = editor_buffer
+        .text(
+            &editor_buffer.start_iter(),
+            &editor_buffer.end_iter(),
+            false,
+        )
+        .to_string();
+    query.query_parts = query_parts_from_rendered_text(&query.query_text, &prompt_names);
+}
+
+/// Loads one query draft into the shared query editor controls.
+fn load_query_into_controls(
+    query: &ReportQuery,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    editor_buffer: &sourceview5::Buffer,
+) {
+    set_variant_selector_value(variant_selector, &query.sql_variant);
+    connection_selector.set_active_id(query.connection_name.as_deref().or(Some("")));
+    editor_buffer.set_text(&query.query_text);
+}
+
 /// Builds the combined header row shown above the SQL editor.
 fn build_header_row(
     connection_selector: &gtk::ComboBoxText,
     variant_selector: &gtk::ComboBoxText,
     prompt_insert_button: &gtk::Button,
-    safe_mode_check: &gtk::CheckButton,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
 
@@ -744,7 +944,6 @@ fn build_header_row(
     row.append(variant_selector);
     row.append(prompt_insert_button);
     row.append(&spacer);
-    row.append(safe_mode_check);
     row
 }
 
@@ -2419,6 +2618,7 @@ fn schedule_auto_validation(
 /// Builds the bottom action bar with fixed Cancel and positive submit buttons.
 fn build_action_bar(
     dialog: &gtk::Window,
+    query_editor_state: &QueryEditorState,
     title_entry: &gtk::Entry,
     description_buffer: &gtk::TextBuffer,
     author_entry: &gtk::Entry,
@@ -2436,7 +2636,7 @@ fn build_action_bar(
     mode: ReportDialogMode,
 ) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bar.set_halign(gtk::Align::End);
+    bar.set_hexpand(true);
 
     let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(submit_label);
@@ -2451,6 +2651,7 @@ fn build_action_bar(
     update_create_button_sensitivity(
         &create_button,
         &current_draft(
+            query_editor_state,
             title_entry,
             description_buffer,
             author_entry,
@@ -2472,10 +2673,12 @@ fn build_action_bar(
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
         let prompt_state = prompt_state.clone();
+        let query_editor_state = query_editor_state.clone();
         editor_buffer.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
+                    &query_editor_state,
                     &title_entry,
                     &description_buffer,
                     &author_entry,
@@ -2499,10 +2702,12 @@ fn build_action_bar(
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
         let prompt_state = prompt_state.clone();
+        let query_editor_state = query_editor_state.clone();
         connection_selector.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
+                    &query_editor_state,
                     &title_entry,
                     &description_buffer,
                     &author_entry,
@@ -2526,11 +2731,13 @@ fn build_action_bar(
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
         let prompt_state = prompt_state.clone();
+        let query_editor_state = query_editor_state.clone();
         let safe_mode_check_for_signal = safe_mode_check.clone();
         safe_mode_check_for_signal.connect_toggled(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
+                    &query_editor_state,
                     &title_entry,
                     &description_buffer,
                     &author_entry,
@@ -2554,12 +2761,14 @@ fn build_action_bar(
         let safe_mode_check = safe_mode_check.clone();
         let editor_buffer = editor_buffer.clone();
         let prompt_state = prompt_state.clone();
+        let query_editor_state = query_editor_state.clone();
         let title_required_label = title_required_label.clone();
         title_entry.clone().connect_changed(move |_| {
             update_title_required_label(&title_required_label, &title_entry);
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
+                    &query_editor_state,
                     &title_entry,
                     &description_buffer,
                     &author_entry,
@@ -2583,11 +2792,13 @@ fn build_action_bar(
     let editor_buffer_for_ok = editor_buffer.clone();
     let editor_view_for_ok = editor_view.clone();
     let prompt_state_for_ok = prompt_state.clone();
+    let query_editor_state_for_ok = query_editor_state.clone();
     let validation_state_for_ok = validation_state.clone();
     let validation_status_label_for_ok = validation_status_label.clone();
     let mode_for_ok = mode;
     create_button.connect_clicked(move |_| {
         let draft = current_draft(
+            &query_editor_state_for_ok,
             &title_entry_for_ok,
             &description_buffer_for_ok,
             &author_entry_for_ok,
@@ -2597,22 +2808,20 @@ fn build_action_bar(
             &editor_buffer_for_ok,
             &prompt_state_for_ok,
         );
-        let validation_result = run_validation(
-            &draft,
-            &editor_buffer_for_ok,
-            &editor_view_for_ok,
-            &validation_status_label_for_ok,
-            &validation_state_for_ok,
-        );
+        clear_validation_error(&editor_buffer_for_ok);
+        let validation_result = validate_report_queries(&draft);
 
-        if let Err(error) = validation_result {
-            if error.is_safety_error() {
+        if let Err(query_error) = validation_result {
+            validation_status_label_for_ok.set_label(&query_error.error.message);
+            if query_error.error.blocks_submit() {
+                validation_state_for_ok.borrow_mut().latest_result =
+                    Some(Err(query_error.error.clone()));
                 return;
             }
             show_validation_choice_dialog(
                 &dialog_for_ok,
                 draft,
-                error,
+                query_error.error,
                 &editor_buffer_for_ok,
                 &editor_view_for_ok,
                 &mode_for_ok,
@@ -2620,10 +2829,17 @@ fn build_action_bar(
             return;
         }
 
+        validation_status_label_for_ok.set_label("All report queries are valid.");
+        validation_state_for_ok.borrow_mut().latest_result = Some(Ok(()));
         accept_dialog_draft(&mode_for_ok, draft);
         dialog_for_ok.close();
     });
 
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+
+    bar.append(safe_mode_check);
+    bar.append(&spacer);
     bar.append(&cancel_button);
     bar.append(&create_button);
     bar
@@ -2640,6 +2856,7 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
             sql_variant: draft.sql_variant,
             query_text: draft.query_text,
             query_parts: draft.query_parts,
+            queries: draft.queries,
             prompts: draft.prompts,
             safe_mode: draft.safe_mode,
             connection_name: draft.connection_name,
@@ -2655,18 +2872,25 @@ fn update_create_button_sensitivity(button: &gtk::Button, draft: &NewReportDraft
      * exist: a visible title, a saved connection choice, and some
      * non-whitespace SQL text.
      */
+    let queries_have_required_fields = !draft.queries.is_empty()
+        && draft
+            .queries
+            .iter()
+            .all(|query| query.connection_name.is_some() && !query.query_text.trim().is_empty());
     let has_required_fields = !draft.title.trim().is_empty()
-        && draft.connection_name.is_some()
-        && !draft.query_text.trim().is_empty();
+        && queries_have_required_fields
+        && query_names_are_unique(&draft.queries);
     let prompts_are_valid = draft
         .prompts
         .iter()
         .all(|prompt| crate::prompt_validation::validate_prompt(prompt).is_valid());
-    let validation_sql = sql_for_validation(&draft.query_parts, &draft.query_text);
     let safety_allows_submit = !draft.safe_mode
-        || validate_sql_safety(&draft.sql_variant, &validation_sql)
-            .map(|_| true)
-            .unwrap_or(false);
+        || draft.queries.iter().all(|query| {
+            let validation_sql = sql_for_validation(&query.query_parts, &query.query_text);
+            validate_sql_safety(&query.sql_variant, &validation_sql)
+                .map(|_| true)
+                .unwrap_or(false)
+        });
     button.set_sensitive(has_required_fields && prompts_are_valid && safety_allows_submit);
 }
 
@@ -2767,6 +2991,7 @@ fn clone_dialog_mode(mode: &ReportDialogMode) -> ReportDialogMode {
 
 /// Extracts the full current draft contents from the dialog controls.
 fn current_draft(
+    query_editor_state: &QueryEditorState,
     title_entry: &gtk::Entry,
     description_buffer: &gtk::TextBuffer,
     author_entry: &gtk::Entry,
@@ -2776,6 +3001,13 @@ fn current_draft(
     editor_buffer: &sourceview5::Buffer,
     prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
 ) -> NewReportDraft {
+    save_active_query_from_controls(
+        query_editor_state,
+        variant_selector,
+        connection_selector,
+        editor_buffer,
+        prompt_state,
+    );
     let description = description_buffer
         .text(
             &description_buffer.start_iter(),
@@ -2785,18 +3017,24 @@ fn current_draft(
         .trim()
         .to_string();
     let author = author_entry.text().trim().to_string();
-    let query_text = editor_buffer
-        .text(
-            &editor_buffer.start_iter(),
-            &editor_buffer.end_iter(),
-            false,
-        )
-        .to_string();
     let prompts = prompt_state.borrow().clone();
-    let prompt_names = prompts
-        .iter()
-        .map(|prompt| prompt.variable_name.clone())
-        .collect::<Vec<_>>();
+    let mut queries = query_editor_state.queries.borrow().clone();
+    if queries.is_empty() {
+        queries.push(default_draft_query(
+            String::from("Generic SQL"),
+            String::new(),
+            QueryPart::from_query_text(String::new()),
+            None,
+        ));
+    }
+    let first_query = queries.first().cloned().unwrap_or_else(|| {
+        default_draft_query(
+            String::from("Generic SQL"),
+            String::new(),
+            QueryPart::from_query_text(String::new()),
+            None,
+        )
+    });
     NewReportDraft {
         title: title_entry.text().trim().to_string(),
         description: if description.is_empty() {
@@ -2809,21 +3047,13 @@ fn current_draft(
         } else {
             Some(author)
         },
-        sql_variant: variant_selector
-            .active_text()
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| String::from("Generic SQL")),
-        query_parts: query_parts_from_rendered_text(&query_text, &prompt_names),
+        sql_variant: first_query.sql_variant.clone(),
+        query_parts: first_query.query_parts.clone(),
+        queries,
         prompts,
-        query_text,
+        query_text: first_query.query_text.clone(),
         safe_mode: safe_mode_check.is_active(),
-        connection_name: connection_selector.active_id().and_then(|value| {
-            if value.is_empty() {
-                None
-            } else {
-                Some(value.to_string())
-            }
-        }),
+        connection_name: first_query.connection_name.clone(),
         selected_schema: None,
     }
 }
@@ -2893,25 +3123,34 @@ fn current_sql_draft(
             false,
         )
         .to_string();
+    let sql_variant = variant_selector
+        .active_text()
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| String::from("Generic SQL"));
+    let query_parts = query_parts_from_rendered_text(&query_text, prompt_names);
+    let connection_name = connection_selector.active_id().and_then(|value| {
+        if value.is_empty() {
+            None
+        } else {
+            Some(value.to_string())
+        }
+    });
     NewReportDraft {
         title: String::new(),
         description: None,
         author: None,
-        sql_variant: variant_selector
-            .active_text()
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| String::from("Generic SQL")),
-        query_parts: query_parts_from_rendered_text(&query_text, prompt_names),
+        sql_variant: sql_variant.clone(),
+        query_parts: query_parts.clone(),
+        queries: vec![default_draft_query(
+            sql_variant,
+            query_text.clone(),
+            query_parts,
+            connection_name.clone(),
+        )],
         prompts: Vec::new(),
         query_text,
         safe_mode: safe_mode_check.is_active(),
-        connection_name: connection_selector.active_id().and_then(|value| {
-            if value.is_empty() {
-                None
-            } else {
-                Some(value.to_string())
-            }
-        }),
+        connection_name,
         selected_schema: None,
     }
 }
@@ -2924,13 +3163,13 @@ fn run_validation(
     status_label: &gtk::Label,
     validation_state: &Rc<RefCell<AutoValidationState>>,
 ) -> Result<(), ValidationError> {
-    let validation_sql = sql_for_validation(&draft.query_parts, &draft.query_text);
-    let validation_result = if draft.safe_mode {
-        validate_sql_safety(&draft.sql_variant, &validation_sql)
-            .and_then(|_| validate_sql(&draft.sql_variant, &validation_sql))
-    } else {
-        validate_sql(&draft.sql_variant, &validation_sql)
-    };
+    let validation_result = validate_query_sql(
+        ReportDefinition::DEFAULT_QUERY_NAME,
+        &draft.sql_variant,
+        &draft.query_parts,
+        &draft.query_text,
+        draft.safe_mode,
+    );
     clear_validation_error(editor_buffer);
 
     match validation_result {
@@ -2950,6 +3189,64 @@ fn run_validation(
             Err(error)
         }
     }
+}
+
+/// Describes a validation failure for one query in a multi-query draft.
+#[derive(Clone, Debug)]
+struct QueryValidationError {
+    /// Query-specific validation error with a user-facing message.
+    error: ValidationError,
+}
+
+/// Validates every query in a report draft and identifies the first failure.
+fn validate_report_queries(draft: &NewReportDraft) -> Result<(), QueryValidationError> {
+    if let Some(duplicate_name) = first_duplicate_query_name(&draft.queries) {
+        return Err(QueryValidationError {
+            error: ValidationError {
+                message: format!(
+                    "Query name '{duplicate_name}' is used more than once. Rename one of the duplicate queries before applying changes."
+                ),
+                span: Span::empty(),
+                kind: ValidationErrorKind::Naming,
+            },
+        });
+    }
+
+    for query in draft.queries.iter() {
+        if let Err(error) = validate_query_sql(
+            &query.name,
+            &query.sql_variant,
+            &query.query_parts,
+            &query.query_text,
+            draft.safe_mode,
+        ) {
+            return Err(QueryValidationError { error });
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates one query and prefixes failures with its user-facing name.
+fn validate_query_sql(
+    query_name: &str,
+    sql_variant: &str,
+    query_parts: &[QueryPart],
+    query_text: &str,
+    safe_mode: bool,
+) -> Result<String, ValidationError> {
+    let validation_sql = sql_for_validation(query_parts, query_text);
+    let validation_result = if safe_mode {
+        validate_sql_safety(sql_variant, &validation_sql)
+            .and_then(|_| validate_sql(sql_variant, &validation_sql))
+    } else {
+        validate_sql(sql_variant, &validation_sql)
+    };
+
+    validation_result.map_err(|mut error| {
+        error.message = format!("Query '{}': {}", query_name, error.message);
+        error
+    })
 }
 
 /// Renders SQL for parser validation by replacing prompt parts with safe literals.
@@ -2981,8 +3278,8 @@ struct ValidationError {
 
 impl ValidationError {
     /// Returns whether this error must block the dialog without an override prompt.
-    fn is_safety_error(&self) -> bool {
-        self.kind == ValidationErrorKind::Safety
+    fn blocks_submit(&self) -> bool {
+        self.kind != ValidationErrorKind::Syntax
     }
 }
 
@@ -2993,6 +3290,8 @@ enum ValidationErrorKind {
     Syntax,
     /// Safe mode rejected non-SELECT or mutating SQL.
     Safety,
+    /// Report metadata or query names are invalid and must be repaired.
+    Naming,
 }
 
 /// Validates SQL text against the currently selected dialect.
@@ -3333,13 +3632,18 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        ValidationErrorKind, infer_sql_variant_for_connection,
-        infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
-        prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
+        NewReportDraft, ValidationErrorKind, build_imported_report_draft,
+        infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
+        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
+        query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
         validate_sql_safety,
     };
-    use crate::state::{ConnectionProfile, ConnectionType, QueryPart};
+    use crate::state::{
+        ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
+        ReportDefinition, ReportPrompt, ReportQuery,
+    };
 
     /// Builds a minimal connection profile for SQL variant inference tests.
     fn test_connection_profile(
@@ -3358,6 +3662,121 @@ mod tests {
             schemas: Vec::new(),
             schemas_fetched: false,
         }
+    }
+
+    /// Confirms imported reports enter the editor as one numbered query.
+    #[test]
+    fn imported_report_draft_wraps_imported_sql_in_one_default_query() {
+        /*
+         * Cognos/IQD import still produces one SQL payload today. The multi-query
+         * report model must wrap that payload in a named query instead of relying
+         * on legacy top-level query fields, otherwise imported reports would be
+         * saved differently from manually created reports.
+         */
+        let imported_prompt = ReportPrompt {
+            variable_name: String::from("start_date"),
+            prompt_message: String::from("Start Date"),
+            help_text: Some(String::from("Imported prompt should remain report-level.")),
+            data_type: PromptDataType::String(PromptStringConfig {
+                default_value: Some(String::from("2026-05-24")),
+                min_length: None,
+                max_length: None,
+            }),
+        };
+        let draft = build_imported_report_draft(
+            String::from("Imported Report"),
+            String::from("Imported from sample.iqd"),
+            String::from("select * from orders where order_date >= ??start_date??"),
+            vec![imported_prompt.clone()],
+        );
+
+        assert_eq!(
+            draft.queries.len(),
+            1,
+            "Imported reports should start with exactly one query until the importer can emit multiple query payloads."
+        );
+        assert_eq!(
+            draft.queries[0].name,
+            ReportDefinition::DEFAULT_QUERY_NAME,
+            "The imported query should use the same default name as legacy upgraded reports."
+        );
+        assert_eq!(
+            draft.queries[0].query_text, draft.query_text,
+            "The query-level SQL should match the editor-visible legacy compatibility SQL."
+        );
+        assert_eq!(
+            draft.queries[0].query_parts, draft.query_parts,
+            "The query-level structured parts should match the compatibility query parts."
+        );
+        assert_eq!(
+            draft.prompts,
+            vec![imported_prompt],
+            "Imported prompt definitions should remain report-level and should not be duplicated per query."
+        );
+    }
+
+    /// Builds a small query draft for duplicate-name validation tests.
+    fn test_report_query(name: &str, sql: &str) -> ReportQuery {
+        ReportQuery {
+            name: name.to_string(),
+            sql_variant: String::from("Generic SQL"),
+            query_text: sql.to_string(),
+            query_parts: QueryPart::from_query_text(sql.to_string()),
+            connection_name: Some(String::from("Local")),
+        }
+    }
+
+    /// Builds a small report draft for query-list validation tests.
+    fn test_new_report_draft(queries: Vec<ReportQuery>) -> NewReportDraft {
+        let first_query = queries
+            .first()
+            .cloned()
+            .unwrap_or_else(|| test_report_query(ReportDefinition::DEFAULT_QUERY_NAME, "select 1"));
+        NewReportDraft {
+            title: String::from("Draft"),
+            description: None,
+            author: None,
+            sql_variant: first_query.sql_variant.clone(),
+            query_text: first_query.query_text.clone(),
+            query_parts: first_query.query_parts.clone(),
+            queries,
+            prompts: Vec::new(),
+            safe_mode: true,
+            connection_name: first_query.connection_name.clone(),
+            selected_schema: None,
+        }
+    }
+
+    /// Confirms duplicate query names block editor submission.
+    #[test]
+    fn duplicate_query_names_block_report_editor_submit() {
+        /*
+         * The file importer intentionally allows duplicate query names so the
+         * user can repair externally edited reports. The editor is stricter:
+         * Apply Changes/Create Report must stay blocked until each query tab
+         * has a unique name.
+         */
+        let draft = test_new_report_draft(vec![
+            test_report_query("Query 1", "select 1"),
+            test_report_query("Query 1", "select 2"),
+        ]);
+
+        assert!(
+            !query_names_are_unique(&draft.queries),
+            "The sensitivity helper should treat duplicate visible query names as invalid."
+        );
+        let validation_error = validate_report_queries(&draft)
+            .expect_err("Duplicate query names should block editor submission.");
+
+        assert_eq!(
+            validation_error.error.kind,
+            ValidationErrorKind::Naming,
+            "Duplicate names are a report-editing problem, not a SQL syntax warning."
+        );
+        assert!(
+            validation_error.error.blocks_submit(),
+            "Duplicate query names should not offer a continue-anyway path."
+        );
     }
 
     /// Confirms rendered prompt markers are converted into structured query parts.

@@ -1,0 +1,773 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::pango;
+use relm4::gtk::prelude::*;
+
+use crate::state::{
+    QueryMoveDirection, QueryPart, ReportQuery, can_add_report_query, delete_report_query,
+    move_report_query, rename_report_query, unique_report_query_name,
+};
+
+/// Stores query-list editor state shared by the Query tab controls.
+#[derive(Clone)]
+pub(crate) struct QueryEditorState {
+    /// Ordered queries currently being edited.
+    pub(crate) queries: Rc<RefCell<Vec<ReportQuery>>>,
+    /// Index of the query currently loaded into the SQL editor.
+    pub(crate) active_index: Rc<Cell<usize>>,
+}
+
+/// Stores widgets that make up the query list panel.
+#[derive(Clone)]
+pub(crate) struct QueryListPanel {
+    /// Root panel inserted into the Query tab.
+    pub(crate) root: gtk::Box,
+    /// Selectable list of report queries.
+    pub(crate) list: gtk::ListBox,
+    /// Moves the active query later in the list.
+    pub(crate) move_down_button: gtk::Button,
+    /// Moves the active query earlier in the list.
+    pub(crate) move_up_button: gtk::Button,
+    /// Adds a new query after the active query.
+    pub(crate) add_button: gtk::Button,
+}
+
+/// Supplies callbacks the query-list module needs from the owning editor.
+pub(crate) struct QueryListBehavior {
+    /// Parent window used for modal query action dialogs.
+    pub(crate) parent: gtk::Window,
+    /// Query list widgets controlled by this behavior.
+    pub(crate) panel: QueryListPanel,
+    /// Shared query state currently edited by the report dialog.
+    pub(crate) query_editor_state: QueryEditorState,
+    /// Saves current editor controls into the active query before switching.
+    pub(crate) on_save_active: Rc<dyn Fn()>,
+    /// Loads the supplied query into the owning editor controls.
+    pub(crate) on_load_query: Rc<dyn Fn(ReportQuery)>,
+    /// Updates Create/Apply sensitivity after query-list mutations.
+    pub(crate) on_refresh_submit: Rc<dyn Fn()>,
+}
+
+/// Builds the left-side query list shown on the Query tab.
+pub(crate) fn build_query_list_panel(query_editor_state: &QueryEditorState) -> QueryListPanel {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    panel.set_width_request(220);
+    panel.set_vexpand(true);
+    panel.add_css_class("query-list-panel");
+
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let title = gtk::Label::new(Some("Queries"));
+    title.set_xalign(0.0);
+    title.add_css_class("heading");
+    title.set_hexpand(true);
+    toolbar.append(&title);
+
+    let move_down_button = gtk::Button::from_icon_name("go-down-symbolic");
+    move_down_button.add_css_class("flat");
+    move_down_button.set_tooltip_text(Some("Move selected query down"));
+    let move_up_button = gtk::Button::from_icon_name("go-up-symbolic");
+    move_up_button.add_css_class("flat");
+    move_up_button.set_tooltip_text(Some("Move selected query up"));
+    let add_button = gtk::Button::from_icon_name("list-add-symbolic");
+    add_button.add_css_class("flat");
+    add_button.set_tooltip_text(Some("Add query"));
+    toolbar.append(&move_down_button);
+    toolbar.append(&move_up_button);
+    toolbar.append(&add_button);
+    panel.append(&toolbar);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.set_vexpand(true);
+    list.add_css_class("query-list");
+
+    refresh_query_list_rows(&list, query_editor_state);
+    if let Some(row) = list.row_at_index(0) {
+        list.select_row(Some(&row));
+    }
+    update_add_query_button_sensitivity(&add_button, query_editor_state);
+
+    panel.append(&list);
+    QueryListPanel {
+        root: panel,
+        list,
+        move_down_button,
+        move_up_button,
+        add_button,
+    }
+}
+
+/// Updates whether another query can be added to the edited report.
+fn update_add_query_button_sensitivity(
+    button: &gtk::Button,
+    query_editor_state: &QueryEditorState,
+) {
+    let can_add = {
+        let queries = query_editor_state.queries.borrow();
+        can_add_report_query(&queries)
+    };
+    button.set_sensitive(can_add);
+}
+
+/// Rebuilds query-list rows from the current draft query state.
+pub(crate) fn refresh_query_list_rows(list: &gtk::ListBox, query_editor_state: &QueryEditorState) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+
+    for query in query_editor_state.queries.borrow().iter() {
+        list.append(&build_query_list_row(query));
+    }
+
+    let active_index = query_editor_state.active_index.get() as i32;
+    if let Some(row) = list.row_at_index(active_index) {
+        list.select_row(Some(&row));
+    }
+}
+
+/// Rebuilds query-list rows and wires row-local menu actions.
+pub(crate) fn refresh_query_list_rows_with_actions(
+    list: &gtk::ListBox,
+    query_editor_state: &QueryEditorState,
+    on_rename: Rc<dyn Fn(usize)>,
+    on_delete: Rc<dyn Fn(usize)>,
+) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+
+    let queries = query_editor_state.queries.borrow();
+    let can_delete = queries.len() > 1;
+    for (index, query) in queries.iter().enumerate() {
+        list.append(&build_query_list_row_with_actions(
+            query,
+            index,
+            can_delete,
+            on_rename.clone(),
+            on_delete.clone(),
+        ));
+    }
+
+    let active_index = query_editor_state.active_index.get() as i32;
+    if let Some(row) = list.row_at_index(active_index) {
+        list.select_row(Some(&row));
+    }
+}
+
+/// Builds one query-list row with a persistent overflow-menu affordance.
+fn build_query_list_row(query: &ReportQuery) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_margin_top(4);
+    content.set_margin_bottom(4);
+    content.set_margin_start(4);
+    content.set_margin_end(4);
+
+    let name = gtk::Label::new(Some(&query.name));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    content.append(&name);
+
+    let overflow = gtk::MenuButton::new();
+    overflow.set_icon_name("view-more-symbolic");
+    overflow.add_css_class("flat");
+    overflow.set_tooltip_text(Some("Query actions"));
+    content.append(&overflow);
+
+    row.set_child(Some(&content));
+    row
+}
+
+/// Builds a query-list row with active menu callbacks for its current index.
+fn build_query_list_row_with_actions(
+    query: &ReportQuery,
+    index: usize,
+    can_delete: bool,
+    on_rename: Rc<dyn Fn(usize)>,
+    on_delete: Rc<dyn Fn(usize)>,
+) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_margin_top(4);
+    content.set_margin_bottom(4);
+    content.set_margin_start(4);
+    content.set_margin_end(4);
+
+    let name = gtk::Label::new(Some(&query.name));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    content.append(&name);
+
+    let overflow = gtk::MenuButton::new();
+    overflow.set_icon_name("view-more-symbolic");
+    overflow.add_css_class("flat");
+    overflow.set_tooltip_text(Some("Query actions"));
+
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    menu.set_margin_top(6);
+    menu.set_margin_bottom(6);
+    menu.set_margin_start(6);
+    menu.set_margin_end(6);
+
+    let rename_button = gtk::Button::with_label("Rename");
+    rename_button.add_css_class("flat");
+    {
+        let on_rename = on_rename.clone();
+        rename_button.connect_clicked(move |_| {
+            on_rename(index);
+        });
+    }
+    menu.append(&rename_button);
+
+    let delete_button = gtk::Button::with_label("Delete");
+    delete_button.add_css_class("flat");
+    delete_button.add_css_class("destructive-action");
+    delete_button.set_sensitive(can_delete);
+    if !can_delete {
+        delete_button.set_tooltip_text(Some("A report must contain at least one query."));
+    }
+    {
+        let on_delete = on_delete.clone();
+        delete_button.connect_clicked(move |_| {
+            on_delete(index);
+        });
+    }
+    menu.append(&delete_button);
+
+    let popover = gtk::Popover::builder()
+        .autohide(true)
+        .has_arrow(true)
+        .child(&menu)
+        .build();
+    overflow.set_popover(Some(&popover));
+    content.append(&overflow);
+
+    row.set_child(Some(&content));
+    row
+}
+
+/// Builds the initial query list used by the editor state.
+pub(crate) fn initial_queries_for_dialog(
+    initial_queries: &[ReportQuery],
+    sql_variant: &str,
+    query_text: &str,
+    query_parts: &[QueryPart],
+    connection_name: Option<String>,
+) -> Vec<ReportQuery> {
+    if !initial_queries.is_empty() {
+        return initial_queries.to_vec();
+    }
+
+    vec![ReportQuery::default_from_legacy(
+        sql_variant.to_string(),
+        query_text.to_string(),
+        query_parts.to_vec(),
+        connection_name,
+    )]
+}
+
+/// Installs selection, add, reorder, rename, and delete behavior for the query list.
+pub(crate) fn install_query_list_handlers(behavior: QueryListBehavior) {
+    let is_syncing_selection = Rc::new(Cell::new(false));
+    let refresh_row_actions = build_query_row_actions(&behavior, is_syncing_selection.clone());
+    refresh_query_list_rows_with_actions(
+        &behavior.panel.list,
+        &behavior.query_editor_state,
+        refresh_row_actions.0.clone(),
+        refresh_row_actions.1.clone(),
+    );
+
+    {
+        let query_editor_state = behavior.query_editor_state.clone();
+        let on_save_active = behavior.on_save_active.clone();
+        let on_load_query = behavior.on_load_query.clone();
+        let on_refresh_submit = behavior.on_refresh_submit.clone();
+        let is_syncing_selection = is_syncing_selection.clone();
+        behavior
+            .panel
+            .list
+            .connect_row_selected(move |_, selected_row| {
+                if is_syncing_selection.get() {
+                    return;
+                }
+                let Some(selected_row) = selected_row else {
+                    return;
+                };
+                let selected_index = selected_row.index();
+                if selected_index < 0 {
+                    return;
+                }
+                let selected_index = selected_index as usize;
+                if selected_index == query_editor_state.active_index.get() {
+                    return;
+                }
+
+                on_save_active();
+                query_editor_state.active_index.set(selected_index);
+                let query_to_load = query_editor_state
+                    .queries
+                    .borrow()
+                    .get(selected_index)
+                    .cloned();
+                if let Some(query) = query_to_load {
+                    /*
+                     * Loading a query sets the SQL text buffer, which fires the
+                     * buffer's changed signal immediately. Do not hold a RefCell
+                     * borrow while doing that, because validation callbacks read
+                     * the same query draft state.
+                     */
+                    on_load_query(query);
+                    on_refresh_submit();
+                }
+            });
+    }
+
+    {
+        let list = behavior.panel.list.clone();
+        let query_editor_state = behavior.query_editor_state.clone();
+        let on_save_active = behavior.on_save_active.clone();
+        let on_load_query = behavior.on_load_query.clone();
+        let on_refresh_submit = behavior.on_refresh_submit.clone();
+        let is_syncing_selection = is_syncing_selection.clone();
+        let on_rename = refresh_row_actions.0.clone();
+        let on_delete = refresh_row_actions.1.clone();
+        let add_button = behavior.panel.add_button.clone();
+        behavior.panel.add_button.connect_clicked(move |_| {
+            if !can_add_report_query(&query_editor_state.queries.borrow()) {
+                update_add_query_button_sensitivity(&add_button, &query_editor_state);
+                return;
+            }
+
+            on_save_active();
+            let mut queries = query_editor_state.queries.borrow_mut();
+            let active_index = query_editor_state.active_index.get();
+            let template = queries.get(active_index).cloned().unwrap_or_else(|| {
+                ReportQuery::default_from_legacy(
+                    String::from("Generic SQL"),
+                    String::new(),
+                    QueryPart::from_query_text(String::new()),
+                    None,
+                )
+            });
+            let query_name = unique_report_query_name(&queries, "Query");
+            queries.push(ReportQuery {
+                name: query_name,
+                sql_variant: template.sql_variant,
+                query_text: String::new(),
+                query_parts: QueryPart::from_query_text(String::new()),
+                connection_name: template.connection_name,
+            });
+            let new_index = queries.len() - 1;
+            drop(queries);
+
+            query_editor_state.active_index.set(new_index);
+            is_syncing_selection.set(true);
+            refresh_query_list_rows_with_actions(
+                &list,
+                &query_editor_state,
+                on_rename.clone(),
+                on_delete.clone(),
+            );
+            is_syncing_selection.set(false);
+            update_add_query_button_sensitivity(&add_button, &query_editor_state);
+            let query_to_load = query_editor_state.queries.borrow().get(new_index).cloned();
+            if let Some(query) = query_to_load {
+                /*
+                 * Loading the query updates shared editor widgets and can
+                 * synchronously run signal handlers. Keep the draft borrow out
+                 * of that path to avoid re-entrant RefCell panics.
+                 */
+                on_load_query(query);
+            }
+            on_refresh_submit();
+        });
+    }
+
+    install_query_move_button(
+        &behavior.panel.move_up_button,
+        &behavior.panel.list,
+        &behavior.query_editor_state,
+        behavior.on_save_active.clone(),
+        behavior.on_refresh_submit.clone(),
+        QueryMoveDirection::Up,
+        is_syncing_selection.clone(),
+        refresh_row_actions.0.clone(),
+        refresh_row_actions.1.clone(),
+    );
+    install_query_move_button(
+        &behavior.panel.move_down_button,
+        &behavior.panel.list,
+        &behavior.query_editor_state,
+        behavior.on_save_active.clone(),
+        behavior.on_refresh_submit.clone(),
+        QueryMoveDirection::Down,
+        is_syncing_selection,
+        refresh_row_actions.0,
+        refresh_row_actions.1,
+    );
+
+    (behavior.on_refresh_submit)();
+}
+
+/// Wires one query move button to reorder the active query.
+fn install_query_move_button(
+    button: &gtk::Button,
+    list: &gtk::ListBox,
+    query_editor_state: &QueryEditorState,
+    on_save_active: Rc<dyn Fn()>,
+    on_refresh_submit: Rc<dyn Fn()>,
+    direction: QueryMoveDirection,
+    is_syncing_selection: Rc<Cell<bool>>,
+    on_rename: Rc<dyn Fn(usize)>,
+    on_delete: Rc<dyn Fn(usize)>,
+) {
+    let list = list.clone();
+    let query_editor_state = query_editor_state.clone();
+    button.connect_clicked(move |_| {
+        on_save_active();
+        let active_index = query_editor_state.active_index.get();
+        let next_index = move_report_query(
+            &mut query_editor_state.queries.borrow_mut(),
+            active_index,
+            direction,
+        );
+        let Some(next_index) = next_index else {
+            return;
+        };
+        query_editor_state.active_index.set(next_index);
+        is_syncing_selection.set(true);
+        refresh_query_list_rows_with_actions(
+            &list,
+            &query_editor_state,
+            on_rename.clone(),
+            on_delete.clone(),
+        );
+        is_syncing_selection.set(false);
+        on_refresh_submit();
+    });
+}
+
+/// Creates row menu callbacks that can rebuild the list after mutations.
+fn build_query_row_actions(
+    behavior: &QueryListBehavior,
+    is_syncing_selection: Rc<Cell<bool>>,
+) -> (Rc<dyn Fn(usize)>, Rc<dyn Fn(usize)>) {
+    let on_rename: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
+    let on_delete: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
+
+    let rename_action: Rc<dyn Fn(usize)> = {
+        let parent = behavior.parent.clone();
+        let panel = behavior.panel.clone();
+        let query_editor_state = behavior.query_editor_state.clone();
+        let on_refresh_submit = behavior.on_refresh_submit.clone();
+        let on_rename = on_rename.clone();
+        let on_delete = on_delete.clone();
+        Rc::new(move |index| {
+            let current_name = query_editor_state
+                .queries
+                .borrow()
+                .get(index)
+                .map(|query| query.name.clone())
+                .unwrap_or_default();
+            if current_name.is_empty() {
+                return;
+            }
+
+            let on_accept = {
+                let parent_for_error = parent.clone();
+                let panel = panel.clone();
+                let query_editor_state = query_editor_state.clone();
+                let on_refresh_submit = on_refresh_submit.clone();
+                let on_rename = on_rename.clone();
+                let on_delete = on_delete.clone();
+                move |new_name: String| {
+                    if let Err(error) = rename_report_query(
+                        &mut query_editor_state.queries.borrow_mut(),
+                        index,
+                        &new_name,
+                    ) {
+                        show_query_error_dialog(&parent_for_error, "Rename Query", &error);
+                        return;
+                    }
+                    if let (Some(on_rename), Some(on_delete)) =
+                        (on_rename.borrow().clone(), on_delete.borrow().clone())
+                    {
+                        refresh_query_list_rows_with_actions(
+                            &panel.list,
+                            &query_editor_state,
+                            on_rename,
+                            on_delete,
+                        );
+                    }
+                    on_refresh_submit();
+                }
+            };
+            show_rename_query_dialog(&parent, &current_name, on_accept);
+        })
+    };
+
+    let delete_action: Rc<dyn Fn(usize)> = {
+        let parent = behavior.parent.clone();
+        let panel = behavior.panel.clone();
+        let query_editor_state = behavior.query_editor_state.clone();
+        let on_save_active = behavior.on_save_active.clone();
+        let on_load_query = behavior.on_load_query.clone();
+        let on_refresh_submit = behavior.on_refresh_submit.clone();
+        let on_rename = on_rename.clone();
+        let on_delete = on_delete.clone();
+        Rc::new(move |index| {
+            let query = query_editor_state.queries.borrow().get(index).cloned();
+            let Some(query) = query else {
+                return;
+            };
+            let on_confirm = {
+                let parent_for_error = parent.clone();
+                let panel = panel.clone();
+                let query_editor_state = query_editor_state.clone();
+                let on_save_active = on_save_active.clone();
+                let on_load_query = on_load_query.clone();
+                let on_refresh_submit = on_refresh_submit.clone();
+                let is_syncing_selection = is_syncing_selection.clone();
+                let on_rename = on_rename.clone();
+                let on_delete = on_delete.clone();
+                move || {
+                    on_save_active();
+                    if let Err(error) =
+                        delete_report_query(&mut query_editor_state.queries.borrow_mut(), index)
+                    {
+                        show_query_error_dialog(&parent_for_error, "Delete Query", &error);
+                        return;
+                    }
+
+                    let query_count = query_editor_state.queries.borrow().len();
+                    let next_index = if query_count == 0 {
+                        0
+                    } else {
+                        query_editor_state.active_index.get().min(query_count - 1)
+                    };
+                    query_editor_state.active_index.set(next_index);
+                    is_syncing_selection.set(true);
+                    if let (Some(on_rename), Some(on_delete)) =
+                        (on_rename.borrow().clone(), on_delete.borrow().clone())
+                    {
+                        refresh_query_list_rows_with_actions(
+                            &panel.list,
+                            &query_editor_state,
+                            on_rename,
+                            on_delete,
+                        );
+                    }
+                    is_syncing_selection.set(false);
+                    update_add_query_button_sensitivity(&panel.add_button, &query_editor_state);
+                    let query_to_load =
+                        query_editor_state.queries.borrow().get(next_index).cloned();
+                    if let Some(query) = query_to_load {
+                        /*
+                         * Text-buffer updates emit changed signals before this
+                         * callback returns, so the immutable query-list borrow
+                         * must be dropped before loading the query controls.
+                         */
+                        on_load_query(query);
+                    }
+                    on_refresh_submit();
+                }
+            };
+            show_delete_query_confirmation_dialog(&parent, &query, on_confirm);
+        })
+    };
+
+    on_rename.replace(Some(rename_action.clone()));
+    on_delete.replace(Some(delete_action.clone()));
+
+    {
+        let on_rename = rename_action.clone();
+        behavior.panel.list.connect_row_activated(move |_, row| {
+            let index = row.index();
+            if index >= 0 {
+                on_rename(index as usize);
+            }
+        });
+    }
+
+    (rename_action, delete_action)
+}
+
+/// Shows a small modal dialog used to rename one query.
+fn show_rename_query_dialog<F>(parent: &gtk::Window, current_name: &str, on_accept: F)
+where
+    F: Fn(String) + 'static,
+{
+    let dialog = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("Rename Query")
+        .default_width(420)
+        .default_height(140)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+
+    let label = gtk::Label::new(Some("Query name"));
+    label.set_xalign(0.0);
+    let entry = gtk::Entry::new();
+    entry.set_text(current_name);
+    entry.select_region(0, -1);
+
+    let error_label = gtk::Label::new(None);
+    error_label.add_css_class("report-required-message");
+    error_label.set_xalign(0.0);
+    error_label.set_visible(false);
+
+    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    button_row.set_halign(gtk::Align::End);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let rename_button = gtk::Button::with_label("Rename");
+    rename_button.add_css_class("suggested-action");
+
+    {
+        let rename_button = rename_button.clone();
+        let error_label = error_label.clone();
+        entry.connect_changed(move |entry| {
+            let is_blank = entry.text().trim().is_empty();
+            rename_button.set_sensitive(!is_blank);
+            error_label.set_visible(is_blank);
+            if is_blank {
+                error_label.set_text("Required");
+            }
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        cancel_button.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        let entry = entry.clone();
+        rename_button.connect_clicked(move |_| {
+            on_accept(entry.text().to_string());
+            dialog.close();
+        });
+    }
+
+    button_row.append(&cancel_button);
+    button_row.append(&rename_button);
+    root.append(&label);
+    root.append(&entry);
+    root.append(&error_label);
+    root.append(&button_row);
+    dialog.set_child(Some(&root));
+    dialog.present();
+    entry.grab_focus();
+}
+
+/// Confirms deletion of a named query before mutating the draft list.
+fn show_delete_query_confirmation_dialog<F>(
+    parent: &gtk::Window,
+    query: &ReportQuery,
+    on_confirm: F,
+) where
+    F: Fn() + 'static,
+{
+    let dialog = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("Delete Query")
+        .default_width(460)
+        .default_height(170)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+
+    let detail = if query.query_text.trim().is_empty() {
+        "This cannot be undone."
+    } else {
+        "This query contains SQL text. Deleting it will also delete that SQL. This cannot be undone."
+    };
+    let message = gtk::Label::new(Some(&format!("Delete query '{}'?\n\n{detail}", query.name)));
+    message.set_xalign(0.0);
+    message.set_wrap(true);
+
+    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    button_row.set_halign(gtk::Align::End);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let delete_button = gtk::Button::with_label("Delete");
+    delete_button.add_css_class("destructive-action");
+
+    {
+        let dialog = dialog.clone();
+        cancel_button.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        delete_button.connect_clicked(move |_| {
+            on_confirm();
+            dialog.close();
+        });
+    }
+
+    button_row.append(&cancel_button);
+    button_row.append(&delete_button);
+    root.append(&message);
+    root.append(&button_row);
+    dialog.set_child(Some(&root));
+    dialog.present();
+}
+
+/// Shows a small error dialog for query-list actions.
+fn show_query_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
+    let dialog = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title(title)
+        .default_width(420)
+        .default_height(140)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+
+    let label = gtk::Label::new(Some(message));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+
+    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    button_row.set_halign(gtk::Align::End);
+    let ok_button = gtk::Button::with_label("OK");
+    {
+        let dialog = dialog.clone();
+        ok_button.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+
+    button_row.append(&ok_button);
+    root.append(&label);
+    root.append(&button_row);
+    dialog.set_child(Some(&root));
+    dialog.present();
+}

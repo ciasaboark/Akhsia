@@ -3,10 +3,14 @@ use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 mod connection_manager;
 pub(crate) mod odbc;
 mod parameters;
+mod schedule;
 pub(crate) mod sqlite;
 
 pub(crate) use connection_manager::ConnectionManager;
-pub(crate) use parameters::{ExecutableQuery, QueryParameter, build_executable_query};
+pub(crate) use parameters::{
+    ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
+};
+pub(crate) use schedule::{initial_query_execution_order, refresh_query_execution_order};
 
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]

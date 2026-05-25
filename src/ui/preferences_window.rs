@@ -5,7 +5,8 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::app_settings::{
-    AppSettings, NullDisplayMode, PreferenceValue, TableMinimapMode, TableTextStylePreference,
+    AppSettings, MINIMAP_DIFF_SENSITIVITY_MAX, MINIMAP_DIFF_SENSITIVITY_MIN, NullDisplayMode,
+    PreferenceValue, TableMinimapMode, TableTextStylePreference,
 };
 
 use super::font_style_dialog::show_font_style_dialog;
@@ -120,6 +121,11 @@ fn build_layouts_page(
     page.append(&subsection_header("Minimap"));
     page.append(&minimap_mode_row(
         settings.view.table_layout.minimap_mode,
+        on_change.clone(),
+    ));
+    page.append(&minimap_diff_row(
+        settings.view.table_layout.minimap_show_diff,
+        settings.view.table_layout.minimap_diff_sensitivity,
         on_change,
     ));
     scrolling_page(page)
@@ -326,6 +332,66 @@ fn minimap_mode_row(
         );
     });
     row.append(&combo);
+    row
+}
+
+/// Builds the minimap diff overlay preference row.
+fn minimap_diff_row(
+    show_diff: bool,
+    sensitivity: f64,
+    on_change: Rc<dyn Fn(String, PreferenceValue)>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_hexpand(true);
+
+    let check = gtk::CheckButton::with_label("Show Diff");
+    check.set_active(show_diff);
+    row.append(&check);
+
+    let label = gtk::Label::new(Some("Sensitivity"));
+    label.set_xalign(0.0);
+    row.append(&label);
+
+    let scale = gtk::Scale::with_range(
+        gtk::Orientation::Horizontal,
+        MINIMAP_DIFF_SENSITIVITY_MIN,
+        MINIMAP_DIFF_SENSITIVITY_MAX,
+        0.01,
+    );
+    scale.set_hexpand(true);
+    scale.set_draw_value(false);
+    scale.set_sensitive(show_diff);
+    scale.set_value(sensitivity.clamp(MINIMAP_DIFF_SENSITIVITY_MIN, MINIMAP_DIFF_SENSITIVITY_MAX));
+    row.append(&scale);
+
+    check.connect_toggled({
+        let on_change = on_change.clone();
+        let scale = scale.clone();
+        move |check| {
+            /*
+             * The sensitivity value is still persisted while disabled. Only the
+             * slider sensitivity changes, so re-enabling diff overlays restores
+             * the user's previous threshold.
+             */
+            scale.set_sensitive(check.is_active());
+            on_change(
+                String::from("view.table_layout.minimap_show_diff"),
+                PreferenceValue::Bool(check.is_active()),
+            );
+        }
+    });
+
+    scale.connect_value_changed(move |scale| {
+        on_change(
+            String::from("view.table_layout.minimap_diff_sensitivity"),
+            PreferenceValue::Float(
+                scale
+                    .value()
+                    .clamp(MINIMAP_DIFF_SENSITIVITY_MIN, MINIMAP_DIFF_SENSITIVITY_MAX),
+            ),
+        );
+    });
+
     row
 }
 

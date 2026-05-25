@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
-use crate::state::{QueryPart, ReportDefinition, ReportLayout, ReportPreview, ReportPrompt};
+use crate::state::{
+    QueryPart, ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery,
+};
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 3;
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 4;
 
 /// Writes the newest `.akh` file format to disk for the supplied report.
 pub(crate) fn save_report(
@@ -14,21 +16,18 @@ pub(crate) fn save_report(
     report: &ReportDefinition,
     preview: Option<PersistedReportPreview<'_>>,
 ) -> Result<(), String> {
-    let stored_report = StoredReportV3 {
+    let stored_report = StoredReportV4 {
         format_version: CURRENT_REPORT_FORMAT_VERSION,
         created_with: CreatedWith {
             app_name: "Akhsia",
             app_version: env!("CARGO_PKG_VERSION"),
         },
-        report: StoredReportBody {
+        report: StoredReportBodyV4 {
             title: report.title.clone(),
             description: report.description.clone(),
             author: report.author.clone(),
-            sql_variant: report.sql_variant.clone(),
-            query_text: report.query_text.clone(),
-            query_parts: report.query_parts.clone(),
             safe_mode: report.safe_mode,
-            connection_name: report.connection_name.clone(),
+            queries: report.queries_for_storage(),
             selected_schema: report.selected_schema.clone(),
             layout: report.layout,
             prompts: report.prompts.clone(),
@@ -80,13 +79,25 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         .ok_or_else(|| String::from("Report file is missing an integer format_version."))?;
 
     match format_version {
-        1 => import_report_v1(raw_value),
-        2 => import_report_v2(raw_value),
-        3 => import_report_v3(raw_value),
+        1 => import_report_v1(raw_value)
+            .map_err(|error| legacy_upgrade_error(path, format_version, error)),
+        2 => import_report_v2(raw_value)
+            .map_err(|error| legacy_upgrade_error(path, format_version, error)),
+        3 => import_report_v3(raw_value)
+            .map_err(|error| legacy_upgrade_error(path, format_version, error)),
+        4 => import_report_v4(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
     }
+}
+
+/// Formats a legacy upgrade failure with the source file and starting version.
+fn legacy_upgrade_error(path: &Path, format_version: u64, reason: String) -> String {
+    format!(
+        "Error opening file {}. Unable to upgrade legacy v{format_version} to the current format: {reason}",
+        path.display()
+    )
 }
 
 /// Returns the path that should actually be written after normalizing the extension.
@@ -104,13 +115,13 @@ pub(crate) fn normalize_report_path(path: &Path) -> PathBuf {
 
 /// Stores the newest persisted report file payload.
 #[derive(Serialize)]
-struct StoredReportV3 {
+struct StoredReportV4 {
     /// Declares which on-disk schema this file follows.
     format_version: u32,
     /// Identifies the app version that wrote this file.
     created_with: CreatedWith<'static>,
     /// Stores the user-authored report definition.
-    report: StoredReportBody,
+    report: StoredReportBodyV4,
     /// Reserves space for future execution metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     last_run: Option<StoredLastRun>,
@@ -124,33 +135,10 @@ fn import_report_v1(raw_value: serde_json::Value) -> Result<ReportDefinition, St
     let stored_report: StoredReportV1Imported = serde_json::from_value(raw_value)
         .map_err(|error| format!("Unable to decode v1 report file: {error}"))?;
 
-    if stored_report.report.sql_variant.trim().is_empty() {
-        return Err(String::from("Imported report is missing its sql_variant."));
-    }
-    if stored_report.report.query_text.trim().is_empty() {
-        return Err(String::from("Imported report is missing its query_text."));
-    }
-
-    let title = if stored_report.report.title.trim().is_empty() {
-        String::from("Untitled Report")
-    } else {
-        stored_report.report.title
-    };
-
-    Ok(ReportDefinition {
-        title,
-        description: stored_report.report.description,
-        author: stored_report.report.author,
-        sql_variant: stored_report.report.sql_variant,
-        query_text: stored_report.report.query_text.clone(),
-        query_parts: QueryPart::from_query_text(stored_report.report.query_text),
-        safe_mode: stored_report.report.safe_mode,
-        connection_name: stored_report.report.connection_name,
-        selected_schema: None,
-        layout: ReportLayout::Table,
-        zoom_percent: stored_report.report.zoom_percent,
-        prompts: Vec::new(),
-    })
+    let v2 = open_akh_v1_to_v2(stored_report)?;
+    let v3 = open_akh_v2_to_v3(v2)?;
+    let v4 = open_akh_v3_to_v4(v3)?;
+    open_akh_v4_current(v4)
 }
 
 /// Imports report format version 2 into the current in-memory report model.
@@ -158,33 +146,9 @@ fn import_report_v2(raw_value: serde_json::Value) -> Result<ReportDefinition, St
     let stored_report: StoredReportV2Imported = serde_json::from_value(raw_value)
         .map_err(|error| format!("Unable to decode v2 report file: {error}"))?;
 
-    if stored_report.report.sql_variant.trim().is_empty() {
-        return Err(String::from("Imported report is missing its sql_variant."));
-    }
-    if stored_report.report.query_text.trim().is_empty() {
-        return Err(String::from("Imported report is missing its query_text."));
-    }
-
-    let title = if stored_report.report.title.trim().is_empty() {
-        String::from("Untitled Report")
-    } else {
-        stored_report.report.title
-    };
-
-    Ok(ReportDefinition {
-        title,
-        description: stored_report.report.description,
-        author: None,
-        sql_variant: stored_report.report.sql_variant,
-        query_text: stored_report.report.query_text.clone(),
-        query_parts: QueryPart::from_query_text(stored_report.report.query_text),
-        safe_mode: stored_report.report.safe_mode,
-        connection_name: stored_report.report.connection_name,
-        selected_schema: None,
-        layout: stored_report.report.layout,
-        zoom_percent: stored_report.report.zoom_percent,
-        prompts: stored_report.report.prompts,
-    })
+    let v3 = open_akh_v2_to_v3(stored_report)?;
+    let v4 = open_akh_v3_to_v4(v3)?;
+    open_akh_v4_current(v4)
 }
 
 /// Imports report format version 3 into the current in-memory report model.
@@ -192,14 +156,152 @@ fn import_report_v3(raw_value: serde_json::Value) -> Result<ReportDefinition, St
     let stored_report: StoredReportV3Imported = serde_json::from_value(raw_value)
         .map_err(|error| format!("Unable to decode v3 report file: {error}"))?;
 
+    let v4 = open_akh_v3_to_v4(stored_report)?;
+    open_akh_v4_current(v4)
+}
+
+/// Imports report format version 4 into the current in-memory report model.
+fn import_report_v4(raw_value: serde_json::Value) -> Result<ReportDefinition, String> {
+    let stored_report: StoredReportV4Imported = serde_json::from_value(raw_value)
+        .map_err(|error| format!("Unable to decode v4 report file: {error}"))?;
+    open_akh_v4_current(stored_report)
+}
+
+/// Upgrades an importable v1 report payload to the v2 persisted shape.
+fn open_akh_v1_to_v2(
+    stored_report: StoredReportV1Imported,
+) -> Result<StoredReportV2Imported, String> {
     if stored_report.report.sql_variant.trim().is_empty() {
-        return Err(String::from("Imported report is missing its sql_variant."));
+        return Err(String::from("v1 report is missing its sql_variant."));
     }
     if stored_report.report.query_text.trim().is_empty() {
-        return Err(String::from("Imported report is missing its query_text."));
+        return Err(String::from("v1 report is missing its query_text."));
+    }
+
+    Ok(StoredReportV2Imported {
+        format_version: 2,
+        report: StoredReportBodyV2Imported {
+            title: stored_report.report.title,
+            description: stored_report.report.description,
+            author: stored_report.report.author,
+            sql_variant: stored_report.report.sql_variant,
+            query_text: stored_report.report.query_text,
+            safe_mode: stored_report.report.safe_mode,
+            connection_name: stored_report.report.connection_name,
+            layout: ReportLayout::Table,
+            zoom_percent: stored_report.report.zoom_percent,
+            prompts: Vec::new(),
+        },
+    })
+}
+
+/// Upgrades an importable v2 report payload to the v3 persisted shape.
+fn open_akh_v2_to_v3(
+    stored_report: StoredReportV2Imported,
+) -> Result<StoredReportV3Imported, String> {
+    if stored_report.report.sql_variant.trim().is_empty() {
+        return Err(String::from("v2 report is missing its sql_variant."));
+    }
+    if stored_report.report.query_text.trim().is_empty() {
+        return Err(String::from("v2 report is missing its query_text."));
+    }
+
+    Ok(StoredReportV3Imported {
+        format_version: 3,
+        report: StoredReportBodyV3Imported {
+            title: stored_report.report.title,
+            description: stored_report.report.description,
+            author: stored_report.report.author,
+            sql_variant: stored_report.report.sql_variant,
+            query_text: stored_report.report.query_text.clone(),
+            query_parts: QueryPart::from_query_text(stored_report.report.query_text),
+            safe_mode: stored_report.report.safe_mode,
+            connection_name: stored_report.report.connection_name,
+            selected_schema: None,
+            layout: stored_report.report.layout,
+            zoom_percent: stored_report.report.zoom_percent,
+            prompts: stored_report.report.prompts,
+        },
+    })
+}
+
+/// Upgrades an importable v3 report payload to the v4 persisted shape.
+fn open_akh_v3_to_v4(
+    stored_report: StoredReportV3Imported,
+) -> Result<StoredReportV4Imported, String> {
+    if stored_report.report.sql_variant.trim().is_empty() {
+        return Err(String::from("v3 report is missing its sql_variant."));
+    }
+    if stored_report.report.query_text.trim().is_empty() {
+        return Err(String::from("v3 report is missing its query_text."));
     }
     if stored_report.report.query_parts.is_empty() {
-        return Err(String::from("Imported report is missing its query_parts."));
+        return Err(String::from("v3 report is missing its query_parts."));
+    }
+
+    let query_parts = QueryPart::normalize_reserved_schema_tokens(stored_report.report.query_parts);
+    let query = ReportQuery::default_from_legacy(
+        stored_report.report.sql_variant,
+        stored_report.report.query_text,
+        query_parts,
+        stored_report.report.connection_name,
+    );
+
+    Ok(StoredReportV4Imported {
+        format_version: 4,
+        report: StoredReportBodyV4Imported {
+            title: stored_report.report.title,
+            description: stored_report.report.description,
+            author: stored_report.report.author,
+            safe_mode: stored_report.report.safe_mode,
+            queries: vec![query],
+            selected_schema: stored_report.report.selected_schema,
+            layout: stored_report.report.layout,
+            zoom_percent: stored_report.report.zoom_percent,
+            prompts: stored_report.report.prompts,
+        },
+    })
+}
+
+/// Converts a current v4 persisted payload into the in-memory report model.
+fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDefinition, String> {
+    if stored_report.report.queries.is_empty() {
+        return Err(String::from("Imported report is missing its queries."));
+    }
+
+    let mut queries = Vec::with_capacity(stored_report.report.queries.len());
+    for query in stored_report.report.queries {
+        if query.name.trim().is_empty() {
+            return Err(String::from(
+                "Imported report contains a query without a name.",
+            ));
+        }
+        if query.sql_variant.trim().is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its sql_variant.",
+                query.name
+            ));
+        }
+        if query.query_text.trim().is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its query_text.",
+                query.name
+            ));
+        }
+        if query.query_parts.is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its query_parts.",
+                query.name
+            ));
+        }
+
+        queries.push(ReportQuery {
+            name: query.name,
+            sql_variant: query.sql_variant,
+            query_text: query.query_text,
+            query_parts: QueryPart::normalize_reserved_schema_tokens(query.query_parts),
+            connection_name: query.connection_name,
+        });
     }
 
     let title = if stored_report.report.title.trim().is_empty() {
@@ -208,15 +310,21 @@ fn import_report_v3(raw_value: serde_json::Value) -> Result<ReportDefinition, St
         stored_report.report.title
     };
 
+    let first_query = queries
+        .first()
+        .expect("v4 import validated at least one query")
+        .clone();
+
     Ok(ReportDefinition {
         title,
         description: stored_report.report.description,
         author: stored_report.report.author,
-        sql_variant: stored_report.report.sql_variant,
-        query_text: stored_report.report.query_text,
-        query_parts: QueryPart::normalize_reserved_schema_tokens(stored_report.report.query_parts),
+        sql_variant: first_query.sql_variant.clone(),
+        query_text: first_query.query_text.clone(),
+        query_parts: first_query.query_parts.clone(),
         safe_mode: stored_report.report.safe_mode,
-        connection_name: stored_report.report.connection_name,
+        connection_name: first_query.connection_name.clone(),
+        queries,
         selected_schema: stored_report.report.selected_schema,
         layout: stored_report.report.layout,
         zoom_percent: stored_report.report.zoom_percent,
@@ -233,9 +341,9 @@ struct CreatedWith<'a> {
     app_version: &'a str,
 }
 
-/// Stores the actual saveable report contents.
+/// Stores the v4 saveable report contents.
 #[derive(Serialize)]
-struct StoredReportBody {
+struct StoredReportBodyV4 {
     /// Human-readable report title.
     title: String,
     /// Optional user-authored description.
@@ -244,17 +352,10 @@ struct StoredReportBody {
     /// Optional user-authored author or owner information.
     #[serde(skip_serializing_if = "Option::is_none")]
     author: Option<String>,
-    /// SQL dialect associated with the report.
-    sql_variant: String,
-    /// SQL text that will be edited and run by the application.
-    query_text: String,
-    /// Structured SQL parts that distinguish prompt references from plain text.
-    query_parts: Vec<QueryPart>,
     /// Whether the report editor should prevent unsafe SQL statements.
     safe_mode: bool,
-    /// Saved connection name used to look up the preferred runtime connection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    connection_name: Option<String>,
+    /// Ordered named queries stored in this report.
+    queries: Vec<ReportQuery>,
     /// Saved schema name used by the reserved schema query token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_schema: Option<String>,
@@ -292,6 +393,15 @@ struct StoredReportV3Imported {
     report: StoredReportBodyV3Imported,
 }
 
+/// Stores the importable v4 report file payload.
+#[derive(Deserialize)]
+struct StoredReportV4Imported {
+    /// Declares which on-disk schema this file follows.
+    format_version: u32,
+    /// Stores the user-authored report definition.
+    report: StoredReportBodyV4Imported,
+}
+
 /// Stores the importable report body for schema version 1.
 #[derive(Deserialize)]
 struct StoredReportBodyImported {
@@ -326,6 +436,9 @@ struct StoredReportBodyV2Imported {
     /// Optional user-authored description.
     #[serde(default)]
     description: Option<String>,
+    /// Optional user-authored author or owner information preserved by staged upgrades.
+    #[serde(default)]
+    author: Option<String>,
     /// SQL dialect associated with the report.
     sql_variant: String,
     /// SQL text that will be edited and run by the application.
@@ -382,6 +495,35 @@ struct StoredReportBodyV3Imported {
     prompts: Vec<ReportPrompt>,
 }
 
+/// Stores the importable report body for schema version 4.
+#[derive(Deserialize)]
+struct StoredReportBodyV4Imported {
+    /// Human-readable report title.
+    title: String,
+    /// Optional user-authored description.
+    #[serde(default)]
+    description: Option<String>,
+    /// Optional user-authored author or owner information.
+    #[serde(default)]
+    author: Option<String>,
+    /// Whether the report editor should prevent unsafe SQL statements.
+    #[serde(default = "default_safe_mode")]
+    safe_mode: bool,
+    /// Ordered named queries stored in this report.
+    queries: Vec<ReportQuery>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(default)]
+    selected_schema: Option<String>,
+    /// Saved workspace layout engine.
+    layout: ReportLayout,
+    /// Saved document zoom percentage.
+    #[serde(default = "default_zoom_percent")]
+    zoom_percent: f64,
+    /// Prompt variables defined for the report query.
+    #[serde(default)]
+    prompts: Vec<ReportPrompt>,
+}
+
 /// Reserves the future structure for non-sensitive execution metadata.
 #[derive(Serialize)]
 struct StoredLastRun {}
@@ -423,9 +565,13 @@ fn default_safe_mode() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PersistedReportPreview, import_report_v1, import_report_v2, save_report};
+    use super::{
+        PersistedReportPreview, StoredReportBodyImported, StoredReportBodyV2Imported,
+        StoredReportV1Imported, StoredReportV2Imported, import_report_v1, import_report_v2,
+        import_report_v3, import_report_v4, open_akh_v1_to_v2, open_akh_v2_to_v3, save_report,
+    };
     use crate::state::{
-        PromptDataType, PromptStringConfig, QueryPart, ReportDefinition, ReportLayout,
+        PromptDataType, PromptStringConfig, QueryPart, ReportDefinition, ReportLayout, ReportQuery,
     };
 
     /// Confirms legacy v1 reports default into the table renderer.
@@ -455,6 +601,120 @@ mod tests {
             QueryPart::from_query_text(String::from("select 1")),
             "Legacy v1 SQL should be wrapped in one structured text query part."
         );
+        assert_eq!(
+            imported.queries.len(),
+            1,
+            "Legacy v1 reports should be upgraded into exactly one named query."
+        );
+        assert_eq!(
+            imported.queries[0].name,
+            ReportDefinition::DEFAULT_QUERY_NAME,
+            "The upgraded v1 query should use the default numbered query name."
+        );
+    }
+
+    /// Confirms a v1 payload upgrades exactly one schema step to v2.
+    #[test]
+    fn upgrades_v1_payload_to_v2_payload() {
+        /*
+         * The migration pipeline must make forward progress one version at a
+         * time. If a migration accidentally returns the same version, a future
+         * loop-based upgrader could get stuck trying the same step forever.
+         */
+        let upgraded = open_akh_v1_to_v2(StoredReportV1Imported {
+            format_version: 1,
+            report: StoredReportBodyImported {
+                title: String::from("Legacy"),
+                description: Some(String::from("Old description")),
+                author: Some(String::from("Original Author")),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("select 1"),
+                safe_mode: true,
+                connection_name: Some(String::from("Warehouse")),
+                zoom_percent: 125.0,
+            },
+        })
+        .expect("A valid v1 payload should upgrade to v2.");
+
+        assert_eq!(
+            upgraded.format_version, 2,
+            "The v1 upgrader must return the next format version exactly."
+        );
+        assert_eq!(
+            upgraded.report.layout,
+            ReportLayout::Table,
+            "v1 reports should gain the v2 table-layout default during upgrade."
+        );
+        assert_eq!(
+            upgraded.report.author.as_deref(),
+            Some("Original Author"),
+            "Staged upgrades should preserve v1 author data even though disk v2 did not require it."
+        );
+    }
+
+    /// Confirms a v2 payload upgrades exactly one schema step to v3.
+    #[test]
+    fn upgrades_v2_payload_to_v3_payload() {
+        /*
+         * v3 introduced structured query parts. The v2 upgrader should derive
+         * those parts from the plain query text and advance exactly one version.
+         */
+        let upgraded = open_akh_v2_to_v3(StoredReportV2Imported {
+            format_version: 2,
+            report: StoredReportBodyV2Imported {
+                title: String::from("Prompt Report"),
+                description: None,
+                author: None,
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                safe_mode: true,
+                connection_name: None,
+                layout: ReportLayout::Table,
+                zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+                prompts: Vec::new(),
+            },
+        })
+        .expect("A valid v2 payload should upgrade to v3.");
+
+        assert_eq!(
+            upgraded.format_version, 3,
+            "The v2 upgrader must return the next format version exactly."
+        );
+        assert_eq!(
+            upgraded.report.query_parts,
+            QueryPart::from_query_text(String::from("select 1")),
+            "v2 SQL text should become v3 structured text query parts."
+        );
+    }
+
+    /// Confirms staged upgrades fail before advancing malformed payloads.
+    #[test]
+    fn staged_upgrade_rejects_invalid_payload_before_next_version() {
+        /*
+         * Invalid source payloads should fail at the migration that understands
+         * that source version. Returning a partially upgraded payload would
+         * make the final error harder to diagnose and could hide bad files.
+         */
+        let result = open_akh_v2_to_v3(StoredReportV2Imported {
+            format_version: 2,
+            report: StoredReportBodyV2Imported {
+                title: String::from("Broken"),
+                description: None,
+                author: None,
+                sql_variant: String::from("SQLite"),
+                query_text: String::new(),
+                safe_mode: true,
+                connection_name: None,
+                layout: ReportLayout::Table,
+                zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+                prompts: Vec::new(),
+            },
+        });
+
+        assert!(
+            result.is_err(),
+            "The v2 upgrader should reject missing query text instead of producing malformed v3."
+        );
     }
 
     /// Confirms v2 report files require the explicit layout field.
@@ -476,6 +736,144 @@ mod tests {
         assert!(
             imported.is_err(),
             "A v2 report without a layout field should be rejected."
+        );
+    }
+
+    /// Confirms v3 reports are upgraded into one named query.
+    #[test]
+    fn imports_v3_reports_as_default_query() {
+        /*
+         * Format v3 stored one query directly on the report body. The v4
+         * in-memory model should preserve that SQL but wrap it as a named
+         * query so the editor and result tabs have a stable label.
+         */
+        let imported = import_report_v3(serde_json::json!({
+            "format_version": 3,
+            "report": {
+                "title": "Single Query",
+                "sql_variant": "SQLite",
+                "query_text": "select * from ??schema??.device_log",
+                "query_parts": [
+                    { "kind": "text", "value": "select * from " },
+                    { "kind": "selected_schema" },
+                    { "kind": "text", "value": ".device_log" }
+                ],
+                "safe_mode": true,
+                "connection_name": "Local",
+                "selected_schema": "main",
+                "layout": "table"
+            }
+        }))
+        .expect("v3 report import should upgrade to the current in-memory model.");
+
+        assert_eq!(imported.queries.len(), 1);
+        assert_eq!(
+            imported.queries[0].name,
+            ReportDefinition::DEFAULT_QUERY_NAME
+        );
+        assert_eq!(imported.queries[0].sql_variant, "SQLite");
+        assert_eq!(
+            imported.queries[0].connection_name.as_deref(),
+            Some("Local")
+        );
+        assert!(
+            imported.queries[0]
+                .query_parts
+                .iter()
+                .any(|part| matches!(part, QueryPart::SelectedSchema)),
+            "The v3 structured schema token should survive the numbered-query upgrade."
+        );
+    }
+
+    /// Confirms v4 reports can store more than one named query.
+    #[test]
+    fn imports_v4_reports_with_multiple_queries() {
+        /*
+         * Multi-query reports are order-sensitive because result tabs mirror
+         * the query list. Verify the importer preserves both query names and
+         * ordering while also filling the temporary legacy fields from the
+         * first query.
+         */
+        let imported = import_report_v4(serde_json::json!({
+            "format_version": 4,
+            "report": {
+                "title": "Multi Query",
+                "safe_mode": true,
+                "layout": "table",
+                "queries": [
+                    {
+                        "name": "Default",
+                        "sql_variant": "SQLite",
+                        "query_text": "select 1",
+                        "query_parts": [{ "kind": "text", "value": "select 1" }],
+                        "connection_name": "Local"
+                    },
+                    {
+                        "name": "Audit",
+                        "sql_variant": "SQLite",
+                        "query_text": "select 2",
+                        "query_parts": [{ "kind": "text", "value": "select 2" }],
+                        "connection_name": "Local"
+                    }
+                ]
+            }
+        }))
+        .expect("v4 report import should support multiple named queries.");
+
+        assert_eq!(imported.queries.len(), 2);
+        assert_eq!(imported.queries[0].name, "Default");
+        assert_eq!(imported.queries[1].name, "Audit");
+        assert_eq!(
+            imported.query_text, "select 1",
+            "Compatibility fields should mirror the first query until the runtime is fully multi-query aware."
+        );
+    }
+
+    /// Confirms v4 import tolerates duplicate query names from external files.
+    #[test]
+    fn imports_v4_reports_with_duplicate_query_names() {
+        /*
+         * A .akh file may have been edited by hand or generated by another
+         * tool. Loading should be permissive so the user can repair the report
+         * in Akhsia, while the report editor remains responsible for blocking
+         * Apply Changes until the duplicate names are fixed.
+         */
+        let imported = import_report_v4(serde_json::json!({
+            "format_version": 4,
+            "report": {
+                "title": "Duplicate Names",
+                "safe_mode": true,
+                "layout": "table",
+                "queries": [
+                    {
+                        "name": "Default",
+                        "sql_variant": "SQLite",
+                        "query_text": "select 1",
+                        "query_parts": [{ "kind": "text", "value": "select 1" }],
+                        "connection_name": "Local"
+                    },
+                    {
+                        "name": "Default",
+                        "sql_variant": "SQLite",
+                        "query_text": "select 2",
+                        "query_parts": [{ "kind": "text", "value": "select 2" }],
+                        "connection_name": "Local"
+                    }
+                ]
+            }
+        }))
+        .expect(
+            "v4 report import should allow duplicate query names so the editor can repair them.",
+        );
+
+        assert_eq!(
+            imported
+                .queries
+                .iter()
+                .map(|query| query.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Default", "Default"],
+            "The importer should preserve duplicate names rather than silently renaming them."
         );
     }
 
@@ -503,6 +901,7 @@ mod tests {
             query_parts: QueryPart::from_query_text(String::from("select 1")),
             safe_mode: true,
             connection_name: None,
+            queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -526,6 +925,10 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
+        assert_eq!(
+            json["format_version"], 4,
+            "Saving should write the new v4 multi-query report format."
+        );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
             "Saved previews should declare the PNG MIME type."
@@ -571,6 +974,7 @@ mod tests {
             ],
             safe_mode: true,
             connection_name: None,
+            queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -611,13 +1015,76 @@ mod tests {
             "Saved prompts should preserve the selected prompt data type."
         );
         assert_eq!(
-            json["report"]["query_parts"][1]["variable_name"], "customer_name",
-            "Saved v3 reports should preserve structured prompt query parts."
+            json["report"]["queries"][0]["query_parts"][1]["variable_name"], "customer_name",
+            "Saved v4 reports should preserve structured prompt query parts inside the first query."
         );
         assert_eq!(
             QueryPart::render(&report.query_parts),
             "select ??customer_name??",
             "Structured query parts should render back into the editor-visible prompt syntax."
+        );
+    }
+
+    /// Confirms save_report writes multiple query definitions in v4 shape.
+    #[test]
+    fn saves_v4_reports_with_multiple_queries() {
+        /*
+         * The v4 file format is the first format that can persist more than
+         * one query. This test protects both query ordering and query-local
+         * connection/dialect fields before the editor UI starts writing them.
+         */
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-report-multi-query-test-{}.akh",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("System clock should be after UNIX epoch for temp filenames.")
+                .as_nanos()
+        ));
+        let report = ReportDefinition {
+            title: String::from("Multi Query Save"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: Some(String::from("Local")),
+            queries: vec![
+                ReportQuery {
+                    name: String::from("Query 1"),
+                    sql_variant: String::from("SQLite"),
+                    query_text: String::from("select 1"),
+                    query_parts: QueryPart::from_query_text(String::from("select 1")),
+                    connection_name: Some(String::from("Local")),
+                },
+                ReportQuery {
+                    name: String::from("Audit"),
+                    sql_variant: String::from("Generic SQL"),
+                    query_text: String::from("select 2"),
+                    query_parts: QueryPart::from_query_text(String::from("select 2")),
+                    connection_name: Some(String::from("Warehouse")),
+                },
+            ],
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        save_report(&path, &report, None).expect("Saving a multi-query report should succeed.");
+
+        let json_text =
+            std::fs::read_to_string(&path).expect("Saved report should be readable as JSON text.");
+        let _ = std::fs::remove_file(&path);
+        let json: serde_json::Value =
+            serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
+
+        assert_eq!(json["format_version"], 4);
+        assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
+        assert_eq!(json["report"]["queries"][1]["name"], "Audit");
+        assert_eq!(
+            json["report"]["queries"][1]["connection_name"], "Warehouse",
+            "Each saved query should preserve its own preferred connection."
         );
     }
 }
