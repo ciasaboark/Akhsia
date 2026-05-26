@@ -16,14 +16,16 @@ use relm4::prelude::*;
 
 use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::export::{
-    CsvExportOptions, ExportFormat, csv::dialog::show_csv_export_options_dialog,
-    csv::export_query_result_to_csv, dialog::show_export_save_dialog, normalize_export_path,
-    xlsx::export_query_result_to_xlsx,
+    CsvExportOptions,
+    csv::export_query_result_to_csv,
+    dialog::{ExportRequest, show_export_options_dialog},
+    xlsx::{XlsxWorksheetExport, export_query_results_to_xlsx},
 };
 use crate::import::{
     ImportWarning, ImportedReportDraft, PendingImport, fallback_title_from_path,
     safely_import_cognos_report_from_path,
 };
+use crate::i18n::trc;
 use crate::prompt_validation::{
     PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,
 };
@@ -284,12 +286,10 @@ pub(crate) enum AppInput {
     ReviewImportedReport(PendingImport),
     /// Saves the supplied report to the path chosen from a Save As dialog.
     SaveReportAs { report_id: u64, path: PathBuf },
-    /// Exports the active report result after the user chooses a destination.
-    ExportReport { path: PathBuf, format: ExportFormat },
-    /// Exports the active report result as CSV after option selection.
-    ExportCsv {
+    /// Exports the active report after export options and destination are known.
+    ExportReport {
         path: PathBuf,
-        options: CsvExportOptions,
+        request: ExportRequest,
     },
     /// Applies edits made in the shared query editor to one existing report.
     EditReportQuery {
@@ -762,11 +762,8 @@ impl SimpleComponent for AppModel {
             AppInput::SaveReportAs { report_id, path } => {
                 self.save_report_as(report_id, path, &sender);
             }
-            AppInput::ExportReport { path, format } => {
-                self.continue_export_report(path, format, &sender);
-            }
-            AppInput::ExportCsv { path, options } => {
-                self.export_active_report_as_csv(path, options);
+            AppInput::ExportReport { path, request } => {
+                self.export_active_report(path, request);
             }
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
@@ -1299,11 +1296,15 @@ impl AppModel {
                     && active_report.active_query_result().is_some()
                 {
                     let input_sender = sender.input_sender().clone();
-                    show_export_save_dialog(
+                    let initial_dir =
+                        configured_dialog_dir(self.state.settings.files.last_export_dir.as_deref());
+                    show_export_options_dialog(
                         &self.shell_root_window(),
                         active_report.title(),
-                        move |path, format| {
-                            input_sender.emit(AppInput::ExportReport { path, format });
+                        active_report.report.queries.len() > 1,
+                        initial_dir.as_deref(),
+                        move |path, request| {
+                            input_sender.emit(AppInput::ExportReport { path, request });
                         },
                     );
                 }
@@ -1991,57 +1992,51 @@ impl AppModel {
         }
     }
 
-    /// Continues the export flow after the destination path and format are known.
-    fn continue_export_report(
-        &mut self,
-        path: PathBuf,
-        format: ExportFormat,
-        sender: &ComponentSender<Self>,
-    ) {
-        let path = normalize_export_path(&path, format);
-        match format {
-            ExportFormat::Csv => {
-                let input_sender = sender.input_sender().clone();
-                show_csv_export_options_dialog(
-                    &self.shell_root_window(),
-                    path,
-                    move |path, options| {
-                        input_sender.emit(AppInput::ExportCsv { path, options });
-                    },
-                );
+    /// Exports the active report using the configured export request.
+    fn export_active_report(&mut self, path: PathBuf, request: ExportRequest) {
+        let path = normalize_export_request_path(&path, &request);
+        let result = match &request {
+            ExportRequest::Csv { options } => {
+                self.export_active_report_as_csv(path.clone(), options.clone())
             }
-            ExportFormat::Xlsx => self.export_active_report_as_xlsx(path),
+            ExportRequest::Xlsx => self.export_active_report_as_xlsx(path.clone()),
+        };
+
+        if let Err(error) = result {
+            show_error_dialog(&self.shell_root_window(), "Export Report", &error);
+            return;
         }
+
+        self.remember_file_dialog_parent("files.last_export_dir", &path);
     }
 
     /// Exports the current active result set to a CSV file.
-    fn export_active_report_as_csv(&self, path: PathBuf, options: CsvExportOptions) {
+    fn export_active_report_as_csv(
+        &self,
+        path: PathBuf,
+        options: CsvExportOptions,
+    ) -> Result<(), String> {
         let Some(query_result) = self
             .state
             .active_report()
             .and_then(|report| report.active_query_result())
         else {
-            return;
+            return Err(String::from(
+                "No active query result is available to export.",
+            ));
         };
 
-        if let Err(error) = export_query_result_to_csv(&path, query_result, &options) {
-            show_error_dialog(&self.shell_root_window(), "Export Report", &error);
-        }
+        export_query_result_to_csv(&path, query_result, &options)
     }
 
-    /// Exports the current active result set to an XLSX workbook.
-    fn export_active_report_as_xlsx(&self, path: PathBuf) {
-        let Some(query_result) = self
-            .state
-            .active_report()
-            .and_then(|report| report.active_query_result())
-        else {
-            return;
+    /// Exports every loaded query result to an XLSX workbook.
+    fn export_active_report_as_xlsx(&self, path: PathBuf) -> Result<(), String> {
+        let Some(active_report) = self.state.active_report() else {
+            return Err(String::from("No active report is available to export."));
         };
 
-        if let Err(error) = export_query_result_to_xlsx(&path, query_result) {
-            show_error_dialog(&self.shell_root_window(), "Export Report", &error);
-        }
+        let worksheets = xlsx_worksheets_for_report(active_report)?;
+        export_query_results_to_xlsx(&path, &worksheets)
     }
 
     /// Begins the close flow for the currently active report.
@@ -2929,6 +2924,65 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.sync_legacy_query_fields_from_first_query();
 }
 
+/// Normalizes an export path using the extension implied by the selected request.
+fn normalize_export_request_path(path: &Path, request: &ExportRequest) -> PathBuf {
+    if path.extension().is_some() {
+        return path.to_path_buf();
+    }
+
+    path.with_extension(request.suggested_extension())
+}
+
+/// Builds the ordered XLSX worksheet list for every loaded report query.
+fn xlsx_worksheets_for_report(
+    report: &OpenReportState,
+) -> Result<Vec<XlsxWorksheetExport<'_>>, String> {
+    /*
+     * Excel is the multi-query export format. Refuse partial workbooks so the
+     * file always represents the same query tab set the user sees on screen.
+     */
+    let query_names = report_query_names_for_export(&report.report);
+    let mut worksheets = Vec::with_capacity(query_names.len());
+    for (query_index, query_name) in query_names.iter().enumerate() {
+        let query_result = report
+            .query_states
+            .get(query_index)
+            .and_then(|query_state| query_state.current_result.as_deref())
+            .ok_or_else(|| {
+                format!(
+                    "Query \"{query_name}\" has not finished loading and cannot be included in the Excel export."
+                )
+        })?;
+        worksheets.push(XlsxWorksheetExport {
+            name: query_name.clone(),
+            query_result,
+        });
+    }
+
+    Ok(worksheets)
+}
+
+/// Returns query names in the same order used by the table-layout result tabs.
+fn report_query_names_for_export(report: &ReportDefinition) -> Vec<String> {
+    if report.queries.is_empty() {
+        return vec![ReportDefinition::DEFAULT_QUERY_NAME.to_string()];
+    }
+
+    report
+        .queries
+        .iter()
+        .enumerate()
+        .map(|(index, query)| {
+            let trimmed_name = query.name.trim();
+            if trimmed_name.is_empty() {
+                format!("Query {}", index + 1)
+            } else {
+                trimmed_name.to_string()
+            }
+        })
+        .collect()
+}
+
 /// Applies an initial folder to a file chooser when the folder is valid.
 fn set_file_chooser_current_folder(dialog: &gtk::FileChooserDialog, folder: Option<&Path>) {
     let Some(folder) = folder else {
@@ -2951,13 +3005,19 @@ fn show_open_report_dialog(
     input_sender: relm4::Sender<AppInput>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
-        .title("Open Report")
+        .title(trc("file_dialog.open_report.title", "Open Report"))
         .transient_for(parent)
         .modal(true)
         .action(gtk::FileChooserAction::Open)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Open", gtk::ResponseType::Accept);
+    dialog.add_button(
+        &trc("file_dialog.open_report.cancel", "Cancel"),
+        gtk::ResponseType::Cancel,
+    );
+    dialog.add_button(
+        &trc("file_dialog.open_report.open", "Open"),
+        gtk::ResponseType::Accept,
+    );
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&report_file_filter());
     set_file_chooser_current_folder(&dialog, initial_dir);
@@ -2981,13 +3041,22 @@ fn show_import_report_dialog(
     input_sender: relm4::Sender<AppInput>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
-        .title("Import Cognos Report")
+        .title(trc(
+            "file_dialog.import_cognos.title",
+            "Import Cognos Report",
+        ))
         .transient_for(parent)
         .modal(true)
         .action(gtk::FileChooserAction::Open)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Import", gtk::ResponseType::Accept);
+    dialog.add_button(
+        &trc("file_dialog.import_cognos.cancel", "Cancel"),
+        gtk::ResponseType::Cancel,
+    );
+    dialog.add_button(
+        &trc("file_dialog.import_cognos.import", "Import"),
+        gtk::ResponseType::Accept,
+    );
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&cognos_import_file_filter());
     set_file_chooser_current_folder(&dialog, initial_dir);
@@ -3023,7 +3092,7 @@ fn show_import_confirmation_dialog(
 ) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
-        .title("Confirm Cognos Import")
+        .title(trc("import.confirm.title", "Confirm Cognos Import"))
         .default_width(900)
         .default_height(680)
         .modal(true)
@@ -3048,7 +3117,8 @@ fn show_import_confirmation_dialog(
                 .and_then(|value| value.to_str())
                 .unwrap_or("Imported Report")
         });
-    let title_label = gtk::Label::new(Some(&format!("Report title: {title}")));
+    let title_template = trc("import.confirm.report_title_prefix", "Report title: {title}");
+    let title_label = gtk::Label::new(Some(&title_template.replace("{title}", title)));
     title_label.add_css_class("title-3");
     title_label.set_xalign(0.0);
 
@@ -3080,8 +3150,8 @@ fn show_import_confirmation_dialog(
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let import_button = gtk::Button::with_label("Import");
+    let cancel_button = gtk::Button::with_label(&trc("import.confirm.cancel", "Cancel"));
+    let import_button = gtk::Button::with_label(&trc("import.confirm.import", "Import"));
     import_button.add_css_class("suggested-action");
     footer.append(&cancel_button);
     footer.append(&import_button);
@@ -3274,7 +3344,7 @@ fn show_missing_connection_warning_dialog(
 ) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
-        .title("Open Report")
+        .title(trc("report_open.missing_connection.title", "Open Report"))
         .default_width(500)
         .default_height(180)
         .modal(true)
@@ -3298,8 +3368,14 @@ fn show_missing_connection_warning_dialog(
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let continue_button = gtk::Button::with_label("Load Report");
+    let cancel_button = gtk::Button::with_label(&trc(
+        "report_open.missing_connection.cancel",
+        "Cancel",
+    ));
+    let continue_button = gtk::Button::with_label(&trc(
+        "report_open.missing_connection.load_report",
+        "Load Report",
+    ));
     footer.append(&cancel_button);
     footer.append(&continue_button);
 
@@ -3468,10 +3544,13 @@ fn build_unsafe_report_dialog(
     footer.set_halign(gtk::Align::Fill);
     footer.set_hexpand(true);
 
-    let risk_check = gtk::CheckButton::with_label("I understand the risks");
+    let risk_check = gtk::CheckButton::with_label(&trc(
+        "unsafe_report.warning.accept_risk_checkbox",
+        "I understand the risks",
+    ));
     let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     footer_spacer.set_hexpand(true);
-    let cancel_button = gtk::Button::with_label("Cancel");
+    let cancel_button = gtk::Button::with_label(&trc("unsafe_report.warning.cancel", "Cancel"));
     let accept_button = gtk::Button::with_label(accept_label);
     accept_button.set_sensitive(false);
 
@@ -3575,7 +3654,7 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_halign(gtk::Align::End);
-    let ok_button = gtk::Button::with_label("OK");
+    let ok_button = gtk::Button::with_label(&trc("dialog.error.ok", "OK"));
     footer.append(&ok_button);
 
     root.append(&body);
@@ -3602,7 +3681,7 @@ fn show_zoom_dialog(
 ) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
-        .title("Zoom")
+        .title(trc("zoom.dialog.title", "Zoom"))
         .default_width(320)
         .default_height(360)
         .modal(true)
@@ -3620,7 +3699,7 @@ fn show_zoom_dialog(
 
     let custom_row = gtk::ListBoxRow::new();
     let custom_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let custom_label = gtk::Label::new(Some("Custom"));
+    let custom_label = gtk::Label::new(Some(&trc("zoom.dialog.custom", "Custom")));
     custom_label.set_xalign(0.0);
     custom_label.set_hexpand(true);
     let custom_entry = gtk::Entry::new();
@@ -3659,8 +3738,8 @@ fn show_zoom_dialog(
 
     let button_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     button_bar.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let apply_button = gtk::Button::with_label("Apply");
+    let cancel_button = gtk::Button::with_label(&trc("zoom.dialog.cancel", "Cancel"));
+    let apply_button = gtk::Button::with_label(&trc("zoom.dialog.apply", "Apply"));
 
     {
         let dialog = dialog.clone();
@@ -3696,7 +3775,10 @@ fn show_zoom_dialog(
     button_bar.append(&cancel_button);
     button_bar.append(&apply_button);
 
-    root.append(&gtk::Label::new(Some("Select a zoom level:")));
+    root.append(&gtk::Label::new(Some(&trc(
+        "zoom.dialog.select_zoom_level",
+        "Select a zoom level:",
+    ))));
     root.append(&level_list);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&button_bar);
@@ -3712,13 +3794,19 @@ fn show_save_as_dialog(
     input_sender: relm4::Sender<AppInput>,
 ) {
     let dialog = gtk::FileChooserDialog::builder()
-        .title("Save Report As")
+        .title(trc("file_dialog.save_report.title", "Save Report As"))
         .transient_for(parent)
         .modal(true)
         .action(gtk::FileChooserAction::Save)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Save", gtk::ResponseType::Accept);
+    dialog.add_button(
+        &trc("file_dialog.save_report.cancel", "Cancel"),
+        gtk::ResponseType::Cancel,
+    );
+    dialog.add_button(
+        &trc("file_dialog.save_report.save", "Save"),
+        gtk::ResponseType::Accept,
+    );
     dialog.set_default_response(gtk::ResponseType::Accept);
 
     /*

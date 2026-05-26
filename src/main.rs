@@ -1,7 +1,9 @@
 mod app;
 mod app_settings;
+mod build_info;
 mod connection_storage;
 mod export;
+mod i18n;
 mod import;
 mod prompt_validation;
 mod query_execution;
@@ -23,6 +25,7 @@ fn main() {
      * honors GTK_CSD.
      */
     let _ = glib::setenv("GTK_CSD", "0", false);
+    i18n::initialize();
 
     /*
      * The stable application id lets GTK/GIO route later launches in the same

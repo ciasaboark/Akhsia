@@ -50,7 +50,7 @@ pub(crate) enum ReportDialogInitialTab {
 pub(crate) type SqlCompletionMetadataProvider = Rc<dyn Fn(Option<&str>) -> Option<SqlMetadata>>;
 
 /// Stores the draft values collected from the new report dialog.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NewReportDraft {
     /// User-facing title shown for this report.
     pub(crate) title: String,
@@ -77,7 +77,7 @@ pub(crate) struct NewReportDraft {
 }
 
 /// Stores the existing report values used to pre-populate the edit-query dialog.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EditReportDraft {
     /// User-facing title currently associated with the report.
     pub(crate) title: String,
@@ -494,6 +494,35 @@ fn show_report_query_dialog(
             }
         },
     );
+    let close_allowed = Rc::new(Cell::new(false));
+    let close_guard_enabled = true;
+    let initial_dialog_draft = Rc::new(current_draft(
+        &query_editor_state,
+        &title_entry,
+        &description_entry,
+        &author_entry,
+        &variant_selector,
+        &connection_selector,
+        &safe_mode_check,
+        &editor_buffer,
+        &prompt_state,
+    ));
+    let request_dialog_close = build_report_dialog_close_request(
+        &dialog,
+        &query_editor_state,
+        &title_entry,
+        &description_entry,
+        &author_entry,
+        &variant_selector,
+        &connection_selector,
+        &safe_mode_check,
+        &editor_buffer,
+        &prompt_state,
+        initial_dialog_draft,
+        close_allowed.clone(),
+        close_guard_enabled,
+    );
+
     let action_bar = build_action_bar(
         &dialog,
         &query_editor_state,
@@ -512,6 +541,8 @@ fn show_report_query_dialog(
         &title_required_label,
         submit_label,
         mode,
+        request_dialog_close.clone(),
+        close_allowed.clone(),
     );
     let query_list_panel = build_query_list_panel(&query_editor_state);
     {
@@ -597,6 +628,7 @@ fn show_report_query_dialog(
     );
     notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
     install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
+    install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&action_bar);
@@ -692,6 +724,161 @@ fn install_notebook_tab_shortcuts(
         });
     }
     dialog.add_controller(key_controller);
+}
+
+/// Builds the shared close request used by Escape, Cancel, and window close.
+fn build_report_dialog_close_request(
+    dialog: &gtk::Window,
+    query_editor_state: &QueryEditorState,
+    title_entry: &gtk::Entry,
+    description_buffer: &gtk::TextBuffer,
+    author_entry: &gtk::Entry,
+    variant_selector: &gtk::ComboBoxText,
+    connection_selector: &gtk::ComboBoxText,
+    safe_mode_check: &gtk::CheckButton,
+    editor_buffer: &sourceview5::Buffer,
+    prompt_state: &Rc<RefCell<Vec<ReportPrompt>>>,
+    initial_draft: Rc<NewReportDraft>,
+    close_allowed: Rc<Cell<bool>>,
+    close_guard_enabled: bool,
+) -> Rc<dyn Fn()> {
+    let dialog = dialog.clone();
+    let query_editor_state = query_editor_state.clone();
+    let title_entry = title_entry.clone();
+    let description_buffer = description_buffer.clone();
+    let author_entry = author_entry.clone();
+    let variant_selector = variant_selector.clone();
+    let connection_selector = connection_selector.clone();
+    let safe_mode_check = safe_mode_check.clone();
+    let editor_buffer = editor_buffer.clone();
+    let prompt_state = prompt_state.clone();
+
+    Rc::new(move || {
+        if close_allowed.get() || !close_guard_enabled {
+            close_allowed.set(true);
+            dialog.close();
+            return;
+        }
+
+        let current = current_draft(
+            &query_editor_state,
+            &title_entry,
+            &description_buffer,
+            &author_entry,
+            &variant_selector,
+            &connection_selector,
+            &safe_mode_check,
+            &editor_buffer,
+            &prompt_state,
+        );
+        if current == *initial_draft {
+            close_allowed.set(true);
+            dialog.close();
+            return;
+        }
+
+        show_discard_report_changes_dialog(&dialog, close_allowed.clone());
+    })
+}
+
+/// Installs Escape and OS-level close handling for the report editor dialog.
+fn install_report_dialog_close_handlers(
+    dialog: &gtk::Window,
+    request_dialog_close: Rc<dyn Fn()>,
+    close_allowed: Rc<Cell<bool>>,
+) {
+    {
+        let request_dialog_close = request_dialog_close.clone();
+        let close_allowed = close_allowed.clone();
+        dialog.connect_close_request(move |_| {
+            if close_allowed.get() {
+                return glib::Propagation::Proceed;
+            }
+
+            request_dialog_close();
+            glib::Propagation::Stop
+        });
+    }
+
+    let key_controller = gtk::EventControllerKey::new();
+    let request_dialog_close = request_dialog_close.clone();
+    key_controller.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            request_dialog_close();
+            return glib::Propagation::Stop;
+        }
+
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(key_controller);
+}
+
+/// Confirms discarding unsaved edits made in the report editor.
+fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Cell<bool>>) {
+    let warning = gtk::Window::builder()
+        .application(&relm4::main_application())
+        .title("Discard Changes")
+        .default_width(460)
+        .default_height(150)
+        .modal(true)
+        .transient_for(dialog)
+        .build();
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+
+    let message = gtk::Label::new(Some(
+        "This report has been changed. Are you sure you want to discard the changes?",
+    ));
+    message.set_xalign(0.0);
+    message.set_wrap(true);
+
+    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    button_row.set_halign(gtk::Align::End);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let discard_button = gtk::Button::with_label("Discard Changes");
+    discard_button.add_css_class("destructive-action");
+
+    {
+        let warning = warning.clone();
+        cancel_button.connect_clicked(move |_| {
+            warning.close();
+        });
+    }
+
+    {
+        let warning = warning.clone();
+        let dialog = dialog.clone();
+        discard_button.connect_clicked(move |_| {
+            close_allowed.set(true);
+            warning.close();
+            dialog.close();
+        });
+    }
+
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let warning = warning.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                warning.close();
+                return glib::Propagation::Stop;
+            }
+
+            glib::Propagation::Proceed
+        });
+    }
+    warning.add_controller(key_controller);
+
+    button_row.append(&cancel_button);
+    button_row.append(&discard_button);
+    root.append(&message);
+    root.append(&button_row);
+    warning.set_child(Some(&root));
+    warning.present();
 }
 
 /// Places the SQL editor cursor at the beginning and focuses the editor widget.
@@ -855,6 +1042,7 @@ fn build_dialog_notebook(
     query_page.set_margin_start(8);
     query_page.set_margin_end(8);
     query_page.append(query_list_panel);
+    query_page.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
     let query_editor_area = gtk::Box::new(gtk::Orientation::Vertical, 8);
     query_editor_area.set_hexpand(true);
@@ -2634,6 +2822,8 @@ fn build_action_bar(
     title_required_label: &gtk::Label,
     submit_label: &str,
     mode: ReportDialogMode,
+    request_dialog_close: Rc<dyn Fn()>,
+    close_allowed: Rc<Cell<bool>>,
 ) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.set_hexpand(true);
@@ -2643,9 +2833,8 @@ fn build_action_bar(
     create_button.add_css_class("suggested-action");
     submit_button_holder.replace(Some(create_button.clone()));
 
-    let dialog_for_cancel = dialog.clone();
     cancel_button.connect_clicked(move |_| {
-        dialog_for_cancel.close();
+        request_dialog_close();
     });
 
     update_create_button_sensitivity(
@@ -2796,6 +2985,7 @@ fn build_action_bar(
     let validation_state_for_ok = validation_state.clone();
     let validation_status_label_for_ok = validation_status_label.clone();
     let mode_for_ok = mode;
+    let close_allowed_for_ok = close_allowed.clone();
     create_button.connect_clicked(move |_| {
         let draft = current_draft(
             &query_editor_state_for_ok,
@@ -2825,6 +3015,7 @@ fn build_action_bar(
                 &editor_buffer_for_ok,
                 &editor_view_for_ok,
                 &mode_for_ok,
+                close_allowed_for_ok.clone(),
             );
             return;
         }
@@ -2832,6 +3023,7 @@ fn build_action_bar(
         validation_status_label_for_ok.set_label("All report queries are valid.");
         validation_state_for_ok.borrow_mut().latest_result = Some(Ok(()));
         accept_dialog_draft(&mode_for_ok, draft);
+        close_allowed_for_ok.set(true);
         dialog_for_ok.close();
     });
 
@@ -2902,6 +3094,7 @@ fn show_validation_choice_dialog(
     editor_buffer: &sourceview5::Buffer,
     editor_view: &sourceview5::View,
     mode: &ReportDialogMode,
+    close_allowed: Rc<Cell<bool>>,
 ) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
@@ -2947,10 +3140,12 @@ fn show_validation_choice_dialog(
     let dialog_for_create = dialog.clone();
     let draft_for_create = draft.clone();
     let mode_for_create = clone_dialog_mode(mode);
+    let close_allowed_for_create = close_allowed.clone();
     create_anyway_button.connect_clicked(move |_| {
         accept_dialog_draft(&mode_for_create, draft_for_create.clone());
         dialog_for_create.close();
         if let Some(parent) = dialog_for_create.transient_for() {
+            close_allowed_for_create.set(true);
             parent.close();
         }
     });

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::path::Path;
 
 /// Describes which output format should be written by the export pipeline.
@@ -11,6 +12,7 @@ pub(crate) enum ExportFormat {
 
 impl ExportFormat {
     /// Returns the export format implied by a file extension, if it is known.
+    #[cfg(test)]
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         match path.extension().and_then(|extension| extension.to_str()) {
             Some(extension)
@@ -28,14 +30,6 @@ impl ExportFormat {
                 Some(Self::Xlsx)
             }
             _ => None,
-        }
-    }
-
-    /// Returns the default extension used when the selected path has none.
-    pub(crate) fn extension(self) -> &'static str {
-        match self {
-            Self::Csv => "csv",
-            Self::Xlsx => "xlsx",
         }
     }
 }

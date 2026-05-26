@@ -1,0 +1,1287 @@
+msgid ""
+msgstr "Project-Id-Version: Akhsia 0.1.0\nReport-Msgid-Bugs-To: \nPOT-Creation-Date: 2026-05-25\nPO-Revision-Date: 2026-05-25\nLast-Translator: \nLanguage-Team: French\nLanguage: fr\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. Top-level File menu label in the main menu bar.
+msgctxt "menu.top.file"
+msgid "_File"
+msgstr "_Fichier"
+
+#. Top-level Edit menu label in the main menu bar.
+msgctxt "menu.top.edit"
+msgid "_Edit"
+msgstr "É_dition"
+
+#. Top-level View menu label in the main menu bar.
+msgctxt "menu.top.view"
+msgid "_View"
+msgstr "_Affichage"
+
+#. Top-level Report menu label in the main menu bar.
+msgctxt "menu.top.report"
+msgid "_Report"
+msgstr "_Rapport"
+
+#. Top-level Connection menu label in the main menu bar.
+msgctxt "menu.top.connection"
+msgid "_Connection"
+msgstr "_Connexion"
+
+#. Top-level Window menu label in the main menu bar.
+msgctxt "menu.top.window"
+msgid "_Window"
+msgstr "Fe_nêtre"
+
+#. Top-level Help menu label in the main menu bar.
+msgctxt "menu.top.help"
+msgid "_Help"
+msgstr "Aid_e"
+
+#. File menu item that creates a new report.
+msgctxt "menu.file.new"
+msgid "_New Report"
+msgstr "_Nouveau rapport"
+
+#. File menu item that opens an existing report file.
+msgctxt "menu.file.open"
+msgid "_Open"
+msgstr "_Ouvrir"
+
+#. File menu item that imports a Cognos Impromptu report.
+msgctxt "menu.file.import"
+msgid "_Import"
+msgstr "_Importer"
+
+#. File menu item that closes the active report.
+msgctxt "menu.file.close"
+msgid "_Close"
+msgstr "_Fermer"
+
+#. File menu item that saves the active report.
+msgctxt "menu.file.save"
+msgid "_Save"
+msgstr "_Enregistrer"
+
+#. File menu item that asks where to save the active report.
+msgctxt "menu.file.save_as"
+msgid "Save _As"
+msgstr "Enregistrer _sous"
+
+#. File menu item that exports the active report data.
+msgctxt "menu.file.export"
+msgid "_Export"
+msgstr "E_xporter"
+
+#. File menu item that prints the active report when the active view supports printing.
+msgctxt "menu.file.print"
+msgid "_Print"
+msgstr "_Imprimer"
+
+#. File menu item that exits the application.
+msgctxt "menu.file.exit"
+msgid "E_xit"
+msgstr "_Quitter"
+
+#. Edit menu item that undoes an editor action.
+msgctxt "menu.edit.undo"
+msgid "_Undo"
+msgstr "_Annuler"
+
+#. Edit menu item that redoes an editor action.
+msgctxt "menu.edit.redo"
+msgid "_Redo"
+msgstr "_Rétablir"
+
+#. Edit menu item that cuts selected content.
+msgctxt "menu.edit.cut"
+msgid "Cu_t"
+msgstr "Co_uper"
+
+#. Edit menu item that copies selected content.
+msgctxt "menu.edit.copy"
+msgid "_Copy"
+msgstr "_Copier"
+
+#. Edit menu item that pastes clipboard content.
+msgctxt "menu.edit.paste"
+msgid "_Paste"
+msgstr "Co_ller"
+
+#. Edit menu item that opens find for the active view when supported.
+msgctxt "menu.edit.find"
+msgid "_Find"
+msgstr "_Rechercher"
+
+#. Edit menu item that opens application preferences.
+msgctxt "menu.edit.preferences"
+msgid "_Preferences"
+msgstr "_Préférences"
+
+#. View menu item that opens the zoom popover/dialog.
+msgctxt "menu.view.zoom"
+msgid "_Zoom"
+msgstr "_Zoom"
+
+#. View menu toggle that shows or hides the main toolbar.
+msgctxt "menu.view.main_toolbar"
+msgid "Main _Toolbar"
+msgstr "Barre d’outils _principale"
+
+#. View menu toggle that shows or hides the formatting toolbar.
+msgctxt "menu.view.format_toolbar"
+msgid "_Format Toolbar"
+msgstr "Barre d’outils de _formatage"
+
+#. View menu toggle that shows or hides the table minimap.
+msgctxt "menu.view.show_minimap"
+msgid "Show _Minimap"
+msgstr "Afficher la _mini-carte"
+
+#. View menu radio option that shows report data in the table layout.
+msgctxt "menu.view.layout.table"
+msgid "_Table Layout"
+msgstr "Mise en page en _tableau"
+
+#. View menu radio option that shows report data in the page layout.
+msgctxt "menu.view.layout.page"
+msgid "_Page Layout"
+msgstr "Mise en _page"
+
+#. Report menu item that opens the report editor.
+msgctxt "menu.report.edit_report"
+msgid "Edit _Report"
+msgstr "Modifier le _rapport"
+
+#. Report menu item that refreshes report data.
+msgctxt "menu.report.refresh_data"
+msgid "_Refresh Data"
+msgstr "_Actualiser les données"
+
+#. Report menu item that opens prompt management.
+msgctxt "menu.report.manage_prompts"
+msgid "_Manage Prompts"
+msgstr "_Gérer les invites"
+
+#. Report menu item that shows report prompts again.
+msgctxt "menu.report.show_prompt"
+msgid "Show _Prompt"
+msgstr "Afficher l’_invite"
+
+#. Connection menu item that opens the connection manager.
+msgctxt "menu.connection.manage_connections"
+msgid "_Manage Connections"
+msgstr "_Gérer les connexions"
+
+#. Connection menu item that connects the selected connection.
+msgctxt "menu.connection.connect"
+msgid "_Connect"
+msgstr "Se _connecter"
+
+#. Connection menu item that disconnects the selected connection.
+msgctxt "menu.connection.disconnect"
+msgid "_Disconnect"
+msgstr "Se _déconnecter"
+
+#. Connection menu item that shows connection details.
+msgctxt "menu.connection.info"
+msgid "Connection _Info"
+msgstr "_Informations sur la connexion"
+
+#. Help menu item that opens documentation/manual content.
+msgctxt "menu.help.manual"
+msgid "_Manual"
+msgstr "_Manuel"
+
+#. Help menu item that opens the About window.
+msgctxt "menu.help.about"
+msgid "_About"
+msgstr "À _propos"
+
+#. Main toolbar tooltip for creating a new report.
+msgctxt "toolbar.main.new_report.tooltip"
+msgid "New Report"
+msgstr "Nouveau rapport"
+
+#. Main toolbar tooltip for saving the active report.
+msgctxt "toolbar.main.save.tooltip"
+msgid "Save"
+msgstr "Enregistrer"
+
+#. Main toolbar tooltip for opening a report.
+msgctxt "toolbar.main.open.tooltip"
+msgid "Open"
+msgstr "Ouvrir"
+
+#. Main toolbar tooltip for closing the active report.
+msgctxt "toolbar.main.close.tooltip"
+msgid "Close"
+msgstr "Fermer"
+
+#. Main toolbar tooltip for editing report metadata, prompts, and queries.
+msgctxt "toolbar.main.edit_report.tooltip"
+msgid "Edit Report"
+msgstr "Modifier le rapport"
+
+#. Main toolbar tooltip for showing prompts for the active report.
+msgctxt "toolbar.main.show_prompt.tooltip"
+msgid "Show Prompt"
+msgstr "Afficher l’invite"
+
+#. Main toolbar tooltip for refreshing report data.
+msgctxt "toolbar.main.refresh.tooltip"
+msgid "Refresh Data"
+msgstr "Actualiser les données"
+
+#. Main toolbar tooltip for opening zoom controls.
+msgctxt "toolbar.main.zoom.tooltip"
+msgid "Zoom"
+msgstr "Zoom"
+
+#. Main toolbar tooltip for resetting zoom to 100 percent.
+msgctxt "toolbar.main.zoom.reset.tooltip"
+msgid "Reset Zoom"
+msgstr "Réinitialiser le zoom"
+
+#. Main toolbar tooltip for print action.
+msgctxt "toolbar.main.print.tooltip"
+msgid "Print"
+msgstr "Imprimer"
+
+#. Main toolbar tooltip for cut action.
+msgctxt "toolbar.main.cut.tooltip"
+msgid "Cut"
+msgstr "Couper"
+
+#. Main toolbar tooltip for copy action.
+msgctxt "toolbar.main.copy.tooltip"
+msgid "Copy"
+msgstr "Copier"
+
+#. Main toolbar tooltip for paste action.
+msgctxt "toolbar.main.paste.tooltip"
+msgid "Paste"
+msgstr "Coller"
+
+#. Main toolbar tooltip for undo action.
+msgctxt "toolbar.main.undo.tooltip"
+msgid "Undo"
+msgstr "Annuler"
+
+#. Main toolbar tooltip for redo action.
+msgctxt "toolbar.main.redo.tooltip"
+msgid "Redo"
+msgstr "Rétablir"
+
+#. Dialog title for creating a report.
+msgctxt "report_editor.window.create.title"
+msgid "New Report"
+msgstr "Nouveau rapport"
+
+#. Dialog title for editing an existing report.
+msgctxt "report_editor.window.edit.title"
+msgid "Edit Report"
+msgstr "Modifier le rapport"
+
+#. Report editor tab label for metadata fields.
+msgctxt "report_editor.tab.info"
+msgid "Info"
+msgstr "Informations"
+
+#. Report editor tab label for query editing.
+msgctxt "report_editor.tab.query"
+msgid "Query"
+msgstr "Requête"
+
+#. Report editor tab label for prompt management.
+msgctxt "report_editor.tab.prompts"
+msgid "Prompts"
+msgstr "Invites"
+
+#. Report editor field label for the required report title.
+msgctxt "report_editor.info.title.label"
+msgid "Title"
+msgstr "Titre"
+
+#. Validation text shown under the title field when it is blank.
+msgctxt "report_editor.info.title.required"
+msgid "Required"
+msgstr "Obligatoire"
+
+#. Report editor field label for author/owner information.
+msgctxt "report_editor.info.author.label"
+msgid "Author"
+msgstr "Auteur"
+
+#. Report editor field label for the report description.
+msgctxt "report_editor.info.description.label"
+msgid "Description"
+msgstr "Description"
+
+#. Tooltip for the report title field.
+msgctxt "report_editor.info.title.tooltip"
+msgid "Enter the report title."
+msgstr "Saisissez le titre du rapport."
+
+#. Tooltip for the report author field.
+msgctxt "report_editor.info.author.tooltip"
+msgid "Optionally enter report author or owner information."
+msgstr "Saisissez éventuellement les informations sur l’auteur ou le propriétaire du rapport."
+
+#. Tooltip for the report description field.
+msgctxt "report_editor.info.description.tooltip"
+msgid "Optionally describe what this report shows."
+msgstr "Décrivez éventuellement ce que ce rapport affiche."
+
+#. Query tab section header above the query list.
+msgctxt "report_editor.query_list.heading"
+msgid "Queries"
+msgstr "Requêtes"
+
+#. Query list toolbar tooltip for moving a query down.
+msgctxt "report_editor.query_list.move_down.tooltip"
+msgid "Move selected query down"
+msgstr "Déplacer la requête sélectionnée vers le bas"
+
+#. Query list toolbar tooltip for moving a query up.
+msgctxt "report_editor.query_list.move_up.tooltip"
+msgid "Move selected query up"
+msgstr "Déplacer la requête sélectionnée vers le haut"
+
+#. Query list toolbar tooltip for adding a new query.
+msgctxt "report_editor.query_list.add.tooltip"
+msgid "Add query"
+msgstr "Ajouter une requête"
+
+#. Tooltip for the overflow button on one query-list row.
+msgctxt "report_editor.query_list.actions.tooltip"
+msgid "Query actions"
+msgstr "Actions de requête"
+
+#. Query row overflow menu action that opens the rename dialog.
+msgctxt "report_editor.query_list.action.rename"
+msgid "Rename"
+msgstr "Renommer"
+
+#. Query row overflow menu action that deletes a query.
+msgctxt "report_editor.query_list.action.delete"
+msgid "Delete"
+msgstr "Supprimer"
+
+#. Tooltip shown when deleting the last remaining query is disabled.
+msgctxt "report_editor.query_list.delete_last.tooltip"
+msgid "A report must contain at least one query."
+msgstr "Un rapport doit contenir au moins une requête."
+
+#. Rename query dialog title.
+msgctxt "report_editor.rename_query.title"
+msgid "Rename Query"
+msgstr "Renommer la requête"
+
+#. Rename query dialog field label.
+msgctxt "report_editor.rename_query.name.label"
+msgid "Query name"
+msgstr "Nom de la requête"
+
+#. Rename query dialog cancel button.
+msgctxt "report_editor.rename_query.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Rename query dialog positive action button.
+msgctxt "report_editor.rename_query.rename"
+msgid "Rename"
+msgstr "Renommer"
+
+#. Delete query dialog title.
+msgctxt "report_editor.delete_query.title"
+msgid "Delete Query"
+msgstr "Supprimer la requête"
+
+#. Delete query dialog detail shown when the query has no SQL text.
+msgctxt "report_editor.delete_query.detail.empty"
+msgid "This cannot be undone."
+msgstr "Cette action est irréversible."
+
+#. Delete query dialog detail shown when the query contains SQL text.
+msgctxt "report_editor.delete_query.detail.has_sql"
+msgid "This query contains SQL text. Deleting it will also delete that SQL. This cannot be undone."
+msgstr "Cette requête contient du texte SQL. La supprimer supprimera également ce SQL. Cette action est irréversible."
+
+#. Delete query dialog cancel button.
+msgctxt "report_editor.delete_query.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Delete query dialog destructive button.
+msgctxt "report_editor.delete_query.delete"
+msgid "Delete"
+msgstr "Supprimer"
+
+#. Query tab connection selector label.
+msgctxt "report_editor.query.connection.label"
+msgid "Connection"
+msgstr "Connexion"
+
+#. Query tab SQL dialect selector label.
+msgctxt "report_editor.query.sql_variant.label"
+msgid "SQL Variant"
+msgstr "Variante SQL"
+
+#. Query tab button that inserts a report prompt token into SQL.
+msgctxt "report_editor.query.insert_prompt"
+msgid "Insert Prompt"
+msgstr "Insérer une invite"
+
+#. Report editor safe mode checkbox in the footer.
+msgctxt "report_editor.footer.safe_mode"
+msgid "Safe Mode"
+msgstr "Mode sécurisé"
+
+#. Report editor cancel button. May prompt before discarding changes.
+msgctxt "report_editor.footer.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Report editor positive button when creating a new report.
+msgctxt "report_editor.footer.create_report"
+msgid "Create Report"
+msgstr "Créer le rapport"
+
+#. Report editor positive button when applying changes to an existing report.
+msgctxt "report_editor.footer.apply_changes"
+msgid "Apply Changes"
+msgstr "Appliquer les modifications"
+
+#. Warning dialog title shown when closing a changed report editor.
+msgctxt "report_editor.discard_changes.title"
+msgid "Discard Changes"
+msgstr "Ignorer les modifications"
+
+#. Warning text shown when closing a changed report editor.
+msgctxt "report_editor.discard_changes.message"
+msgid "This report has been changed. Are you sure you want to discard the changes?"
+msgstr "Ce rapport a été modifié. Voulez-vous vraiment ignorer les modifications ?"
+
+#. Cancel button in the discard-changes confirmation for the report editor.
+msgctxt "report_editor.discard_changes.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Destructive button in the discard-changes confirmation for the report editor.
+msgctxt "report_editor.discard_changes.discard"
+msgid "Discard Changes"
+msgstr "Ignorer les modifications"
+
+#. SQL validation warning dialog title.
+msgctxt "report_editor.sql_validation.title"
+msgid "SQL Validation Error"
+msgstr "Erreur de validation SQL"
+
+#. SQL validation warning dialog cancel button.
+msgctxt "report_editor.sql_validation.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. SQL validation warning dialog button that saves despite non-blocking SQL syntax errors.
+msgctxt "report_editor.sql_validation.continue_anyway"
+msgid "Continue Anyway"
+msgstr "Continuer quand même"
+
+#. SQL validation warning dialog button that returns focus to the invalid SQL.
+msgctxt "report_editor.sql_validation.fix_errors"
+msgid "Fix Errors"
+msgstr "Corriger les erreurs"
+
+#. Export options window title shown before the file picker.
+msgctxt "export.options.title"
+msgid "Export Report"
+msgstr "Exporter le rapport"
+
+#. Export options format selector label.
+msgctxt "export.options.format.label"
+msgid "Export as"
+msgstr "Exporter en tant que"
+
+#. Export format dropdown option for Excel workbooks.
+msgctxt "export.format.xlsx"
+msgid "Excel Workbook (.xlsx)"
+msgstr "Classeur Excel (.xlsx)"
+
+#. Export format dropdown option for delimited text files.
+msgctxt "export.format.csv"
+msgid "Delimited Text (.csv, .tsv, .psv)"
+msgstr "Texte délimité (.csv, .tsv, .psv)"
+
+#. Explanation shown when CSV/delimited text export is selected.
+msgctxt "export.csv.explanation"
+msgid "Delimited text exports the active query tab as plain text that can be opened by spreadsheets, scripts, and other tools."
+msgstr "Les exports en texte délimité exportent l’onglet de requête actif sous forme de texte brut pouvant être ouvert par des tableurs, des scripts et d’autres outils."
+
+#. Warning shown when exporting a multi-query report as CSV. CSV includes only the active query tab.
+msgctxt "export.csv.multi_query_warning"
+msgid "Only the active query tab will be included in this export."
+msgstr "Seul l’onglet de requête actif sera inclus dans cet export."
+
+#. Explanation shown when Excel workbook export is selected.
+msgctxt "export.xlsx.explanation"
+msgid "Excel workbooks preserve tabular results in a spreadsheet file. Multi-query reports are exported with one worksheet per query tab."
+msgstr "Les classeurs Excel conservent les résultats tabulaires dans un fichier de feuille de calcul. Les rapports à plusieurs requêtes sont exportés avec une feuille de calcul par onglet de requête."
+
+#. Export options fallback text for formats that have no configurable settings.
+msgctxt "export.options.none"
+msgid "No configuration options available for this format."
+msgstr "Aucune option de configuration disponible pour ce format."
+
+#. Export options cancel button.
+msgctxt "export.options.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Export options button that opens the destination file chooser.
+msgctxt "export.options.export_as"
+msgid "Export As"
+msgstr "Exporter sous"
+
+#. Export destination file chooser title.
+msgctxt "export.save_dialog.title"
+msgid "Export Report As"
+msgstr "Exporter le rapport sous"
+
+#. Export destination file chooser cancel button.
+msgctxt "export.save_dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Export destination file chooser accept button.
+msgctxt "export.save_dialog.export"
+msgid "Export"
+msgstr "Exporter"
+
+#. CSV export option label for delimiter selection.
+msgctxt "export.csv.delimiter.label"
+msgid "Delimiter"
+msgstr "Délimiteur"
+
+#. CSV delimiter option for comma-separated output.
+msgctxt "export.csv.delimiter.comma"
+msgid "Comma (,)"
+msgstr "Virgule (,)"
+
+#. CSV delimiter option for tab-separated output.
+msgctxt "export.csv.delimiter.tab"
+msgid "Tab"
+msgstr "Tabulation"
+
+#. CSV delimiter option for pipe-separated output.
+msgctxt "export.csv.delimiter.pipe"
+msgid "Pipe (|)"
+msgstr "Barre verticale (|)"
+
+#. CSV delimiter option for a custom delimiter.
+msgctxt "export.csv.delimiter.other"
+msgid "Other"
+msgstr "Autre"
+
+#. CSV export option label for whether column headers are included.
+msgctxt "export.csv.include_headers"
+msgid "Include headers"
+msgstr "Inclure les en-têtes"
+
+#. CSV export option label for quote behavior.
+msgctxt "export.csv.quote_style.label"
+msgid "Quote style"
+msgstr "Style de guillemets"
+
+#. CSV quote style option that quotes only when required.
+msgctxt "export.csv.quote_style.necessary"
+msgid "Necessary"
+msgstr "Si nécessaire"
+
+#. CSV quote style option that quotes every field.
+msgctxt "export.csv.quote_style.always"
+msgid "Always"
+msgstr "Toujours"
+
+#. CSV quote style option that never quotes fields.
+msgctxt "export.csv.quote_style.never"
+msgid "Never"
+msgstr "Jamais"
+
+#. CSV quote style option that quotes non-numeric fields.
+msgctxt "export.csv.quote_style.non_numeric"
+msgid "Non-numeric"
+msgstr "Non numérique"
+
+#. Open report file chooser title.
+msgctxt "file_dialog.open_report.title"
+msgid "Open Report"
+msgstr "Ouvrir un rapport"
+
+#. Open report file chooser cancel button.
+msgctxt "file_dialog.open_report.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Open report file chooser accept button.
+msgctxt "file_dialog.open_report.open"
+msgid "Open"
+msgstr "Ouvrir"
+
+#. Save report file chooser title.
+msgctxt "file_dialog.save_report.title"
+msgid "Save Report As"
+msgstr "Enregistrer le rapport sous"
+
+#. Save report file chooser cancel button.
+msgctxt "file_dialog.save_report.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Save report file chooser accept button.
+msgctxt "file_dialog.save_report.save"
+msgid "Save"
+msgstr "Enregistrer"
+
+#. Import Cognos file chooser title.
+msgctxt "file_dialog.import_cognos.title"
+msgid "Import Cognos Report"
+msgstr "Importer un rapport Cognos"
+
+#. Import Cognos file chooser cancel button.
+msgctxt "file_dialog.import_cognos.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Import Cognos file chooser accept button.
+msgctxt "file_dialog.import_cognos.import"
+msgid "Import"
+msgstr "Importer"
+
+#. Cognos import confirmation window title.
+msgctxt "import.confirm.title"
+msgid "Confirm Cognos Import"
+msgstr "Confirmer l’importation Cognos"
+
+#. Cognos import confirmation label prefix before the inferred report title.
+msgctxt "import.confirm.report_title_prefix"
+msgid "Report title: {title}"
+msgstr "Titre du rapport : {title}"
+
+#. Cognos import confirmation cancel button.
+msgctxt "import.confirm.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Cognos import confirmation positive button.
+msgctxt "import.confirm.import"
+msgid "Import"
+msgstr "Importer"
+
+#. Missing connection warning dialog title shown when opening a report.
+msgctxt "report_open.missing_connection.title"
+msgid "Open Report"
+msgstr "Ouvrir le rapport"
+
+#. Missing connection warning cancel button.
+msgctxt "report_open.missing_connection.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Missing connection warning positive button.
+msgctxt "report_open.missing_connection.load_report"
+msgid "Load Report"
+msgstr "Charger le rapport"
+
+#. Unsafe report warning checkbox required before opening or refreshing unsafe SQL.
+msgctxt "unsafe_report.warning.accept_risk_checkbox"
+msgid "I understand the risks"
+msgstr "Je comprends les risques"
+
+#. Unsafe report warning cancel button.
+msgctxt "unsafe_report.warning.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Unsafe report warning button for opening an unsafe report.
+msgctxt "unsafe_report.warning.open_anyway"
+msgid "Open Anyway"
+msgstr "Ouvrir quand même"
+
+#. Unsafe report warning button for refreshing an unsafe report.
+msgctxt "unsafe_report.warning.refresh"
+msgid "Refresh"
+msgstr "Actualiser"
+
+#. Generic error dialog OK button.
+msgctxt "dialog.error.ok"
+msgid "OK"
+msgstr "OK"
+
+#. Zoom dialog title.
+msgctxt "zoom.dialog.title"
+msgid "Zoom"
+msgstr "Zoom"
+
+#. Zoom dialog label above custom zoom entry.
+msgctxt "zoom.dialog.custom"
+msgid "Custom"
+msgstr "Personnalisé"
+
+#. Zoom dialog prompt text above preset zoom buttons.
+msgctxt "zoom.dialog.select_zoom_level"
+msgid "Select a zoom level:"
+msgstr "Sélectionnez un niveau de zoom :"
+
+#. Zoom dialog cancel button.
+msgctxt "zoom.dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Zoom dialog apply button.
+msgctxt "zoom.dialog.apply"
+msgid "Apply"
+msgstr "Appliquer"
+
+#. Unsaved active report dialog title.
+msgctxt "unsaved_report.dialog.title"
+msgid "Unsaved Changes"
+msgstr "Modifications non enregistrées"
+
+#. Unsaved active report dialog cancel button.
+msgctxt "unsaved_report.dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Unsaved active report dialog destructive discard button.
+msgctxt "unsaved_report.dialog.discard_changes"
+msgid "Discard Changes"
+msgstr "Ignorer les modifications"
+
+#. Unsaved active report dialog save button.
+msgctxt "unsaved_report.dialog.save_changes"
+msgid "Save Changes"
+msgstr "Enregistrer les modifications"
+
+#. Multi-report close/exit dialog explanatory text.
+msgctxt "unsaved_reports.dialog.intro"
+msgid "The following reports have unsaved changes:"
+msgstr "Les rapports suivants contiennent des modifications non enregistrées :"
+
+#. Multi-report close/exit dialog cancel button.
+msgctxt "unsaved_reports.dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Multi-report close/exit dialog destructive discard-all button.
+msgctxt "unsaved_reports.dialog.discard_all"
+msgid "Discard All"
+msgstr "Tout ignorer"
+
+#. Multi-report close/exit dialog save-all button.
+msgctxt "unsaved_reports.dialog.save_all"
+msgid "Save All"
+msgstr "Tout enregistrer"
+
+#. Manage connections window title.
+msgctxt "connections.manage.title"
+msgid "Manage Connections"
+msgstr "Gérer les connexions"
+
+#. Manage connections empty-detail placeholder.
+msgctxt "connections.manage.no_connection_selected"
+msgid "No connection selected."
+msgstr "Aucune connexion sélectionnée."
+
+#. Add/edit connection driver selector label.
+msgctxt "connections.editor.driver.label"
+msgid "Database Driver *"
+msgstr "Pilote de base de données *"
+
+#. Add/edit connection name field label.
+msgctxt "connections.editor.name.label"
+msgid "Name *"
+msgstr "Nom *"
+
+#. Add/edit connection description field label.
+msgctxt "connections.editor.description.label"
+msgid "Description"
+msgstr "Description"
+
+#. ODBC connection editor checkbox indicating schema support.
+msgctxt "connections.editor.supports_schemas"
+msgid "This database supports schemas"
+msgstr "Cette base de données prend en charge les schémas"
+
+#. Add/edit connection required field hint.
+msgctxt "connections.editor.required_hint"
+msgid "* Required"
+msgstr "* Obligatoire"
+
+#. Add/edit connection tab containing driver and connection fields.
+msgctxt "connections.editor.tab.connection"
+msgid "Connection"
+msgstr "Connexion"
+
+#. Add/edit connection tab containing schema selection.
+msgctxt "connections.editor.tab.schemas"
+msgid "Schemas"
+msgstr "Schémas"
+
+#. Add connection cancel button.
+msgctxt "connections.editor.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Add connection positive button.
+msgctxt "connections.editor.create"
+msgid "Create Connection"
+msgstr "Créer une connexion"
+
+#. Edit connection positive button.
+msgctxt "connections.editor.save"
+msgid "Save"
+msgstr "Enregistrer"
+
+#. Connection editor validation when name is blank.
+msgctxt "connections.editor.validation.name_required"
+msgid "Name is required."
+msgstr "Le nom est obligatoire."
+
+#. Connection editor validation when a duplicate name is entered.
+msgctxt "connections.editor.validation.name_unique"
+msgid "Connection names must be unique."
+msgstr "Les noms de connexion doivent être uniques."
+
+#. Import connection file chooser title.
+msgctxt "connections.import.file_dialog.title"
+msgid "Import Connection"
+msgstr "Importer une connexion"
+
+#. Import connection file chooser cancel button.
+msgctxt "connections.import.file_dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Import connection file chooser accept button.
+msgctxt "connections.import.file_dialog.import"
+msgid "Import"
+msgstr "Importer"
+
+#. Rename imported connection dialog title.
+msgctxt "connections.import.rename.title"
+msgid "Rename Imported Connection"
+msgstr "Renommer la connexion importée"
+
+#. Rename imported connection cancel button.
+msgctxt "connections.import.rename.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Rename imported connection import button.
+msgctxt "connections.import.rename.import"
+msgid "Import"
+msgstr "Importer"
+
+#. Rename imported connection validation when name is blank.
+msgctxt "connections.import.rename.name_required"
+msgid "Connection name is required."
+msgstr "Le nom de la connexion est obligatoire."
+
+#. Export connection file chooser title.
+msgctxt "connections.export.file_dialog.title"
+msgid "Export Connection"
+msgstr "Exporter la connexion"
+
+#. Export connection file chooser cancel button.
+msgctxt "connections.export.file_dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Export connection file chooser accept button.
+msgctxt "connections.export.file_dialog.export"
+msgid "Export"
+msgstr "Exporter"
+
+#. Delete connection confirmation dialog title.
+msgctxt "connections.delete.title"
+msgid "Delete Connection"
+msgstr "Supprimer la connexion"
+
+#. Delete connection confirmation detail text.
+msgctxt "connections.delete.detail"
+msgid "Reports using this connection will be reset to No Connection. This cannot be undone."
+msgstr "Les rapports utilisant cette connexion seront réinitialisés sur Aucune connexion. Cette action est irréversible."
+
+#. Delete connection confirmation cancel button.
+msgctxt "connections.delete.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Delete connection confirmation destructive button.
+msgctxt "connections.delete.delete"
+msgid "Delete"
+msgstr "Supprimer"
+
+#. Connection details heading for dynamic connection fields.
+msgctxt "connections.details.fields_heading"
+msgid "Connection Fields"
+msgstr "Champs de connexion"
+
+#. Connection details placeholder for empty optional values.
+msgctxt "connections.details.not_set"
+msgid "Not set"
+msgstr "Non défini"
+
+#. SQLite connection editor button used to pick a database file.
+msgctxt "connections.sqlite.browse"
+msgid "Browse"
+msgstr "Parcourir"
+
+#. SQLite connection details heading showing file metadata and tables.
+msgctxt "connections.sqlite.database_details"
+msgid "Database Details"
+msgstr "Détails de la base de données"
+
+#. SQLite database file chooser title.
+msgctxt "connections.sqlite.file_dialog.title"
+msgid "Select SQLite Database"
+msgstr "Sélectionner une base de données SQLite"
+
+#. SQLite database file chooser cancel button.
+msgctxt "connections.sqlite.file_dialog.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. SQLite database file chooser open button.
+msgctxt "connections.sqlite.file_dialog.open"
+msgid "Open"
+msgstr "Ouvrir"
+
+#. Schema management heading.
+msgctxt "connections.schemas.heading"
+msgid "Schemas"
+msgstr "Schémas"
+
+#. Schema refresh loading message.
+msgctxt "connections.schemas.refreshing"
+msgid "Refreshing schemas..."
+msgstr "Actualisation des schémas..."
+
+#. Add schema dialog title.
+msgctxt "connections.schemas.add.title"
+msgid "Add Schema"
+msgstr "Ajouter un schéma"
+
+#. Add schema dialog field label.
+msgctxt "connections.schemas.add.schema_name"
+msgid "Schema Name"
+msgstr "Nom du schéma"
+
+#. Add schema dialog cancel button.
+msgctxt "connections.schemas.add.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Add schema dialog positive button.
+msgctxt "connections.schemas.add.add_schema"
+msgid "Add Schema"
+msgstr "Ajouter le schéma"
+
+#. Prompt management window title.
+msgctxt "prompts.manage.title"
+msgid "Manage Prompts"
+msgstr "Gérer les invites"
+
+#. Prompt editor title when creating a new prompt.
+msgctxt "prompts.editor.create.title"
+msgid "New Prompt"
+msgstr "Nouvelle invite"
+
+#. Prompt editor title when editing an existing prompt.
+msgctxt "prompts.editor.edit.title"
+msgid "Edit Prompt"
+msgstr "Modifier l’invite"
+
+#. Prompt editor field label for variable name.
+msgctxt "prompts.editor.variable_name.label"
+msgid "Variable Name"
+msgstr "Nom de variable"
+
+#. Prompt editor field label for data type.
+msgctxt "prompts.editor.data_type.label"
+msgid "Data Type"
+msgstr "Type de données"
+
+#. Prompt editor field label for display message.
+msgctxt "prompts.editor.display_message.label"
+msgid "Display Message"
+msgstr "Message affiché"
+
+#. Prompt editor field label for help text.
+msgctxt "prompts.editor.help_text.label"
+msgid "Help Text/Hint"
+msgstr "Texte d’aide/indice"
+
+#. Prompt editor cancel button.
+msgctxt "prompts.editor.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Prompt editor positive button for creating a prompt.
+msgctxt "prompts.editor.create"
+msgid "Create Prompt"
+msgstr "Créer une invite"
+
+#. Prompt editor positive button for saving edits.
+msgctxt "prompts.editor.save"
+msgid "Save Prompt"
+msgstr "Enregistrer l’invite"
+
+#. Prompt data type option for strings.
+msgctxt "prompts.editor.data_type.string"
+msgid "String"
+msgstr "Chaîne"
+
+#. Prompt data type option for numbers.
+msgctxt "prompts.editor.data_type.number"
+msgid "Number"
+msgstr "Nombre"
+
+#. Prompt data type option for dates.
+msgctxt "prompts.editor.data_type.date"
+msgid "Date"
+msgstr "Date"
+
+#. Prompt data type option for times.
+msgctxt "prompts.editor.data_type.time"
+msgid "Time"
+msgstr "Heure"
+
+#. Prompt data type option for date-times.
+msgctxt "prompts.editor.data_type.date_time"
+msgid "Date-Time"
+msgstr "Date-heure"
+
+#. Prompt data type option for static picklists.
+msgctxt "prompts.editor.data_type.predefined_values"
+msgid "Predefined Values"
+msgstr "Valeurs prédéfinies"
+
+#. String prompt configuration checkbox for enforcing minimum length.
+msgctxt "prompts.editor.string.enforce_min_length"
+msgid "Enforce Min Length"
+msgstr "Imposer une longueur minimale"
+
+#. String prompt configuration checkbox for enforcing maximum length.
+msgctxt "prompts.editor.string.enforce_max_length"
+msgid "Enforce Max Length"
+msgstr "Imposer une longueur maximale"
+
+#. Number prompt configuration checkbox for enforcing minimum value.
+msgctxt "prompts.editor.number.enforce_min_value"
+msgid "Enforce Min Value"
+msgstr "Imposer une valeur minimale"
+
+#. Number prompt configuration checkbox for enforcing maximum value.
+msgctxt "prompts.editor.number.enforce_max_value"
+msgid "Enforce Max Value"
+msgstr "Imposer une valeur maximale"
+
+#. Date/time popup apply button used by prompt editor and prompt runner controls.
+msgctxt "prompts.date_time_popup.apply"
+msgid "Apply"
+msgstr "Appliquer"
+
+#. Date prompt calendar button tooltip in the prompt editor.
+msgctxt "prompts.editor.date.select_default_date.tooltip"
+msgid "Select default date"
+msgstr "Sélectionner la date par défaut"
+
+#. Time prompt selector button tooltip in the prompt editor.
+msgctxt "prompts.editor.time.select_default_time.tooltip"
+msgid "Select default time"
+msgstr "Sélectionner l’heure par défaut"
+
+#. Time selector AM option.
+msgctxt "prompts.time_selector.am"
+msgid "AM"
+msgstr "AM"
+
+#. Time selector PM option.
+msgctxt "prompts.time_selector.pm"
+msgid "PM"
+msgstr "PM"
+
+#. Predefined-values prompt editor hint explaining one value per line.
+msgctxt "prompts.editor.predefined_values.hint"
+msgid "Enter one predefined value per line. Blank lines will be ignored."
+msgstr "Saisissez une valeur prédéfinie par ligne. Les lignes vides seront ignorées."
+
+#. Prompt runner window title shown before executing a prompted report.
+msgctxt "prompts.runner.title"
+msgid "Report Prompts"
+msgstr "Invites du rapport"
+
+#. Prompt runner cancel button.
+msgctxt "prompts.runner.cancel"
+msgid "Cancel"
+msgstr "Annuler"
+
+#. Prompt runner positive button that starts report execution.
+msgctxt "prompts.runner.run_report"
+msgid "Run Report"
+msgstr "Exécuter le rapport"
+
+#. Date prompt calendar button tooltip in the prompt runner.
+msgctxt "prompts.runner.date.select_date.tooltip"
+msgid "Select date"
+msgstr "Sélectionner une date"
+
+#. Time prompt selector button tooltip in the prompt runner.
+msgctxt "prompts.runner.time.select_time.tooltip"
+msgid "Select time"
+msgstr "Sélectionner une heure"
+
+#. Date-time prompt selector button tooltip in the prompt runner.
+msgctxt "prompts.runner.date_time.select_date_time.tooltip"
+msgid "Select date and time"
+msgstr "Sélectionner une date et une heure"
+
+#. Preferences window title.
+msgctxt "preferences.window.title"
+msgid "Preferences"
+msgstr "Préférences"
+
+#. Preferences tab for report behavior.
+msgctxt "preferences.tab.reports"
+msgid "Reports"
+msgstr "Rapports"
+
+#. Preferences tab for layout behavior.
+msgctxt "preferences.tab.layouts"
+msgid "Layouts"
+msgstr "Mises en page"
+
+#. Preferences setting section for null value display.
+msgctxt "preferences.reports.null_values.heading"
+msgid "Null Values"
+msgstr "Valeurs nulles"
+
+#. Preferences option that displays SQL NULL as literal text.
+msgctxt "preferences.reports.null_values.show_null"
+msgid "Show NULL"
+msgstr "Afficher NULL"
+
+#. Preferences option that displays SQL NULL as an empty cell.
+msgctxt "preferences.reports.null_values.leave_blank"
+msgid "Leave blank"
+msgstr "Laisser vide"
+
+#. Preferences minimap mode label.
+msgctxt "preferences.layouts.minimap.type"
+msgid "Type"
+msgstr "Type"
+
+#. Preferences minimap mode option for simplified minimap.
+msgctxt "preferences.layouts.minimap.simplified"
+msgid "Simplified"
+msgstr "Simplifiée"
+
+#. Preferences minimap mode option for true/scaled layout minimap.
+msgctxt "preferences.layouts.minimap.true_layout"
+msgid "True layout"
+msgstr "Mise en page réelle"
+
+#. Preferences checkbox that enables diff coloring in the table minimap.
+msgctxt "preferences.layouts.minimap.show_diff"
+msgid "Show Diff"
+msgstr "Afficher les différences"
+
+#. Preferences label for minimap diff sensitivity slider.
+msgctxt "preferences.layouts.minimap.sensitivity"
+msgid "Sensitivity"
+msgstr "Sensibilité"
+
+#. Preferences font-style gear button tooltip.
+msgctxt "preferences.font_style.edit.tooltip"
+msgid "Edit font style"
+msgstr "Modifier le style de police"
+
+#. About window title.
+msgctxt "about.window.title"
+msgid "About Akhsia"
+msgstr "À propos d’Akhsia"
+
+#. About window app name.
+msgctxt "about.app_name"
+msgid "Akhsia"
+msgstr "Akhsia"
+
+#. About window primary author name.
+msgctxt "about.author"
+msgid "Jonathan Nelson"
+msgstr "Jonathan Nelson"
+
+#. About window back button tooltip used in child pages.
+msgctxt "about.back.tooltip"
+msgid "Back"
+msgstr "Retour"
+
+#. About window card that opens the documentation website.
+msgctxt "about.card.website"
+msgid "Website"
+msgstr "Site Web"
+
+#. About window card that opens dependency credits.
+msgctxt "about.card.credits"
+msgid "Credits"
+msgstr "Crédits"
+
+#. About window card that opens legal/license text.
+msgctxt "about.card.legal"
+msgid "Legal"
+msgstr "Mentions légales"
+
+#. About error dialog close button.
+msgctxt "about.error.close"
+msgid "Close"
+msgstr "Fermer"
+
+#. About error dialog body shown when the app website cannot be opened.
+msgctxt "about.error.open_website"
+msgid "Unable to open website: {error}"
+msgstr "Impossible d’ouvrir le site Web : {error}"
+
+#. About credits card version prefix for one dependency.
+msgctxt "about.credits.version"
+msgid "Version {version}"
+msgstr "Version {version}"
+
+#. About credits card license summary for one dependency.
+msgctxt "about.credits.license_terms"
+msgid "Used under the terms of {license}"
+msgstr "Utilisé selon les conditions de {license}"
+
+#. Workspace overlay button that retries a failed query.
+msgctxt "workspace.overlay.retry"
+msgid "Try again"
+msgstr "Réessayer"
+
+#. Workspace overlay button that opens the query editor.
+msgctxt "workspace.overlay.edit_query"
+msgid "Edit Query"
+msgstr "Modifier la requête"
+
+#. Workspace overlay button that opens prompt management.
+msgctxt "workspace.overlay.manage_prompts"
+msgid "Manage Prompts"
+msgstr "Gérer les invites"
+
+#. Workspace overlay button that opens connection management.
+msgctxt "workspace.overlay.manage_connections"
+msgid "Manage Connections"
+msgstr "Gérer les connexions"
+
+#. Placeholder shown in the Window menu when no reports are open.
+msgctxt "window_menu.no_reports_open"
+msgid "No Reports Open"
+msgstr "Aucun rapport ouvert"

@@ -2,6 +2,7 @@
 name = "akhsia"
 version = "0.1.0"
 edition = "2024"
+build = "build.rs"
 
 [features]
 portable_config = []
@@ -11,6 +12,7 @@ cfb = "0.10"
 directories = "6"
 csv = "1"
 flexi_logger = "0.31"
+gettextrs = { package = "gettext-rs", version = "0.7", features = ["gettext-system"] }
 log = "0.4"
 odbc-api = "7"
 regex = "1"

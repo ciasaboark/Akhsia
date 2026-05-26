@@ -7,6 +7,8 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use serde::Deserialize;
 
+use crate::i18n::trc;
+
 const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
 const ALPHA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_silver.png");
 const BETA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_red.png");
@@ -65,7 +67,7 @@ pub(crate) fn show_about_window(parent: &gtk::ApplicationWindow) {
 
     let window = gtk::Window::builder()
         .application(&relm4::main_application())
-        .title("About Akhsia")
+        .title(trc("about.window.title", "About Akhsia"))
         .default_width(400)
         .default_height(640)
         .modal(true)
@@ -102,7 +104,7 @@ fn build_child_page_header() -> gtk::Box {
 
     let back_button = gtk::Button::from_icon_name("go-previous-symbolic");
     back_button.add_css_class("flat");
-    back_button.set_tooltip_text(Some("Back"));
+    back_button.set_tooltip_text(Some(&trc("about.back.tooltip", "Back")));
     header.append(&back_button);
 
     let title = gtk::Label::new(None);
@@ -135,11 +137,11 @@ fn build_about_home(
     icon.set_vexpand(false);
     page.append(&icon);
 
-    let app_name = gtk::Label::new(Some("Akhsia"));
+    let app_name = gtk::Label::new(Some(&trc("about.app_name", "Akhsia")));
     app_name.add_css_class("title-1");
     page.append(&app_name);
 
-    let author = gtk::Label::new(Some("Jonathan Nelson"));
+    let author = gtk::Label::new(Some(&trc("about.author", "Jonathan Nelson")));
     author.add_css_class("heading");
     page.append(&author);
 
@@ -159,20 +161,32 @@ fn build_about_home(
     card_box.set_hexpand(true);
     page.append(&card_box);
 
-    card_box.append(&build_action_card("Website", "open-link-symbolic", {
-        let window = window.clone();
-        move || open_website(&window)
-    }));
-    card_box.append(&build_navigation_card("Credits", "go-next-symbolic", {
-        let stack = stack.clone();
-        let header = header.clone();
-        move || show_child_page(&stack, &header, "credits", "Credits")
-    }));
-    card_box.append(&build_navigation_card("Legal", "go-next-symbolic", {
-        let stack = stack.clone();
-        let header = header.clone();
-        move || show_child_page(&stack, &header, "legal", "Legal")
-    }));
+    card_box.append(&build_action_card(
+        &trc("about.card.website", "Website"),
+        "open-link-symbolic",
+        {
+            let window = window.clone();
+            move || open_website(&window)
+        },
+    ));
+    card_box.append(&build_navigation_card(
+        &trc("about.card.credits", "Credits"),
+        "go-next-symbolic",
+        {
+            let stack = stack.clone();
+            let header = header.clone();
+            move || show_child_page(&stack, &header, "credits", &trc("about.card.credits", "Credits"))
+        },
+    ));
+    card_box.append(&build_navigation_card(
+        &trc("about.card.legal", "Legal"),
+        "go-next-symbolic",
+        {
+            let stack = stack.clone();
+            let header = header.clone();
+            move || show_child_page(&stack, &header, "legal", &trc("about.card.legal", "Legal"))
+        },
+    ));
 
     scrolled_page(&page)
 }
@@ -237,7 +251,11 @@ fn open_website(parent: &gtk::Window) {
     if let Err(error) =
         gio::AppInfo::launch_default_for_uri(AKHSIA_WEBSITE_URL, None::<&gio::AppLaunchContext>)
     {
-        show_about_error(parent, &format!("Unable to open website: {error}"));
+        let template = trc(
+            "about.error.open_website",
+            "Unable to open website: {error}",
+        );
+        show_about_error(parent, &template.replace("{error}", &error.to_string()));
     }
 }
 
@@ -294,11 +312,20 @@ fn build_credit_card(
     name.set_xalign(0.0);
     name.add_css_class("heading");
     header.append(&name);
-    let version = gtk::Label::new(Some(&format!("Version {}", credit.version)));
+    let version_template = trc("about.credits.version", "Version {version}");
+    let version = gtk::Label::new(Some(
+        &version_template.replace("{version}", &credit.version),
+    ));
     version.set_xalign(0.0);
     version.add_css_class("dim-label");
     header.append(&version);
-    let license = gtk::Label::new(Some(&format!("Used under the terms of {}", credit.license)));
+    let license_template = trc(
+        "about.credits.license_terms",
+        "Used under the terms of {license}",
+    );
+    let license = gtk::Label::new(Some(
+        &license_template.replace("{license}", &credit.license),
+    ));
     license.set_xalign(0.0);
     license.set_wrap(true);
     header.append(&license);
@@ -374,7 +401,7 @@ fn wrapped_label(text: &str) -> gtk::Label {
 fn show_about_error(parent: &gtk::Window, message: &str) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
-        .title("About Akhsia")
+        .title(trc("about.window.title", "About Akhsia"))
         .default_width(360)
         .default_height(120)
         .modal(true)
@@ -386,7 +413,7 @@ fn show_about_error(parent: &gtk::Window, message: &str) {
     root.set_margin_start(12);
     root.set_margin_end(12);
     root.append(&wrapped_label(message));
-    let close = gtk::Button::with_label("Close");
+    let close = gtk::Button::with_label(&trc("about.error.close", "Close"));
     close.set_halign(gtk::Align::End);
     {
         let dialog = dialog.clone();

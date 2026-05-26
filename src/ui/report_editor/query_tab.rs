@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 
@@ -80,8 +81,15 @@ pub(crate) fn build_query_list_panel(query_editor_state: &QueryEditorState) -> Q
 
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
+    list.set_activate_on_single_click(false);
     list.set_vexpand(true);
     list.add_css_class("query-list");
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_hexpand(true);
+    scroller.set_child(Some(&list));
 
     refresh_query_list_rows(&list, query_editor_state);
     if let Some(row) = list.row_at_index(0) {
@@ -89,7 +97,7 @@ pub(crate) fn build_query_list_panel(query_editor_state: &QueryEditorState) -> Q
     }
     update_add_query_button_sensitivity(&add_button, query_editor_state);
 
-    panel.append(&list);
+    panel.append(&scroller);
     QueryListPanel {
         root: panel,
         list,
@@ -174,6 +182,7 @@ fn build_query_list_row(query: &ReportQuery) -> gtk::ListBoxRow {
     let overflow = gtk::MenuButton::new();
     overflow.set_icon_name("view-more-symbolic");
     overflow.add_css_class("flat");
+    overflow.set_has_frame(false);
     overflow.set_tooltip_text(Some("Query actions"));
     content.append(&overflow);
 
@@ -205,6 +214,7 @@ fn build_query_list_row_with_actions(
     let overflow = gtk::MenuButton::new();
     overflow.set_icon_name("view-more-symbolic");
     overflow.add_css_class("flat");
+    overflow.set_has_frame(false);
     overflow.set_tooltip_text(Some("Query actions"));
 
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -374,6 +384,7 @@ pub(crate) fn install_query_list_handlers(behavior: QueryListBehavior) {
             );
             is_syncing_selection.set(false);
             update_add_query_button_sensitivity(&add_button, &query_editor_state);
+            scroll_query_list_to_index(&list, new_index);
             let query_to_load = query_editor_state.queries.borrow().get(new_index).cloned();
             if let Some(query) = query_to_load {
                 /*
@@ -411,6 +422,22 @@ pub(crate) fn install_query_list_handlers(behavior: QueryListBehavior) {
     );
 
     (behavior.on_refresh_submit)();
+}
+
+/// Scrolls the query list enough to reveal the supplied row index.
+fn scroll_query_list_to_index(list: &gtk::ListBox, index: usize) {
+    let list = list.clone();
+    glib::idle_add_local_once(move || {
+        if let Some(row) = list.row_at_index(index as i32) {
+            /*
+             * The row allocation is only reliable after GTK has processed the
+             * refreshed list. Grabbing focus on the idle pass asks the scrolled
+             * window to reveal the selected row without hand-maintaining a
+             * second scroll offset.
+             */
+            row.grab_focus();
+        }
+    });
 }
 
 /// Wires one query move button to reorder the active query.
@@ -601,6 +628,7 @@ fn show_rename_query_dialog<F>(parent: &gtk::Window, current_name: &str, on_acce
 where
     F: Fn(String) + 'static,
 {
+    let on_accept = Rc::new(on_accept);
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("Rename Query")
@@ -609,6 +637,7 @@ where
         .modal(true)
         .transient_for(parent)
         .build();
+    install_escape_to_close(&dialog);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
     root.set_margin_top(12);
@@ -656,9 +685,22 @@ where
     {
         let dialog = dialog.clone();
         let entry = entry.clone();
+        let on_accept = on_accept.clone();
         rename_button.connect_clicked(move |_| {
             on_accept(entry.text().to_string());
             dialog.close();
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        let rename_button = rename_button.clone();
+        let on_accept = on_accept.clone();
+        entry.connect_activate(move |entry| {
+            if rename_button.is_sensitive() {
+                on_accept(entry.text().to_string());
+                dialog.close();
+            }
         });
     }
 
@@ -689,6 +731,7 @@ fn show_delete_query_confirmation_dialog<F>(
         .modal(true)
         .transient_for(parent)
         .build();
+    install_escape_to_close(&dialog);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.set_margin_top(12);
@@ -732,6 +775,21 @@ fn show_delete_query_confirmation_dialog<F>(
     root.append(&button_row);
     dialog.set_child(Some(&root));
     dialog.present();
+}
+
+/// Installs the common Escape-to-close behavior for small query action dialogs.
+fn install_escape_to_close(dialog: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    let dialog_for_escape = dialog.clone();
+    key_controller.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            dialog_for_escape.close();
+            return glib::Propagation::Stop;
+        }
+
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(key_controller);
 }
 
 /// Shows a small error dialog for query-list actions.

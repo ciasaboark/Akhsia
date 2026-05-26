@@ -1,3 +1,6 @@
+#[cfg(test)]
+use std::path::Path;
+
 /// Controls how CSV fields are quoted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CsvQuoteStyle {
@@ -68,7 +71,8 @@ pub(crate) fn parse_csv_delimiter(raw_value: &str) -> Result<u8, String> {
 }
 
 /// Returns the delimiter that should be preselected for a CSV-like path.
-pub(crate) fn suggested_csv_delimiter_for_path(path: &Path) -> u8 {
+#[cfg(test)]
+fn suggested_csv_delimiter_for_path(path: &Path) -> u8 {
     match path.extension().and_then(|extension| extension.to_str()) {
         Some(extension) if extension.eq_ignore_ascii_case("tsv") => b'\t',
         Some(extension) if extension.eq_ignore_ascii_case("psv") => b'|',
@@ -140,4 +144,3 @@ mod tests {
         );
     }
 }
-use std::path::Path;

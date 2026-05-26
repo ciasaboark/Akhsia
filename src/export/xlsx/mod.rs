@@ -2,4 +2,4 @@
 
 pub(crate) mod writer;
 
-pub(crate) use writer::export_query_result_to_xlsx;
+pub(crate) use writer::{XlsxWorksheetExport, export_query_results_to_xlsx};
