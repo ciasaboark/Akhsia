@@ -5,10 +5,11 @@ use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    QueryPart, ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery,
+    QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5, ReportPreview,
+    ReportPrompt, ReportQuery,
 };
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 4;
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 5;
 
 /// Writes the newest `.akh` file format to disk for the supplied report.
 pub(crate) fn save_report(
@@ -16,13 +17,13 @@ pub(crate) fn save_report(
     report: &ReportDefinition,
     preview: Option<PersistedReportPreview<'_>>,
 ) -> Result<(), String> {
-    let stored_report = StoredReportV4 {
+    let stored_report = AkhFileV5 {
         format_version: CURRENT_REPORT_FORMAT_VERSION,
         created_with: CreatedWith {
-            app_name: "Akhsia",
-            app_version: env!("CARGO_PKG_VERSION"),
+            app_name: String::from("Akhsia"),
+            app_version: String::from(env!("CARGO_PKG_VERSION")),
         },
-        report: StoredReportBodyV4 {
+        report: ReportBodyV5 {
             title: report.title.clone(),
             description: report.description.clone(),
             author: report.author.clone(),
@@ -30,7 +31,12 @@ pub(crate) fn save_report(
             queries: report.queries_for_storage(),
             selected_schema: report.selected_schema.clone(),
             layout: report.layout,
-            prompts: report.prompts.clone(),
+            prompts: if report.prompts.is_empty() {
+                None
+            } else {
+                Some(report.prompts.clone())
+            },
+            assets: ReportAssetsV1::default(),
         },
         last_run: None,
         preview: preview.map(StoredPreview::from),
@@ -86,6 +92,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         3 => import_report_v3(raw_value)
             .map_err(|error| legacy_upgrade_error(path, format_version, error)),
         4 => import_report_v4(raw_value),
+        5 => import_report_v5(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
@@ -119,7 +126,7 @@ struct StoredReportV4 {
     /// Declares which on-disk schema this file follows.
     format_version: u32,
     /// Identifies the app version that wrote this file.
-    created_with: CreatedWith<'static>,
+    created_with: CreatedWith,
     /// Stores the user-authored report definition.
     report: StoredReportBodyV4,
     /// Reserves space for future execution metadata.
@@ -165,6 +172,13 @@ fn import_report_v4(raw_value: serde_json::Value) -> Result<ReportDefinition, St
     let stored_report: StoredReportV4Imported = serde_json::from_value(raw_value)
         .map_err(|error| format!("Unable to decode v4 report file: {error}"))?;
     open_akh_v4_current(stored_report)
+}
+
+/// Imports report format version 5 into the current in-memory report model.
+fn import_report_v5(raw_value: serde_json::Value) -> Result<ReportDefinition, String> {
+    let stored_report: AkhFileV5 = serde_json::from_value(raw_value)
+        .map_err(|error| format!("Unable to decode v5 report file: {error}"))?;
+    open_akh_v5_current(stored_report)
 }
 
 /// Upgrades an importable v1 report payload to the v2 persisted shape.
@@ -332,13 +346,128 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
     })
 }
 
+/// Converts a current v5 persisted payload into the in-memory report model.
+fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, String> {
+    let report = stored_report.report;
+    if report.queries.is_empty() {
+        return Err(String::from("Imported report is missing its queries."));
+    }
+
+    let mut queries = Vec::with_capacity(report.queries.len());
+    for query in report.queries {
+        if query.name.trim().is_empty() {
+            return Err(String::from(
+                "Imported report contains a query without a name.",
+            ));
+        }
+        if query.sql_variant.trim().is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its sql_variant.",
+                query.name
+            ));
+        }
+        if query.query_text.trim().is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its query_text.",
+                query.name
+            ));
+        }
+        if query.query_parts.is_empty() {
+            return Err(format!(
+                "Imported report query '{}' is missing its query_parts.",
+                query.name
+            ));
+        }
+
+        queries.push(ReportQuery {
+            name: query.name,
+            sql_variant: query.sql_variant,
+            query_text: query.query_text,
+            query_parts: QueryPart::normalize_reserved_schema_tokens(query.query_parts),
+            connection_name: query.connection_name,
+        });
+    }
+
+    let title = if report.title.trim().is_empty() {
+        String::from("Untitled Report")
+    } else {
+        report.title
+    };
+
+    let first_query = queries
+        .first()
+        .expect("v5 import validated at least one query")
+        .clone();
+
+    Ok(ReportDefinition {
+        title,
+        description: report.description,
+        author: report.author,
+        sql_variant: first_query.sql_variant.clone(),
+        query_text: first_query.query_text.clone(),
+        query_parts: first_query.query_parts.clone(),
+        safe_mode: report.safe_mode,
+        connection_name: first_query.connection_name.clone(),
+        queries,
+        selected_schema: report.selected_schema,
+        layout: report.layout,
+        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+        prompts: report.prompts.unwrap_or_default(),
+    })
+}
+
 /// Stores metadata about which application build wrote the file.
-#[derive(Serialize)]
-struct CreatedWith<'a> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CreatedWith {
     /// User-facing application name.
-    app_name: &'a str,
+    app_name: String,
     /// Semantic version for migration debugging.
-    app_version: &'a str,
+    app_version: String,
+}
+
+/// Stores the newest persisted report file payload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AkhFileV5 {
+    /// Declares which on-disk schema this file follows.
+    format_version: u32,
+    /// Identifies the app version that wrote this file.
+    created_with: CreatedWith,
+    /// Stores the user-authored report definition.
+    report: ReportBodyV5,
+    /// Reserves space for future execution metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run: Option<serde_json::Value>,
+    /// Reserves space for future embedded preview images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<StoredPreview>,
+}
+
+/// Stores the v5 saveable report body contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ReportBodyV5 {
+    /// Human-readable report title.
+    pub(crate) title: String,
+    /// Optional user-authored description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// Optional user-authored author or owner information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<String>,
+    /// Whether the report editor should prevent unsafe SQL statements.
+    pub(crate) safe_mode: bool,
+    /// Ordered named queries stored in this report.
+    pub(crate) queries: Vec<ReportQuery>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_schema: Option<String>,
+    /// Saved workspace layout engine used when reopening the report.
+    pub(crate) layout: ReportLayoutV5,
+    /// Prompt variables defined for the report query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prompts: Option<Vec<ReportPrompt>>,
+    /// Embedded assets for the report.
+    #[serde(default, skip_serializing_if = "ReportAssetsV1::is_empty")]
+    pub(crate) assets: ReportAssetsV1,
 }
 
 /// Stores the v4 saveable report contents.
@@ -529,10 +658,10 @@ struct StoredReportBodyV4Imported {
 struct StoredLastRun {}
 
 /// Stores one embedded preview image for report switchers and file pickers.
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredPreview {
     /// MIME type for the encoded preview payload.
-    mime_type: &'static str,
+    mime_type: String,
     /// Pixel width of the embedded preview image.
     width: i32,
     /// Pixel height of the embedded preview image.
@@ -545,7 +674,7 @@ impl From<PersistedReportPreview<'_>> for StoredPreview {
     /// Converts runtime PNG bytes into the JSON-safe saved representation.
     fn from(value: PersistedReportPreview<'_>) -> Self {
         Self {
-            mime_type: "image/png",
+            mime_type: String::from("image/png"),
             width: value.width,
             height: value.height,
             data_base64: glib::base64_encode(value.png_bytes).to_string(),
@@ -566,12 +695,14 @@ fn default_safe_mode() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        PersistedReportPreview, StoredReportBodyImported, StoredReportBodyV2Imported,
+        PersistedReportPreview, ReportBodyV5, StoredReportBodyImported, StoredReportBodyV2Imported,
         StoredReportV1Imported, StoredReportV2Imported, import_report_v1, import_report_v2,
-        import_report_v3, import_report_v4, open_akh_v1_to_v2, open_akh_v2_to_v3, save_report,
+        import_report_v3, import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3,
+        save_report,
     };
     use crate::state::{
-        PromptDataType, PromptStringConfig, QueryPart, ReportDefinition, ReportLayout, ReportQuery,
+        PromptDataType, PromptStringConfig, QueryPart, ReportAssetsV1, ReportDefinition,
+        ReportLayout, ReportLayoutV5, ReportQuery,
     };
 
     /// Confirms legacy v1 reports default into the table renderer.
@@ -877,6 +1008,60 @@ mod tests {
         );
     }
 
+    /// Confirms v5 reports load through the current import path.
+    #[test]
+    fn imports_v5_reports_with_table_layout_and_prompts() {
+        /*
+         * A2 makes v5 the active save format, so the load dispatcher needs a
+         * matching direct path for v5 files. This covers the current table
+         * layout while later tasks add richer page-specific defaults.
+         */
+        let imported = import_report_v5(serde_json::json!({
+            "format_version": 5,
+            "created_with": {
+                "app_name": "Akhsia",
+                "app_version": "0.1.0"
+            },
+            "report": {
+                "title": "Saved V5",
+                "safe_mode": true,
+                "layout": "table",
+                "queries": [
+                    {
+                        "name": "Default",
+                        "sql_variant": "SQLite",
+                        "query_text": "select ??customer_name??",
+                        "query_parts": [
+                            { "kind": "text", "value": "select " },
+                            { "kind": "prompt", "variable_name": "customer_name" }
+                        ],
+                        "connection_name": "Local"
+                    }
+                ],
+                "prompts": [
+                    {
+                        "variable_name": "customer_name",
+                        "prompt_message": "Customer Name",
+                        "data_type": { "kind": "string" }
+                    }
+                ]
+            }
+        }))
+        .expect("v5 report import should support the active table report shape.");
+
+        assert_eq!(imported.layout, ReportLayout::Table);
+        assert_eq!(imported.queries.len(), 1);
+        assert_eq!(
+            imported.prompts.len(),
+            1,
+            "The v5 importer should preserve optional report prompt definitions."
+        );
+        assert_eq!(
+            imported.query_text, "select ??customer_name??",
+            "Compatibility fields should still mirror the first imported query."
+        );
+    }
+
     /// Confirms saved reports include the optional embedded preview payload.
     #[test]
     fn saves_report_preview_when_available() {
@@ -926,8 +1111,8 @@ mod tests {
             serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
         assert_eq!(
-            json["format_version"], 4,
-            "Saving should write the new v4 multi-query report format."
+            json["format_version"], 5,
+            "Saving should write the new v5 report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -1016,7 +1201,7 @@ mod tests {
         );
         assert_eq!(
             json["report"]["queries"][0]["query_parts"][1]["variable_name"], "customer_name",
-            "Saved v4 reports should preserve structured prompt query parts inside the first query."
+            "Saved v5 reports should preserve structured prompt query parts inside the first query."
         );
         assert_eq!(
             QueryPart::render(&report.query_parts),
@@ -1025,13 +1210,13 @@ mod tests {
         );
     }
 
-    /// Confirms save_report writes multiple query definitions in v4 shape.
+    /// Confirms save_report writes multiple query definitions in v5 shape.
     #[test]
-    fn saves_v4_reports_with_multiple_queries() {
+    fn saves_v5_reports_with_multiple_queries() {
         /*
-         * The v4 file format is the first format that can persist more than
-         * one query. This test protects both query ordering and query-local
-         * connection/dialect fields before the editor UI starts writing them.
+         * The v5 file format keeps the multi-query body while adding the page
+         * layout fields. This test protects query ordering and query-local
+         * connection/dialect fields on the active save path.
          */
         let path = std::env::temp_dir().join(format!(
             "akhsia-report-multi-query-test-{}.akh",
@@ -1079,12 +1264,51 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
-        assert_eq!(json["format_version"], 4);
+        assert_eq!(json["format_version"], 5);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(
             json["report"]["queries"][1]["connection_name"], "Warehouse",
             "Each saved query should preserve its own preferred connection."
+        );
+    }
+
+    /// Confirms the v5 report body keeps table reports compact.
+    #[test]
+    fn serializes_empty_v5_assets_as_absent_table_layout() {
+        /*
+         * This test serializes the body directly to pin down the persistence
+         * rules for simple table reports: table layout must be representable,
+         * and an empty asset map should not add noisy JSON.
+         */
+        let body = ReportBodyV5 {
+            title: String::from("Table Report"),
+            description: None,
+            author: None,
+            safe_mode: true,
+            queries: vec![ReportQuery {
+                name: String::from("Query 1"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayoutV5::Table,
+            prompts: None,
+            assets: ReportAssetsV1::default(),
+        };
+
+        let json =
+            serde_json::to_value(body).expect("The v5 report body should serialize to JSON.");
+
+        assert_eq!(
+            json["layout"], "table",
+            "Existing table reports should have an explicit v5 table layout."
+        );
+        assert!(
+            json.get("assets").is_none(),
+            "Empty v5 assets should be omitted so table-only reports stay compact."
         );
     }
 }

@@ -24,7 +24,7 @@ pub(crate) use report_definition::{
     QueryMoveDirection, QueryPart, ReportDefinition, ReportQuery, can_add_report_query,
     delete_report_query, move_report_query, rename_report_query, unique_report_query_name,
 };
-pub(crate) use report_layout::ReportLayout;
+pub(crate) use report_layout::{ReportAssetsV1, ReportLayout, ReportLayoutV5};
 pub(crate) use report_preview::ReportPreview;
 pub(crate) use report_prompt::{
     PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,
