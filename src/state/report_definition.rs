@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{ReportLayout, ReportPrompt};
+use super::{PageLayoutV1, ReportLayout, ReportPrompt};
 
 /// Maximum number of query tabs a single report can contain.
 pub(crate) const MAX_REPORT_QUERIES: usize = 1000;
@@ -255,6 +255,8 @@ pub(crate) struct ReportDefinition {
     pub(crate) selected_schema: Option<String>,
     /// Saved renderer choice used to reopen the report in the same presentation mode.
     pub(crate) layout: ReportLayout,
+    /// Concrete page layout edited by the page-layout workspace, when available.
+    pub(crate) page_layout: Option<PageLayoutV1>,
     /// Legacy saved zoom value imported from older report files.
     #[allow(dead_code)]
     pub(crate) zoom_percent: f64,
@@ -379,6 +381,7 @@ mod tests {
             queries: Vec::new(),
             selected_schema: None,
             layout: crate::state::ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -425,6 +428,7 @@ mod tests {
             ],
             selected_schema: None,
             layout: crate::state::ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -467,6 +471,7 @@ mod tests {
             }],
             selected_schema: None,
             layout: crate::state::ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };

@@ -1,0 +1,253 @@
+use relm4::gtk;
+use relm4::gtk::prelude::*;
+
+use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
+use crate::state::{
+    LineObjectV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextFrameObjectV1,
+    TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
+};
+
+const THUMBNAIL_WIDTH_PX: f64 = 160.0;
+const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
+
+/// Builds a thumbnail renderer for the first physical page in a page set.
+pub(super) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::DrawingArea {
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    let scale = THUMBNAIL_WIDTH_PX / page_width.max(1.0);
+    let width = (page_width * scale + PAGE_SHADOW_OFFSET_PX).ceil() as i32;
+    let height = (page_height * scale + PAGE_SHADOW_OFFSET_PX).ceil() as i32;
+    let page_set = page_set.clone();
+    let report_title = report_title.to_string();
+
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(width);
+    area.set_content_height(height);
+    area.set_width_request(width);
+    area.set_height_request(height);
+    area.add_css_class("page-layout-thumbnail");
+    area.set_draw_func(move |_, context, _, _| {
+        draw_page_set(context, &page_set, &report_title, scale);
+    });
+
+    area
+}
+
+/// Draws one page set into the supplied Cairo context at the requested scale.
+fn draw_page_set(
+    context: &gtk::cairo::Context,
+    page_set: &PageSetSummary,
+    report_title: &str,
+    scale: f64,
+) {
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    draw_page_shell(context, page_width, page_height, scale);
+    draw_margin_guides(context, page_set, scale);
+
+    for object in sorted_visible_objects(page_set) {
+        draw_page_object(context, object, report_title, scale);
+    }
+}
+
+/// Draws the paper background, border, and shadow for one physical page.
+fn draw_page_shell(context: &gtk::cairo::Context, page_width: f64, page_height: f64, scale: f64) {
+    let width = page_width * scale;
+    let height = page_height * scale;
+
+    context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+    context.rectangle(PAGE_SHADOW_OFFSET_PX, PAGE_SHADOW_OFFSET_PX, width, height);
+    let _ = context.fill();
+
+    context.set_source_rgb(1.0, 1.0, 1.0);
+    context.rectangle(0.0, 0.0, width, height);
+    let _ = context.fill_preserve();
+    context.set_source_rgb(0.72, 0.72, 0.72);
+    context.set_line_width(1.0);
+    let _ = context.stroke();
+}
+
+/// Draws non-printing margin guides for one page set preview.
+fn draw_margin_guides(context: &gtk::cairo::Context, page_set: &PageSetSummary, scale: f64) {
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    let left = length_to_points(page_set.setup.margins.left) * scale;
+    let top = length_to_points(page_set.setup.margins.top) * scale;
+    let right = (page_width - length_to_points(page_set.setup.margins.right)).max(0.0) * scale;
+    let bottom = (page_height - length_to_points(page_set.setup.margins.bottom)).max(0.0) * scale;
+
+    context.set_source_rgba(0.1, 0.35, 0.85, 0.26);
+    context.set_line_width(1.0);
+    context.rectangle(left, top, (right - left).max(0.0), (bottom - top).max(0.0));
+    let _ = context.stroke();
+}
+
+/// Returns visible objects sorted in the same order as the page layout helper.
+fn sorted_visible_objects(page_set: &PageSetSummary) -> Vec<&PageObjectV1> {
+    let mut objects = page_set
+        .objects
+        .iter()
+        .filter(|object| object.visible)
+        .collect::<Vec<_>>();
+    objects.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+    objects
+}
+
+/// Draws one page object preview using its stored bounds and payload type.
+fn draw_page_object(
+    context: &gtk::cairo::Context,
+    object: &PageObjectV1,
+    report_title: &str,
+    scale: f64,
+) {
+    match &object.kind {
+        PageObjectKindV1::TextFrame(text_frame) => {
+            let rect = scaled_rect(&object.top_left_rect(), scale);
+            draw_text_frame(context, &rect, text_frame, report_title, scale);
+        }
+        PageObjectKindV1::Line(line) => draw_line(context, line, scale),
+        PageObjectKindV1::QueryTable(query_table) => {
+            let rect = scaled_rect(&object.top_left_rect(), scale);
+            context.set_source_rgba(0.2, 0.34, 0.48, 0.16);
+            context.rectangle(rect.x, rect.y, rect.width, rect.height);
+            let _ = context.fill_preserve();
+            context.set_source_rgb(0.2, 0.34, 0.48);
+            context.set_line_width(1.0);
+            let _ = context.stroke();
+            context.move_to(rect.x + 4.0, rect.y + 12.0);
+            let _ = context.show_text(&query_table.query_name);
+        }
+        PageObjectKindV1::ImageFrame(_) => {
+            let rect = scaled_rect(&object.top_left_rect(), scale);
+            context.set_source_rgba(0.45, 0.45, 0.45, 0.14);
+            context.rectangle(rect.x, rect.y, rect.width, rect.height);
+            let _ = context.fill_preserve();
+            context.set_source_rgb(0.45, 0.45, 0.45);
+            let _ = context.stroke();
+        }
+    }
+}
+
+/// Draws one text frame in scaled page coordinates.
+fn draw_text_frame(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    text_frame: &TextFrameObjectV1,
+    report_title: &str,
+    scale: f64,
+) {
+    let text = text_frame.render_plain_text(&TextRenderContextV1 {
+        report_title: report_title.to_string(),
+        generated_date: current_generated_date_text(),
+        page_number: 1,
+    });
+    if text.is_empty() {
+        return;
+    }
+
+    let _ = context.save();
+    if matches!(text_frame.overflow, TextOverflowModeV1::Clip) {
+        context.rectangle(rect.x, rect.y, rect.width, rect.height);
+        context.clip();
+    }
+
+    apply_text_style(context, &text_frame.style, scale);
+    let extents = context.text_extents(&text).ok();
+    let text_width = extents
+        .as_ref()
+        .map(|extents| extents.width())
+        .unwrap_or(0.0);
+    let text_height = extents
+        .as_ref()
+        .map(|extents| extents.height())
+        .unwrap_or(length_to_points(text_frame.style.font_size) * scale);
+    context.move_to(
+        aligned_text_x(rect, text_width, text_frame.style.alignment),
+        rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height,
+    );
+    let _ = context.show_text(&text);
+    let _ = context.restore();
+}
+
+/// Applies saved text style values to a Cairo context.
+fn apply_text_style(context: &gtk::cairo::Context, style: &TextStyleV1, scale: f64) {
+    let slant = if style.italic {
+        gtk::cairo::FontSlant::Italic
+    } else {
+        gtk::cairo::FontSlant::Normal
+    };
+    let weight = if style.bold {
+        gtk::cairo::FontWeight::Bold
+    } else {
+        gtk::cairo::FontWeight::Normal
+    };
+    context.select_font_face(&style.font_family, slant, weight);
+    context.set_font_size((length_to_points(style.font_size) * scale).max(1.0));
+    let (red, green, blue, alpha) =
+        parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
+    context.set_source_rgba(red, green, blue, alpha);
+}
+
+/// Returns the baseline x position for one aligned thumbnail text line.
+fn aligned_text_x(rect: &ScaledRect, text_width: f64, alignment: TextAlignmentV1) -> f64 {
+    match alignment {
+        TextAlignmentV1::Left => rect.x + 2.0,
+        TextAlignmentV1::Center => rect.x + ((rect.width - text_width) / 2.0).max(0.0),
+        TextAlignmentV1::Right => rect.x + (rect.width - text_width - 2.0).max(0.0),
+    }
+}
+
+/// Parses a six-digit hex color into normalized Cairo channel values.
+fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+        1.0,
+    ))
+}
+
+/// Returns the current generated date text used by preview-only page rendering.
+fn current_generated_date_text() -> String {
+    gtk::glib::DateTime::now_local()
+        .and_then(|date_time| date_time.format("%Y-%m-%d %H:%M"))
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Draws a line object in scaled page coordinates.
+fn draw_line(context: &gtk::cairo::Context, line: &LineObjectV1, scale: f64) {
+    context.set_source_rgb(0.0, 0.0, 0.0);
+    context.set_line_width(length_to_points(line.stroke.width).max(1.0) * scale);
+    context.move_to(
+        length_to_points(line.start.x) * scale,
+        length_to_points(line.start.y) * scale,
+    );
+    context.line_to(
+        length_to_points(line.end.x) * scale,
+        length_to_points(line.end.y) * scale,
+    );
+    let _ = context.stroke();
+}
+
+/// Stores one scaled rectangle in GTK logical pixels.
+struct ScaledRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Converts a page-space rectangle into scaled GTK coordinates.
+fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
+    ScaledRect {
+        x: length_to_points(rect.x) * scale,
+        y: length_to_points(rect.y) * scale,
+        width: length_to_points(rect.width) * scale,
+        height: length_to_points(rect.height) * scale,
+    }
+}

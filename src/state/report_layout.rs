@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
 /// Identifies which renderer should present one report inside the workspace.
@@ -17,8 +17,141 @@ impl Default for ReportLayout {
     }
 }
 
-/// Alias for ReportLayout to indicate v5+ format.
-pub(crate) type ReportLayoutV5 = ReportLayout;
+/// Identifies the saved v5 layout model and stores layout-specific settings.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ReportLayoutV5 {
+    /// Stores a classic table report layout.
+    Table(TableLayoutV1),
+    /// Stores a page-oriented report layout.
+    Page(PageLayoutV1),
+}
+
+impl Default for ReportLayoutV5 {
+    fn default() -> Self {
+        Self::Table(TableLayoutV1::default())
+    }
+}
+
+impl ReportLayoutV5 {
+    /// Returns the runtime workspace renderer that should open this saved layout.
+    pub(crate) fn workspace_layout(&self) -> ReportLayout {
+        match self {
+            Self::Table(_) => ReportLayout::Table,
+            Self::Page(_) => ReportLayout::Page,
+        }
+    }
+}
+
+impl From<ReportLayout> for ReportLayoutV5 {
+    /// Converts the current workspace layout into the minimal v5 saved layout.
+    fn from(value: ReportLayout) -> Self {
+        match value {
+            ReportLayout::Table => Self::Table(TableLayoutV1::default()),
+            ReportLayout::Page => Self::Page(PageLayoutV1::default()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReportLayoutV5 {
+    /// Deserializes the v5 tagged layout while accepting earlier string drafts.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+
+        if let Some(layout_kind) = value.as_str() {
+            return match layout_kind {
+                "table" => Ok(Self::Table(TableLayoutV1::default())),
+                "page" => Ok(Self::Page(PageLayoutV1::default())),
+                _ => Err(serde::de::Error::custom(format!(
+                    "unknown v5 report layout kind '{layout_kind}'"
+                ))),
+            };
+        }
+
+        let kind = value
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| serde::de::Error::custom("v5 report layout is missing kind"))?;
+
+        match kind {
+            "table" => serde_json::from_value(value)
+                .map(Self::Table)
+                .map_err(serde::de::Error::custom),
+            "page" => serde_json::from_value(value)
+                .map(Self::Page)
+                .map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom(format!(
+                "unknown v5 report layout kind '{kind}'"
+            ))),
+        }
+    }
+}
+
+/// Stores settings for a classic table report layout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TableLayoutV1 {
+    /// Layout schema version for table-specific settings.
+    #[serde(default = "default_layout_version")]
+    pub(crate) layout_version: u32,
+}
+
+impl Default for TableLayoutV1 {
+    fn default() -> Self {
+        Self {
+            layout_version: default_layout_version(),
+        }
+    }
+}
+
+/// Stores settings for a page-oriented report layout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PageLayoutV1 {
+    /// Layout schema version for page-specific settings.
+    #[serde(default = "default_layout_version")]
+    pub(crate) layout_version: u32,
+    /// Page setup shared by the layout's page definitions.
+    pub(crate) page_setup: PageSetupV1,
+    /// Saved page definitions in document order.
+    pub(crate) page_definitions: Vec<PageDefinitionV1>,
+    /// Saved page objects in authoring order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) objects: Vec<PageObjectV1>,
+}
+
+impl Default for PageLayoutV1 {
+    fn default() -> Self {
+        Self {
+            layout_version: default_layout_version(),
+            page_setup: PageSetupV1::default(),
+            page_definitions: Vec::new(),
+            objects: Vec::new(),
+        }
+    }
+}
+
+impl PageLayoutV1 {
+    /// Returns page objects in render order (by z_index, then id as a deterministic tie-breaker).
+    pub(crate) fn objects_in_render_order(&self, page_id: &str) -> Vec<&PageObjectV1> {
+        let mut objects: Vec<&PageObjectV1> = self
+            .objects
+            .iter()
+            .filter(|obj| obj.page_id == page_id && obj.visible)
+            .collect();
+
+        // ID is a deterministic tie-breaker for stable rendering and tests.
+        objects.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+
+        objects
+    }
+}
+
+/// Returns the current v5 layout model version.
+pub(crate) fn default_layout_version() -> u32 {
+    1
+}
 
 /// Stores embedded assets for a report.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -32,6 +165,11 @@ impl ReportAssetsV1 {
     pub(crate) fn is_empty(&self) -> bool {
         self.images.is_empty()
     }
+
+    /// Returns the image asset stored under the supplied asset ID.
+    pub(crate) fn find_image(&self, id: &str) -> Option<&ImageAssetV1> {
+        self.images.get(id)
+    }
 }
 
 /// Returns the serde default for flags that should opt in unless explicitly disabled.
@@ -42,6 +180,21 @@ pub(crate) fn default_true() -> bool {
 /// Returns the default fully opaque alpha channel value.
 pub(crate) fn default_alpha() -> u8 {
     255
+}
+
+/// Returns the default font family for generated and imported text frames.
+fn default_text_font_family() -> String {
+    "Sans".to_string()
+}
+
+/// Returns the default font size for generated and imported text frames.
+fn default_text_font_size() -> LengthV1 {
+    LengthV1::points(12.0)
+}
+
+/// Returns the default text color for generated and imported text frames.
+fn default_text_color() -> String {
+    "#202124".to_string()
 }
 
 /// Returns the first page number used by default for page reports.
@@ -67,6 +220,9 @@ pub(crate) enum LengthUnitV1 {
     /// Stores the length in inches.
     #[serde(rename = "in")]
     In,
+    /// Stores the length in millimeters.
+    #[serde(rename = "mm")]
+    Mm,
     /// Stores the length in typographic points.
     #[serde(rename = "pt")]
     Pt,
@@ -87,6 +243,14 @@ impl LengthV1 {
         Self {
             value,
             unit: LengthUnitV1::In,
+        }
+    }
+
+    /// Builds a layout length measured in millimeters.
+    pub(crate) fn millimeters(value: f64) -> Self {
+        Self {
+            value,
+            unit: LengthUnitV1::Mm,
         }
     }
 
@@ -124,6 +288,166 @@ impl InsetsV1 {
     }
 }
 
+/// Stores a page-space coordinate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PointV1 {
+    /// X coordinate.
+    pub(crate) x: LengthV1,
+    /// Y coordinate.
+    pub(crate) y: LengthV1,
+}
+
+/// Stores the position and size of a page object.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RectV1 {
+    /// X position.
+    pub(crate) x: LengthV1,
+    /// Y position.
+    pub(crate) y: LengthV1,
+    /// Width.
+    pub(crate) width: LengthV1,
+    /// Height.
+    pub(crate) height: LengthV1,
+}
+
+impl RectV1 {
+    /// Creates a new rectangle with the given position and size.
+    pub(crate) fn new(x: LengthV1, y: LengthV1, width: LengthV1, height: LengthV1) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+/// Identifies which point of a page object frame is stored as its X/Y coordinate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FrameOriginV1 {
+    /// X/Y describe the upper-left frame point.
+    #[default]
+    TopLeft,
+    /// X/Y describe the upper-center frame point.
+    TopCenter,
+    /// X/Y describe the upper-right frame point.
+    TopRight,
+    /// X/Y describe the middle-left frame point.
+    CenterLeft,
+    /// X/Y describe the center frame point.
+    Center,
+    /// X/Y describe the middle-right frame point.
+    CenterRight,
+    /// X/Y describe the lower-left frame point.
+    BottomLeft,
+    /// X/Y describe the lower-center frame point.
+    BottomCenter,
+    /// X/Y describe the lower-right frame point.
+    BottomRight,
+}
+
+impl FrameOriginV1 {
+    /// Returns horizontal and vertical offsets from top-left as fractions of width/height.
+    pub(crate) fn factors(self) -> (f64, f64) {
+        match self {
+            Self::TopLeft => (0.0, 0.0),
+            Self::TopCenter => (0.5, 0.0),
+            Self::TopRight => (1.0, 0.0),
+            Self::CenterLeft => (0.0, 0.5),
+            Self::Center => (0.5, 0.5),
+            Self::CenterRight => (1.0, 0.5),
+            Self::BottomLeft => (0.0, 1.0),
+            Self::BottomCenter => (0.5, 1.0),
+            Self::BottomRight => (1.0, 1.0),
+        }
+    }
+}
+
+/// Stores an object frame as an origin point plus size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PageFrameV1 {
+    /// Frame point represented by x/y.
+    #[serde(default)]
+    pub(crate) origin: FrameOriginV1,
+    /// X coordinate of the selected origin point.
+    pub(crate) x: LengthV1,
+    /// Y coordinate of the selected origin point.
+    pub(crate) y: LengthV1,
+    /// Frame width.
+    pub(crate) width: LengthV1,
+    /// Frame height.
+    pub(crate) height: LengthV1,
+}
+
+impl PageFrameV1 {
+    /// Creates a frame from explicit origin-point coordinates and size.
+    pub(crate) fn new(
+        origin: FrameOriginV1,
+        x: LengthV1,
+        y: LengthV1,
+        width: LengthV1,
+        height: LengthV1,
+    ) -> Self {
+        Self {
+            origin,
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Creates a top-left-origin frame from a legacy rectangle.
+    pub(crate) fn from_top_left_rect(rect: RectV1) -> Self {
+        Self::new(
+            FrameOriginV1::TopLeft,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        )
+    }
+
+    /// Creates a frame with a specific origin while preserving a top-left rectangle.
+    pub(crate) fn from_top_left_rect_with_origin(rect: RectV1, origin: FrameOriginV1) -> Self {
+        let (x_factor, y_factor) = origin.factors();
+        let left = length_to_points(rect.x);
+        let top = length_to_points(rect.y);
+        let width = length_to_points(rect.width);
+        let height = length_to_points(rect.height);
+        Self::new(
+            origin,
+            LengthV1::points(left + width * x_factor),
+            LengthV1::points(top + height * y_factor),
+            rect.width,
+            rect.height,
+        )
+    }
+
+    /// Converts the frame into the top-left rectangle used by drawing and hit testing.
+    pub(crate) fn to_top_left_rect(&self) -> RectV1 {
+        let (x_factor, y_factor) = self.origin.factors();
+        let width = length_to_points(self.width);
+        let height = length_to_points(self.height);
+        RectV1::new(
+            LengthV1::points(length_to_points(self.x) - width * x_factor),
+            LengthV1::points(length_to_points(self.y) - height * y_factor),
+            self.width,
+            self.height,
+        )
+    }
+}
+
+/// Converts any saved layout length to points.
+pub(crate) fn length_to_points(length: LengthV1) -> f64 {
+    match length.unit {
+        LengthUnitV1::In => length.value * 72.0,
+        LengthUnitV1::Mm => length.value * 72.0 / 25.4,
+        LengthUnitV1::Pt => length.value,
+    }
+}
+
 /// Controls how query table columns choose their display widths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +468,59 @@ pub(crate) enum TextOverflowModeV1 {
     Clip,
     /// Allows overflowing text to remain visible.
     Visible,
+}
+
+/// Controls horizontal text placement inside a text frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TextAlignmentV1 {
+    /// Aligns text to the left edge of the text frame.
+    #[default]
+    Left,
+    /// Centers text within the text frame.
+    Center,
+    /// Aligns text to the right edge of the text frame.
+    Right,
+}
+
+/// Stores the visual style used when rendering a page text frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TextStyleV1 {
+    /// Font family name requested by the report layout.
+    #[serde(default = "default_text_font_family")]
+    pub(crate) font_family: String,
+    /// Font size used for this text frame.
+    #[serde(default = "default_text_font_size")]
+    pub(crate) font_size: LengthV1,
+    /// Whether the text should render with a bold weight.
+    #[serde(default)]
+    pub(crate) bold: bool,
+    /// Whether the text should render with an italic slant.
+    #[serde(default)]
+    pub(crate) italic: bool,
+    /// Whether the text should render with an underline.
+    #[serde(default)]
+    pub(crate) underline: bool,
+    /// Text color in hex format.
+    #[serde(default = "default_text_color")]
+    pub(crate) color: String,
+    /// Horizontal alignment within the frame bounds.
+    #[serde(default)]
+    pub(crate) alignment: TextAlignmentV1,
+}
+
+impl Default for TextStyleV1 {
+    fn default() -> Self {
+        Self {
+            font_family: default_text_font_family(),
+            font_size: default_text_font_size(),
+            bold: false,
+            italic: false,
+            underline: false,
+            color: default_text_color(),
+            alignment: TextAlignmentV1::Left,
+        }
+    }
 }
 
 /// Controls how page content continues past the bottom edge.
@@ -192,6 +569,31 @@ pub(crate) enum StrokeDashV1 {
     Dotted,
 }
 
+/// Describes the visible stroke for line-like page objects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StrokeV1 {
+    /// Color of the stroke in hex format.
+    pub(crate) color: String,
+    /// Width of the stroke.
+    pub(crate) width: LengthV1,
+    /// Dash pattern for the stroke.
+    pub(crate) dash: StrokeDashV1,
+    /// Opacity of the stroke (0-255).
+    #[serde(default = "default_alpha")]
+    pub(crate) alpha: u8,
+}
+
+impl Default for StrokeV1 {
+    fn default() -> Self {
+        Self {
+            color: "#000000".to_string(),
+            width: LengthV1::points(1.0),
+            dash: StrokeDashV1::Solid,
+            alpha: default_alpha(),
+        }
+    }
+}
+
 /// Defines the numbering scope for page-number text objects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,60 +605,512 @@ pub(crate) enum PageNumberScopeV1 {
     Section,
 }
 
-/// Metadata for an embedded image asset.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Stores embedded image data and metadata that is referenced by page objects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ImageAssetV1 {
+    /// Unique identifier for this image asset.
+    pub(crate) id: String,
+    /// Image data encoded as base64.
     pub(crate) data_base64: String,
+    /// MIME type of the image (e.g., "image/png").
     pub(crate) mime_type: String,
+    /// Optional original filename when the image was uploaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) original_filename: Option<String>,
+}
+
+impl ImageAssetV1 {
+    /// Creates a new image asset with the given properties.
+    pub(crate) fn new(
+        id: String,
+        mime_type: String,
+        data_base64: String,
+        original_filename: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            data_base64,
+            mime_type,
+            original_filename,
+        }
+    }
 }
 
 /// Defines the canvas properties for a page-oriented report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageDefinitionV1 {
+    /// Stable ID for references to this page definition.
+    pub(crate) id: String,
+    /// User-visible page definition name.
+    pub(crate) name: String,
+    /// Page width in points for quick geometry validation and rendering.
     pub(crate) width: f64,
+    /// Page height in points for quick geometry validation and rendering.
     pub(crate) height: f64,
 }
 
+impl Default for PageDefinitionV1 {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            width: 612.0,
+            height: 792.0,
+        }
+    }
+}
+
+impl PageDefinitionV1 {
+    /// Creates a new page definition with the given ID and name.
+    ///
+    /// The `612.0 x 792.0` dimensions are US Letter size in PDF points.
+    pub(crate) fn new_default(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            width: 612.0,
+            height: 792.0,
+        }
+    }
+}
+
+/// Stores the paper size used by a page setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PaperSizeV1 {
+    /// US Letter, 8.5 by 11 inches.
+    Letter,
+    /// Explicit custom paper size.
+    Custom {
+        /// Custom paper width.
+        width: LengthV1,
+        /// Custom paper height.
+        height: LengthV1,
+    },
+}
+
+impl Default for PaperSizeV1 {
+    fn default() -> Self {
+        Self::Letter
+    }
+}
+
 /// Configuration for the page editor.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageSetupV1 {
-    pub(crate) margins: f64,
+    /// Paper size used by every generated page.
+    #[serde(default)]
+    pub(crate) paper_size: PaperSizeV1,
+    /// Paper orientation.
+    #[serde(default)]
+    pub(crate) orientation: PageOrientationV1,
+    /// Page margins.
+    pub(crate) margins: InsetsV1,
+    /// Optional page background color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
+}
+
+impl Default for PageSetupV1 {
+    fn default() -> Self {
+        Self {
+            paper_size: PaperSizeV1::Letter,
+            orientation: PageOrientationV1::Portrait,
+            margins: InsetsV1::all(LengthV1::inches(0.25)),
+            background_color: None,
+        }
+    }
+}
+
+impl PageSetupV1 {
+    /// Returns the default page setup used when creating a new page report.
+    pub(crate) fn default_letter_portrait() -> Self {
+        Self {
+            paper_size: PaperSizeV1::Letter,
+            orientation: PageOrientationV1::Portrait,
+            margins: InsetsV1::all(LengthV1::inches(0.25)),
+            background_color: None,
+        }
+    }
 }
 
 /// Settings for controlling page rendering/editing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageEditorSettingsV1 {
     pub(crate) show_grid: bool,
 }
 
+/// Payload for an image frame that points at an image asset by ID.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ImageFrameObjectV1 {
+    /// ID of the image asset to display.
+    pub(crate) asset_id: String,
+}
+
+/// Text fragment that can render literal text or generated report values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TextRunV1 {
+    /// Literal text stored directly in the frame.
+    Literal { value: String },
+    /// Generated report title value.
+    ReportTitle,
+    /// Generated report creation or execution date value.
+    GeneratedDate { format: Option<String> },
+    /// Generated page number value.
+    PageNumber,
+}
+
+/// Runtime values used to render generated text runs into plain text.
+pub(crate) struct TextRenderContextV1 {
+    /// Report title available to generated title runs.
+    pub(crate) report_title: String,
+    /// Preformatted generated date available to generated date runs.
+    pub(crate) generated_date: String,
+    /// One-based page number available to page number runs.
+    pub(crate) page_number: usize,
+}
+
+impl TextRunV1 {
+    /// Renders this text run into plain text with the supplied runtime context.
+    pub(crate) fn render_plain_text(&self, context: &TextRenderContextV1) -> String {
+        match self {
+            Self::Literal { value } => value.clone(),
+            Self::ReportTitle => context.report_title.clone(),
+            Self::GeneratedDate { .. } => context.generated_date.clone(),
+            Self::PageNumber => context.page_number.to_string(),
+        }
+    }
+}
+
+/// Text frame payload composed from literal and generated text runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TextFrameObjectV1 {
+    /// Ordered runs that make up the frame contents.
+    pub(crate) runs: Vec<TextRunV1>,
+    /// Visual styling used when rendering this text frame.
+    #[serde(default)]
+    pub(crate) style: TextStyleV1,
+    /// Optional fill color for the text frame bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
+    /// Optional border drawn around the text frame bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) border: Option<StrokeV1>,
+    /// Overflow behavior used when text does not fit within the frame.
+    #[serde(default)]
+    pub(crate) overflow: TextOverflowModeV1,
+}
+
+impl TextFrameObjectV1 {
+    /// Creates a text frame containing one literal text run.
+    pub(crate) fn literal(value: String) -> Self {
+        Self {
+            runs: vec![TextRunV1::Literal { value }],
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Creates a text frame containing the generated report title.
+    pub(crate) fn report_title() -> Self {
+        Self {
+            runs: vec![TextRunV1::ReportTitle],
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Creates a text frame containing the generated date with an optional format hint.
+    pub(crate) fn generated_date(format: Option<String>) -> Self {
+        Self {
+            runs: vec![TextRunV1::GeneratedDate { format }],
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Renders all text runs into one plain-text string in stored order.
+    pub(crate) fn render_plain_text(&self, context: &TextRenderContextV1) -> String {
+        self.runs
+            .iter()
+            .map(|run| run.render_plain_text(context))
+            .collect()
+    }
+}
+
+/// Stores a line segment inside a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LineObjectV1 {
+    /// Start point of the line.
+    pub(crate) start: PointV1,
+    /// End point of the line.
+    pub(crate) end: PointV1,
+    /// Stroke configuration for the line.
+    pub(crate) stroke: StrokeV1,
+}
+
+impl LineObjectV1 {
+    /// Creates a horizontal divider line from two x coordinates and one shared y coordinate.
+    pub(crate) fn horizontal(y: LengthV1, x1: LengthV1, x2: LengthV1, stroke: StrokeV1) -> Self {
+        Self {
+            start: PointV1 { x: x1, y },
+            end: PointV1 { x: x2, y },
+            stroke,
+        }
+    }
+}
+
+/// Payload for a query table frame that binds it to a report query name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QueryTableFrameObjectV1 {
+    /// Name of the report query to render.
+    pub(crate) query_name: String,
+    /// Table layout and column definitions.
+    pub(crate) table: QueryTableObjectV1,
+}
+
 /// Represents a generic object placed on a page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum PageObjectV1 {
-    Image(String),
-    Table(String),
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PageObjectKindV1 {
+    /// Image frame payload.
+    ImageFrame(ImageFrameObjectV1),
+    /// Text frame payload.
+    TextFrame(TextFrameObjectV1),
+    /// Line object payload.
+    Line(LineObjectV1),
+    /// Query table frame payload.
+    QueryTable(QueryTableFrameObjectV1),
+}
+
+/// Shared wrapper around all objects placed on report pages.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PageObjectV1 {
+    /// Unique ID for this object.
+    pub(crate) id: String,
+    /// ID of the page this object belongs to.
+    pub(crate) page_id: String,
+    /// Object frame stored as an origin point plus size.
+    pub(crate) frame: PageFrameV1,
+    /// Z-order for rendering (lower values render first).
+    pub(crate) z_index: i32,
+    /// Whether the object is visible.
+    pub(crate) visible: bool,
+    /// Whether the object is locked and cannot be moved/edited.
+    pub(crate) locked: bool,
+    /// The specific kind of page object.
+    pub(crate) kind: PageObjectKindV1,
+}
+
+impl PageObjectV1 {
+    /// Creates a new page object with the given identity, bounds, and kind.
+    pub(crate) fn new(id: String, page_id: String, bounds: RectV1, kind: PageObjectKindV1) -> Self {
+        Self {
+            id,
+            page_id,
+            frame: PageFrameV1::from_top_left_rect(bounds),
+            z_index: 0,
+            visible: true,
+            locked: false,
+            kind,
+        }
+    }
+
+    /// Returns the top-left rectangle used for layout calculations.
+    pub(crate) fn top_left_rect(&self) -> RectV1 {
+        self.frame.to_top_left_rect()
+    }
+}
+
+impl Serialize for PageObjectV1 {
+    /// Serializes page objects using the v5 frame representation.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        #[derive(Serialize)]
+        struct PageObjectV1Serialized<'a> {
+            id: &'a str,
+            page_id: &'a str,
+            frame: &'a PageFrameV1,
+            #[serde(default, skip_serializing_if = "is_zero_i32")]
+            z_index: i32,
+            #[serde(default = "default_true", skip_serializing_if = "is_true")]
+            visible: bool,
+            #[serde(default, skip_serializing_if = "is_false")]
+            locked: bool,
+            #[serde(flatten)]
+            kind: &'a PageObjectKindV1,
+        }
+
+        PageObjectV1Serialized {
+            id: &self.id,
+            page_id: &self.page_id,
+            frame: &self.frame,
+            z_index: self.z_index,
+            visible: self.visible,
+            locked: self.locked,
+            kind: &self.kind,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PageObjectV1 {
+    /// Deserializes current frame objects and legacy objects that still store bounds.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct PageObjectV1Raw {
+            id: String,
+            page_id: String,
+            #[serde(default)]
+            frame: Option<PageFrameV1>,
+            #[serde(default)]
+            bounds: Option<RectV1>,
+            #[serde(default)]
+            z_index: i32,
+            #[serde(default = "default_true")]
+            visible: bool,
+            #[serde(default)]
+            locked: bool,
+            #[serde(flatten)]
+            kind: PageObjectKindV1,
+        }
+
+        let raw = PageObjectV1Raw::deserialize(deserializer)?;
+        let frame = raw
+            .frame
+            .or_else(|| raw.bounds.map(PageFrameV1::from_top_left_rect))
+            .ok_or_else(|| serde::de::Error::custom("page object is missing frame"))?;
+
+        Ok(Self {
+            id: raw.id,
+            page_id: raw.page_id,
+            frame,
+            z_index: raw.z_index,
+            visible: raw.visible,
+            locked: raw.locked,
+            kind: raw.kind,
+        })
+    }
+}
+
+/// Returns true when a serialized boolean field is true.
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// Returns true when a serialized boolean field is false.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Returns true when a serialized i32 field is zero.
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
 }
 
 /// Defines a view of a query as a table on a page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableObjectV1 {
-    pub(crate) query_id: String,
     pub(crate) columns: Vec<QueryTableColumnV1>,
 }
 
+impl QueryTableObjectV1 {
+    /// Creates a new empty query table object with no columns.
+    pub(crate) fn new() -> Self {
+        Self {
+            columns: Vec::new(),
+        }
+    }
+}
+
+/// Describes where a query table column value comes from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum QueryColumnSourceV1 {
+    /// Column value comes from a field returned by the query.
+    Field {
+        /// Optional stable source identifier from result metadata.
+        source_id: Option<String>,
+        /// Current or expected field name.
+        name: String,
+    },
+    /// Column value comes from a report-defined expression.
+    Expression {
+        /// Expression text used to calculate the column value.
+        expression: String,
+    },
+}
+
 /// Defines how a column appears in a table object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableColumnV1 {
-    pub(crate) name: String,
+    /// Stable ID for this saved table column.
+    pub(crate) id: String,
+    /// Source used to populate this column's values.
+    pub(crate) source: QueryColumnSourceV1,
+    /// User-visible column label.
+    pub(crate) label: String,
+    /// Whether this column should be shown.
+    #[serde(default = "default_true")]
+    pub(crate) visible: bool,
+    /// Original query result name used when the column was first created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) original_name: Option<String>,
+    /// Most recent query result name matched to this saved column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_seen_name: Option<String>,
+    /// Stable signature for expression-backed columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expression_signature: Option<String>,
+    /// Last query result index matched to this saved column.
+    #[serde(default)]
+    pub(crate) last_seen_index: Option<usize>,
+    /// Explicit display width for this column.
     pub(crate) width: f64,
+}
+
+impl QueryTableColumnV1 {
+    /// Creates a visible field-backed table column with initial name metadata.
+    pub(crate) fn field(id: String, name: String, label: String) -> Self {
+        Self {
+            id,
+            source: QueryColumnSourceV1::Field {
+                source_id: None,
+                name: name.clone(),
+            },
+            label,
+            visible: true,
+            original_name: Some(name.clone()),
+            last_seen_name: Some(name),
+            expression_signature: None,
+            last_seen_index: None,
+            width: 0.0,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ColumnSizingModeV1, HorizontalOverflowModeV1, InsetsV1, LengthUnitV1, LengthV1,
-        PageGridPrintOrderV1, PageNumberScopeV1, PageOrientationV1, StrokeDashV1,
-        TextOverflowModeV1, VerticalOverflowModeV1, default_alpha, default_page_start_number,
-        default_true,
+        ColumnSizingModeV1, FrameOriginV1, HorizontalOverflowModeV1, ImageAssetV1,
+        ImageFrameObjectV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1,
+        PageFrameV1, PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageOrientationV1,
+        PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
+        RectV1, ReportAssetsV1, StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1,
+        TextRenderContextV1, TextRunV1, VerticalOverflowModeV1, default_alpha,
+        default_page_start_number, default_true,
     };
 
     /// Confirms v5 layout defaults match the persisted file contract.
@@ -323,5 +1177,505 @@ mod tests {
         assert_eq!(insets.right, points);
         assert_eq!(insets.bottom, points);
         assert_eq!(insets.left, points);
+    }
+
+    /// Confirms the default letter portrait page setup uses correct values.
+    #[test]
+    fn page_setup_default_letter_portrait_uses_letter_portrait_quarter_inch_margins() {
+        let setup = PageSetupV1::default_letter_portrait();
+
+        assert_eq!(setup.paper_size, PaperSizeV1::Letter);
+        assert_eq!(setup.orientation, PageOrientationV1::Portrait);
+        assert_eq!(setup.margins.top.value, 0.25);
+        assert_eq!(setup.margins.right.value, 0.25);
+        assert_eq!(setup.margins.bottom.value, 0.25);
+        assert_eq!(setup.margins.left.value, 0.25);
+        assert_eq!(setup.margins.top.unit, LengthUnitV1::In);
+        assert_eq!(setup.margins.right.unit, LengthUnitV1::In);
+        assert_eq!(setup.margins.bottom.unit, LengthUnitV1::In);
+        assert_eq!(setup.margins.left.unit, LengthUnitV1::In);
+        assert!(setup.background_color.is_none());
+    }
+
+    /// Confirms page definition new_default preserves ID/name and uses letter points.
+    #[test]
+    fn page_definition_new_default_preserves_identity_and_uses_letter_points() {
+        let page = PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string());
+
+        assert_eq!(page.id, "page-1");
+        assert_eq!(page.name, "Page 1");
+        assert_eq!(page.width, 612.0);
+        assert_eq!(page.height, 792.0);
+    }
+
+    /// Confirms rect_v1_new preserves position and size.
+    #[test]
+    fn rect_v1_new_preserves_position_and_size() {
+        let rect = RectV1::new(
+            LengthV1::points(10.0),
+            LengthV1::points(20.0),
+            LengthV1::points(300.0),
+            LengthV1::points(400.0),
+        );
+
+        assert_eq!(rect.x, LengthV1::points(10.0));
+        assert_eq!(rect.y, LengthV1::points(20.0));
+        assert_eq!(rect.width, LengthV1::points(300.0));
+        assert_eq!(rect.height, LengthV1::points(400.0));
+
+        assert_eq!(rect.x.unit, LengthUnitV1::Pt);
+        assert_eq!(rect.y.unit, LengthUnitV1::Pt);
+        assert_eq!(rect.width.unit, LengthUnitV1::Pt);
+        assert_eq!(rect.height.unit, LengthUnitV1::Pt);
+    }
+
+    /// Confirms origin-aware frames can round-trip through top-left drawing rectangles.
+    #[test]
+    fn page_frame_origin_conversions_preserve_top_left_rectangle() {
+        let rect = RectV1::new(
+            LengthV1::points(10.0),
+            LengthV1::points(20.0),
+            LengthV1::points(100.0),
+            LengthV1::points(50.0),
+        );
+
+        /*
+         * Rendering and hit testing still operate on top-left rectangles. The
+         * saved frame can use any origin point, so converting through center
+         * origin must not drift the physical object placement.
+         */
+        let frame =
+            PageFrameV1::from_top_left_rect_with_origin(rect.clone(), FrameOriginV1::Center);
+        assert_eq!(frame.origin, FrameOriginV1::Center);
+        assert_eq!(frame.x, LengthV1::points(60.0));
+        assert_eq!(frame.y, LengthV1::points(45.0));
+        assert_eq!(frame.to_top_left_rect(), rect);
+    }
+
+    /// Confirms the default stroke is a visible, simple divider stroke.
+    #[test]
+    fn stroke_v1_default_is_black_one_point_solid_opaque() {
+        let stroke = StrokeV1::default();
+
+        assert_eq!(stroke.color, "#000000");
+        assert_eq!(stroke.width.value, 1.0);
+        assert_eq!(stroke.width.unit, LengthUnitV1::Pt);
+        assert_eq!(stroke.dash, StrokeDashV1::Solid);
+        assert_eq!(stroke.alpha, 255);
+    }
+
+    /// Confirms tagged object payloads use stable snake_case names in `.akh` JSON.
+    #[test]
+    fn page_object_kind_serializes_with_snake_case_kind_tag() {
+        let kind = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+            asset_id: "logo".to_string(),
+        });
+
+        let value = serde_json::to_value(kind).unwrap();
+
+        assert_eq!(
+            value.get("kind").and_then(|v| v.as_str()),
+            Some("image_frame")
+        );
+        assert_eq!(value.get("asset_id").and_then(|v| v.as_str()), Some("logo"));
+    }
+
+    /// Confirms a new table frame starts empty so result metadata can populate columns later.
+    #[test]
+    fn query_table_object_new_starts_with_no_columns() {
+        let table = QueryTableObjectV1::new();
+
+        assert!(table.columns.is_empty());
+    }
+
+    /// Confirms the shared page object constructor preserves caller data and applies safe editing defaults.
+    #[test]
+    fn page_object_new_sets_identity_frame_kind_and_interaction_defaults() {
+        let bounds = RectV1::new(
+            LengthV1::points(1.0),
+            LengthV1::points(2.0),
+            LengthV1::points(3.0),
+            LengthV1::points(4.0),
+        );
+        let kind = PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+            runs: vec![TextRunV1::Literal {
+                value: "Hello".to_string(),
+            }],
+            ..TextFrameObjectV1::literal(String::new())
+        });
+        let object =
+            super::PageObjectV1::new("object-1".to_string(), "page-1".to_string(), bounds, kind);
+
+        assert_eq!(object.id, "object-1");
+        assert_eq!(object.page_id, "page-1");
+        assert_eq!(object.frame.origin, FrameOriginV1::TopLeft);
+        assert_eq!(object.frame.width.value, 3.0);
+        assert_eq!(object.z_index, 0);
+        assert!(object.visible);
+        assert!(!object.locked);
+
+        match object.kind {
+            PageObjectKindV1::TextFrame(text_frame) => {
+                assert_eq!(
+                    text_frame.runs,
+                    vec![TextRunV1::Literal {
+                        value: "Hello".to_string()
+                    }]
+                );
+            }
+            _ => panic!("Expected TextFrame variant"),
+        }
+    }
+
+    /// Confirms page objects save the new frame shape instead of legacy bounds.
+    #[test]
+    fn page_object_serializes_frame_without_legacy_bounds() {
+        let object = super::PageObjectV1::new(
+            "object-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(1.0),
+                LengthV1::points(2.0),
+                LengthV1::points(3.0),
+                LengthV1::points(4.0),
+            ),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: "logo".to_string(),
+            }),
+        );
+
+        /*
+         * New saves should advertise the origin-aware frame model. Leaving
+         * `bounds` in fresh output would make the sidebar controls dishonest
+         * because the selected origin point could not be persisted.
+         */
+        let value = serde_json::to_value(object).expect("Page objects should serialize.");
+        assert!(
+            value.get("frame").is_some(),
+            "Serialized page objects should include frame geometry."
+        );
+        assert!(
+            value.get("bounds").is_none(),
+            "Serialized page objects should not write the legacy bounds field."
+        );
+        assert_eq!(
+            value
+                .get("frame")
+                .and_then(|frame| frame.get("origin"))
+                .and_then(|origin| origin.as_str()),
+            Some("top_left")
+        );
+    }
+
+    /// Confirms older `.akh` files with object bounds still load into frames.
+    #[test]
+    fn page_object_deserializes_legacy_bounds_as_top_left_frame() {
+        let value = serde_json::json!({
+            "id": "object-1",
+            "page_id": "page-1",
+            "bounds": {
+                "x": { "value": 1.0, "unit": "pt" },
+                "y": { "value": 2.0, "unit": "pt" },
+                "width": { "value": 3.0, "unit": "pt" },
+                "height": { "value": 4.0, "unit": "pt" }
+            },
+            "kind": "image_frame",
+            "asset_id": "logo"
+        });
+
+        /*
+         * The fixture set and existing user files may still contain the first
+         * page-layout draft shape. Loading them as top-left frames gives users
+         * a clean upgrade path while new saves use the frame representation.
+         */
+        let object: super::PageObjectV1 =
+            serde_json::from_value(value).expect("Legacy bounds objects should deserialize.");
+
+        assert_eq!(object.frame.origin, FrameOriginV1::TopLeft);
+        assert_eq!(object.frame.x, LengthV1::points(1.0));
+        assert_eq!(object.frame.y, LengthV1::points(2.0));
+        assert_eq!(object.frame.width, LengthV1::points(3.0));
+        assert_eq!(object.frame.height, LengthV1::points(4.0));
+    }
+
+    /// Confirms rendering ignores hidden/other-page objects and uses deterministic ordering.
+    #[test]
+    fn objects_in_render_order_filters_page_visibility_and_sorts_by_z_index_then_id() {
+        let mut layout = super::PageLayoutV1::default();
+
+        layout.objects.push(super::PageObjectV1::new(
+            "b".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(10.0),
+                LengthV1::points(10.0),
+                LengthV1::points(100.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+                runs: vec![TextRunV1::Literal {
+                    value: "Object B".to_string(),
+                }],
+                ..TextFrameObjectV1::literal(String::new())
+            }),
+        ));
+
+        layout.objects.push(super::PageObjectV1::new(
+            "a".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(20.0),
+                LengthV1::points(20.0),
+                LengthV1::points(100.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+                runs: vec![TextRunV1::Literal {
+                    value: "Object A".to_string(),
+                }],
+                ..TextFrameObjectV1::literal(String::new())
+            }),
+        ));
+
+        let mut front_object = super::PageObjectV1::new(
+            "front".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(30.0),
+                LengthV1::points(30.0),
+                LengthV1::points(100.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+                runs: vec![TextRunV1::Literal {
+                    value: "Front object".to_string(),
+                }],
+                ..TextFrameObjectV1::literal(String::new())
+            }),
+        );
+        front_object.visible = false;
+        layout.objects.push(front_object);
+
+        layout.objects.push(super::PageObjectV1::new(
+            "other-page".to_string(),
+            "page-2".to_string(),
+            RectV1::new(
+                LengthV1::points(40.0),
+                LengthV1::points(40.0),
+                LengthV1::points(100.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+                runs: vec![TextRunV1::Literal {
+                    value: "Other page".to_string(),
+                }],
+                ..TextFrameObjectV1::literal(String::new())
+            }),
+        ));
+
+        let order = layout.objects_in_render_order("page-1");
+
+        let ids: Vec<&str> = order.iter().map(|obj| obj.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
+    }
+
+    /// Confirms image asset construction preserves the metadata needed for saved file references.
+    #[test]
+    fn image_asset_new_preserves_id_mime_data_and_original_filename() {
+        let asset = ImageAssetV1::new(
+            "logo".to_string(),
+            "image/png".to_string(),
+            "abc123".to_string(),
+            Some("logo.png".to_string()),
+        );
+
+        assert_eq!(asset.id, "logo");
+        assert_eq!(asset.mime_type, "image/png");
+        assert_eq!(asset.data_base64, "abc123");
+        assert_eq!(asset.original_filename, Some("logo.png".to_string()));
+    }
+
+    /// Confirms embedded images are looked up by the persisted assets map key.
+    #[test]
+    fn report_assets_find_image_returns_hash_map_entry_by_id() {
+        let mut assets = ReportAssetsV1::default();
+        assets.images.insert(
+            "logo".to_string(),
+            ImageAssetV1::new(
+                "logo".to_string(),
+                "image/png".to_string(),
+                "abc123".to_string(),
+                Some("logo.png".to_string()),
+            ),
+        );
+
+        assert!(!assets.is_empty());
+
+        let asset = assets
+            .find_image("logo")
+            .expect("The image asset inserted under the logo key should be returned.");
+        assert_eq!(asset.id, "logo");
+        assert_eq!(asset.mime_type, "image/png");
+        assert!(assets.find_image("missing").is_none());
+    }
+
+    /// Confirms generated date runs keep their tagged representation in saved layout JSON.
+    #[test]
+    fn text_run_serializes_generated_date_with_kind_tag() {
+        let run = TextRunV1::GeneratedDate {
+            format: Some("%Y-%m-%d".to_string()),
+        };
+
+        let value = serde_json::to_value(run).expect("Text runs should serialize to JSON.");
+
+        assert_eq!(
+            value.get("kind").and_then(|value| value.as_str()),
+            Some("generated_date")
+        );
+        assert_eq!(
+            value.get("format").and_then(|value| value.as_str()),
+            Some("%Y-%m-%d")
+        );
+    }
+
+    /// Confirms every text run variant renders from literal data or the runtime context.
+    #[test]
+    fn text_run_render_plain_text_uses_context_values() {
+        let context = TextRenderContextV1 {
+            report_title: "Quarterly Report".to_string(),
+            generated_date: "2026-05-30".to_string(),
+            page_number: 7,
+        };
+
+        assert_eq!(
+            TextRunV1::Literal {
+                value: "Static".to_string()
+            }
+            .render_plain_text(&context),
+            "Static"
+        );
+        assert_eq!(
+            TextRunV1::ReportTitle.render_plain_text(&context),
+            "Quarterly Report"
+        );
+        assert_eq!(
+            (TextRunV1::GeneratedDate { format: None }).render_plain_text(&context),
+            "2026-05-30"
+        );
+        assert_eq!(TextRunV1::PageNumber.render_plain_text(&context), "7");
+    }
+
+    /// Confirms a text frame concatenates literal and generated runs without separators.
+    #[test]
+    fn text_frame_render_plain_text_concatenates_runs_in_order() {
+        let context = TextRenderContextV1 {
+            report_title: "Sales".to_string(),
+            generated_date: "2026-05-30".to_string(),
+            page_number: 3,
+        };
+        let frame = TextFrameObjectV1 {
+            runs: vec![
+                TextRunV1::Literal {
+                    value: "Page ".to_string(),
+                },
+                TextRunV1::PageNumber,
+                TextRunV1::Literal {
+                    value: " of report ".to_string(),
+                },
+                TextRunV1::ReportTitle,
+            ],
+            ..TextFrameObjectV1::literal(String::new())
+        };
+
+        assert_eq!(frame.render_plain_text(&context), "Page 3 of report Sales");
+    }
+
+    /// Confirms the literal constructor creates the one-run frame expected by simple labels.
+    #[test]
+    fn text_frame_literal_constructor_creates_one_literal_run() {
+        let frame = TextFrameObjectV1::literal("Hello".to_string());
+
+        assert_eq!(frame.runs.len(), 1);
+        let TextRunV1::Literal { value } = &frame.runs[0] else {
+            panic!("The literal constructor should create a literal text run.");
+        };
+        assert_eq!(value, "Hello");
+    }
+
+    /// Confirms generated-value constructors create stable report title and date runs.
+    #[test]
+    fn text_frame_generated_value_constructors_create_expected_runs() {
+        let title = TextFrameObjectV1::report_title();
+        assert_eq!(title.runs, vec![TextRunV1::ReportTitle]);
+
+        let date = TextFrameObjectV1::generated_date(Some("%Y".to_string()));
+        assert_eq!(date.runs.len(), 1);
+        let TextRunV1::GeneratedDate { format } = &date.runs[0] else {
+            panic!("The generated date constructor should create a generated date run.");
+        };
+        assert_eq!(format, &Some("%Y".to_string()));
+    }
+
+    /// Confirms the horizontal line constructor keeps y constant while preserving both x endpoints.
+    #[test]
+    fn line_object_horizontal_uses_same_y_and_expected_x_values() {
+        let line = LineObjectV1::horizontal(
+            LengthV1::points(10.0),
+            LengthV1::points(20.0),
+            LengthV1::points(200.0),
+            StrokeV1::default(),
+        );
+
+        assert_eq!(line.start.x.value, 20.0);
+        assert_eq!(line.end.x.value, 200.0);
+        assert_eq!(line.start.y.value, 10.0);
+        assert_eq!(line.end.y.value, 10.0);
+        assert_eq!(line.stroke, StrokeV1::default());
+    }
+
+    /// Confirms field column sources keep their source ID and name in tagged JSON.
+    #[test]
+    fn query_table_column_source_field_serializes_kind_name_and_source_id() {
+        let source = QueryColumnSourceV1::Field {
+            source_id: Some("db-id".to_string()),
+            name: "amount".to_string(),
+        };
+
+        let value =
+            serde_json::to_value(source).expect("Query column sources should serialize to JSON.");
+
+        assert_eq!(
+            value.get("kind").and_then(|value| value.as_str()),
+            Some("field")
+        );
+        assert_eq!(
+            value.get("source_id").and_then(|value| value.as_str()),
+            Some("db-id")
+        );
+        assert_eq!(
+            value.get("name").and_then(|value| value.as_str()),
+            Some("amount")
+        );
+    }
+
+    /// Confirms field-backed columns initialize matching metadata for future refreshes.
+    #[test]
+    fn query_table_column_field_constructor_sets_identity_names_and_visible_default() {
+        let column = QueryTableColumnV1::field(
+            "col-1".to_string(),
+            "amount".to_string(),
+            "Amount".to_string(),
+        );
+
+        assert_eq!(column.id, "col-1");
+        assert_eq!(column.label, "Amount");
+        assert!(column.visible);
+        assert_eq!(column.original_name, Some("amount".to_string()));
+        assert_eq!(column.last_seen_name, Some("amount".to_string()));
+
+        let QueryColumnSourceV1::Field { name, .. } = &column.source else {
+            panic!("The field constructor should create a field-backed source.");
+        };
+        assert_eq!(name, "amount");
     }
 }

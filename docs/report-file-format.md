@@ -319,6 +319,62 @@ When loading a file, the importer should validate:
 Importers should reject files that are structurally invalid for their declared
 version.
 
+## V5 Report Layout Data
+
+Version 5 stores `report.layout` as a tagged object. Table reports use
+`{ "kind": "table", ... }`; page reports use `{ "kind": "page", ... }`.
+
+### Page layout defaults
+
+Newly saved page reports use deterministic page layout defaults until the page
+editor stores full object edits in the in-memory report model:
+
+- default paper size is US Letter
+- default orientation is portrait
+- default margins are `0.25in` on every side
+- default page definition dimensions are `612 x 792` PDF points
+- default generated page layout contains one title frame, one generated date
+  frame, one divider line, and one query table
+
+### Page object references
+
+Page objects can reference other report data by stable IDs or names:
+
+- image frame objects reference `assets.images` by `asset_id`
+- query table objects reference `queries` by `query_name`
+- object IDs must be unique within a page layout
+
+### Page object geometry
+
+Page objects store their geometry in a `frame` object:
+
+- `origin` identifies which frame point `x` and `y` describe
+- `x` and `y` store the selected origin point coordinate
+- `width` and `height` store the object size
+
+Supported frame origins are:
+
+- `top_left`
+- `top_center`
+- `top_right`
+- `center_left`
+- `center`
+- `center_right`
+- `bottom_left`
+- `bottom_center`
+- `bottom_right`
+
+All frame lengths are stored as `{ "value": number, "unit": string }`.
+Supported length units are:
+
+- `in` for inches
+- `mm` for millimeters
+- `pt` for typographic points
+
+Fresh v5 saves write `frame`. Imports may still accept the earlier draft
+`bounds` object as a compatibility fallback and convert it to a `top_left`
+frame.
+
 ## Recommended Rust Model Layout
 
 Suggested separation:

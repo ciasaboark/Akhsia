@@ -267,6 +267,7 @@ mod tests {
             queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }

@@ -23,7 +23,8 @@ const DEV_BUILD_VALUE: &str = "dev";
 
 /// Compiles and verifies gettext catalogs as part of the Rust build.
 fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"));
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"));
     let locale_dir = generated_locale_dir(&manifest_dir);
 
     println!("cargo:rerun-if-env-changed=AKHSIA_BUILD_TIMESTAMP_UTC");
@@ -69,7 +70,10 @@ fn compile_expected_translations(manifest_dir: &Path, locale_dir: &Path) {
         println!("cargo:rerun-if-changed={}", po_path.display());
 
         if !po_path.is_file() {
-            panic!("missing expected translation catalog: {}", po_path.display());
+            panic!(
+                "missing expected translation catalog: {}",
+                po_path.display()
+            );
         }
 
         let output_dir = locale_dir.join(locale_name).join("LC_MESSAGES");
@@ -119,14 +123,21 @@ fn compile_po_file(po_path: &Path, mo_path: &Path) {
 
 /// Verifies that msgfmt produced a non-empty MO file.
 fn verify_compiled_catalog(mo_path: &Path) {
-    let metadata = fs::metadata(mo_path)
-        .unwrap_or_else(|error| panic!("compiled translation was not created at {}: {error}", mo_path.display()));
+    let metadata = fs::metadata(mo_path).unwrap_or_else(|error| {
+        panic!(
+            "compiled translation was not created at {}: {error}",
+            mo_path.display()
+        )
+    });
 
     if metadata.len() == 0 {
         panic!("compiled translation is empty: {}", mo_path.display());
     }
 
     if mo_path.extension() != Some(OsStr::new("mo")) {
-        panic!("compiled translation has unexpected extension: {}", mo_path.display());
+        panic!(
+            "compiled translation has unexpected extension: {}",
+            mo_path.display()
+        );
     }
 }

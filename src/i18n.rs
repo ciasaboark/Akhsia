@@ -29,7 +29,11 @@ pub(crate) fn initialize() {
     }
 
     if let Err(error) = textdomain(TEXT_DOMAIN) {
-        log::warn!("unable to set gettext text domain '{}': {}", TEXT_DOMAIN, error);
+        log::warn!(
+            "unable to set gettext text domain '{}': {}",
+            TEXT_DOMAIN,
+            error
+        );
     }
 }
 

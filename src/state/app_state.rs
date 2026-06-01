@@ -396,7 +396,7 @@ impl AppState {
         if let Some(active_report) = self.active_report_mut() {
             if active_report.report.layout != layout {
                 active_report.report.layout = layout;
-                active_report.dirty = true;
+                active_report.mark_model_dirty();
             }
         }
     }

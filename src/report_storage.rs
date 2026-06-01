@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
+use crate::state::default_page_report::build_default_page_layout_for_query;
 use crate::state::{
     QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5, ReportPreview,
-    ReportPrompt, ReportQuery,
+    ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
 const CURRENT_REPORT_FORMAT_VERSION: u32 = 5;
@@ -30,7 +31,7 @@ pub(crate) fn save_report(
             safe_mode: report.safe_mode,
             queries: report.queries_for_storage(),
             selected_schema: report.selected_schema.clone(),
-            layout: report.layout,
+            layout: saved_layout_for_report(report),
             prompts: if report.prompts.is_empty() {
                 None
             } else {
@@ -46,6 +47,27 @@ pub(crate) fn save_report(
         .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
     fs::write(path, json)
         .map_err(|error| format!("Unable to write report file {}: {error}", path.display()))
+}
+
+/// Returns the v5 layout payload to persist for the supplied report definition.
+fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
+    match report.layout {
+        ReportLayout::Table => ReportLayoutV5::Table(TableLayoutV1::default()),
+        ReportLayout::Page => {
+            if let Some(page_layout) = report.page_layout.clone() {
+                return ReportLayoutV5::Page(page_layout);
+            }
+
+            let query_name = report
+                .queries
+                .first()
+                .map(|query| query.name.clone())
+                .unwrap_or_else(|| ReportDefinition::DEFAULT_QUERY_NAME.to_string());
+
+            // Older in-memory reports may not yet have a concrete page layout.
+            ReportLayoutV5::Page(build_default_page_layout_for_query(query_name))
+        }
+    }
 }
 
 /// Describes a PNG preview that should be embedded into a saved report.
@@ -341,6 +363,7 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
         queries,
         selected_schema: stored_report.report.selected_schema,
         layout: stored_report.report.layout,
+        page_layout: None,
         zoom_percent: stored_report.report.zoom_percent,
         prompts: stored_report.report.prompts,
     })
@@ -398,6 +421,10 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         .first()
         .expect("v5 import validated at least one query")
         .clone();
+    let (layout, page_layout) = match report.layout {
+        ReportLayoutV5::Table(_) => (ReportLayout::Table, None),
+        ReportLayoutV5::Page(page_layout) => (ReportLayout::Page, Some(page_layout)),
+    };
 
     Ok(ReportDefinition {
         title,
@@ -410,7 +437,8 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         connection_name: first_query.connection_name.clone(),
         queries,
         selected_schema: report.selected_schema,
-        layout: report.layout,
+        layout,
+        page_layout,
         zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
         prompts: report.prompts.unwrap_or_default(),
     })
@@ -694,15 +722,19 @@ fn default_safe_mode() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::{
-        PersistedReportPreview, ReportBodyV5, StoredReportBodyImported, StoredReportBodyV2Imported,
-        StoredReportV1Imported, StoredReportV2Imported, import_report_v1, import_report_v2,
-        import_report_v3, import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3,
-        save_report,
+        AkhFileV5, CreatedWith, PersistedReportPreview, ReportBodyV5, StoredReportBodyImported,
+        StoredReportBodyV2Imported, StoredReportV1Imported, StoredReportV2Imported,
+        import_report_v1, import_report_v2, import_report_v3, import_report_v4, import_report_v5,
+        open_akh_v1_to_v2, open_akh_v2_to_v3, save_report, saved_layout_for_report,
     };
     use crate::state::{
-        PromptDataType, PromptStringConfig, QueryPart, ReportAssetsV1, ReportDefinition,
-        ReportLayout, ReportLayoutV5, ReportQuery,
+        InsetsV1, LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
+        PageSetupV1, PromptDataType, PromptStringConfig, QueryPart, RectV1, ReportAssetsV1,
+        ReportDefinition, ReportLayout, ReportLayoutV5, ReportQuery, TableLayoutV1,
+        TextFrameObjectV1, TextRunV1,
     };
 
     /// Confirms legacy v1 reports default into the table renderer.
@@ -868,6 +900,144 @@ mod tests {
             imported.is_err(),
             "A v2 report without a layout field should be rejected."
         );
+    }
+
+    /// Confirms table reports continue saving as table layout payloads.
+    #[test]
+    fn saved_layout_for_report_keeps_table_reports_as_table_layout() {
+        /*
+         * The page-layout default builder should only affect page reports. Table
+         * reports are the existing stable behavior, so their persisted layout
+         * must remain the tagged table variant.
+         */
+        let report = ReportDefinition {
+            title: String::from("Table Report"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        assert!(matches!(
+            saved_layout_for_report(&report),
+            ReportLayoutV5::Table(_)
+        ));
+    }
+
+    /// Confirms page reports save the default page layout for the first query.
+    #[test]
+    fn saved_layout_for_report_builds_page_layout_from_first_query_name() {
+        /*
+         * Page reports can still be created before the editor has produced a
+         * concrete page layout. In that case, saving should preserve the old
+         * deterministic default layout behavior.
+         */
+        let report = ReportDefinition {
+            title: String::from("Page Report"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: None,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let ReportLayoutV5::Page(page_layout) = saved_layout_for_report(&report) else {
+            panic!("Page reports should save a page layout payload.");
+        };
+
+        assert_eq!(page_layout.page_definitions.len(), 1);
+        let query_table = page_layout
+            .objects
+            .iter()
+            .find_map(|object| match &object.kind {
+                PageObjectKindV1::QueryTable(query_table) => Some(query_table),
+                _ => None,
+            })
+            .expect("Default page layout should include a query table object.");
+        assert_eq!(query_table.query_name, "sales");
+    }
+
+    /// Confirms edited page layouts are saved instead of regenerated defaults.
+    #[test]
+    fn saved_layout_for_report_uses_concrete_page_layout_when_present() {
+        let mut page_layout = PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default_letter_portrait(),
+            page_definitions: vec![PageDefinitionV1::new_default(
+                String::from("custom-page"),
+                String::from("Edited Page"),
+            )],
+            objects: Vec::new(),
+        };
+        page_layout.objects.push(PageObjectV1::new(
+            String::from("edited-title"),
+            String::from("custom-page"),
+            RectV1::new(
+                LengthV1::points(11.0),
+                LengthV1::points(12.0),
+                LengthV1::points(200.0),
+                LengthV1::points(40.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::from("Edited"))),
+        ));
+        let report = ReportDefinition {
+            title: String::from("Page Report"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(page_layout),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        /*
+         * The editor writes concrete page objects into ReportDefinition. Save
+         * must use that model exactly, otherwise edited frames appear dirty in
+         * the UI but disappear from the .akh file.
+         */
+        let ReportLayoutV5::Page(saved_layout) = saved_layout_for_report(&report) else {
+            panic!("Page reports should save a page layout payload.");
+        };
+
+        assert_eq!(saved_layout.page_definitions[0].id, "custom-page");
+        assert_eq!(saved_layout.objects.len(), 1);
+        assert_eq!(saved_layout.objects[0].id, "edited-title");
     }
 
     /// Confirms v3 reports are upgraded into one named query.
@@ -1062,6 +1232,286 @@ mod tests {
         );
     }
 
+    /// Confirms the committed v5 page-layout fixture preserves its object graph.
+    #[test]
+    fn loads_v5_page_layout_fixture_with_page_objects() {
+        /*
+         * Deserialize the fixture as AkhFileV5 directly so this test can pin
+         * the persisted page object graph independently from import upgrade
+         * behavior.
+         */
+        let json_text = fs::read_to_string("tests/fixtures/report_file_v5_page_layout.akh")
+            .expect("The v5 page layout fixture should be readable.");
+        let fixture: AkhFileV5 =
+            serde_json::from_str(&json_text).expect("The v5 page layout fixture should decode.");
+
+        let ReportLayoutV5::Page(page_layout) = fixture.report.layout else {
+            panic!("The v5 page layout fixture should store a page layout.");
+        };
+
+        assert_eq!(page_layout.layout_version, 1);
+        assert_eq!(page_layout.page_definitions.len(), 1);
+        assert_eq!(page_layout.objects.len(), 4);
+        assert!(
+            page_layout.objects.iter().any(|object| {
+                matches!(
+                    &object.kind,
+                    PageObjectKindV1::QueryTable(query_table)
+                        if query_table.query_name == "sales"
+                )
+            }),
+            "The fixture should include a query table bound to the sales query."
+        );
+        assert!(
+            page_layout.objects.iter().any(|object| {
+                matches!(
+                    &object.kind,
+                    PageObjectKindV1::TextFrame(text_frame)
+                        if text_frame.runs.contains(&TextRunV1::ReportTitle)
+                )
+            }),
+            "The fixture should include a generated report title text frame."
+        );
+    }
+
+    /// Confirms v5 imports keep the concrete page layout available for editing.
+    #[test]
+    fn imports_v5_page_layout_fixture_into_report_definition() {
+        let json_text = fs::read_to_string("tests/fixtures/report_file_v5_page_layout.akh")
+            .expect("The v5 page layout fixture should be readable.");
+        let imported =
+            import_report_v5(serde_json::from_str(&json_text).expect("fixture should parse"))
+                .expect("The v5 page layout fixture should import.");
+
+        assert_eq!(imported.layout, ReportLayout::Page);
+        let page_layout = imported
+            .page_layout
+            .expect("Page layout imports should preserve concrete page layout data.");
+        assert_eq!(page_layout.page_definitions.len(), 1);
+        assert_eq!(page_layout.objects.len(), 4);
+    }
+
+    /// Confirms page workspace reports save a concrete default page layout.
+    #[test]
+    fn saving_page_workspace_report_writes_default_page_layout() {
+        /*
+         * Some page reports can exist before the page editor has emitted an
+         * editable layout. The save path is responsible for materializing the
+         * deterministic default page layout for those older in-memory states.
+         */
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-page-workspace-save-test-{}.akh",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("System clock should be after UNIX epoch for temp filenames.")
+                .as_nanos()
+        ));
+        let report = ReportDefinition {
+            title: String::from("Sales Page"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select * from sales"),
+            query_parts: QueryPart::from_query_text(String::from("select * from sales")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select * from sales"),
+                query_parts: QueryPart::from_query_text(String::from("select * from sales")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: None,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        save_report(&path, &report, None).expect("Saving a page report should succeed.");
+
+        let json_text =
+            fs::read_to_string(&path).expect("Saved page report should be readable as JSON text.");
+        let _ = fs::remove_file(&path);
+        let saved_file: AkhFileV5 =
+            serde_json::from_str(&json_text).expect("Saved page report should decode as v5.");
+
+        let ReportLayoutV5::Page(page_layout) = saved_file.report.layout else {
+            panic!("A page workspace report should save a page layout payload.");
+        };
+
+        assert_eq!(
+            page_layout.page_definitions.len(),
+            1,
+            "The default saved page report should contain one page definition."
+        );
+
+        let object_ids = page_layout
+            .objects
+            .iter()
+            .map(|object| object.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            object_ids.contains(&"report-title"),
+            "The default saved page layout should include the title frame object."
+        );
+        assert!(
+            object_ids.contains(&"generated-date"),
+            "The default saved page layout should include the generated-date frame object."
+        );
+        assert!(
+            object_ids.contains(&"header-divider"),
+            "The default saved page layout should include the header divider object."
+        );
+        assert!(
+            object_ids.contains(&"query-table-1"),
+            "The default saved page layout should include the query table object."
+        );
+        assert!(
+            page_layout.objects.iter().any(|object| {
+                matches!(
+                    &object.kind,
+                    PageObjectKindV1::QueryTable(query_table)
+                        if query_table.query_name == "sales"
+                )
+            }),
+            "The saved query table should remain bound to the report's sales query."
+        );
+    }
+
+    /// Confirms saving a page workspace report writes the edited layout payload.
+    #[test]
+    fn saving_page_workspace_report_writes_concrete_page_layout() {
+        /*
+         * The page editor updates ReportDefinition::page_layout in memory as
+         * objects are moved or edited. Saving must serialize that exact layout
+         * instead of replacing the user's edits with a regenerated default.
+         */
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-edited-page-workspace-save-test-{}.akh",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("System clock should be after UNIX epoch for temp filenames.")
+                .as_nanos()
+        ));
+        let mut page_layout = PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default_letter_portrait(),
+            page_definitions: vec![PageDefinitionV1::new_default(
+                String::from("edited-page"),
+                String::from("Edited Page"),
+            )],
+            objects: Vec::new(),
+        };
+        page_layout.objects.push(PageObjectV1::new(
+            String::from("saved-edited-title"),
+            String::from("edited-page"),
+            RectV1::new(
+                LengthV1::points(24.0),
+                LengthV1::points(36.0),
+                LengthV1::points(250.0),
+                LengthV1::points(42.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::from("Edited title"))),
+        ));
+        let report = ReportDefinition {
+            title: String::from("Edited Sales Page"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select * from sales"),
+            query_parts: QueryPart::from_query_text(String::from("select * from sales")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select * from sales"),
+                query_parts: QueryPart::from_query_text(String::from("select * from sales")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(page_layout),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        save_report(&path, &report, None).expect("Saving an edited page report should succeed.");
+
+        let json_text = fs::read_to_string(&path)
+            .expect("Saved edited page report should be readable as JSON text.");
+        let _ = fs::remove_file(&path);
+        let saved_file: AkhFileV5 =
+            serde_json::from_str(&json_text).expect("Saved edited page report should decode.");
+
+        let ReportLayoutV5::Page(page_layout) = saved_file.report.layout else {
+            panic!("An edited page workspace report should save a page layout payload.");
+        };
+
+        assert_eq!(
+            page_layout.page_definitions[0].id, "edited-page",
+            "The saved page definition should come from the edited in-memory layout."
+        );
+        assert!(
+            page_layout
+                .objects
+                .iter()
+                .any(|object| object.id == "saved-edited-title"),
+            "The saved objects should include the edited text frame, not only generated defaults."
+        );
+        assert!(
+            !page_layout
+                .objects
+                .iter()
+                .any(|object| object.id == "report-title"),
+            "The save path should not regenerate default objects when a concrete layout exists."
+        );
+    }
+
+    /// Confirms legacy v5 table layout strings still deserialize as tables.
+    #[test]
+    fn loading_legacy_v5_table_layout_still_returns_table_layout() {
+        /*
+         * Early v5 drafts stored the report layout as the same simple string
+         * used by older files. Keep accepting that shape so saved table drafts
+         * from those builds do not break while page layouts use the newer
+         * tagged object format.
+         */
+        let legacy_file: AkhFileV5 = serde_json::from_value(serde_json::json!({
+            "format_version": 5,
+            "created_with": {
+                "app_name": "Akhsia",
+                "app_version": "0.1.0"
+            },
+            "report": {
+                "title": "Legacy Table Draft",
+                "safe_mode": true,
+                "layout": "table",
+                "queries": [
+                    {
+                        "name": "Default",
+                        "sql_variant": "SQLite",
+                        "query_text": "select 1",
+                        "query_parts": [{ "kind": "text", "value": "select 1" }],
+                        "connection_name": null
+                    }
+                ]
+            }
+        }))
+        .expect("A legacy v5 table layout string should deserialize as AkhFileV5.");
+
+        let ReportLayoutV5::Table(table_layout) = legacy_file.report.layout else {
+            panic!("A legacy v5 table layout string should deserialize as the table layout.");
+        };
+
+        assert_eq!(
+            table_layout.layout_version, 1,
+            "Legacy v5 table layout strings should receive the current table layout version."
+        );
+    }
+
     /// Confirms saved reports include the optional embedded preview payload.
     #[test]
     fn saves_report_preview_when_available() {
@@ -1089,6 +1539,7 @@ mod tests {
             queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1162,6 +1613,7 @@ mod tests {
             queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![crate::state::ReportPrompt {
                 variable_name: String::from("customer_name"),
@@ -1252,6 +1704,7 @@ mod tests {
             ],
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1294,7 +1747,7 @@ mod tests {
                 connection_name: None,
             }],
             selected_schema: None,
-            layout: ReportLayoutV5::Table,
+            layout: ReportLayoutV5::Table(TableLayoutV1::default()),
             prompts: None,
             assets: ReportAssetsV1::default(),
         };
@@ -1303,12 +1756,146 @@ mod tests {
             serde_json::to_value(body).expect("The v5 report body should serialize to JSON.");
 
         assert_eq!(
-            json["layout"], "table",
+            json["layout"]["kind"], "table",
             "Existing table reports should have an explicit v5 table layout."
         );
         assert!(
             json.get("assets").is_none(),
             "Empty v5 assets should be omitted so table-only reports stay compact."
+        );
+    }
+
+    /// Confirms a minimal v5 table file round-trips through serde.
+    #[test]
+    fn round_trips_v5_table_layout_file() {
+        /*
+         * A table report should use the v5 tagged layout shape without
+         * accidentally carrying page-only fields. This protects the on-disk
+         * split between the classic table renderer and the upcoming page
+         * renderer while avoiding any query execution.
+         */
+        let file = AkhFileV5 {
+            format_version: 5,
+            created_with: CreatedWith {
+                app_name: String::from("Akhsia"),
+                app_version: String::from("0.1.0"),
+            },
+            report: ReportBodyV5 {
+                title: String::from("Table Round Trip"),
+                description: None,
+                author: None,
+                safe_mode: true,
+                queries: vec![ReportQuery {
+                    name: String::from("Query 1"),
+                    sql_variant: String::from("SQLite"),
+                    query_text: String::from("select 1"),
+                    query_parts: QueryPart::from_query_text(String::from("select 1")),
+                    connection_name: None,
+                }],
+                selected_schema: None,
+                layout: ReportLayoutV5::Table(TableLayoutV1::default()),
+                prompts: None,
+                assets: ReportAssetsV1::default(),
+            },
+            last_run: None,
+            preview: None,
+        };
+
+        let json = serde_json::to_value(&file).expect("A minimal v5 table file should serialize.");
+        assert_eq!(
+            json["report"]["layout"]["kind"], "table",
+            "A v5 table layout should use the tagged table kind."
+        );
+        assert!(
+            json["report"]["layout"].get("page_definitions").is_none(),
+            "Table layouts should not serialize page definitions."
+        );
+        assert!(
+            json["report"]["layout"].get("objects").is_none(),
+            "Table layouts should not serialize page objects."
+        );
+
+        let round_tripped: AkhFileV5 =
+            serde_json::from_value(json).expect("A serialized v5 table file should deserialize.");
+
+        assert!(
+            matches!(round_tripped.report.layout, ReportLayoutV5::Table(_)),
+            "The v5 table layout should deserialize as the table variant."
+        );
+    }
+
+    /// Confirms a minimal v5 page file round-trips through serde.
+    #[test]
+    fn round_trips_v5_minimal_page_layout_file() {
+        /*
+         * A page report needs enough persisted structure to describe the page
+         * canvas before any renderer exists. Empty objects should stay omitted
+         * so a blank page layout remains compact on disk.
+         */
+        let file = AkhFileV5 {
+            format_version: 5,
+            created_with: CreatedWith {
+                app_name: String::from("Akhsia"),
+                app_version: String::from("0.1.0"),
+            },
+            report: ReportBodyV5 {
+                title: String::from("Page Round Trip"),
+                description: None,
+                author: None,
+                safe_mode: true,
+                queries: vec![ReportQuery {
+                    name: String::from("Query 1"),
+                    sql_variant: String::from("SQLite"),
+                    query_text: String::from("select 1"),
+                    query_parts: QueryPart::from_query_text(String::from("select 1")),
+                    connection_name: None,
+                }],
+                selected_schema: None,
+                layout: ReportLayoutV5::Page(PageLayoutV1 {
+                    layout_version: 1,
+                    page_setup: PageSetupV1 {
+                        margins: InsetsV1::all(LengthV1::inches(0.25)),
+                        ..PageSetupV1::default()
+                    },
+                    page_definitions: vec![PageDefinitionV1 {
+                        id: String::from("page-1"),
+                        name: String::from("Page 1"),
+                        width: 612.0,
+                        height: 792.0,
+                    }],
+                    objects: Vec::new(),
+                }),
+                prompts: None,
+                assets: ReportAssetsV1::default(),
+            },
+            last_run: None,
+            preview: None,
+        };
+
+        let json = serde_json::to_value(&file).expect("A minimal v5 page file should serialize.");
+        assert_eq!(
+            json["report"]["layout"]["kind"], "page",
+            "A v5 page layout should use the tagged page kind."
+        );
+        assert_eq!(
+            json["report"]["layout"]["layout_version"], 1,
+            "A v5 page layout should declare layout version 1."
+        );
+        assert!(
+            json["report"]["layout"].get("objects").is_none(),
+            "Empty page objects should be omitted from the saved layout."
+        );
+
+        let round_tripped: AkhFileV5 =
+            serde_json::from_value(json).expect("A serialized v5 page file should deserialize.");
+        let ReportLayoutV5::Page(page_layout) = round_tripped.report.layout else {
+            panic!("The v5 page layout should deserialize as the page variant.");
+        };
+
+        assert_eq!(
+            page_layout.page_definitions.len(),
+            1,
+            "The minimal page layout should preserve its one page definition."
         );
     }
 }

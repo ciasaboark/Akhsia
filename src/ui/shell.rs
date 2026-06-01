@@ -2,7 +2,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::state::{AppState, ReportPreview, ReportSelection};
+use crate::state::{AppState, PageLayoutV1, ReportPreview, ReportSelection};
 
 use super::{
     FormatToolbarComponent, FormatToolbarInput, MainToolbarComponent, MainToolbarInput,
@@ -35,6 +35,12 @@ pub(crate) enum ShellInput {
     StatusBar(StatusBarOutput),
     /// Handles output originating from the workspace host.
     Workspace(WorkspaceOutput),
+    /// Requests undo from the active workspace view.
+    UndoActiveEdit,
+    /// Requests redo from the active workspace view.
+    RedoActiveEdit,
+    /// Marks the active workspace edit history as saved.
+    MarkActiveEditSaved { report_id: u64 },
 }
 
 /// Reports shell events to the top-level application component.
@@ -57,6 +63,18 @@ pub(crate) enum ShellOutput {
     ReportSelectionChanged(Vec<ReportSelection>),
     /// Reports that a table-layout query tab was selected.
     QueryTabSelected { report_id: u64, query_index: usize },
+    /// Reports that a page layout changed in the page editor.
+    PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Reports updated undo/redo availability for one report view.
+    PageEditHistoryChanged {
+        report_id: u64,
+        can_undo: bool,
+        can_redo: bool,
+        is_dirty: Option<bool>,
+    },
 }
 
 #[relm4::component(pub(crate))]
@@ -270,12 +288,56 @@ impl SimpleComponent for ShellComponent {
                         })
                         .expect("app component should stay alive for shell lifetime");
                 }
+                WorkspaceOutput::PageLayoutChanged {
+                    report_id,
+                    page_layout,
+                } => {
+                    sender
+                        .output(ShellOutput::PageLayoutChanged {
+                            report_id,
+                            page_layout,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageEditHistoryChanged {
+                    report_id,
+                    can_undo,
+                    can_redo,
+                    is_dirty,
+                } => {
+                    sender
+                        .output(ShellOutput::PageEditHistoryChanged {
+                            report_id,
+                            can_undo,
+                            can_redo,
+                            is_dirty,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
                 WorkspaceOutput::Command(command) => {
                     sender
                         .output(ShellOutput::Command(command))
                         .expect("app component should stay alive for shell lifetime");
                 }
             },
+            ShellInput::UndoActiveEdit => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::UndoActiveEdit)
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
+            ShellInput::RedoActiveEdit => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::RedoActiveEdit)
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
+            ShellInput::MarkActiveEditSaved { report_id } => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::MarkActiveEditSaved { report_id })
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
         }
     }
 }

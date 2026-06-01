@@ -544,9 +544,9 @@ impl MenuBarComponent {
         self.print_action
             .set_enabled(self.state.active_view_actions.can_print);
         self.undo_action
-            .set_enabled(self.state.active_view_actions.can_format);
+            .set_enabled(self.state.active_view_actions.can_undo);
         self.redo_action
-            .set_enabled(self.state.active_view_actions.can_format);
+            .set_enabled(self.state.active_view_actions.can_redo);
         self.cut_action
             .set_enabled(self.state.active_view_actions.can_cut);
         self.copy_action
@@ -562,7 +562,8 @@ impl MenuBarComponent {
             .set_enabled(self.state.active_view_capabilities.supports_minimap);
         self.table_layout_action
             .set_enabled(self.state.has_loaded_report);
-        self.page_layout_action.set_enabled(false);
+        self.page_layout_action
+            .set_enabled(self.state.has_loaded_report);
         self.edit_query_action
             .set_enabled(self.state.has_loaded_report);
         self.refresh_data_action

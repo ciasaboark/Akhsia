@@ -175,7 +175,14 @@ fn build_about_home(
         {
             let stack = stack.clone();
             let header = header.clone();
-            move || show_child_page(&stack, &header, "credits", &trc("about.card.credits", "Credits"))
+            move || {
+                show_child_page(
+                    &stack,
+                    &header,
+                    "credits",
+                    &trc("about.card.credits", "Credits"),
+                )
+            }
         },
     ));
     card_box.append(&build_navigation_card(
