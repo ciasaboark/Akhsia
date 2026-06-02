@@ -2,15 +2,23 @@
 
 ## Overview
 
-Akhsia report files use the `.akh` extension and are stored as JSON.
+Akhsia report files use the `.akh` extension.
 
-The format is versioned. Newer releases of Akhsia may add fields or change
-internal structure, but they must continue to support importing older report
-files through explicit version-specific import functions.
+Modern `.akh` files are stored as a binary wrapper that contains the JSON
+report payload. The wrapper format is documented in
+[akh-wrapper-file-format.md](akh-wrapper-file-format.md).
+
+The logical report payload is still JSON and remains versioned. Newer releases
+of Akhsia may add fields or change internal structure, but they must continue
+to support importing older report payloads through explicit version-specific
+import functions.
+
+Legacy unwrapped JSON `.akh` files are still accepted on import for
+compatibility.
 
 ## Goals
 
-- Keep report files self-contained and easy to inspect.
+- Keep report payloads self-contained and easy to inspect.
 - Store enough metadata to reopen and understand a report later.
 - Avoid leaking credentials or environment-specific connection details.
 - Support forward development through explicit format version upgrades.

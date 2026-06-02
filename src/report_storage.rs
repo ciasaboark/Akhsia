@@ -1,9 +1,9 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
+use crate::akh_wrapper::{read_unversioned_akh, write_v1_akh, RecoveryConfigV1};
 use crate::state::default_page_report::build_default_page_layout_for_query;
 use crate::state::{
     QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5, ReportPreview,
@@ -45,8 +45,8 @@ pub(crate) fn save_report(
 
     let json = serde_json::to_string_pretty(&stored_report)
         .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
-    fs::write(path, json)
-        .map_err(|error| format!("Unable to write report file {}: {error}", path.display()))
+    write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
+        .map_err(|error| format!("Unable to write report file {}: {error:?}", path.display()))
 }
 
 /// Returns the v5 layout payload to persist for the supplied report definition.
@@ -97,9 +97,12 @@ impl<'a> PersistedReportPreview<'a> {
 
 /// Imports a `.akh` file and upgrades it into the current in-memory report model.
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
-    let json = fs::read_to_string(path)
-        .map_err(|error| format!("Unable to read report file {}: {error}", path.display()))?;
-    let raw_value: serde_json::Value = serde_json::from_str(&json)
+    let wrapped = read_unversioned_akh(path)
+        .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    let json = std::str::from_utf8(&wrapped.payload)
+        .map_err(|error| format!("Report file {} is not valid UTF-8: {error}", path.display()))?;
+    let json = json.strip_prefix('\u{feff}').unwrap_or(json);
+    let raw_value: serde_json::Value = serde_json::from_str(json)
         .map_err(|error| format!("Unable to parse report file {}: {error}", path.display()))?;
     let format_version = raw_value
         .get("format_version")
@@ -730,12 +733,25 @@ mod tests {
         import_report_v1, import_report_v2, import_report_v3, import_report_v4, import_report_v5,
         open_akh_v1_to_v2, open_akh_v2_to_v3, save_report, saved_layout_for_report,
     };
+    use crate::akh_wrapper::read_unversioned_akh;
     use crate::state::{
         InsetsV1, LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
         PageSetupV1, PromptDataType, PromptStringConfig, QueryPart, RectV1, ReportAssetsV1,
         ReportDefinition, ReportLayout, ReportLayoutV5, ReportQuery, TableLayoutV1,
         TextFrameObjectV1, TextRunV1,
     };
+
+    /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
+    fn saved_report_json_value(path: &std::path::Path) -> serde_json::Value {
+        /*
+         * The save path now writes wrapped `.akh` files, so tests must verify
+         * the inner report payload instead of assuming the file is raw JSON.
+         */
+        let wrapped = read_unversioned_akh(path)
+            .expect("Saved report should be readable through the wrapper layer.");
+        serde_json::from_slice(&wrapped.payload)
+            .expect("The wrapped report payload should decode as JSON.")
+    }
 
     /// Confirms legacy v1 reports default into the table renderer.
     #[test]
@@ -1331,11 +1347,10 @@ mod tests {
 
         save_report(&path, &report, None).expect("Saving a page report should succeed.");
 
-        let json_text =
-            fs::read_to_string(&path).expect("Saved page report should be readable as JSON text.");
+        let json = saved_report_json_value(&path);
         let _ = fs::remove_file(&path);
         let saved_file: AkhFileV5 =
-            serde_json::from_str(&json_text).expect("Saved page report should decode as v5.");
+            serde_json::from_value(json).expect("Saved page report should decode as v5.");
 
         let ReportLayoutV5::Page(page_layout) = saved_file.report.layout else {
             panic!("A page workspace report should save a page layout payload.");
@@ -1440,11 +1455,10 @@ mod tests {
 
         save_report(&path, &report, None).expect("Saving an edited page report should succeed.");
 
-        let json_text = fs::read_to_string(&path)
-            .expect("Saved edited page report should be readable as JSON text.");
+        let json = saved_report_json_value(&path);
         let _ = fs::remove_file(&path);
         let saved_file: AkhFileV5 =
-            serde_json::from_str(&json_text).expect("Saved edited page report should decode.");
+            serde_json::from_value(json).expect("Saved edited page report should decode.");
 
         let ReportLayoutV5::Page(page_layout) = saved_file.report.layout else {
             panic!("An edited page workspace report should save a page layout payload.");
@@ -1555,11 +1569,8 @@ mod tests {
         )
         .expect("Saving a report with a preview should succeed.");
 
-        let json_text =
-            std::fs::read_to_string(&path).expect("Saved report should be readable as JSON text.");
+        let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
-        let json: serde_json::Value =
-            serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
         assert_eq!(
             json["format_version"], 5,
@@ -1629,11 +1640,8 @@ mod tests {
 
         save_report(&path, &report, None).expect("Saving a report with prompts should succeed.");
 
-        let json_text =
-            std::fs::read_to_string(&path).expect("Saved report should be readable as JSON text.");
+        let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
-        let json: serde_json::Value =
-            serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
         assert_eq!(
             json["report"]["author"], "Report Author",
@@ -1711,11 +1719,8 @@ mod tests {
 
         save_report(&path, &report, None).expect("Saving a multi-query report should succeed.");
 
-        let json_text =
-            std::fs::read_to_string(&path).expect("Saved report should be readable as JSON text.");
+        let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
-        let json: serde_json::Value =
-            serde_json::from_str(&json_text).expect("Saved report should be valid JSON.");
 
         assert_eq!(json["format_version"], 5);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");

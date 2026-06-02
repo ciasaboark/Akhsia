@@ -1,5 +1,6 @@
 mod app;
 mod app_settings;
+mod akh_wrapper;
 mod build_info;
 mod connection_storage;
 mod export;
