@@ -13,7 +13,7 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
-mod workspace;
+pub(crate) mod workspace;
 
 use crate::state::ReportLayout;
 

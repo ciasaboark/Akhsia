@@ -1,0 +1,437 @@
+use crate::state::{
+    PageObjectKindV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryTableColumnV1,
+    TextFrameObjectV1, TextRenderContextV1, TextStyleV1, length_to_points,
+};
+use crate::ui::workspace::page::{
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+    paginate_query_table_columns,
+};
+use pdf_writer::{Name, Pdf, Rect, Ref};
+
+/// Human-readable error returned when PDF export cannot be assembled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PdfExportError {
+    /// Human-readable failure message.
+    pub(crate) message: String,
+}
+
+impl PdfExportError {
+    /// Creates a new export error with the supplied message.
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// Converts one derived page render plan into a printable PDF byte stream.
+pub(crate) fn render_page_render_plan_to_pdf_bytes(
+    plan: &PageRenderPlanV1,
+) -> Result<Vec<u8>, PdfExportError> {
+    let mut pdf = Pdf::new();
+    let catalog_ref = Ref::new(1);
+    let pages_ref = Ref::new(2);
+    pdf.catalog(catalog_ref).pages(pages_ref);
+
+    let mut page_refs = Vec::new();
+    let mut next_ref = 3;
+
+    for page in &plan.pages {
+        let page_ref = Ref::new(next_ref);
+        next_ref += 1;
+        let contents_ref = Ref::new(next_ref);
+        next_ref += 1;
+        let font_ref = Ref::new(next_ref);
+        next_ref += 1;
+
+        let (page_width, page_height) = page_size_points(&page.page_setup);
+        pdf.type1_font(font_ref).base_font(Name(b"Helvetica"));
+        {
+            let mut page_builder = pdf.page(page_ref);
+            page_builder
+                .parent(pages_ref)
+                .media_box(Rect::new(
+                    0.0_f32,
+                    0.0_f32,
+                    page_width as f32,
+                    page_height as f32,
+                ));
+            page_builder
+                .resources()
+                .fonts()
+                .pair(Name(b"F1"), font_ref);
+            page_builder.contents(contents_ref);
+        }
+
+        let content = build_page_content(page, page_width, page_height, plan.report_title.as_str());
+        pdf.stream(contents_ref, &content);
+        page_refs.push(page_ref);
+    }
+
+    pdf.pages(pages_ref)
+        .kids(page_refs)
+        .count(plan.pages.len() as i32);
+
+    Ok(pdf.finish())
+}
+
+/// Builds one PDF content stream for a single derived page.
+fn build_page_content(
+    page: &PageRenderPageV1,
+    page_width: f64,
+    page_height: f64,
+    report_title: &str,
+) -> Vec<u8> {
+    let mut content = String::new();
+    push_line(&mut content, "q");
+    if let Some(color) = &page.page_setup.background_color {
+        if let Some((red, green, blue)) = parse_hex_color(color) {
+            push_line(&mut content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+            push_rect_fill(&mut content, 0.0, 0.0, page_width, page_height);
+        }
+    } else {
+        push_line(&mut content, "1 1 1 rg");
+        push_rect_fill(&mut content, 0.0, 0.0, page_width, page_height);
+    }
+
+    push_line(&mut content, "0.85 0.85 0.85 RG");
+    push_line(&mut content, "1 w");
+    push_rect_stroke(&mut content, 0.0, 0.0, page_width, page_height);
+    push_pdf_text(
+        &mut content,
+        page.label.as_str(),
+        &TextStyleV1::default(),
+        12.0,
+        page_height - 18.0,
+    );
+
+    for widget in &page.widgets {
+        match (&widget.kind, &widget.source) {
+            (PageRenderWidgetKindV1::TextFrame, PageObjectKindV1::TextFrame(text_frame)) => {
+                build_text_frame_content(
+                    &mut content,
+                    &text_frame,
+                    &widget.bounds,
+                    page_height,
+                    page.page_index + 1,
+                    report_title,
+                );
+            }
+            (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => {
+                build_line_content(&mut content, &line, page_height);
+            }
+            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(_)) => {
+                build_placeholder_box(
+                    &mut content,
+                    &widget.bounds,
+                    page_height,
+                    "Image",
+                    0.42,
+                    0.42,
+                    0.42,
+                );
+            }
+            (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
+                build_query_table_content(
+                    &mut content,
+                    page,
+                    widget,
+                    &table.table.columns,
+                    page_height,
+                );
+            }
+            _ => {
+                build_placeholder_box(
+                    &mut content,
+                    &widget.bounds,
+                    page_height,
+                    "Widget",
+                    0.2,
+                    0.34,
+                    0.48,
+                );
+            }
+        }
+    }
+
+    push_line(&mut content, "Q");
+    content.into_bytes()
+}
+
+/// Draws one text frame into the PDF content stream.
+fn build_text_frame_content(
+    content: &mut String,
+    text_frame: &TextFrameObjectV1,
+    bounds: &crate::state::RectV1,
+    page_height: f64,
+    page_number: usize,
+    report_title: &str,
+) {
+    let rect = page_rect(bounds, page_height);
+    if let Some(color) = &text_frame.background_color
+        && let Some((red, green, blue)) = parse_hex_color(color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+        push_rect_fill(content, rect.0, rect.1, rect.2, rect.3);
+    }
+
+    if let Some(border) = &text_frame.border
+        && let Some((red, green, blue)) = parse_hex_color(&border.color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+        push_line(content, &format!("{:.2} w", length_to_points(border.width).max(0.5)));
+        push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
+    }
+
+    let text = text_frame.render_plain_text(&TextRenderContextV1 {
+        report_title: report_title.to_string(),
+        generated_date: current_generated_date_text(),
+        page_number,
+    });
+    if text.is_empty() {
+        return;
+    }
+
+    push_pdf_text(
+        content,
+        &text,
+        &text_frame.style,
+        rect.0 + 4.0,
+        rect.1 + rect.3 - 4.0,
+    );
+}
+
+/// Draws one line object into the PDF content stream.
+fn build_line_content(content: &mut String, line: &crate::state::LineObjectV1, page_height: f64) {
+    let start_x = length_to_points(line.start.x);
+    let start_y = page_height - length_to_points(line.start.y);
+    let end_x = length_to_points(line.end.x);
+    let end_y = page_height - length_to_points(line.end.y);
+    let (red, green, blue) = parse_hex_color(&line.stroke.color).unwrap_or((0.0, 0.0, 0.0));
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+    push_line(content, &format!("{:.2} w", length_to_points(line.stroke.width).max(1.0)));
+    push_line(content, &format!("{start_x:.2} {start_y:.2} m"));
+    push_line(content, &format!("{end_x:.2} {end_y:.2} l S"));
+}
+
+/// Draws a placeholder box with a label when a widget does not need special handling yet.
+fn build_placeholder_box(
+    content: &mut String,
+    bounds: &crate::state::RectV1,
+    page_height: f64,
+    label: &str,
+    red: f64,
+    green: f64,
+    blue: f64,
+) {
+    let rect = page_rect(bounds, page_height);
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+    push_rect_fill(content, rect.0, rect.1, rect.2, rect.3);
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+    push_line(content, "1 w");
+    push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
+    push_pdf_text(content, label, &TextStyleV1::default(), rect.0 + 4.0, rect.1 + rect.3 - 4.0);
+}
+
+/// Draws one query table widget slice into the PDF content stream.
+fn build_query_table_content(
+    content: &mut String,
+    page: &PageRenderPageV1,
+    widget: &PageRenderWidgetV1,
+    columns: &[QueryTableColumnV1],
+    page_height: f64,
+) {
+    let rect = page_rect(&widget.bounds, page_height);
+    let page_width = rect.2;
+    let slices = paginate_query_table_columns(columns, page_width);
+    let Some(page_columns) = slices.get(widget.page_index) else {
+        return;
+    };
+
+    let (red, green, blue) = (0.2, 0.34, 0.48);
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+    push_rect_fill(content, rect.0, rect.1, rect.2, rect.3);
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+    push_line(content, "1 w");
+    push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
+
+    let header_height = 20.0;
+    let mut column_x = rect.0;
+    for column in page_columns {
+        let column_width = column.width.max(1.0);
+        let header_rect = (column_x, rect.1 + rect.3 - header_height, column_width, header_height);
+        push_line(content, "0.94 0.96 0.99 rg");
+        push_rect_fill(content, header_rect.0, header_rect.1, header_rect.2, header_rect.3);
+        push_line(content, "0.2 0.34 0.48 RG");
+        push_line(content, "0.8 w");
+        push_rect_stroke(
+            content,
+            header_rect.0,
+            header_rect.1,
+            header_rect.2,
+            header_rect.3,
+        );
+        push_pdf_text(
+            content,
+            column.label.as_str(),
+            &TextStyleV1::default(),
+            header_rect.0 + 3.0,
+            header_rect.1 + header_rect.3 - 4.0,
+        );
+        column_x += column_width;
+    }
+
+    let label = if page_columns.is_empty() {
+        page.label.as_str().to_string()
+    } else {
+        format!("{} page {}", page.label, widget.page_index + 1)
+    };
+    push_pdf_text(
+        content,
+        &label,
+        &TextStyleV1::default(),
+        rect.0 + 4.0,
+        rect.1 + rect.3 - 4.0 - header_height,
+    );
+}
+
+/// Emits a PDF text object with a simple Helvetica font.
+fn push_pdf_text(content: &mut String, text: &str, style: &TextStyleV1, x: f64, y: f64) {
+    let escaped = escape_pdf_text(text);
+    let font_size = length_to_points(style.font_size).max(6.0);
+    let (red, green, blue) = parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14));
+    push_line(content, "BT");
+    push_line(content, "/F1 1 Tf");
+    push_line(content, &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"));
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+    push_line(content, &format!("({escaped}) Tj"));
+    push_line(content, "ET");
+}
+
+/// Converts a top-left page rectangle into PDF bottom-left coordinates.
+fn page_rect(bounds: &crate::state::RectV1, page_height: f64) -> (f64, f64, f64, f64) {
+    let x = length_to_points(bounds.x);
+    let y = page_height - length_to_points(bounds.y) - length_to_points(bounds.height);
+    let width = length_to_points(bounds.width);
+    let height = length_to_points(bounds.height);
+    (x, y, width, height)
+}
+
+/// Returns the page size in PDF points for one page setup.
+fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
+    let (mut width, mut height) = match &setup.paper_size {
+        PaperSizeV1::Letter => (612.0, 792.0),
+        PaperSizeV1::Custom { width, height } => {
+            (length_to_points(*width), length_to_points(*height))
+        }
+    };
+
+    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
+        std::mem::swap(&mut width, &mut height);
+    }
+
+    (width, height)
+}
+
+/// Returns the current generated date string used for PDF-only report rendering.
+fn current_generated_date_text() -> String {
+    relm4::gtk::glib::DateTime::now_local()
+        .and_then(|date_time| date_time.format("%Y-%m-%d %H:%M"))
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Escapes one text fragment for use in a PDF string literal.
+fn escape_pdf_text(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(|ch| match ch {
+            '(' | ')' | '\\' => vec!['\\', ch],
+            _ => vec![ch],
+        })
+        .collect()
+}
+
+/// Parses a six-digit hex color into normalized PDF channel values.
+fn parse_hex_color(value: &str) -> Option<(f64, f64, f64)> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+    ))
+}
+
+/// Writes one line of raw PDF content with a trailing newline.
+fn push_line(content: &mut String, line: &str) {
+    content.push_str(line);
+    content.push('\n');
+}
+
+/// Appends a filled rectangle command to the content stream.
+fn push_rect_fill(content: &mut String, x: f64, y: f64, width: f64, height: f64) {
+    push_line(
+        content,
+        &format!("{x:.2} {y:.2} {width:.2} {height:.2} re f"),
+    );
+}
+
+/// Appends a stroked rectangle command to the content stream.
+fn push_rect_stroke(content: &mut String, x: f64, y: f64, width: f64, height: f64) {
+    push_line(
+        content,
+        &format!("{x:.2} {y:.2} {width:.2} {height:.2} re S"),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_page_render_plan_to_pdf_bytes;
+    use crate::state::{
+        LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
+        TextFrameObjectV1,
+    };
+    use crate::ui::workspace::page::derive_page_render_plan;
+
+    /// Builds a text frame page object for PDF export fixtures.
+    fn text_object(id: &str, page_id: &str, label: &str) -> PageObjectV1 {
+        PageObjectV1::new(
+            id.to_string(),
+            page_id.to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(180.0),
+                LengthV1::points(24.0),
+            ),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(label.to_string())),
+        )
+    }
+
+    /// Confirms PDF output preserves the same page order contract as the derived render plan.
+    #[test]
+    fn page_preview_and_pdf_rendering_share_one_page_order_contract() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![
+            PageDefinitionV1::new_default("page-a".to_string(), "Page A".to_string()),
+            PageDefinitionV1::new_default("page-b".to_string(), "Page B".to_string()),
+        ];
+        layout.objects.push(text_object("a", "page-a", "Alpha"));
+        layout.objects.push(text_object("b", "page-b", "Beta"));
+
+        let plan = derive_page_render_plan("Preview Report", &layout, &[]).unwrap();
+        let bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let first = text.find(&plan.pages[0].label).unwrap();
+        let second = text.find(&plan.pages[1].label).unwrap();
+
+        assert!(first < second);
+        assert_eq!(plan.pages.len(), 2);
+    }
+}

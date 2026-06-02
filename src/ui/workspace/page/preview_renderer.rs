@@ -1,9 +1,12 @@
+use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
+use super::render_plan::derive_page_render_plan;
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use crate::state::{
-    LineObjectV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextFrameObjectV1,
+    LineObjectV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextFrameObjectV1,
     TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
 };
 
@@ -11,7 +14,62 @@ const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
-pub(super) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::DrawingArea {
+pub(super) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
+    if let Some(widget) = build_pdf_thumbnail(page_set, report_title) {
+        return widget;
+    }
+
+    build_fallback_thumbnail(page_set, report_title)
+}
+
+/// Builds the preferred PDF-backed thumbnail preview.
+fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<gtk::Widget> {
+    let layout = PageLayoutV1 {
+        page_setup: page_set.setup.clone(),
+        page_definitions: vec![page_set.page.clone()],
+        objects: page_set.objects.clone(),
+        ..PageLayoutV1::default()
+    };
+    let plan = derive_page_render_plan(report_title, &layout, &[]).ok()?;
+    let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).ok()?;
+    let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
+    let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
+    let page = document.pages().get(0).ok()?;
+    let image = page
+        .render_with_config(
+            &PdfRenderConfig::new()
+                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
+                .set_maximum_height(1024),
+        )
+        .ok()?
+        .as_image();
+    let rgba = image.to_rgba8();
+    let width = rgba.width() as i32;
+    let height = rgba.height() as i32;
+    let stride = width.saturating_mul(4);
+    let bytes = gtk::glib::Bytes::from_owned(rgba.into_raw());
+    let texture = gtk::gdk::MemoryTexture::new(
+        width,
+        height,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride as usize,
+    );
+
+    let picture = gtk::Picture::for_paintable(&texture);
+    picture.add_css_class("page-layout-thumbnail");
+    picture.set_can_shrink(false);
+    picture.set_width_request(width);
+    picture.set_height_request(height);
+
+    let frame = gtk::Frame::new(None);
+    frame.add_css_class("page-layout-thumbnail-frame");
+    frame.set_child(Some(&picture));
+    Some(frame.upcast())
+}
+
+/// Builds the fallback Cairo thumbnail when PDF rendering is unavailable.
+fn build_fallback_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let scale = THUMBNAIL_WIDTH_PX / page_width.max(1.0);
     let width = (page_width * scale + PAGE_SHADOW_OFFSET_PX).ceil() as i32;
@@ -29,7 +87,7 @@ pub(super) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> 
         draw_page_set(context, &page_set, &report_title, scale);
     });
 
-    area
+    area.upcast()
 }
 
 /// Draws one page set into the supplied Cairo context at the requested scale.

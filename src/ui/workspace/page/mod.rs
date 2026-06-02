@@ -12,9 +12,16 @@ mod details_panel;
 mod editor;
 mod geometry_controls;
 mod layout_adapter;
+mod selection;
+mod render_plan;
 mod page_set_card;
 mod page_sets;
 mod preview_renderer;
+mod widget_tree;
+
+pub(crate) use render_plan::derive_page_render_plan;
+pub(crate) use render_plan::paginate_query_table_columns;
+pub(crate) use render_plan::{PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1};
 
 /// Capability declaration owned by the future print-oriented page layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {

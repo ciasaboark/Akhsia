@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use relm4::gtk;
@@ -7,6 +8,9 @@ use relm4::gtk::prelude::*;
 use super::WorkspaceInput;
 use super::geometry_controls;
 use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
+use super::render_plan::{paginate_query_table_columns, query_table_page_count};
+use super::selection::{SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1};
+use super::widget_tree;
 use crate::state::{
     DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, LengthV1, PageFrameV1, PageLayoutEdit,
     PageObjectKindV1, PageObjectV1, RectV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1,
@@ -21,6 +25,7 @@ const MIN_OBJECT_SIZE_PT: f64 = 4.0;
 const MIN_ZOOM: f64 = 0.10;
 const PAN_KEY_STEP_PX: f64 = 32.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
+const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const ZOOM_STEP: f64 = 1.12;
 
 thread_local! {
@@ -40,6 +45,14 @@ pub(super) fn build(
     root.set_hexpand(true);
     root.set_vexpand(true);
 
+    let widget_tree_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    widget_tree_host.set_width_request(260);
+    widget_tree_host.set_size_request(260, -1);
+    widget_tree_host.set_hexpand(false);
+    widget_tree_host.set_vexpand(true);
+    widget_tree_host.set_halign(gtk::Align::Start);
+    widget_tree_host.add_css_class("page-layout-sidebar");
+
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
@@ -57,11 +70,13 @@ pub(super) fn build(
         page_set,
         report_id,
         report_title.to_string(),
+        &widget_tree_host,
         &inspector_host,
         input_sender,
         on_objects_changed,
     );
     scroller.set_child(Some(&page));
+    root.append(&widget_tree_host);
     root.append(&scroller);
     root.append(&inspector_host);
 
@@ -109,6 +124,7 @@ fn build_editor_page(
     page_set: PageSetSummary,
     report_id: u64,
     report_title: String,
+    widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
@@ -119,13 +135,23 @@ fn build_editor_page(
         page_height,
     )));
     let objects = Rc::new(RefCell::new(page_set.objects));
+    let selection_state = Rc::new(RefCell::new(SelectionStateV1::new()));
+    let expanded_widget_ids = Rc::new(RefCell::new(
+        objects
+            .borrow()
+            .iter()
+            .filter(|object| matches!(object.kind, PageObjectKindV1::QueryTable(_)))
+            .map(|object| object.id.clone())
+            .collect::<BTreeSet<_>>(),
+    ));
     let page_id = page_set.page_id.clone();
-    let objects_changed = Rc::new({
+    let objects_changed: Rc<dyn Fn()> = Rc::new({
         let objects = objects.clone();
         move || on_objects_changed(page_id.clone(), objects.borrow().clone())
     });
     let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
-    let history_changed = Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
+    let history_changed: Rc<dyn Fn(bool, bool, bool)> =
+        Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
         input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
             report_id,
             can_undo,
@@ -135,8 +161,7 @@ fn build_editor_page(
     });
 
     let area = gtk::DrawingArea::new();
-    area.set_content_width(1);
-    area.set_content_height(1);
+    update_editor_canvas_extent(&area, &state, &objects.borrow());
     area.set_focusable(true);
     area.set_hexpand(true);
     area.set_vexpand(true);
@@ -144,37 +169,62 @@ fn build_editor_page(
     {
         let state = state.clone();
         let objects = objects.clone();
+        let report_title = report_title.clone();
         area.set_draw_func(move |_, context, width, height| {
-            draw_editor_view(
-                context,
-                width,
-                height,
-                &state,
-                &objects.borrow(),
-                &report_title,
-            );
+            draw_editor_view(context, width, height, &state, &objects.borrow(), &report_title);
         });
     }
+
+    let refresh_sidebars = {
+        let widget_tree_host = widget_tree_host.clone();
+        let inspector_host = inspector_host.clone();
+        let objects = objects.clone();
+        let selection_state = selection_state.clone();
+        let expanded_widget_ids = expanded_widget_ids.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let area = area.clone();
+        let report_title = report_title.clone();
+        Rc::new(move || {
+            refresh_editor_sidebars(
+                &widget_tree_host,
+                &inspector_host,
+                &objects,
+                &selection_state,
+                &expanded_widget_ids,
+                &state,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &area,
+                &report_title,
+            );
+        })
+    };
 
     let primary_drag_suppressed_click = Rc::new(Cell::new(false));
     install_primary_selection(
         &area,
         state.clone(),
         objects.clone(),
+        selection_state.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
-        inspector_host.clone(),
+        refresh_sidebars.clone(),
         primary_drag_suppressed_click.clone(),
     );
     install_primary_object_drag(
         &area,
         state.clone(),
         objects.clone(),
+        selection_state.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
-        inspector_host.clone(),
+        refresh_sidebars.clone(),
         primary_drag_suppressed_click,
     );
     install_hover_cursor(&area, state.clone(), objects.clone());
@@ -183,12 +233,14 @@ fn build_editor_page(
         &area,
         state.clone(),
         objects.clone(),
+        selection_state.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
-        inspector_host.clone(),
+        refresh_sidebars.clone(),
     );
     install_right_button_pan(&area, state.clone());
+    refresh_sidebars();
     register_active_page_editor(
         report_id,
         &area,
@@ -434,18 +486,29 @@ fn draw_editor_view(
     let selected_object_id = state.selected_object_id.clone();
     drop(state);
 
-    let _ = context.save();
-    context.translate(pan_x, pan_y);
-    context.scale(zoom, zoom);
-    draw_page_shell(context, page_width, page_height);
-    draw_page_objects(
-        context,
-        objects,
-        selected_object_id.as_deref(),
-        report_title,
-        zoom,
-    );
-    let _ = context.restore();
+    let continuation_pages = page_continuation_count(objects, page_width);
+    let page_stride = page_width + CONTINUATION_PAGE_GAP_PX;
+    for page_index in 0..continuation_pages {
+        let _ = context.save();
+        context.translate(pan_x + page_stride * page_index as f64, pan_y);
+        context.scale(zoom, zoom);
+        draw_page_shell(context, page_width, page_height);
+        draw_page_objects(
+            context,
+            objects,
+            selected_object_id.as_deref(),
+            report_title,
+            zoom,
+            page_index,
+            continuation_pages,
+        );
+        if page_index > 0 {
+            context.set_source_rgba(1.0, 1.0, 1.0, 0.26);
+            context.rectangle(0.0, 0.0, page_width, page_height);
+            let _ = context.fill();
+        }
+        let _ = context.restore();
+    }
 }
 
 /// Installs primary-click object selection on the editor canvas.
@@ -453,10 +516,11 @@ fn install_primary_selection(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
-    inspector_host: gtk::Box,
+    refresh_views: Rc<dyn Fn()>,
     suppressed_by_drag: Rc<Cell<bool>>,
 ) {
     let click = gtk::GestureClick::new();
@@ -470,16 +534,16 @@ fn install_primary_selection(
             let _ = widget.grab_focus();
         }
         let selected_object_id = select_object_at(&state, &objects.borrow(), x, y);
-        show_selected_object_inspector(
-            &inspector_host,
-            state.clone(),
-            objects.clone(),
-            history.clone(),
-            history_changed.clone(),
-            objects_changed.clone(),
-            selected_object_id.as_deref(),
-            area_for_click.clone(),
-        );
+        if let Some(selected_object_id) = selected_object_id.clone() {
+            selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
+                widget_id: selected_object_id.clone(),
+            });
+            state.borrow_mut().selected_object_id = Some(selected_object_id);
+        } else {
+            selection_state.borrow_mut().clear();
+        }
+        let _ = (&history, &history_changed, &objects_changed, &area_for_click);
+        refresh_views();
         area_for_click.queue_draw();
     });
     area.add_controller(click);
@@ -490,10 +554,11 @@ fn install_primary_object_drag(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
-    inspector_host: gtk::Box,
+    refresh_views: Rc<dyn Fn()>,
     suppressed_click: Rc<Cell<bool>>,
 ) {
     let drag = gtk::GestureDrag::new();
@@ -567,7 +632,6 @@ fn install_primary_object_drag(
         let history = history.clone();
         let history_changed = history_changed.clone();
         let objects_changed = objects_changed.clone();
-        let inspector_host = inspector_host.clone();
         let area_for_drag_end = area.clone();
         let drag_state = drag_state.clone();
         drag.connect_drag_end(move |_, _, _| {
@@ -600,15 +664,8 @@ fn install_primary_object_drag(
                     },
                 );
                 objects_changed();
-                refresh_selected_object_inspector(
-                    &inspector_host,
-                    &state,
-                    &objects,
-                    &history,
-                    objects_changed.clone(),
-                    Some(history_changed.clone()),
-                    area_for_drag_end.clone(),
-                );
+                let _ = (&selection_state, &state, &objects, &history, &area_for_drag_end);
+                refresh_views();
             }
         });
     }
@@ -681,10 +738,11 @@ fn install_keyboard_navigation(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
-    inspector_host: gtk::Box,
+    refresh_views: Rc<dyn Fn()>,
 ) {
     let key_controller = gtk::EventControllerKey::new();
     let area_for_key = area.clone();
@@ -692,6 +750,7 @@ fn install_keyboard_navigation(
         let control_pressed = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         let shift_pressed = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
         if control_pressed && key == gtk::gdk::Key::z && !shift_pressed {
+            let inspector_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if undo_last_page_edit(
                 &history,
                 &objects,
@@ -701,6 +760,7 @@ fn install_keyboard_navigation(
                 &objects_changed,
                 Some(&history_changed),
             ) {
+                refresh_views();
                 area_for_key.queue_draw();
             }
             return gtk::glib::Propagation::Stop;
@@ -708,6 +768,7 @@ fn install_keyboard_navigation(
         if control_pressed
             && (key == gtk::gdk::Key::y || (key == gtk::gdk::Key::z && shift_pressed))
         {
+            let inspector_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if redo_last_page_edit(
                 &history,
                 &objects,
@@ -717,20 +778,24 @@ fn install_keyboard_navigation(
                 &objects_changed,
                 Some(&history_changed),
             ) {
+                refresh_views();
                 area_for_key.queue_draw();
             }
             return gtk::glib::Propagation::Stop;
         }
 
         if key == gtk::gdk::Key::Delete {
+            let inspector_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if delete_selected_object(
                 &state,
                 &objects,
+                &selection_state,
                 &history,
                 &history_changed,
                 &objects_changed,
                 &inspector_host,
             ) {
+                refresh_views();
                 area_for_key.queue_draw();
             }
             return gtk::glib::Propagation::Stop;
@@ -838,8 +903,13 @@ fn draw_page_objects(
     selected_object_id: Option<&str>,
     report_title: &str,
     zoom: f64,
+    page_index: usize,
+    page_count: usize,
 ) {
     for object in objects.iter().filter(|object| object.visible) {
+        if page_index > 0 && !matches!(object.kind, PageObjectKindV1::QueryTable(_)) {
+            continue;
+        }
         let rect = rect_to_points(&object.top_left_rect());
         if let PageObjectKindV1::TextFrame(text_frame) = &object.kind {
             draw_text_frame(context, &rect, text_frame, report_title);
@@ -864,7 +934,67 @@ fn draw_page_objects(
         if selected {
             draw_resize_handles(context, &rect, zoom);
         }
+        if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
+            draw_query_table_widget(
+                context,
+                object,
+                query_table,
+                page_index,
+                page_count,
+            );
+        }
     }
+}
+
+/// Draws a page query table and the visible column slice for one continuation page.
+fn draw_query_table_widget(
+    context: &gtk::cairo::Context,
+    object: &PageObjectV1,
+    query_table: &crate::state::QueryTableFrameObjectV1,
+    page_index: usize,
+    _page_count: usize,
+) {
+    let rect = rect_to_points(&object.top_left_rect());
+    let slices = paginate_query_table_columns(&query_table.table.columns, rect.width);
+    let Some(columns) = slices.get(page_index) else {
+        return;
+    };
+
+    let header_height = 18.0;
+    let x = rect.x;
+    let mut cursor_x = x;
+    context.save().ok();
+    if page_index > 0 {
+        context.set_source_rgba(0.2, 0.34, 0.48, 0.16);
+    } else {
+        context.set_source_rgba(0.2, 0.34, 0.48, 0.12);
+    }
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.fill_preserve();
+    context.set_source_rgb(0.2, 0.34, 0.48);
+    context.set_line_width(1.0);
+    let _ = context.stroke();
+
+    for column in columns {
+        let width = column.width.max(1.0);
+        context.set_source_rgba(0.94, 0.96, 0.99, if page_index > 0 { 0.84 } else { 1.0 });
+        context.rectangle(cursor_x, rect.y, width, header_height);
+        let _ = context.fill_preserve();
+        context.set_source_rgb(0.2, 0.34, 0.48);
+        let _ = context.stroke();
+        context.move_to(cursor_x + 3.0, rect.y + 12.0);
+        let _ = context.show_text(&column.label);
+        cursor_x += width;
+    }
+
+    context.move_to(rect.x + 4.0, rect.y + rect.height - 4.0);
+    let _ = context.show_text(&format!(
+        "{} page {} / {}",
+        query_table.query_name,
+        page_index + 1,
+        query_table_page_count(&query_table.table.columns, rect.width)
+    ));
+    let _ = context.restore();
 }
 
 /// Draws square resize handles around the selected object.
@@ -930,6 +1060,36 @@ fn draw_text_frame(
     }
     let _ = context.restore();
     draw_text_frame_border(context, rect, text_frame);
+}
+
+/// Returns the number of horizontal continuation pages required by the current objects.
+fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64) -> usize {
+    let continuation_pages = objects
+        .iter()
+        .filter_map(|object| match &object.kind {
+            PageObjectKindV1::QueryTable(query_table) => Some(query_table_page_count(
+                &query_table.table.columns,
+                length_to_points(object.top_left_rect().width),
+            )),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(1);
+    continuation_pages.max(1)
+}
+
+/// Updates the drawing area size so continuation pages remain reachable by scrolling.
+fn update_editor_canvas_extent(
+    area: &gtk::DrawingArea,
+    state: &Rc<RefCell<EditorViewportState>>,
+    objects: &[PageObjectV1],
+) {
+    let state = state.borrow();
+    let continuation_pages = page_continuation_count(objects, state.page_width);
+    let content_width = (state.page_width + CONTINUATION_PAGE_GAP_PX) * continuation_pages as f64;
+    let content_height = state.page_height + PAGE_SHADOW_OFFSET_PX;
+    area.set_content_width(content_width.ceil() as i32);
+    area.set_content_height(content_height.ceil() as i32);
 }
 
 /// Draws the optional background fill for a text frame.
@@ -1037,6 +1197,90 @@ fn current_generated_date_text() -> String {
         .unwrap_or_default()
 }
 
+/// Rebuilds the widget tree and inspector for the current editor selection.
+fn refresh_editor_sidebars(
+    widget_tree_host: &gtk::Box,
+    inspector_host: &gtk::Box,
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    expanded_widget_ids: &Rc<RefCell<BTreeSet<String>>>,
+    state: &Rc<RefCell<EditorViewportState>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    canvas: &gtk::DrawingArea,
+    report_title: &str,
+) {
+    update_editor_canvas_extent(canvas, state, &objects.borrow());
+    state.borrow_mut().selected_object_id = selection_state
+        .borrow()
+        .primary_widget_id()
+        .map(ToString::to_string);
+
+    let refresh_again = {
+        let widget_tree_host = widget_tree_host.clone();
+        let inspector_host = inspector_host.clone();
+        let objects = objects.clone();
+        let selection_state = selection_state.clone();
+        let expanded_widget_ids = expanded_widget_ids.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let canvas = canvas.clone();
+        let report_title = report_title.to_string();
+        Rc::new(move || {
+            refresh_editor_sidebars(
+                &widget_tree_host,
+                &inspector_host,
+                &objects,
+                &selection_state,
+                &expanded_widget_ids,
+                &state,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &canvas,
+                &report_title,
+            );
+        })
+    };
+
+    {
+        let objects_snapshot = objects.borrow();
+        widget_tree::show_widget_tree_sidebar(
+            widget_tree_host,
+            report_title,
+            &objects_snapshot,
+            selection_state.clone(),
+            expanded_widget_ids.clone(),
+            {
+                let refresh_again = refresh_again.clone();
+                move |_| {
+                    refresh_again();
+                }
+            },
+            {
+                let refresh_again = refresh_again.clone();
+                move || {
+                    refresh_again();
+                }
+            },
+        );
+    }
+
+    show_selected_object_inspector(
+        inspector_host,
+        state.clone(),
+        objects.clone(),
+        selection_state.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        canvas.clone(),
+    );
+}
+
 /// Shows the empty editor sidebar when no editable object is selected.
 fn show_empty_inspector(host: &gtk::Box) {
     clear_box_children(host);
@@ -1054,23 +1298,37 @@ fn show_selected_object_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
-    selected_object_id: Option<&str>,
     canvas: gtk::DrawingArea,
 ) {
     clear_box_children(host);
-    let Some(selected_object_id) = selected_object_id else {
+    let selected_targets = selection_state.borrow().selected_targets().to_vec();
+    let Some(primary_target) = selected_targets.first().cloned() else {
         show_empty_inspector(host);
         return;
     };
 
-    let object_snapshot = objects
-        .borrow()
-        .iter()
-        .find(|object| object.id == selected_object_id)
-        .cloned();
+    let widget_ids = super::selection::selected_widget_ids(&selection_state.borrow());
+    if widget_ids.len() > 1 {
+        show_multi_object_inspector(
+            host,
+            state,
+            objects,
+            selection_state,
+            history,
+            history_changed,
+            objects_changed,
+            widget_ids,
+            canvas,
+        );
+        return;
+    }
+
+    let object_id = primary_target.widget_id().to_string();
+    let object_snapshot = objects.borrow().iter().find(|object| object.id == object_id).cloned();
     let Some(object) = object_snapshot else {
         show_empty_inspector(host);
         return;
@@ -1083,6 +1341,7 @@ fn show_selected_object_inspector(
                 host,
                 state,
                 objects,
+                selection_state,
                 history,
                 history_changed,
                 objects_changed,
@@ -1103,6 +1362,7 @@ fn show_selected_object_inspector(
             host.append(&build_delete_object_button(
                 state,
                 objects,
+                selection_state,
                 history,
                 history_changed,
                 objects_changed,
@@ -1113,11 +1373,284 @@ fn show_selected_object_inspector(
     }
 }
 
+/// Shows a selection-aware inspector for more than one selected top-level widget.
+fn show_multi_object_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    widget_ids: Vec<String>,
+    canvas: gtk::DrawingArea,
+) {
+    let selected_objects = {
+        let objects = objects.borrow();
+        widget_ids
+            .iter()
+            .filter_map(|widget_id| objects.iter().find(|object| object.id == *widget_id).cloned())
+            .collect::<Vec<_>>()
+    };
+    if selected_objects.is_empty() {
+        show_empty_inspector(host);
+        return;
+    }
+
+    let frames = selected_objects
+        .iter()
+        .map(|object| object.frame.clone())
+        .collect::<Vec<_>>();
+    let x_state = SelectionPropertyStateV1::from_values(
+        &frames
+            .iter()
+            .map(|frame| Some(length_to_points(frame.to_top_left_rect().x)))
+            .collect::<Vec<_>>(),
+    );
+    let y_state = SelectionPropertyStateV1::from_values(
+        &frames
+            .iter()
+            .map(|frame| Some(length_to_points(frame.to_top_left_rect().y)))
+            .collect::<Vec<_>>(),
+    );
+    let width_state = SelectionPropertyStateV1::from_values(
+        &frames
+            .iter()
+            .map(|frame| Some(length_to_points(frame.width)))
+            .collect::<Vec<_>>(),
+    );
+    let height_state = SelectionPropertyStateV1::from_values(
+        &frames
+            .iter()
+            .map(|frame| Some(length_to_points(frame.height)))
+            .collect::<Vec<_>>(),
+    );
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    scroller.set_child(Some(&root));
+
+    let title = gtk::Label::new(Some("Multiple Widgets"));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    root.append(&title);
+
+    let count = gtk::Label::new(Some(&format!("{} widgets selected", selected_objects.len())));
+    count.set_xalign(0.0);
+    count.add_css_class("dim-label");
+    root.append(&count);
+
+    let x_objects = objects.clone();
+    let x_history = history.clone();
+    let x_history_changed = history_changed.clone();
+    let x_objects_changed = objects_changed.clone();
+    let x_widget_ids = widget_ids.clone();
+    let x_canvas = canvas.clone();
+    root.append(&field_label("X"));
+    root.append(&build_multi_value_entry(x_state, move |value| {
+        update_multi_widget_frames(
+            &x_objects,
+            &x_history,
+            &x_history_changed,
+            &x_objects_changed,
+            &x_widget_ids,
+            |frame| {
+                let rect = frame.to_top_left_rect();
+                PageFrameV1::from_top_left_rect_with_origin(
+                    RectV1::new(
+                        LengthV1::points(value),
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                    ),
+                    frame.origin,
+                )
+            },
+        );
+        x_canvas.queue_draw();
+    }));
+
+    let y_objects = objects.clone();
+    let y_history = history.clone();
+    let y_history_changed = history_changed.clone();
+    let y_objects_changed = objects_changed.clone();
+    let y_widget_ids = widget_ids.clone();
+    let y_canvas = canvas.clone();
+    root.append(&field_label("Y"));
+    root.append(&build_multi_value_entry(y_state, move |value| {
+        update_multi_widget_frames(
+            &y_objects,
+            &y_history,
+            &y_history_changed,
+            &y_objects_changed,
+            &y_widget_ids,
+            |frame| {
+                let rect = frame.to_top_left_rect();
+                PageFrameV1::from_top_left_rect_with_origin(
+                    RectV1::new(
+                        rect.x,
+                        LengthV1::points(value),
+                        rect.width,
+                        rect.height,
+                    ),
+                    frame.origin,
+                )
+            },
+        );
+        y_canvas.queue_draw();
+    }));
+
+    let width_objects = objects.clone();
+    let width_history = history.clone();
+    let width_history_changed = history_changed.clone();
+    let width_objects_changed = objects_changed.clone();
+    let width_widget_ids = widget_ids.clone();
+    let width_canvas = canvas.clone();
+    root.append(&field_label("Width"));
+    root.append(&build_multi_value_entry(width_state, move |value| {
+        update_multi_widget_frames(
+            &width_objects,
+            &width_history,
+            &width_history_changed,
+            &width_objects_changed,
+            &width_widget_ids,
+            |frame| {
+                let rect = frame.to_top_left_rect();
+                PageFrameV1::from_top_left_rect_with_origin(
+                    RectV1::new(rect.x, rect.y, LengthV1::points(value), rect.height),
+                    frame.origin,
+                )
+            },
+        );
+        width_canvas.queue_draw();
+    }));
+
+    let height_objects = objects.clone();
+    let height_history = history.clone();
+    let height_history_changed = history_changed.clone();
+    let height_objects_changed = objects_changed.clone();
+    let height_widget_ids = widget_ids.clone();
+    let height_canvas = canvas.clone();
+    root.append(&field_label("Height"));
+    root.append(&build_multi_value_entry(height_state, move |value| {
+        update_multi_widget_frames(
+            &height_objects,
+            &height_history,
+            &height_history_changed,
+            &height_objects_changed,
+            &height_widget_ids,
+            |frame| {
+                let rect = frame.to_top_left_rect();
+                PageFrameV1::from_top_left_rect_with_origin(
+                    RectV1::new(rect.x, rect.y, rect.width, LengthV1::points(value)),
+                    frame.origin,
+                )
+            },
+        );
+        height_canvas.queue_draw();
+    }));
+
+    content.append(&scroller);
+    content.append(&build_delete_object_button(
+        state,
+        objects,
+        selection_state,
+        history,
+        history_changed,
+        objects_changed,
+        host.clone(),
+        canvas,
+    ));
+    host.append(&content);
+}
+
+/// Builds one numeric entry row that can display exact or mixed values.
+fn build_multi_value_entry(
+    state: SelectionPropertyStateV1<f64>,
+    on_changed: impl Fn(f64) + Clone + 'static,
+) -> gtk::Entry {
+    let entry = gtk::Entry::new();
+    match state {
+        SelectionPropertyStateV1::Exact(value) => {
+            entry.set_text(&format!("{value:.2}"));
+        }
+        SelectionPropertyStateV1::Mixed => {
+            entry.set_placeholder_text(Some("varies"));
+        }
+        SelectionPropertyStateV1::Unsupported => {
+            entry.set_placeholder_text(Some("unsupported"));
+            entry.set_sensitive(false);
+        }
+    }
+    entry.connect_changed(move |entry| {
+        let text = entry.text();
+        let Ok(value) = text.parse::<f64>() else {
+            return;
+        };
+        on_changed(value);
+    });
+    entry
+}
+
+/// Applies one geometry change across all selected widgets.
+fn update_multi_widget_frames(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    widget_ids: &[String],
+    update: impl Fn(&PageFrameV1) -> PageFrameV1 + Clone,
+) {
+    let mut edits = Vec::new();
+    {
+        let objects_snapshot = objects.borrow();
+        for widget_id in widget_ids {
+            let Some(object) = objects_snapshot.iter().find(|object| object.id == *widget_id)
+            else {
+                continue;
+            };
+            let before = object.frame.clone();
+            let after = update(&before);
+            if before != after {
+                edits.push((object.page_id.clone(), object.id.clone(), before, after));
+            }
+        }
+    }
+
+    if edits.is_empty() {
+        return;
+    }
+
+    for (page_id, object_id, before, after) in edits {
+        set_object_frame(objects, &object_id, after.clone());
+        record_page_editor_edit(
+            history,
+            history_changed,
+            PageEditorEdit::UpdateObjectFrame {
+                page_id,
+                object_id,
+                before,
+                after,
+            },
+        );
+    }
+    objects_changed();
+}
+
 /// Builds the text/date frame inspector controls.
 fn build_text_frame_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -1239,6 +1772,7 @@ fn build_text_frame_inspector(
     content.append(&build_delete_object_button(
         state,
         objects,
+        selection_state,
         history,
         history_changed,
         objects_changed,
@@ -1835,6 +2369,7 @@ where
 fn build_delete_object_button(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -1851,6 +2386,7 @@ fn build_delete_object_button(
         if delete_selected_object(
             &state,
             &objects,
+            &selection_state,
             &history,
             &history_changed,
             &objects_changed,
@@ -1866,11 +2402,13 @@ fn build_delete_object_button(
 fn delete_selected_object(
     state: &Rc<RefCell<EditorViewportState>>,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: &Rc<RefCell<SelectionStateV1>>,
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: &Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: &Rc<dyn Fn()>,
     inspector_host: &gtk::Box,
 ) -> bool {
+    let _ = selection_state;
     let selected_object_id = { state.borrow().selected_object_id.clone() };
     let Some(selected_object_id) = selected_object_id else {
         return false;
@@ -2041,15 +2579,19 @@ fn refresh_selected_object_inspector(
             .iter()
             .any(|object| object.id == selected_object_id);
         if selected_exists {
+            let mut selection_state = SelectionStateV1::new();
+            selection_state.replace(SelectionTargetV1::Widget {
+                widget_id: selected_object_id.to_string(),
+            });
             let history_changed = history_changed.unwrap_or_else(|| Rc::new(|_, _, _| {}));
             show_selected_object_inspector(
                 inspector_host,
                 state.clone(),
                 objects.clone(),
+                Rc::new(RefCell::new(selection_state)),
                 history.clone(),
                 history_changed,
                 objects_changed,
-                Some(selected_object_id),
                 canvas,
             );
             return;

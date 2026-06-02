@@ -8,7 +8,7 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 mod common;
-mod page;
+pub(crate) mod page;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};

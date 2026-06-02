@@ -1,6 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
+use crate::app_settings::TableTextStylePreference;
+
 /// Identifies which renderer should present one report inside the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1077,6 +1079,12 @@ pub(crate) struct QueryTableColumnV1 {
     /// Last query result index matched to this saved column.
     #[serde(default)]
     pub(crate) last_seen_index: Option<usize>,
+    /// Style applied to the header cell for this column.
+    #[serde(default)]
+    pub(crate) header_style: TableTextStylePreference,
+    /// Style applied to the body cells for this column.
+    #[serde(default)]
+    pub(crate) body_style: TableTextStylePreference,
     /// Explicit display width for this column.
     pub(crate) width: f64,
 }
@@ -1096,6 +1104,8 @@ impl QueryTableColumnV1 {
             last_seen_name: Some(name),
             expression_signature: None,
             last_seen_index: None,
+            header_style: TableTextStylePreference::default(),
+            body_style: TableTextStylePreference::default(),
             width: 0.0,
         }
     }
@@ -1112,6 +1122,7 @@ mod tests {
         TextRenderContextV1, TextRunV1, VerticalOverflowModeV1, default_alpha,
         default_page_start_number, default_true,
     };
+    use crate::app_settings::TableTextStylePreference;
 
     /// Confirms v5 layout defaults match the persisted file contract.
     #[test]
@@ -1286,6 +1297,22 @@ mod tests {
         let table = QueryTableObjectV1::new();
 
         assert!(table.columns.is_empty());
+    }
+
+    /// Confirms field-backed query table columns start with empty styles and zero width.
+    #[test]
+    fn query_table_column_field_initializes_default_styles_and_width() {
+        let column = QueryTableColumnV1::field(
+            "column-1".to_string(),
+            "amount".to_string(),
+            "Amount".to_string(),
+        );
+
+        assert_eq!(column.id, "column-1");
+        assert_eq!(column.label, "Amount");
+        assert_eq!(column.width, 0.0);
+        assert_eq!(column.header_style, TableTextStylePreference::default());
+        assert_eq!(column.body_style, TableTextStylePreference::default());
     }
 
     /// Confirms the shared page object constructor preserves caller data and applies safe editing defaults.
