@@ -4,6 +4,9 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use crate::appimage_desktop_integration::{
+    has_desktop_integration, integration_status_text, is_appimage_build,
+};
 use crate::app_settings::{
     AppSettings, MINIMAP_DIFF_SENSITIVITY_MAX, MINIMAP_DIFF_SENSITIVITY_MIN, NullDisplayMode,
     PreferenceValue, TableMinimapMode, TableTextStylePreference,
@@ -16,10 +19,14 @@ pub(crate) fn show_preferences_window<F>(
     parent: &gtk::ApplicationWindow,
     settings: AppSettings,
     on_change: F,
+    on_install_desktop_integration: impl Fn() + 'static,
+    on_set_default_desktop_application: impl Fn() + 'static,
 ) where
     F: Fn(String, PreferenceValue) + 'static,
 {
     let on_change = Rc::new(on_change);
+    let on_install_desktop_integration = Rc::new(on_install_desktop_integration);
+    let on_set_default_desktop_application = Rc::new(on_set_default_desktop_application);
     let window = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("Preferences")
@@ -40,6 +47,16 @@ pub(crate) fn show_preferences_window<F>(
         &build_layouts_page(&window, &settings, on_change),
         Some(&gtk::Label::new(Some("Layouts"))),
     );
+    if is_appimage_build() {
+        notebook.append_page(
+            &build_desktop_integration_page(
+                &settings,
+                on_install_desktop_integration,
+                on_set_default_desktop_application,
+            ),
+            Some(&gtk::Label::new(Some("Desktop Integration"))),
+        );
+    }
 
     window.set_child(Some(&notebook));
     install_preferences_escape_handler(&window);
@@ -131,6 +148,35 @@ fn build_layouts_page(
     scrolling_page(page)
 }
 
+/// Builds the Desktop Integration preferences page.
+fn build_desktop_integration_page(
+    settings: &AppSettings,
+    on_install_desktop_integration: Rc<dyn Fn()>,
+    on_set_default_desktop_application: Rc<dyn Fn()>,
+) -> gtk::ScrolledWindow {
+    let page = preferences_page();
+    page.append(&section_header("AppImage Desktop Integration"));
+    page.append(&read_only_text_block(&integration_status_text(settings)));
+
+    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let install_button = gtk::Button::with_label("Install desktop integration");
+    install_button.connect_clicked(move |_| {
+        on_install_desktop_integration();
+    });
+    button_row.append(&install_button);
+
+    if has_desktop_integration(settings) {
+        let default_button = gtk::Button::with_label("Make default app for .akh files");
+        default_button.connect_clicked(move |_| {
+            on_set_default_desktop_application();
+        });
+        button_row.append(&default_button);
+    }
+
+    page.append(&button_row);
+    scrolling_page(page)
+}
+
 /// Builds the common page container used by preference tabs.
 fn preferences_page() -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -162,6 +208,14 @@ fn subsection_header(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.add_css_class("heading");
+    label
+}
+
+/// Builds a multi-line read-only text block for status and help text.
+fn read_only_text_block(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
     label
 }
 

@@ -1,4 +1,5 @@
 mod about_window;
+mod desktop_integration;
 mod font_style_dialog;
 mod format_toolbar;
 mod main_toolbar;
@@ -17,6 +18,7 @@ mod workspace;
 use crate::state::ReportLayout;
 
 pub(crate) use about_window::show_about_window;
+pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use format_toolbar::{FormatToolbarComponent, FormatToolbarInput};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};

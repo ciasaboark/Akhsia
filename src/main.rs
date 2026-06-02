@@ -1,4 +1,5 @@
 mod app;
+mod appimage_desktop_integration;
 mod app_settings;
 mod akh_wrapper;
 mod build_info;

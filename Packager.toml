@@ -29,8 +29,8 @@ main = true
 
 [[fileAssociations]]
 extensions = ["akh"]
-mimeType = "application/vnd.phobotic.akhsia-report"
-name = "Akhsia Report"
+mimeType = "application/vnd.akhsia.akh"
+name = "Akhsia report file"
 role = "editor"
 
 [linux]

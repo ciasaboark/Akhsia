@@ -14,6 +14,9 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
+use crate::appimage_desktop_integration::{
+    install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
+};
 use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::export::{
     CsvExportOptions,
@@ -46,10 +49,10 @@ use crate::state::{
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
     ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    show_about_window, show_edit_connection_window, show_edit_query_dialog_at_tab,
-    show_imported_report_dialog, show_manage_connections_window, show_manage_prompts_window,
-    show_new_report_dialog, show_preferences_window, show_prompt_runner_window,
-    unsafe_sql_statement_names,
+    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
+    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
+    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
+    show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -349,6 +352,10 @@ pub(crate) enum AppInput {
     MouseWheelZoom { delta_y: f64 },
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
+    /// Installs the optional AppImage desktop integration.
+    InstallDesktopIntegration,
+    /// Makes Akhsia the default application for `.akh` files.
+    SetDefaultDesktopApplication,
 }
 
 /// Stores the application-level actions used by keyboard accelerators.
@@ -719,6 +726,25 @@ impl SimpleComponent for AppModel {
         install_main_window_keyboard_handler(&root, sender.input_sender().clone());
         install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
 
+        if should_offer_desktop_integration(&model.state.settings) {
+            let prompt_parent = root.clone();
+            let prompt_settings = model.state.settings.clone();
+            let prompt_sender = sender.input_sender().clone();
+            glib::idle_add_local_once(move || {
+                show_desktop_integration_prompt(
+                    &prompt_parent,
+                    &prompt_settings,
+                    {
+                        let prompt_sender = prompt_sender.clone();
+                        move || {
+                            prompt_sender.emit(AppInput::InstallDesktopIntegration);
+                        }
+                    },
+                    || {},
+                );
+            });
+        }
+
         ComponentParts { model, widgets }
     }
 
@@ -897,6 +923,37 @@ impl SimpleComponent for AppModel {
                 } else {
                     self.state.settings = self.preference_store.settings().clone();
                     self.sync_shell_state();
+                }
+            }
+            AppInput::InstallDesktopIntegration => {
+                match install_desktop_integration() {
+                    Ok(result) => {
+                        if let Err(error) = self.preference_store.set_desktop_integration_state(
+                            Some(result.last_ran_utc.clone()),
+                            Some(result.desktop_file_path.display().to_string()),
+                            Some(result.mime_file_path.display().to_string()),
+                        ) {
+                            eprintln!("{error}");
+                        } else {
+                            self.state.settings = self.preference_store.settings().clone();
+                            self.sync_shell_state();
+                        }
+
+                        if !result.warnings.is_empty() {
+                            eprintln!(
+                                "Desktop integration completed with warnings:\n{}",
+                                result.warnings.join("\n")
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                    }
+                }
+            }
+            AppInput::SetDefaultDesktopApplication => {
+                if let Err(error) = set_default_for_akh() {
+                    eprintln!("{error}");
                 }
             }
         }
@@ -1395,6 +1452,18 @@ impl AppModel {
                     self.preference_store.settings().clone(),
                     move |key, value| {
                         input_sender.emit(AppInput::PreferenceChanged { key, value });
+                    },
+                    {
+                        let input_sender = sender.input_sender().clone();
+                        move || {
+                            input_sender.emit(AppInput::InstallDesktopIntegration);
+                        }
+                    },
+                    {
+                        let input_sender = sender.input_sender().clone();
+                        move || {
+                            input_sender.emit(AppInput::SetDefaultDesktopApplication);
+                        }
                     },
                 );
             }
