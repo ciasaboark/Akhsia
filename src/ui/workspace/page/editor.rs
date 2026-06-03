@@ -10,12 +10,16 @@ use super::geometry_controls;
 use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
 use super::render_plan::{paginate_query_table_columns, query_table_page_count};
 use super::selection::{SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1};
-use super::widget_tree;
+use super::widget_tree::{self, PageWidgetCreationKindV1};
+use crate::image_support::{decode_image_asset, decoded_image_to_cairo_surface, fit_image_to_frame};
 use crate::state::{
-    DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, LengthV1, PageFrameV1, PageLayoutEdit,
-    PageObjectKindV1, PageObjectV1, RectV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1,
-    TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
+    CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageAssetV1, ImageFitModeV1,
+    ImageFrameObjectV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+    RectV1, ReportAssetsV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1,
+    TextRenderContextV1, TextRunV1, TextStyleV1,
 };
+use crate::state::FrameOriginV1;
 
 const FIT_MARGIN_PX: f64 = 32.0;
 const HANDLE_SIZE_PX: f64 = 8.0;
@@ -38,6 +42,7 @@ pub(super) fn build(
     page_set: PageSetSummary,
     report_id: u64,
     report_title: &str,
+    behavior_state: Rc<RefCell<EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
 ) -> gtk::Widget {
@@ -65,13 +70,16 @@ pub(super) fn build(
     inspector_host.add_css_class("page-layout-editor-sidebar");
     inspector_host.set_vexpand(true);
     show_empty_inspector(&inspector_host);
+    let assets = page_set.assets.clone();
 
     let page = build_editor_page(
         page_set,
         report_id,
         report_title.to_string(),
+        behavior_state,
         &widget_tree_host,
         &inspector_host,
+        assets,
         input_sender,
         on_objects_changed,
     );
@@ -119,23 +127,45 @@ pub(super) fn mark_active_page_editor_saved(report_id: u64) -> Option<(u64, bool
     })
 }
 
+/// Requests that the currently active page editor redraw its viewport.
+pub(super) fn queue_active_page_editor_redraw() {
+    ACTIVE_PAGE_EDITOR.with(|active_editor| {
+        if let Some(editor) = active_editor.borrow().as_ref() {
+            editor.redraw();
+        }
+    });
+}
+
 /// Builds a drawing area that renders one editable logical page template.
 fn build_editor_page(
     page_set: PageSetSummary,
     report_id: u64,
     report_title: String,
+    behavior_state: Rc<RefCell<EditorBehaviorState>>,
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
+    assets: Rc<RefCell<ReportAssetsV1>>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
 ) -> gtk::DrawingArea {
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let state = Rc::new(RefCell::new(EditorViewportState::new(
+        page_set.setup.clone(),
         page_width,
         page_height,
     )));
     let objects = Rc::new(RefCell::new(page_set.objects));
     let selection_state = Rc::new(RefCell::new(SelectionStateV1::new()));
+    let assets_changed: Rc<dyn Fn()> = {
+        let assets = assets.clone();
+        let input_sender = input_sender.clone();
+        Rc::new(move || {
+            input_sender.emit(WorkspaceInput::PageAssetsChanged {
+                report_id,
+                assets: assets.borrow().clone(),
+            });
+        })
+    };
     let expanded_widget_ids = Rc::new(RefCell::new(
         objects
             .borrow()
@@ -145,9 +175,10 @@ fn build_editor_page(
             .collect::<BTreeSet<_>>(),
     ));
     let page_id = page_set.page_id.clone();
+    let page_id_for_objects_changed = page_id.clone();
     let objects_changed: Rc<dyn Fn()> = Rc::new({
         let objects = objects.clone();
-        move || on_objects_changed(page_id.clone(), objects.borrow().clone())
+        move || on_objects_changed(page_id_for_objects_changed.clone(), objects.borrow().clone())
     });
     let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
@@ -169,13 +200,27 @@ fn build_editor_page(
     {
         let state = state.clone();
         let objects = objects.clone();
+        let assets = assets.clone();
         let report_title = report_title.clone();
+        let behavior_state = behavior_state.clone();
         area.set_draw_func(move |_, context, width, height| {
-            draw_editor_view(context, width, height, &state, &objects.borrow(), &report_title);
+            let assets = assets.borrow();
+            draw_editor_view(
+                context,
+                width,
+                height,
+                &state,
+                &objects.borrow(),
+                &assets,
+                &report_title,
+                &behavior_state.borrow(),
+            );
         });
     }
 
     let refresh_sidebars = {
+        let assets = assets.clone();
+        let assets_changed = assets_changed.clone();
         let widget_tree_host = widget_tree_host.clone();
         let inspector_host = inspector_host.clone();
         let objects = objects.clone();
@@ -186,6 +231,7 @@ fn build_editor_page(
         let history_changed = history_changed.clone();
         let objects_changed = objects_changed.clone();
         let area = area.clone();
+        let page_id = page_id.clone();
         let report_title = report_title.clone();
         Rc::new(move || {
             refresh_editor_sidebars(
@@ -193,12 +239,15 @@ fn build_editor_page(
                 &inspector_host,
                 &objects,
                 &selection_state,
+                &assets,
+                &assets_changed,
                 &expanded_widget_ids,
                 &state,
                 &history,
                 &history_changed,
                 &objects_changed,
                 &area,
+                page_id.clone(),
                 &report_title,
             );
         })
@@ -219,6 +268,7 @@ fn build_editor_page(
     install_primary_object_drag(
         &area,
         state.clone(),
+        behavior_state.clone(),
         objects.clone(),
         selection_state.clone(),
         history.clone(),
@@ -234,6 +284,8 @@ fn build_editor_page(
         state.clone(),
         objects.clone(),
         selection_state.clone(),
+        assets.clone(),
+        assets_changed.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
@@ -246,6 +298,8 @@ fn build_editor_page(
         &area,
         state,
         objects,
+        assets,
+        assets_changed,
         history,
         history_changed,
         objects_changed,
@@ -257,6 +311,7 @@ fn build_editor_page(
 
 /// Stores the current editor viewport transform and selected object.
 struct EditorViewportState {
+    page_setup: PageSetupV1,
     page_width: f64,
     page_height: f64,
     zoom: f64,
@@ -264,6 +319,32 @@ struct EditorViewportState {
     pan_y: f64,
     fit_initialized: bool,
     selected_object_id: Option<String>,
+    drag_snap_point: Option<(f64, f64)>,
+}
+
+/// Stores page-set editor behavior toggles that control snapping and guides.
+#[derive(Clone, Debug)]
+pub(crate) struct EditorBehaviorState {
+    /// Enables snapping to the page grid while dragging or resizing.
+    pub(crate) snap_to_grid: bool,
+    /// Enables snapping to nearby page objects while dragging or resizing.
+    pub(crate) snap_to_objects: bool,
+    /// Enables snapping to the page margin guides while dragging or resizing.
+    pub(crate) snap_to_margins: bool,
+    /// Shows the page grid overlay in the editor viewport.
+    pub(crate) show_grid_overlay: bool,
+}
+
+impl Default for EditorBehaviorState {
+    /// Creates a new editor behavior state with all optional helpers disabled.
+    fn default() -> Self {
+        Self {
+            snap_to_grid: false,
+            snap_to_objects: false,
+            snap_to_margins: false,
+            show_grid_overlay: false,
+        }
+    }
 }
 
 /// Identifies one resize handle around a selected page object.
@@ -291,6 +372,7 @@ enum ObjectDragMode {
 struct ObjectDragState {
     object_id: String,
     mode: ObjectDragMode,
+    origin: FrameOriginV1,
     original_rect: PointRect,
 }
 
@@ -304,6 +386,7 @@ struct ActivePageEditor {
     undo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
     redo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
     mark_saved: Rc<dyn Fn() -> (bool, bool, bool)>,
+    redraw: Rc<dyn Fn()>,
 }
 
 impl ActivePageEditor {
@@ -324,6 +407,11 @@ impl ActivePageEditor {
         let (can_undo, can_redo, is_dirty) = (self.mark_saved)();
         (self.report_id, can_undo, can_redo, is_dirty)
     }
+
+    /// Requests that the page editor canvas redraw itself.
+    fn redraw(&self) {
+        (self.redraw)();
+    }
 }
 
 /// Registers the editor instance that shell-level undo/redo commands should target.
@@ -332,6 +420,8 @@ fn register_active_page_editor(
     canvas: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -344,11 +434,15 @@ fn register_active_page_editor(
     let history_changed_for_undo = history_changed.clone();
     let objects_changed_for_undo = objects_changed.clone();
     let inspector_for_undo = inspector_host.clone();
+    let assets_for_undo = assets.clone();
+    let assets_changed_for_undo = assets_changed.clone();
     let undo = Rc::new(move || {
         if undo_last_page_edit(
             &history_for_undo,
             &objects_for_undo,
             &state_for_undo,
+            &assets_for_undo,
+            &assets_changed_for_undo,
             &inspector_for_undo,
             &canvas_for_undo,
             &objects_changed_for_undo,
@@ -364,11 +458,15 @@ fn register_active_page_editor(
     let canvas_for_redo = canvas.clone();
     let history_for_mark_saved = history.clone();
     let objects_changed_for_redo = objects_changed.clone();
+    let assets_for_redo = assets.clone();
+    let assets_changed_for_redo = assets_changed.clone();
     let redo = Rc::new(move || {
         if redo_last_page_edit(
             &history,
             &objects,
             &state,
+            &assets_for_redo,
+            &assets_changed_for_redo,
             &inspector_host,
             &canvas_for_redo,
             &objects_changed_for_redo,
@@ -385,6 +483,12 @@ fn register_active_page_editor(
         history.mark_saved();
         (history.can_undo(), history.can_redo(), history.is_dirty())
     });
+    let redraw = {
+        let canvas = canvas.clone();
+        Rc::new(move || {
+            canvas.queue_draw();
+        })
+    };
 
     ACTIVE_PAGE_EDITOR.with(|active_editor| {
         active_editor.replace(Some(ActivePageEditor {
@@ -392,23 +496,26 @@ fn register_active_page_editor(
             undo,
             redo,
             mark_saved,
+            redraw,
         }));
     });
 }
 
 impl EditorViewportState {
     /// Creates viewport state for one page-sized editor surface.
-    fn new(page_width: f64, page_height: f64) -> Self {
+    fn new(page_setup: PageSetupV1, page_width: f64, page_height: f64) -> Self {
         Self {
+            page_setup,
             page_width,
             page_height,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-            fit_initialized: false,
-            selected_object_id: None,
-        }
+        fit_initialized: false,
+        selected_object_id: None,
+        drag_snap_point: None,
     }
+}
 
     /// Initializes the viewport so the whole page is visible and centered.
     fn fit_page_if_needed(&mut self, viewport_width: f64, viewport_height: f64) {
@@ -474,7 +581,9 @@ fn draw_editor_view(
     height: i32,
     state: &Rc<RefCell<EditorViewportState>>,
     objects: &[PageObjectV1],
+    assets: &ReportAssetsV1,
     report_title: &str,
+    behavior_state: &EditorBehaviorState,
 ) {
     let mut state = state.borrow_mut();
     state.fit_page_if_needed(f64::from(width), f64::from(height));
@@ -483,7 +592,10 @@ fn draw_editor_view(
     let pan_y = state.pan_y;
     let page_width = state.page_width;
     let page_height = state.page_height;
+    let page_setup = state.page_setup.clone();
     let selected_object_id = state.selected_object_id.clone();
+    let drag_snap_point = state.drag_snap_point;
+    let selected_origin_point = selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
 
     let continuation_pages = page_continuation_count(objects, page_width);
@@ -493,15 +605,27 @@ fn draw_editor_view(
         context.translate(pan_x + page_stride * page_index as f64, pan_y);
         context.scale(zoom, zoom);
         draw_page_shell(context, page_width, page_height);
+        if behavior_state.show_grid_overlay {
+            draw_grid_overlay(context, page_width, page_height, &page_setup);
+        }
+        draw_margin_guides(context, page_width, page_height, &page_setup);
         draw_page_objects(
             context,
             objects,
+            assets,
             selected_object_id.as_deref(),
             report_title,
             zoom,
             page_index,
             continuation_pages,
         );
+        if page_index == 0 {
+            if let Some((snap_x, snap_y)) = drag_snap_point {
+                draw_crosshair(context, snap_x, snap_y, zoom);
+            } else if let Some((origin_x, origin_y)) = selected_origin_point {
+                draw_crosshair(context, origin_x, origin_y, zoom);
+            }
+        }
         if page_index > 0 {
             context.set_source_rgba(1.0, 1.0, 1.0, 0.26);
             context.rectangle(0.0, 0.0, page_width, page_height);
@@ -509,6 +633,140 @@ fn draw_editor_view(
         }
         let _ = context.restore();
     }
+}
+
+/// Draws a red origin crosshair on top of the rendered page content.
+fn draw_crosshair(context: &gtk::cairo::Context, x: f64, y: f64, zoom: f64) {
+    let size = 25.0 / zoom.max(MIN_ZOOM);
+    let half = size / 2.0;
+    let _ = context.save();
+    context.set_source_rgba(0.92, 0.10, 0.12, 0.80);
+    context.set_line_width(1.6 / zoom.max(MIN_ZOOM));
+    context.move_to(x - half, y);
+    context.line_to(x + half, y);
+    context.move_to(x, y - half);
+    context.line_to(x, y + half);
+    let _ = context.stroke();
+    let _ = context.restore();
+}
+
+/// Returns the selected object's origin point in page coordinates, if one is selected.
+fn selected_object_origin_point(
+    objects: &[PageObjectV1],
+    selected_object_id: Option<&str>,
+) -> Option<(f64, f64)> {
+    let selected_object_id = selected_object_id?;
+    let object = objects.iter().find(|object| object.id == selected_object_id)?;
+    Some(frame_origin_point(&object.frame))
+}
+
+/// Returns the selected origin point stored in one page frame.
+fn frame_origin_point(frame: &PageFrameV1) -> (f64, f64) {
+    (length_to_points(frame.x), length_to_points(frame.y))
+}
+
+/// Draws a light grid aligned to the page origin and page margins.
+fn draw_grid_overlay(
+    context: &gtk::cairo::Context,
+    page_width: f64,
+    page_height: f64,
+    setup: &PageSetupV1,
+) {
+    let step = editor_grid_step_points(setup);
+    if step <= 0.0 {
+        return;
+    }
+    let origin_x = length_to_points(setup.margins.left);
+    let origin_y = length_to_points(setup.margins.top);
+    let line_color = (0.93, 0.94, 0.95, 1.0);
+    let _ = context.save();
+    context.set_source_rgba(line_color.0, line_color.1, line_color.2, line_color.3);
+    context.set_line_width(0.5);
+
+    let mut x = origin_x;
+    while x <= page_width {
+        context.move_to(x, 0.0);
+        context.line_to(x, page_height);
+        let _ = context.stroke();
+        x += step;
+    }
+    x = origin_x - step;
+    while x >= 0.0 {
+        context.move_to(x, 0.0);
+        context.line_to(x, page_height);
+        let _ = context.stroke();
+        x -= step;
+    }
+
+    let mut y = origin_y;
+    while y <= page_height {
+        context.move_to(0.0, y);
+        context.line_to(page_width, y);
+        let _ = context.stroke();
+        y += step;
+    }
+    y = origin_y - step;
+    while y >= 0.0 {
+        context.move_to(0.0, y);
+        context.line_to(page_width, y);
+        let _ = context.stroke();
+        y -= step;
+    }
+    let _ = context.restore();
+}
+
+/// Draws thin right-angle guides at the page margins.
+fn draw_margin_guides(
+    context: &gtk::cairo::Context,
+    page_width: f64,
+    page_height: f64,
+    setup: &PageSetupV1,
+) {
+    let left = length_to_points(setup.margins.left);
+    let top = length_to_points(setup.margins.top);
+    let right = (page_width - length_to_points(setup.margins.right)).max(0.0);
+    let bottom = (page_height - length_to_points(setup.margins.bottom)).max(0.0);
+    let guide = 12.0;
+    let _ = context.save();
+    context.set_source_rgba(0.35, 0.35, 0.35, 0.9);
+    context.set_line_width(0.7);
+    for (x, y, horizontal_left, horizontal_right, vertical_top, vertical_bottom) in [
+        (left, top, true, false, true, false),
+        (right, top, false, true, true, false),
+        (left, bottom, true, false, false, true),
+        (right, bottom, false, true, false, true),
+    ] {
+        if horizontal_left {
+            context.move_to(x - guide, y);
+            context.line_to(x, y);
+        }
+        if horizontal_right {
+            context.move_to(x, y);
+            context.line_to(x + guide, y);
+        }
+        if vertical_top {
+            context.move_to(x, y - guide);
+            context.line_to(x, y);
+        }
+        if vertical_bottom {
+            context.move_to(x, y);
+            context.line_to(x, y + guide);
+        }
+        let _ = context.stroke();
+    }
+    let _ = context.restore();
+}
+
+/// Returns the active grid spacing in page points for the current paper setup.
+fn editor_grid_step_points(setup: &PageSetupV1) -> f64 {
+    let step = match &setup.paper_size {
+        crate::state::PaperSizeV1::Custom { width, .. } => match width.unit {
+            LengthUnitV1::Mm => LengthV1::millimeters(1.0),
+            _ => LengthV1::inches(1.0 / 8.0),
+        },
+        crate::state::PaperSizeV1::Letter => LengthV1::inches(1.0 / 8.0),
+    };
+    length_to_points(step)
 }
 
 /// Installs primary-click object selection on the editor canvas.
@@ -553,6 +811,7 @@ fn install_primary_selection(
 fn install_primary_object_drag(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
+    behavior_state: Rc<RefCell<EditorBehaviorState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
@@ -569,15 +828,16 @@ fn install_primary_object_drag(
         let state = state.clone();
         let objects = objects.clone();
         let drag_state = drag_state.clone();
-        drag.connect_drag_begin(move |gesture, x, y| {
-            if let Some(widget) = gesture.widget() {
-                let _ = widget.grab_focus();
-            }
-            let viewport = state.borrow();
-            let (page_x, page_y) = viewport.screen_to_page(x, y);
-            let zoom = viewport.zoom;
-            let selected_object_id = viewport.selected_object_id.clone();
-            drop(viewport);
+    drag.connect_drag_begin(move |gesture, x, y| {
+        if let Some(widget) = gesture.widget() {
+            let _ = widget.grab_focus();
+        }
+        state.borrow_mut().drag_snap_point = None;
+        let viewport = state.borrow();
+        let (page_x, page_y) = viewport.screen_to_page(x, y);
+        let zoom = viewport.zoom;
+        let selected_object_id = viewport.selected_object_id.clone();
+        drop(viewport);
 
             let Some(selected_object_id) = selected_object_id else {
                 drag_state.replace(None);
@@ -596,18 +856,20 @@ fn install_primary_object_drag(
             drag_state.replace(mode.map(|mode| ObjectDragState {
                 object_id: object.id.clone(),
                 mode,
+                origin: object.frame.origin,
                 original_rect: rect,
             }));
         });
     }
 
     {
-        let state = state.clone();
-        let objects = objects.clone();
-        let drag_state = drag_state.clone();
-        let area_for_drag = area.clone();
-        let suppressed_click = suppressed_click.clone();
-        drag.connect_drag_update(move |_, offset_x, offset_y| {
+    let state = state.clone();
+    let objects = objects.clone();
+    let behavior_state = behavior_state.clone();
+    let drag_state = drag_state.clone();
+    let area_for_drag = area.clone();
+    let suppressed_click = suppressed_click.clone();
+    drag.connect_drag_update(move |_, offset_x, offset_y| {
             let Some(drag) = drag_state.borrow().clone() else {
                 return;
             };
@@ -618,16 +880,33 @@ fn install_primary_object_drag(
             let Some(selected_object_id) = selected_object_id else {
                 return;
             };
-            let zoom = state.borrow().zoom;
+            let (zoom, page_setup) = {
+                let state_snapshot = state.borrow();
+                (state_snapshot.zoom, state_snapshot.page_setup.clone())
+            };
             let dx = offset_x / zoom;
             let dy = offset_y / zoom;
             let next_rect = transformed_drag_rect(drag.mode, &drag.original_rect, dx, dy);
-            update_object_frame_from_drag(&objects, &selected_object_id, &next_rect);
+            let behavior_snapshot = behavior_state.borrow();
+            let snapped_rect = snap_drag_rect(
+                &objects.borrow(),
+                &selected_object_id,
+                &page_setup,
+                drag.mode,
+                drag.origin,
+                &next_rect,
+                &behavior_snapshot,
+            );
+            let drag_snap_point = drag_snap_point_for_rect(drag.mode, drag.origin, &snapped_rect);
+            drop(behavior_snapshot);
+            state.borrow_mut().drag_snap_point = Some(drag_snap_point);
+            update_object_frame_from_drag(&objects, &selected_object_id, &snapped_rect);
             area_for_drag.queue_draw();
         });
     }
 
     {
+        let state = state.clone();
         let objects = objects.clone();
         let history = history.clone();
         let history_changed = history_changed.clone();
@@ -638,6 +917,7 @@ fn install_primary_object_drag(
             let Some(drag) = drag_state.replace(None) else {
                 return;
             };
+            state.borrow_mut().drag_snap_point = None;
             let Some(before) = object_frame(&objects.borrow(), &drag.object_id).map(|frame| {
                 PageFrameV1::from_top_left_rect_with_origin(
                     rect_from_points(&drag.original_rect),
@@ -739,6 +1019,8 @@ fn install_keyboard_navigation(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -755,6 +1037,8 @@ fn install_keyboard_navigation(
                 &history,
                 &objects,
                 &state,
+                &assets,
+                &assets_changed,
                 &inspector_host,
                 &area_for_key,
                 &objects_changed,
@@ -773,6 +1057,8 @@ fn install_keyboard_navigation(
                 &history,
                 &objects,
                 &state,
+                &assets,
+                &assets_changed,
                 &inspector_host,
                 &area_for_key,
                 &objects_changed,
@@ -900,19 +1186,21 @@ fn draw_page_shell(context: &gtk::cairo::Context, page_width: f64, page_height: 
 fn draw_page_objects(
     context: &gtk::cairo::Context,
     objects: &[PageObjectV1],
+    assets: &ReportAssetsV1,
     selected_object_id: Option<&str>,
     report_title: &str,
     zoom: f64,
     page_index: usize,
     page_count: usize,
 ) {
-    for object in objects.iter().filter(|object| object.visible) {
-        if page_index > 0 && !matches!(object.kind, PageObjectKindV1::QueryTable(_)) {
-            continue;
-        }
+    for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = rect_to_points(&object.top_left_rect());
         if let PageObjectKindV1::TextFrame(text_frame) = &object.kind {
             draw_text_frame(context, &rect, text_frame, report_title);
+        } else if let PageObjectKindV1::CurrentDate(current_date) = &object.kind {
+            draw_current_date(context, &rect, current_date);
+        } else if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
+            draw_image_frame(context, &rect, image_frame, assets);
         }
 
         let selected = selected_object_id == Some(object.id.as_str());
@@ -944,6 +1232,28 @@ fn draw_page_objects(
             );
         }
     }
+}
+
+/// Returns the page objects in the order they should be painted in the editor.
+fn ordered_page_objects_for_draw<'a>(
+    objects: &'a [PageObjectV1],
+    selected_object_id: Option<&str>,
+    page_index: usize,
+) -> Vec<&'a PageObjectV1> {
+    let mut normal = Vec::new();
+    let mut selected = Vec::new();
+    for object in objects.iter().filter(|object| object.visible) {
+        if page_index > 0 && !matches!(object.kind, PageObjectKindV1::QueryTable(_)) {
+            continue;
+        }
+        if selected_object_id == Some(object.id.as_str()) {
+            selected.push(object);
+        } else {
+            normal.push(object);
+        }
+    }
+    normal.extend(selected);
+    normal
 }
 
 /// Draws a page query table and the visible column slice for one continuation page.
@@ -1062,6 +1372,102 @@ fn draw_text_frame(
     draw_text_frame_border(context, rect, text_frame);
 }
 
+/// Draws one current-date object using its saved font and date format.
+fn draw_current_date(
+    context: &gtk::cairo::Context,
+    rect: &PointRect,
+    current_date: &CurrentDateObjectV1,
+) {
+    draw_current_date_background(context, rect, current_date);
+    let text = current_date_text(&current_date.format);
+    if text.is_empty() {
+        return;
+    }
+
+    let _ = context.save();
+    if matches!(current_date.overflow, TextOverflowModeV1::Clip) {
+        context.rectangle(rect.x, rect.y, rect.width, rect.height);
+        context.clip();
+    }
+
+    apply_text_style(context, &current_date.style, 1.0);
+    let extents = context.text_extents(&text).ok();
+    let text_width = extents
+        .as_ref()
+        .map(|extents| extents.width())
+        .unwrap_or(0.0);
+    let text_height = extents
+        .as_ref()
+        .map(|extents| extents.height())
+        .unwrap_or(length_to_points(current_date.style.font_size));
+    let x = aligned_text_x(rect, text_width, current_date.style.alignment);
+    let y = rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height;
+    context.move_to(x, y);
+    let _ = context.show_text(&text);
+    if current_date.style.underline {
+        context.set_line_width((length_to_points(current_date.style.font_size) / 14.0).max(0.75));
+        context.move_to(x, y + 2.0);
+        context.line_to(x + text_width, y + 2.0);
+        let _ = context.stroke();
+    }
+    let _ = context.restore();
+    draw_current_date_border(context, rect, current_date);
+}
+
+/// Draws one image widget in editor coordinates using the embedded asset map.
+fn draw_image_frame(
+    context: &gtk::cairo::Context,
+    rect: &PointRect,
+    image_frame: &ImageFrameObjectV1,
+    assets: &ReportAssetsV1,
+) {
+    if let Some(color) = &image_frame.background_color
+        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+    {
+        context.set_source_rgb(red, green, blue);
+        context.rectangle(rect.x, rect.y, rect.width, rect.height);
+        let _ = context.fill();
+    }
+
+    let Some(asset) = assets.find_image(image_frame.asset_id.as_str()) else {
+        return;
+    };
+    let Ok(decoded) = decode_image_asset(asset) else {
+        return;
+    };
+    let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
+        return;
+    };
+
+    let placement = fit_image_to_frame(
+        image_frame.fit_mode,
+        rect.width,
+        rect.height,
+        decoded.width,
+        decoded.height,
+    );
+    if placement.width <= 0.0 || placement.height <= 0.0 {
+        return;
+    }
+
+    let opacity = f64::from(image_frame.opacity_percent.min(100)) / 100.0;
+    let _ = context.save();
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    context.clip();
+    context.translate(rect.x + placement.x, rect.y + placement.y);
+    context.scale(
+        placement.width / decoded.width.max(1) as f64,
+        placement.height / decoded.height.max(1) as f64,
+    );
+    let _ = context.set_source_surface(&surface, 0.0, 0.0);
+    let _ = context.paint_with_alpha(opacity);
+    let _ = context.restore();
+
+    context.set_source_rgba(0.45, 0.45, 0.45, 0.8);
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.stroke();
+}
+
 /// Returns the number of horizontal continuation pages required by the current objects.
 fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64) -> usize {
     let continuation_pages = objects
@@ -1118,6 +1524,43 @@ fn draw_text_frame_border(
     text_frame: &TextFrameObjectV1,
 ) {
     let Some(border) = text_frame.border.as_ref() else {
+        return;
+    };
+    let (red, green, blue, _) = parse_hex_color(&border.color).unwrap_or((0.0, 0.0, 0.0, 1.0));
+    let _ = context.save();
+    context.set_source_rgba(red, green, blue, f64::from(border.alpha) / 255.0);
+    context.set_line_width(length_to_points(border.width).max(0.5));
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.stroke();
+    let _ = context.restore();
+}
+
+/// Draws the optional background fill for a current-date object.
+fn draw_current_date_background(
+    context: &gtk::cairo::Context,
+    rect: &PointRect,
+    current_date: &CurrentDateObjectV1,
+) {
+    let Some(color) = current_date.background_color.as_deref() else {
+        return;
+    };
+    let Some((red, green, blue, alpha)) = parse_hex_color(color) else {
+        return;
+    };
+    let _ = context.save();
+    context.set_source_rgba(red, green, blue, alpha);
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.fill();
+    let _ = context.restore();
+}
+
+/// Draws the optional current-date border.
+fn draw_current_date_border(
+    context: &gtk::cairo::Context,
+    rect: &PointRect,
+    current_date: &CurrentDateObjectV1,
+) {
+    let Some(border) = current_date.border.as_ref() else {
         return;
     };
     let (red, green, blue, _) = parse_hex_color(&border.color).unwrap_or((0.0, 0.0, 0.0, 1.0));
@@ -1191,8 +1634,22 @@ fn hex_from_rgba(value: &gtk::gdk::RGBA) -> String {
 
 /// Returns the current generated date text used by preview-only page rendering.
 fn current_generated_date_text() -> String {
-    gtk::glib::DateTime::now_local()
-        .and_then(|date_time| date_time.format("%Y-%m-%d %H:%M"))
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    now.format("%Y-%m-%d %H:%M")
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Returns the current date text formatted from an optional saved format string.
+fn current_date_text(format: &Option<String>) -> String {
+    let Ok(date_time) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
+    date_time
+        .format(format)
         .map(|text| text.to_string())
         .unwrap_or_default()
 }
@@ -1203,12 +1660,15 @@ fn refresh_editor_sidebars(
     inspector_host: &gtk::Box,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: &Rc<RefCell<SelectionStateV1>>,
+    assets: &Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: &Rc<dyn Fn()>,
     expanded_widget_ids: &Rc<RefCell<BTreeSet<String>>>,
     state: &Rc<RefCell<EditorViewportState>>,
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: &Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: &Rc<dyn Fn()>,
     canvas: &gtk::DrawingArea,
+    page_id: String,
     report_title: &str,
 ) {
     update_editor_canvas_extent(canvas, state, &objects.borrow());
@@ -1217,11 +1677,14 @@ fn refresh_editor_sidebars(
         .primary_widget_id()
         .map(ToString::to_string);
 
+    let page_id_for_widgets = page_id.clone();
     let refresh_again = {
         let widget_tree_host = widget_tree_host.clone();
         let inspector_host = inspector_host.clone();
         let objects = objects.clone();
         let selection_state = selection_state.clone();
+        let assets = assets.clone();
+        let assets_changed = assets_changed.clone();
         let expanded_widget_ids = expanded_widget_ids.clone();
         let state = state.clone();
         let history = history.clone();
@@ -1235,16 +1698,24 @@ fn refresh_editor_sidebars(
                 &inspector_host,
                 &objects,
                 &selection_state,
+                &assets,
+                &assets_changed,
                 &expanded_widget_ids,
                 &state,
                 &history,
                 &history_changed,
                 &objects_changed,
                 &canvas,
+                page_id.clone(),
                 &report_title,
             );
         })
     };
+
+    let refresh_again_for_add = refresh_again.clone();
+    let refresh_again_for_move = refresh_again.clone();
+    let refresh_again_for_selection = refresh_again.clone();
+    let refresh_again_for_tree = refresh_again.clone();
 
     {
         let objects_snapshot = objects.borrow();
@@ -1255,16 +1726,50 @@ fn refresh_editor_sidebars(
             selection_state.clone(),
             expanded_widget_ids.clone(),
             {
-                let refresh_again = refresh_again.clone();
-                move |_| {
-                    refresh_again();
+                let objects = objects.clone();
+                let objects_changed = objects_changed.clone();
+                let selection_state = selection_state.clone();
+                let area = canvas.clone();
+                let page_id = page_id_for_widgets.clone();
+                let refresh_again = refresh_again_for_add.clone();
+                move |kind| {
+                    if add_widget_to_page(
+                        &objects,
+                        &selection_state,
+                        &objects_changed,
+                        &area,
+                        &page_id,
+                        kind,
+                    ) {
+                        refresh_again();
+                    }
                 }
             },
             {
-                let refresh_again = refresh_again.clone();
-                move || {
-                    refresh_again();
+                let objects = objects.clone();
+                let objects_changed = objects_changed.clone();
+                let selection_state = selection_state.clone();
+                let area = canvas.clone();
+                let refresh_again = refresh_again_for_move.clone();
+                move |delta| {
+                    if move_selected_widget_z_index(
+                        &objects,
+                        &selection_state,
+                        &objects_changed,
+                        &area,
+                        delta,
+                    ) {
+                        refresh_again();
+                    }
                 }
+            },
+            {
+                let refresh_again = refresh_again_for_selection.clone();
+                move |_| refresh_again()
+            },
+            {
+                let refresh_again = refresh_again_for_tree.clone();
+                move || refresh_again()
             },
         );
     }
@@ -1274,6 +1779,8 @@ fn refresh_editor_sidebars(
         state.clone(),
         objects.clone(),
         selection_state.clone(),
+        assets.clone(),
+        assets_changed.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
@@ -1299,6 +1806,8 @@ fn show_selected_object_inspector(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -1318,6 +1827,8 @@ fn show_selected_object_inspector(
             state,
             objects,
             selection_state,
+            assets,
+            assets_changed,
             history,
             history_changed,
             objects_changed,
@@ -1351,6 +1862,38 @@ fn show_selected_object_inspector(
                 canvas,
             );
         }
+        PageObjectKindV1::CurrentDate(current_date) => {
+            build_current_date_inspector(
+                host,
+                state,
+                objects,
+                selection_state,
+                history,
+                history_changed,
+                objects_changed,
+                object.id,
+                object_frame,
+                current_date,
+                canvas,
+            );
+        }
+        PageObjectKindV1::ImageFrame(image_frame) => {
+            build_image_frame_inspector(
+                host,
+                state,
+                objects,
+                selection_state,
+                assets,
+                assets_changed,
+                history,
+                history_changed,
+                objects_changed,
+                object.id,
+                object_frame,
+                image_frame,
+                canvas,
+            );
+        }
         _ => {
             let label = gtk::Label::new(Some("No controls for this object yet"));
             label.set_margin_top(16);
@@ -1379,6 +1922,8 @@ fn show_multi_object_inspector(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -1396,6 +1941,7 @@ fn show_multi_object_inspector(
         show_empty_inspector(host);
         return;
     }
+    let _ = (&assets, &assets_changed);
 
     let frames = selected_objects
         .iter()
@@ -1782,6 +2328,502 @@ fn build_text_frame_inspector(
     host.append(&content);
 }
 
+/// Builds the inspector controls for a current-date page object.
+fn build_current_date_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    object_frame: PageFrameV1,
+    current_date: CurrentDateObjectV1,
+    canvas: gtk::DrawingArea,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    scroller.set_child(Some(&root));
+
+    let title = gtk::Label::new(Some("Current Date"));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    root.append(&title);
+
+    let geometry_object_id = object_id.clone();
+    let geometry_objects = objects.clone();
+    let geometry_history = history.clone();
+    let geometry_history_changed = history_changed.clone();
+    let geometry_objects_changed = objects_changed.clone();
+    let geometry_canvas = canvas.clone();
+    root.append(&geometry_controls::build(
+        &object_frame,
+        MIN_OBJECT_SIZE_PT,
+        move |frame| {
+            update_object_frame_from_inspector(
+                &geometry_objects,
+                &geometry_history,
+                &geometry_history_changed,
+                &geometry_objects_changed,
+                &geometry_object_id,
+                frame,
+            );
+            geometry_canvas.queue_draw();
+        },
+    ));
+
+    append_current_date_format_controls(
+        &root,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        current_date.format.clone(),
+        canvas.clone(),
+    );
+    append_current_date_font_controls(
+        &root,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        &current_date.style,
+        canvas.clone(),
+    );
+    append_current_date_color_button_row(
+        &root,
+        "Font Color",
+        &current_date.style.color,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        |frame, value| frame.style.color = value,
+    );
+    append_current_date_optional_color_button_row(
+        &root,
+        "Background Color",
+        current_date.background_color.as_deref().unwrap_or(""),
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        |frame, value| frame.background_color = value,
+    );
+    append_current_date_border_controls(
+        &root,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id,
+        current_date.border,
+        canvas.clone(),
+    );
+
+    content.append(&scroller);
+    content.append(&build_delete_object_button(
+        state,
+        objects,
+        selection_state,
+        history,
+        history_changed,
+        objects_changed,
+        host.clone(),
+        canvas,
+    ));
+    host.append(&content);
+}
+
+/// Builds the inspector controls for an image page object.
+fn build_image_frame_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    object_frame: PageFrameV1,
+    image_frame: ImageFrameObjectV1,
+    canvas: gtk::DrawingArea,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    scroller.set_child(Some(&root));
+
+    let title = gtk::Label::new(Some("Image"));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    root.append(&title);
+
+    let geometry_object_id = object_id.clone();
+    let geometry_objects = objects.clone();
+    let geometry_history = history.clone();
+    let geometry_history_changed = history_changed.clone();
+    let geometry_objects_changed = objects_changed.clone();
+    let geometry_canvas = canvas.clone();
+    root.append(&geometry_controls::build(
+        &object_frame,
+        MIN_OBJECT_SIZE_PT,
+        move |frame| {
+            update_object_frame_from_inspector(
+                &geometry_objects,
+                &geometry_history,
+                &geometry_history_changed,
+                &geometry_objects_changed,
+                &geometry_object_id,
+                frame,
+            );
+            geometry_canvas.queue_draw();
+        },
+    ));
+
+    let file_row = inspector_setting_row("File");
+    let file_label = gtk::Label::new(Some(&image_asset_display_name(
+        &assets.borrow(),
+        image_frame.asset_id.as_str(),
+    )));
+    file_label.set_hexpand(true);
+    file_label.set_xalign(0.0);
+    file_label.set_ellipsize(relm4::gtk::pango::EllipsizeMode::End);
+    let clear_button = gtk::Button::with_label("Clear");
+    let browse_button = gtk::Button::with_label("Browse");
+    {
+        let objects = objects.clone();
+        let file_label = file_label.clone();
+        let assets = assets.clone();
+        let assets_changed = assets_changed.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        clear_button.connect_clicked(move |_| {
+            update_image_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.asset_id.clear();
+                },
+            );
+            let asset_id = image_asset_id_for_object(&object_id);
+            assets.borrow_mut().images.remove(&asset_id);
+            file_label.set_label("No file selected");
+            assets_changed();
+            canvas.queue_draw();
+        });
+    }
+    {
+        let objects = objects.clone();
+        let file_label = file_label.clone();
+        let assets = assets.clone();
+        let assets_changed = assets_changed.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        browse_button.connect_clicked(move |button| {
+            let transient_parent = button
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok());
+            let dialog = if let Some(parent) = transient_parent.as_ref() {
+                gtk::FileChooserDialog::builder()
+                    .title("Select Image")
+                    .transient_for(parent)
+                    .modal(true)
+                    .action(gtk::FileChooserAction::Open)
+                    .build()
+            } else {
+                gtk::FileChooserDialog::builder()
+                    .title("Select Image")
+                    .modal(true)
+                    .action(gtk::FileChooserAction::Open)
+                    .build()
+            };
+            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+            dialog.add_button("Open", gtk::ResponseType::Accept);
+            dialog.set_default_response(gtk::ResponseType::Accept);
+            let filter = gtk::FileFilter::new();
+            filter.add_pattern("*.png");
+            filter.add_pattern("*.jpg");
+            filter.add_pattern("*.jpeg");
+            filter.add_pattern("*.gif");
+            filter.add_pattern("*.webp");
+            filter.add_pattern("*.tif");
+            filter.add_pattern("*.tiff");
+            filter.add_pattern("*.svg");
+            filter.set_name(Some("Images"));
+            dialog.add_filter(&filter);
+            let file_label = file_label.clone();
+            let assets = assets.clone();
+            let assets_changed = assets_changed.clone();
+            let history = history.clone();
+            let history_changed = history_changed.clone();
+            let objects_changed = objects_changed.clone();
+            let object_id = object_id.clone();
+            let canvas = canvas.clone();
+            let objects_for_response = objects.clone();
+            dialog.connect_response(move |dialog, response| {
+                if response != gtk::ResponseType::Accept {
+                    dialog.destroy();
+                    return;
+                }
+                let Some(file) = dialog.file() else {
+                    dialog.destroy();
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    dialog.destroy();
+                    return;
+                };
+                let Ok(bytes) = std::fs::read(&path) else {
+                    dialog.destroy();
+                    return;
+                };
+                let original_filename = crate::image_support::file_name_for_path(&path);
+                let Some(mime_type) =
+                    crate::image_support::guess_image_mime_type(&bytes, original_filename.as_deref())
+                else {
+                    dialog.destroy();
+                    return;
+                };
+                let asset_id = image_asset_id_for_object(&object_id);
+                let data_base64 = gtk::glib::base64_encode(&bytes).to_string();
+                let asset = ImageAssetV1 {
+                    id: asset_id.clone(),
+                    data_base64,
+                    mime_type,
+                    original_filename: original_filename.clone(),
+                };
+                assets.borrow_mut().images.insert(asset_id.clone(), asset);
+                update_image_frame(
+                    &objects_for_response,
+                    &history,
+                    &history_changed,
+                    &objects_changed,
+                    &object_id,
+                    |frame| {
+                        frame.asset_id = asset_id.clone();
+                    },
+                );
+                file_label.set_label(
+                    original_filename
+                        .as_deref()
+                        .unwrap_or_else(|| asset_id.as_str()),
+                );
+                assets_changed();
+                canvas.queue_draw();
+                dialog.close();
+            });
+            dialog.present();
+        });
+    }
+    file_row.append(&file_label);
+    file_row.append(&clear_button);
+    file_row.append(&browse_button);
+    root.append(&file_row);
+
+    let background_row = inspector_setting_row("Background");
+    let background_button = gtk::ColorButton::new();
+    if let Some(color) = image_frame.background_color.as_deref() {
+        background_button.set_rgba(&rgba_from_hex(color));
+    }
+    let background_clear = gtk::Button::with_label("Clear");
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        background_button.connect_rgba_notify(move |button| {
+            let value = hex_from_rgba(&button.rgba());
+            update_image_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.background_color = Some(value.clone());
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        background_clear.connect_clicked(move |_| {
+            update_image_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.background_color = None;
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    background_row.append(&background_button);
+    background_row.append(&background_clear);
+    root.append(&background_row);
+
+    root.append(&field_label("Fit"));
+    let fit_mode = gtk::ComboBoxText::new();
+    for (id, label) in [
+        ("none", "None"),
+        ("fill", "Fill"),
+        ("contain", "Contain"),
+        ("cover", "Cover"),
+    ] {
+        fit_mode.append(Some(id), label);
+    }
+    fit_mode.set_active_id(Some(image_fit_mode_id(image_frame.fit_mode)));
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        fit_mode.connect_changed(move |combo| {
+            if let Some(id) = combo.active_id() {
+                let fit_mode = match id.as_str() {
+                    "none" => ImageFitModeV1::None,
+                    "fill" => ImageFitModeV1::Fill,
+                    "cover" => ImageFitModeV1::Cover,
+                    _ => ImageFitModeV1::Contain,
+                };
+                update_image_frame(
+                    &objects,
+                    &history,
+                    &history_changed,
+                    &objects_changed,
+                    &object_id,
+                    |frame| {
+                        frame.fit_mode = fit_mode;
+                    },
+                );
+                canvas.queue_draw();
+            }
+        });
+    }
+    root.append(&fit_mode);
+
+    root.append(&field_label("Opacity"));
+    let opacity = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    opacity.set_draw_value(true);
+    opacity.set_value(f64::from(image_frame.opacity_percent.min(100)));
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        opacity.connect_value_changed(move |scale| {
+            update_image_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.opacity_percent = scale.value().round().clamp(0.0, 100.0) as u8;
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    root.append(&opacity);
+
+    content.append(&scroller);
+    content.append(&build_delete_object_button(
+        state,
+        objects,
+        selection_state,
+        history,
+        history_changed,
+        objects_changed,
+        host.clone(),
+        canvas,
+    ));
+    host.append(&content);
+}
+
+/// Returns a display label for one image asset stored in the report.
+fn image_asset_display_name(assets: &ReportAssetsV1, asset_id: &str) -> String {
+    let Some(asset) = assets.find_image(asset_id) else {
+        return String::from("No file selected");
+    };
+    asset
+        .original_filename
+        .as_deref()
+        .or(if asset.mime_type.trim().is_empty() {
+            None
+        } else {
+            Some(asset.mime_type.as_str())
+        })
+        .unwrap_or(asset.id.as_str())
+        .to_string()
+}
+
+/// Returns the stable asset ID used for one image widget.
+fn image_asset_id_for_object(object_id: &str) -> String {
+    format!("{object_id}-asset")
+}
+
+/// Returns the combo-box identifier for one saved image fit mode.
+fn image_fit_mode_id(fit_mode: ImageFitModeV1) -> &'static str {
+    match fit_mode {
+        ImageFitModeV1::None => "none",
+        ImageFitModeV1::Fill => "fill",
+        ImageFitModeV1::Contain => "contain",
+        ImageFitModeV1::Cover => "cover",
+    }
+}
+
 /// Appends text content controls for literal text frames.
 fn append_literal_text_controls(
     root: &gtk::Box,
@@ -1862,6 +2904,334 @@ fn append_date_format_controls(
     });
     root.append(&entry);
     root.append(&error);
+}
+
+/// Appends date format controls for current-date objects.
+fn append_current_date_format_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    format: Option<String>,
+    canvas: gtk::DrawingArea,
+) {
+    root.append(&field_label("Date Format"));
+    let entry = gtk::Entry::new();
+    entry.set_text(format.as_deref().unwrap_or("%Y-%m-%d %H:%M"));
+    let error = gtk::Label::new(None);
+    error.set_xalign(0.0);
+    error.add_css_class("page-layout-validation-error");
+    let error_for_change = error.clone();
+    entry.connect_changed(move |entry| {
+        let format = entry.text().to_string();
+        if !date_format_is_valid(&format) {
+            error_for_change.set_text("Invalid date format");
+            return;
+        }
+
+        error_for_change.set_text("");
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| {
+                frame.format = Some(format.clone());
+            },
+        );
+        canvas.queue_draw();
+    });
+    root.append(&entry);
+    root.append(&error);
+}
+
+/// Appends font controls for current-date objects.
+fn append_current_date_font_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    style: &TextStyleV1,
+    canvas: gtk::DrawingArea,
+) {
+    root.append(&field_label("Font"));
+    let font = gtk::ComboBoxText::new();
+    for font_name in ["Sans", "Serif", "Monospace"] {
+        font.append(Some(font_name), font_name);
+    }
+    font.set_active_id(Some(&style.font_family));
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        font.connect_changed(move |font| {
+            if let Some(font_family) = font.active_id() {
+                update_current_date_object(
+                    &objects,
+                    &history,
+                    &history_changed,
+                    &objects_changed,
+                    &object_id,
+                    |frame| {
+                        frame.style.font_family = font_family.to_string();
+                    },
+                );
+                canvas.queue_draw();
+            }
+        });
+    }
+    root.append(&font);
+
+    root.append(&field_label("Size"));
+    let size = gtk::SpinButton::with_range(1.0, 144.0, 1.0);
+    size.set_value(length_to_points(style.font_size));
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        size.connect_value_changed(move |size| {
+            update_current_date_object(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.style.font_size = LengthV1::points(size.value());
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    root.append(&size);
+
+    let style_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let bold = gtk::ToggleButton::with_label("B");
+    bold.set_active(style.bold);
+    let italic = gtk::ToggleButton::with_label("I");
+    italic.set_active(style.italic);
+    let underline = gtk::ToggleButton::with_label("U");
+    underline.set_active(style.underline);
+    connect_current_date_style_toggle(
+        &bold,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        |frame, value| {
+            frame.style.bold = value;
+        },
+    );
+    connect_current_date_style_toggle(
+        &italic,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        |frame, value| {
+            frame.style.italic = value;
+        },
+    );
+    connect_current_date_style_toggle(
+        &underline,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        |frame, value| {
+            frame.style.underline = value;
+        },
+    );
+    style_row.append(&bold);
+    style_row.append(&italic);
+    style_row.append(&underline);
+    root.append(&field_label("Style"));
+    root.append(&style_row);
+
+    root.append(&field_label("Alignment"));
+    let align_row = build_current_date_alignment_controls(
+        objects,
+        history,
+        history_changed,
+        objects_changed,
+        object_id,
+        style.alignment,
+        canvas,
+    );
+    root.append(&align_row);
+}
+
+/// Appends a required color swatch row for current-date objects.
+fn append_current_date_color_button_row<F>(
+    root: &gtk::Box,
+    label: &str,
+    value: &str,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    apply: F,
+) where
+    F: Fn(&mut CurrentDateObjectV1, String) + 'static,
+{
+    let row = inspector_setting_row(label);
+    let button = gtk::ColorButton::new();
+    button.set_rgba(&rgba_from_hex(value));
+    button.connect_rgba_notify(move |button| {
+        let value = hex_from_rgba(&button.rgba());
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| apply(frame, value.clone()),
+        );
+        canvas.queue_draw();
+    });
+    row.append(&button);
+    root.append(&row);
+}
+
+/// Appends an optional color swatch row for current-date objects.
+fn append_current_date_optional_color_button_row<F>(
+    root: &gtk::Box,
+    label: &str,
+    value: &str,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    apply: F,
+) where
+    F: Fn(&mut CurrentDateObjectV1, Option<String>) + 'static,
+{
+    let row = inspector_setting_row(label);
+    let button = gtk::ColorButton::new();
+    let initial_color = if value.trim().is_empty() {
+        "#ffffff"
+    } else {
+        value
+    };
+    button.set_rgba(&rgba_from_hex(initial_color));
+    button.connect_rgba_notify(move |button| {
+        let value = hex_from_rgba(&button.rgba());
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| apply(frame, Some(value.clone())),
+        );
+        canvas.queue_draw();
+    });
+    row.append(&button);
+    root.append(&row);
+}
+
+/// Appends controls for toggling and styling a current-date border.
+fn append_current_date_border_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    border: Option<StrokeV1>,
+    canvas: gtk::DrawingArea,
+) {
+    root.append(&field_label("Border"));
+    let enabled = gtk::CheckButton::with_label("Show border");
+    enabled.set_active(border.is_some());
+    let color = gtk::Entry::new();
+    color.set_text(
+        border
+            .as_ref()
+            .map(|border| border.color.as_str())
+            .unwrap_or("#000000"),
+    );
+    let width = gtk::SpinButton::with_range(0.5, 12.0, 0.5);
+    width.set_value(
+        border
+            .as_ref()
+            .map(|border| length_to_points(border.width))
+            .unwrap_or(1.0),
+    );
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        let color = color.clone();
+        let width = width.clone();
+        enabled.connect_toggled(move |enabled| {
+            update_current_date_object(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.border = if enabled.is_active() {
+                        let mut border = StrokeV1::default();
+                        border.color = color.text().to_string();
+                        border.width = LengthV1::points(width.value());
+                        Some(border)
+                    } else {
+                        None
+                    };
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    connect_current_date_border_change(
+        &color,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        canvas.clone(),
+        width.clone(),
+    );
+    connect_current_date_border_width_change(
+        &width,
+        objects,
+        history,
+        history_changed,
+        objects_changed,
+        object_id,
+        canvas,
+        color.clone(),
+    );
+    root.append(&enabled);
+    root.append(&color);
+    root.append(&width);
 }
 
 /// Appends font family, size, style, and alignment controls.
@@ -2314,6 +3684,277 @@ fn connect_border_width_change(
     });
 }
 
+/// Connects a style toggle to one boolean current-date style field.
+fn connect_current_date_style_toggle<F>(
+    button: &gtk::ToggleButton,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    apply: F,
+) where
+    F: Fn(&mut CurrentDateObjectV1, bool) + 'static,
+{
+    button.connect_toggled(move |button| {
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| apply(frame, button.is_active()),
+        );
+        canvas.queue_draw();
+    });
+}
+
+/// Connects the border color entry to the selected current-date border.
+fn connect_current_date_border_change(
+    entry: &gtk::Entry,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    width: gtk::SpinButton,
+) {
+    entry.connect_changed(move |entry| {
+        let value = entry.text().to_string();
+        if parse_hex_color(&value).is_none() {
+            return;
+        }
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| {
+                let border = frame.border.get_or_insert_with(StrokeV1::default);
+                border.color = value.clone();
+                border.width = LengthV1::points(width.value());
+            },
+        );
+        canvas.queue_draw();
+    });
+}
+
+/// Connects the border width control to the selected current-date border.
+fn connect_current_date_border_width_change(
+    width: &gtk::SpinButton,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    color: gtk::Entry,
+) {
+    width.connect_value_changed(move |width| {
+        update_current_date_object(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |frame| {
+                let border = frame.border.get_or_insert_with(StrokeV1::default);
+                border.width = LengthV1::points(width.value());
+                if parse_hex_color(color.text().as_str()).is_some() {
+                    border.color = color.text().to_string();
+                }
+            },
+        );
+        canvas.queue_draw();
+    });
+}
+
+/// Updates one selected current-date object and records a reversible edit.
+fn update_current_date_object<F>(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    object_id: &str,
+    update: F,
+) where
+    F: FnOnce(&mut CurrentDateObjectV1),
+{
+    let edit = update_current_date_object_without_recording(objects, object_id, update);
+    if let Some((page_id, before, after)) = edit {
+        record_page_editor_edit(
+            history,
+            history_changed,
+            PageEditorEdit::UpdateCurrentDate {
+                page_id,
+                object_id: object_id.to_string(),
+                before,
+                after,
+            },
+        );
+        objects_changed();
+    }
+}
+
+/// Updates one selected current-date object and returns the before/after snapshots if it changed.
+fn update_current_date_object_without_recording<F>(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    update: F,
+) -> Option<(String, CurrentDateObjectV1, CurrentDateObjectV1)>
+where
+    F: FnOnce(&mut CurrentDateObjectV1),
+{
+    let mut objects = objects.borrow_mut();
+    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
+        return None;
+    };
+    let page_id = object.page_id.clone();
+    if let PageObjectKindV1::CurrentDate(current_date) = &mut object.kind {
+        let before = current_date.clone();
+        update(current_date);
+        if before != *current_date {
+            return Some((page_id, before, current_date.clone()));
+        }
+    }
+    None
+}
+
+/// Updates one selected image frame and records a reversible image-frame edit.
+fn update_image_frame<F>(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    object_id: &str,
+    update: F,
+) where
+    F: FnOnce(&mut ImageFrameObjectV1),
+{
+    let edit = update_image_frame_without_recording(objects, object_id, update);
+    if let Some((page_id, before, after)) = edit {
+        record_page_editor_edit(
+            history,
+            history_changed,
+            PageEditorEdit::UpdateImageFrame {
+                page_id,
+                object_id: object_id.to_string(),
+                before,
+                after,
+            },
+        );
+        objects_changed();
+    }
+}
+
+/// Updates one selected image frame and returns the before/after snapshots if it changed.
+fn update_image_frame_without_recording<F>(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    update: F,
+) -> Option<(String, ImageFrameObjectV1, ImageFrameObjectV1)>
+where
+    F: FnOnce(&mut ImageFrameObjectV1),
+{
+    let mut objects = objects.borrow_mut();
+    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
+        return None;
+    };
+    let page_id = object.page_id.clone();
+    if let PageObjectKindV1::ImageFrame(image_frame) = &mut object.kind {
+        let before = image_frame.clone();
+        update(image_frame);
+        if before != *image_frame {
+            return Some((page_id, before, image_frame.clone()));
+        }
+    }
+    None
+}
+
+/// Replaces the image-frame payload while leaving the shared object frame unchanged.
+fn set_image_frame_snapshot(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    image_frame: ImageFrameObjectV1,
+) {
+    let mut objects = objects.borrow_mut();
+    if let Some(object) = objects.iter_mut().find(|object| object.id == object_id) {
+        if matches!(object.kind, PageObjectKindV1::ImageFrame(_)) {
+            object.kind = PageObjectKindV1::ImageFrame(image_frame);
+        }
+    }
+}
+
+/// Builds mutually-exclusive icon buttons for current-date alignment.
+fn build_current_date_alignment_controls(
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    selected_alignment: TextAlignmentV1,
+    canvas: gtk::DrawingArea,
+) -> gtk::Box {
+    let align_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let buttons = Rc::new(vec![
+        alignment_button(
+            "format-justify-left-symbolic",
+            "Align left",
+            selected_alignment == TextAlignmentV1::Left,
+        ),
+        alignment_button(
+            "format-justify-center-symbolic",
+            "Align center",
+            selected_alignment == TextAlignmentV1::Center,
+        ),
+        alignment_button(
+            "format-justify-right-symbolic",
+            "Align right",
+            selected_alignment == TextAlignmentV1::Right,
+        ),
+    ]);
+
+    for (index, alignment) in [
+        TextAlignmentV1::Left,
+        TextAlignmentV1::Center,
+        TextAlignmentV1::Right,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let button = buttons[index].clone();
+        let buttons_for_click = buttons.clone();
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        button.connect_clicked(move |_| {
+            for (button_index, button) in buttons_for_click.iter().enumerate() {
+                button.set_active(button_index == index);
+            }
+            update_current_date_object(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.style.alignment = alignment;
+                },
+            );
+            canvas.queue_draw();
+        });
+        align_row.append(&button);
+    }
+
+    align_row
+}
+
 /// Updates one selected text frame and records a reversible text-frame edit.
 fn update_text_frame<F>(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
@@ -2463,6 +4104,8 @@ fn undo_last_page_edit(
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
     state: &Rc<RefCell<EditorViewportState>>,
+    assets: &Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: &Rc<dyn Fn()>,
     inspector_host: &gtk::Box,
     canvas: &gtk::DrawingArea,
     objects_changed: &Rc<dyn Fn()>,
@@ -2476,6 +4119,8 @@ fn undo_last_page_edit(
             inspector_host,
             state,
             objects,
+            assets,
+            assets_changed,
             history,
             objects_changed.clone(),
             history_changed.cloned(),
@@ -2494,6 +4139,8 @@ fn redo_last_page_edit(
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
     state: &Rc<RefCell<EditorViewportState>>,
+    assets: &Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: &Rc<dyn Fn()>,
     inspector_host: &gtk::Box,
     canvas: &gtk::DrawingArea,
     objects_changed: &Rc<dyn Fn()>,
@@ -2507,6 +4154,8 @@ fn redo_last_page_edit(
             inspector_host,
             state,
             objects,
+            assets,
+            assets_changed,
             history,
             objects_changed.clone(),
             history_changed.cloned(),
@@ -2533,6 +4182,12 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateTextFrame {
             object_id, after, ..
         } => set_text_frame_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::UpdateCurrentDate {
+            object_id, after, ..
+        } => set_current_date_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::UpdateImageFrame {
+            object_id, after, ..
+        } => set_image_frame_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::DeleteObject { object, .. } => {
             remove_object_by_id(objects, &object.id);
             if state.borrow().selected_object_id.as_deref() == Some(object.id.as_str()) {
@@ -2555,6 +4210,12 @@ fn undo_page_editor_edit(
         PageEditorEdit::UpdateTextFrame {
             object_id, before, ..
         } => set_text_frame_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::UpdateCurrentDate {
+            object_id, before, ..
+        } => set_current_date_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::UpdateImageFrame {
+            object_id, before, ..
+        } => set_image_frame_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::DeleteObject { object, index, .. } => {
             insert_object_at(objects, object.clone(), *index);
             state.borrow_mut().selected_object_id = Some(object.id.clone());
@@ -2567,6 +4228,8 @@ fn refresh_selected_object_inspector(
     inspector_host: &gtk::Box,
     state: &Rc<RefCell<EditorViewportState>>,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    assets: &Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: &Rc<dyn Fn()>,
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     objects_changed: Rc<dyn Fn()>,
     history_changed: Option<Rc<dyn Fn(bool, bool, bool)>>,
@@ -2589,6 +4252,8 @@ fn refresh_selected_object_inspector(
                 state.clone(),
                 objects.clone(),
                 Rc::new(RefCell::new(selection_state)),
+                assets.clone(),
+                assets_changed.clone(),
                 history.clone(),
                 history_changed,
                 objects_changed,
@@ -2617,6 +4282,146 @@ fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObject
     let mut objects = objects.borrow_mut();
     let insert_index = index.min(objects.len());
     objects.insert(insert_index, object);
+}
+
+/// Appends a newly created page widget to the current page and refreshes the editor state.
+fn add_widget_to_page(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    objects_changed: &Rc<dyn Fn()>,
+    area: &gtk::DrawingArea,
+    page_id: &str,
+    kind: PageWidgetCreationKindV1,
+) -> bool {
+    let object = create_new_page_widget(objects.borrow().as_slice(), page_id, kind);
+    objects.borrow_mut().push(object.clone());
+    selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
+        widget_id: object.id.clone(),
+    });
+    objects_changed();
+    area.queue_draw();
+    true
+}
+
+/// Moves the selected widget up or down in z order.
+fn move_selected_widget_z_index(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    objects_changed: &Rc<dyn Fn()>,
+    area: &gtk::DrawingArea,
+    delta: i32,
+) -> bool {
+    if !selection_state.borrow().is_single_selection() {
+        return false;
+    }
+    let Some(widget_id) = selection_state.borrow().primary_widget_id().map(ToString::to_string)
+    else {
+        return false;
+    };
+    let mut objects = objects.borrow_mut();
+    let Some(current_index) = objects.iter().position(|object| object.id == widget_id) else {
+        return false;
+    };
+    let mut order = objects.clone();
+    order.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+    let Some(position) = order.iter().position(|object| object.id == widget_id) else {
+        return false;
+    };
+    let next_position = if delta > 0 {
+        (position + 1).min(order.len().saturating_sub(1))
+    } else {
+        position.saturating_sub(1)
+    };
+    if next_position == position {
+        return false;
+    }
+    order.swap(position, next_position);
+    for (z_index, object) in order.iter_mut().enumerate() {
+        object.z_index = z_index as i32;
+    }
+    *objects = order;
+    let _ = current_index;
+    objects_changed();
+    area.queue_draw();
+    true
+}
+
+/// Creates a new page widget using the default placement rules for the editor.
+fn create_new_page_widget(
+    existing_objects: &[PageObjectV1],
+    page_id: &str,
+    kind: PageWidgetCreationKindV1,
+) -> PageObjectV1 {
+    let next_index = existing_objects
+        .iter()
+        .filter_map(|object| object.id.rsplit_once('-').and_then(|(_, suffix)| suffix.parse::<u64>().ok()))
+        .max()
+        .map(|value| value + 1)
+        .unwrap_or(1);
+    let object_id = format!("widget-{next_index}");
+    let bounds = match kind {
+        PageWidgetCreationKindV1::Text => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(96.0),
+            LengthV1::points(180.0),
+            LengthV1::points(36.0),
+        ),
+        PageWidgetCreationKindV1::CurrentDate => RectV1::new(
+            LengthV1::points(396.0),
+            LengthV1::points(24.0),
+            LengthV1::points(180.0),
+            LengthV1::points(24.0),
+        ),
+        PageWidgetCreationKindV1::Line => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(96.0),
+            LengthV1::points(540.0),
+            LengthV1::points(1.0),
+        ),
+        PageWidgetCreationKindV1::Image => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(96.0),
+            LengthV1::points(120.0),
+            LengthV1::points(120.0),
+        ),
+        PageWidgetCreationKindV1::QueryTable => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(96.0),
+            LengthV1::points(540.0),
+            LengthV1::points(360.0),
+        ),
+    };
+    let widget_kind = match kind {
+        PageWidgetCreationKindV1::Text => {
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::new()))
+        }
+        PageWidgetCreationKindV1::CurrentDate => PageObjectKindV1::CurrentDate(
+            CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string())),
+        ),
+        PageWidgetCreationKindV1::Line => PageObjectKindV1::Line(LineObjectV1::horizontal(
+            bounds.y,
+            bounds.x,
+            LengthV1::points(bounds.x.value + bounds.width.value),
+            StrokeV1::default(),
+        )),
+        PageWidgetCreationKindV1::Image => {
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: String::new(),
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            })
+        }
+        PageWidgetCreationKindV1::QueryTable => PageObjectKindV1::QueryTable(
+            QueryTableFrameObjectV1 {
+                query_name: String::new(),
+                table: QueryTableObjectV1::new(),
+            },
+        ),
+    };
+    let mut object = PageObjectV1::new(object_id, page_id.to_string(), bounds, widget_kind);
+    object.z_index = existing_objects.iter().map(|object| object.z_index).max().unwrap_or(0) + 1;
+    object
 }
 
 /// Returns a cloned frame for one object.
@@ -2655,6 +4460,21 @@ fn set_text_frame_snapshot(
     };
     if let PageObjectKindV1::TextFrame(saved_text_frame) = &mut object.kind {
         *saved_text_frame = text_frame;
+    }
+}
+
+/// Replaces the current-date payload for one object when it is still a current-date widget.
+fn set_current_date_snapshot(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    current_date: CurrentDateObjectV1,
+) {
+    let mut objects = objects.borrow_mut();
+    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
+        return;
+    };
+    if let PageObjectKindV1::CurrentDate(saved_current_date) = &mut object.kind {
+        *saved_current_date = current_date;
     }
 }
 
@@ -2849,6 +4669,306 @@ fn transformed_drag_rect(
         },
         ObjectDragMode::Resize(handle) => resized_rect(handle, original, dx, dy),
     }
+}
+
+/// Applies the configured snapping rules to one drag rectangle.
+fn snap_drag_rect(
+    objects: &[PageObjectV1],
+    selected_object_id: &str,
+    page_setup: &PageSetupV1,
+    mode: ObjectDragMode,
+    origin: FrameOriginV1,
+    rect: &PointRect,
+    behavior: &EditorBehaviorState,
+) -> PointRect {
+    let step = editor_grid_step_points(page_setup);
+    match mode {
+        ObjectDragMode::Move => snap_moving_rect(
+            objects,
+            selected_object_id,
+            page_setup,
+            origin,
+            rect,
+            behavior,
+            step,
+        ),
+        ObjectDragMode::Resize(handle) => snap_resizing_rect(
+            objects,
+            selected_object_id,
+            page_setup,
+            handle,
+            rect,
+            behavior,
+            step,
+        ),
+    }
+}
+
+/// Snaps a move drag without changing the object size.
+fn snap_moving_rect(
+    objects: &[PageObjectV1],
+    selected_object_id: &str,
+    page_setup: &PageSetupV1,
+    origin: FrameOriginV1,
+    rect: &PointRect,
+    behavior: &EditorBehaviorState,
+    step: f64,
+) -> PointRect {
+    let mut snapped = *rect;
+    let (x_factor, y_factor) = origin.factors();
+    let origin_x = rect.x + rect.width * x_factor;
+    let origin_y = rect.y + rect.height * y_factor;
+    if behavior.snap_to_grid {
+        /*
+         * Grid snapping should follow the selected origin point so the user
+         * sees the actual anchor they are dragging, not just the top-left
+         * corner of the object.
+         */
+        let snapped_origin_x = snap_value_to_step(origin_x, step);
+        let snapped_origin_y = snap_value_to_step(origin_y, step);
+        snapped.x += snapped_origin_x - origin_x;
+        snapped.y += snapped_origin_y - origin_y;
+    }
+    if behavior.snap_to_objects {
+        snapped.x = snap_position_to_object_edges(
+            snapped.x,
+            &nearby_object_edges(objects, selected_object_id).horizontal,
+            step * 1.5,
+        )
+        .unwrap_or(snapped.x);
+        snapped.y = snap_position_to_object_edges(
+            snapped.y,
+            &nearby_object_edges(objects, selected_object_id).vertical,
+            step * 1.5,
+        )
+        .unwrap_or(snapped.y);
+    }
+    if behavior.snap_to_margins {
+        snapped.x = snap_margin_axis(
+            snapped.x,
+            length_to_points(page_setup.margins.left),
+            length_to_points(LengthV1::millimeters(3.0)),
+            length_to_points(LengthV1::millimeters(5.0)),
+            true,
+        );
+        snapped.y = snap_margin_axis(
+            snapped.y,
+            length_to_points(page_setup.margins.top),
+            length_to_points(LengthV1::millimeters(3.0)),
+            length_to_points(LengthV1::millimeters(5.0)),
+            true,
+        );
+    }
+    snapped
+}
+
+/// Snaps one resizing drag by only adjusting the active edge or edges.
+fn snap_resizing_rect(
+    objects: &[PageObjectV1],
+    selected_object_id: &str,
+    page_setup: &PageSetupV1,
+    handle: ResizeHandle,
+    rect: &PointRect,
+    behavior: &EditorBehaviorState,
+    step: f64,
+) -> PointRect {
+    let mut left = rect.x;
+    let mut top = rect.y;
+    let mut right = rect.x + rect.width;
+    let mut bottom = rect.y + rect.height;
+    let edges = nearby_object_edges(objects, selected_object_id);
+    let tolerance = step * 1.5;
+    let inside_tolerance = length_to_points(LengthV1::millimeters(3.0));
+    let outside_tolerance = length_to_points(LengthV1::millimeters(5.0));
+
+    if behavior.snap_to_grid {
+        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
+            left = snap_value_to_step(left, step);
+        }
+        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
+            right = snap_value_to_step(right, step);
+        }
+        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+            top = snap_value_to_step(top, step);
+        }
+        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
+            bottom = snap_value_to_step(bottom, step);
+        }
+    }
+    if behavior.snap_to_objects {
+        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
+            left = snap_position_to_object_edges(left, &edges.horizontal, tolerance).unwrap_or(left);
+        }
+        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
+            right = snap_position_to_object_edges(right, &edges.horizontal, tolerance).unwrap_or(right);
+        }
+        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+            top = snap_position_to_object_edges(top, &edges.vertical, tolerance).unwrap_or(top);
+        }
+        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
+            bottom = snap_position_to_object_edges(bottom, &edges.vertical, tolerance).unwrap_or(bottom);
+        }
+    }
+    if behavior.snap_to_margins {
+        let page_left = length_to_points(page_setup.margins.left);
+        let page_top = length_to_points(page_setup.margins.top);
+        let page_right =
+            (page_width_points(page_setup) - length_to_points(page_setup.margins.right)).max(0.0);
+        let page_bottom =
+            (page_height_points(page_setup) - length_to_points(page_setup.margins.bottom)).max(0.0);
+        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
+            left = snap_margin_axis(left, page_left, inside_tolerance, outside_tolerance, true);
+        }
+        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+            top = snap_margin_axis(top, page_top, inside_tolerance, outside_tolerance, true);
+        }
+        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
+            right = snap_margin_axis(right, page_right, inside_tolerance, outside_tolerance, false);
+        }
+        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
+            bottom = snap_margin_axis(bottom, page_bottom, inside_tolerance, outside_tolerance, false);
+        }
+    }
+    match handle {
+        ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest => {
+            left = left.min(right - MIN_OBJECT_SIZE_PT);
+        }
+        _ => {
+            right = right.max(left + MIN_OBJECT_SIZE_PT);
+        }
+    }
+    match handle {
+        ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast => {
+            top = top.min(bottom - MIN_OBJECT_SIZE_PT);
+        }
+        _ => {
+            bottom = bottom.max(top + MIN_OBJECT_SIZE_PT);
+        }
+    }
+    PointRect {
+        x: left,
+        y: top,
+        width: (right - left).max(MIN_OBJECT_SIZE_PT),
+        height: (bottom - top).max(MIN_OBJECT_SIZE_PT),
+    }
+}
+
+/// Returns the page width in points for one page setup.
+fn page_width_points(setup: &PageSetupV1) -> f64 {
+    match &setup.paper_size {
+        crate::state::PaperSizeV1::Letter => 612.0,
+        crate::state::PaperSizeV1::Custom { width, .. } => length_to_points(*width),
+    }
+}
+
+/// Returns the page height in points for one page setup.
+fn page_height_points(setup: &PageSetupV1) -> f64 {
+    match &setup.paper_size {
+        crate::state::PaperSizeV1::Letter => 792.0,
+        crate::state::PaperSizeV1::Custom { height, .. } => length_to_points(*height),
+    }
+}
+
+/// Rounds one value to the nearest grid step.
+fn snap_value_to_step(value: f64, step: f64) -> f64 {
+    if step <= 0.0 {
+        return value;
+    }
+    (value / step).round() * step
+}
+
+/// Snaps one axis toward a margin line using inside and outside resistance bands.
+fn snap_margin_axis(
+    value: f64,
+    target: f64,
+    inside_tolerance: f64,
+    outside_tolerance: f64,
+    is_min_edge: bool,
+) -> f64 {
+    let distance = value - target;
+    if is_min_edge {
+        if (0.0..=inside_tolerance).contains(&distance) || (-outside_tolerance..0.0).contains(&distance)
+        {
+            return target;
+        }
+    } else if (-inside_tolerance..=0.0).contains(&distance)
+        || (0.0..=outside_tolerance).contains(&distance)
+    {
+        return target;
+    }
+    value
+}
+
+/// Snaps one coordinate to nearby object or guide positions.
+fn snap_position_to_object_edges(
+    value: f64,
+    edges: &[f64],
+    tolerance: f64,
+) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for edge in edges {
+        let delta = edge - value;
+        if delta.abs() <= tolerance {
+            best = Some(match best {
+                Some(current) if current.abs() <= delta.abs() => current,
+                _ => delta,
+            });
+        }
+    }
+    best.map(|delta| value + delta)
+}
+
+/// Returns the page-space point that should be highlighted while dragging.
+fn drag_snap_point_for_rect(
+    mode: ObjectDragMode,
+    origin: FrameOriginV1,
+    rect: &PointRect,
+) -> (f64, f64) {
+    match mode {
+        ObjectDragMode::Move => {
+            let (x_factor, y_factor) = origin.factors();
+            (
+                rect.x + rect.width * x_factor,
+                rect.y + rect.height * y_factor,
+            )
+        }
+        ObjectDragMode::Resize(handle) => {
+            let left = rect.x;
+            let top = rect.y;
+            let right = rect.x + rect.width;
+            let bottom = rect.y + rect.height;
+            let center_x = rect.x + rect.width / 2.0;
+            let center_y = rect.y + rect.height / 2.0;
+            match handle {
+                ResizeHandle::NorthWest => (left, top),
+                ResizeHandle::North => (center_x, top),
+                ResizeHandle::NorthEast => (right, top),
+                ResizeHandle::East => (right, center_y),
+                ResizeHandle::SouthEast => (right, bottom),
+                ResizeHandle::South => (center_x, bottom),
+                ResizeHandle::SouthWest => (left, bottom),
+                ResizeHandle::West => (left, center_y),
+            }
+        }
+    }
+}
+
+/// Collects nearby horizontal and vertical object edges for snapping.
+fn nearby_object_edges(objects: &[PageObjectV1], selected_object_id: &str) -> NearbyObjectEdges {
+    let mut edges = NearbyObjectEdges::default();
+    for object in objects.iter().filter(|object| object.id != selected_object_id && object.visible) {
+        let rect = rect_to_points(&object.top_left_rect());
+        edges.horizontal.extend([rect.x, rect.x + rect.width]);
+        edges.vertical.extend([rect.y, rect.y + rect.height]);
+    }
+    edges
+}
+
+/// Holds the nearby object edges used while snapping.
+#[derive(Default)]
+struct NearbyObjectEdges {
+    horizontal: Vec<f64>,
+    vertical: Vec<f64>,
 }
 
 /// Resizes a rectangle from one of its resize handles while preserving minimum dimensions.
@@ -3046,7 +5166,10 @@ fn rect_from_points(rect: &PointRect) -> RectV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{LengthV1, PageObjectKindV1, TextFrameObjectV1};
+    use crate::state::{
+        LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1,
+    };
+    use super::PageWidgetCreationKindV1;
 
     /// Builds a minimal visible page object for editor hit-testing tests.
     fn test_object(id: &str, z_index: i32, bounds: RectV1) -> PageObjectV1 {
@@ -3095,7 +5218,11 @@ mod tests {
 
     #[test]
     fn select_object_at_cycles_stacked_objects_when_current_selection_is_hit() {
-        let state = Rc::new(RefCell::new(EditorViewportState::new(612.0, 792.0)));
+        let state = Rc::new(RefCell::new(EditorViewportState::new(
+            PageSetupV1::default(),
+            612.0,
+            792.0,
+        )));
         state.borrow_mut().selected_object_id = Some("top".to_string());
         let objects = vec![
             test_object("bottom", 1, point_rect(10.0, 10.0, 60.0, 60.0)),
@@ -3117,7 +5244,11 @@ mod tests {
 
     #[test]
     fn select_object_at_replaces_selection_when_current_selection_is_not_hit() {
-        let state = Rc::new(RefCell::new(EditorViewportState::new(612.0, 792.0)));
+        let state = Rc::new(RefCell::new(EditorViewportState::new(
+            PageSetupV1::default(),
+            612.0,
+            792.0,
+        )));
         state.borrow_mut().selected_object_id = Some("elsewhere".to_string());
         let objects = vec![
             test_object("first-hit", 2, point_rect(10.0, 10.0, 60.0, 60.0)),
@@ -3134,6 +5265,152 @@ mod tests {
             state.borrow().selected_object_id.as_deref(),
             Some("first-hit"),
             "The editor should replace a non-hit current selection with the first object under the pointer.",
+        );
+    }
+
+    /// Confirms the editor snap grid follows metric and US page increments.
+    #[test]
+    fn grid_snap_uses_metric_and_us_page_increments() {
+        /*
+         * The snap helper should keep one shared grid policy for each page
+         * measurement system so mouse dragging and the preview stay aligned.
+         */
+        let metric_setup = PageSetupV1 {
+            paper_size: PaperSizeV1::Custom {
+                width: LengthV1::millimeters(210.0),
+                height: LengthV1::millimeters(297.0),
+            },
+            ..PageSetupV1::default()
+        };
+        let us_setup = PageSetupV1::default();
+
+        assert!(
+            (editor_grid_step_points(&metric_setup) - length_to_points(LengthV1::millimeters(1.0)))
+                .abs()
+                < 0.01,
+            "Metric pages should snap on 1 mm increments."
+        );
+        assert!(
+            (editor_grid_step_points(&us_setup) - length_to_points(LengthV1::inches(1.0 / 8.0)))
+                .abs()
+                < 0.01,
+            "US pages should snap on 1/8 inch increments."
+        );
+    }
+
+    /// Confirms the margin snap keeps resisting past the margin line while the cursor keeps dragging.
+    #[test]
+    fn margin_snap_has_inside_and_outside_resistance() {
+        /*
+         * Margin snapping should be forgiving so the user can reach the edge
+         * without fighting the cursor when they overshoot by a little.
+         */
+        let setup = PageSetupV1::default();
+        let inside = length_to_points(LengthV1::millimeters(3.0));
+        let outside = length_to_points(LengthV1::millimeters(5.0));
+        let target = 100.0;
+
+        assert_eq!(
+            snap_margin_axis(target + inside * 0.5, target, inside, outside, true),
+            target,
+            "The edge should snap while the cursor is still inside the tolerance band."
+        );
+        assert_eq!(
+            snap_margin_axis(target - outside * 0.5, target, inside, outside, true),
+            target,
+            "The edge should keep snapping even after the cursor overshoots the margin a bit."
+        );
+        assert_eq!(
+            editor_grid_step_points(&setup),
+            length_to_points(LengthV1::inches(1.0 / 8.0)),
+            "The helper should still report the default US grid step in this test setup."
+        );
+    }
+
+    /// Confirms move snapping uses the selected origin point instead of the
+    /// widget's top-left corner.
+    #[test]
+    fn move_snap_and_crosshair_follow_selected_origin_point() {
+        /*
+         * A centered object should snap by its center point and the drag
+         * marker should report the same center so the crosshair matches what
+         * the user sees in the geometry sidebar.
+         */
+        let behavior = EditorBehaviorState {
+            snap_to_grid: true,
+            ..EditorBehaviorState::default()
+        };
+        let rect = PointRect {
+            x: 11.0,
+            y: 13.0,
+            width: 20.0,
+            height: 20.0,
+        };
+        let snapped = snap_moving_rect(
+            &[],
+            "widget",
+            &PageSetupV1::default(),
+            FrameOriginV1::Center,
+            &rect,
+            &behavior,
+            10.0,
+        );
+        let frame = PageFrameV1::from_top_left_rect_with_origin(rect_from_points(&snapped), FrameOriginV1::Center);
+
+        assert_eq!(
+            frame_origin_point(&frame),
+            (20.0, 20.0),
+            "The move snap should round the selected origin point to the grid, not the top-left corner.",
+        );
+        assert_eq!(
+            drag_snap_point_for_rect(ObjectDragMode::Move, FrameOriginV1::Center, &snapped),
+            (20.0, 20.0),
+            "The origin crosshair should track the same selected origin point used for move snapping.",
+        );
+    }
+
+    /// Confirms the editor paints the selected widget after the other widgets.
+    #[test]
+    fn selected_object_is_drawn_last_in_editor_order() {
+        /*
+         * The selected object should be lifted visually in the editor without
+         * rewriting the saved z-index values in the document model.
+         */
+        let objects = vec![
+            test_object("bottom", 1, point_rect(10.0, 10.0, 60.0, 60.0)),
+            test_object("selected", 2, point_rect(20.0, 20.0, 60.0, 60.0)),
+            test_object("top", 3, point_rect(30.0, 30.0, 60.0, 60.0)),
+        ];
+        let ordered = ordered_page_objects_for_draw(&objects, Some("selected"), 0);
+
+        assert_eq!(
+            ordered.iter().map(|object| object.id.as_str()).collect::<Vec<_>>(),
+            vec!["bottom", "top", "selected"],
+            "The editor should paint the selected widget last so it appears above other objects while editing.",
+        );
+    }
+
+    /// Confirms the add-widget popup can build a current-date widget with the default format.
+    #[test]
+    fn widget_tree_add_popup_creates_current_date_widget_with_default_format() {
+        /*
+         * The popup should create a fully usable current-date widget so the
+         * page editor does not need a follow-up conversion step.
+         */
+        let object = create_new_page_widget(
+            &[],
+            "page-1",
+            PageWidgetCreationKindV1::CurrentDate,
+        );
+
+        assert!(matches!(object.kind, PageObjectKindV1::CurrentDate(_)));
+        let PageObjectKindV1::CurrentDate(current_date) = object.kind else {
+            panic!("The add-widget popup should create a current-date object.");
+        };
+        assert_eq!(
+            current_date.format.as_deref(),
+            Some("%Y-%m-%d %H:%M"),
+            "Current-date widgets should use the same default format as the existing page shell."
         );
     }
 }

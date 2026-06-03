@@ -1,6 +1,6 @@
 use crate::state::{
     PageLayoutV1, PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, QueryTableColumnV1,
-    RectV1, length_to_points,
+    RectV1, ReportAssetsV1, length_to_points,
 };
 
 /// Shared print-oriented page composition used by preview and PDF export.
@@ -8,6 +8,8 @@ use crate::state::{
 pub(crate) struct PageRenderPlanV1 {
     /// Title of the report being rendered.
     pub(crate) report_title: String,
+    /// Embedded image assets available to image widgets during rendering.
+    pub(crate) assets: ReportAssetsV1,
     /// Derived pages in the same order the report should render or print.
     pub(crate) pages: Vec<PageRenderPageV1>,
 }
@@ -64,6 +66,8 @@ pub(crate) struct PageRenderWidgetV1 {
 pub(crate) enum PageRenderWidgetKindV1 {
     /// Text frame object.
     TextFrame,
+    /// Current-date object.
+    CurrentDate,
     /// Line object.
     Line,
     /// Image frame object.
@@ -92,6 +96,7 @@ impl PageRenderError {
 pub(crate) fn derive_page_render_plan(
     report_title: &str,
     page_layout: &PageLayoutV1,
+    assets: &ReportAssetsV1,
     query_results: &[Option<&QueryResult>],
 ) -> Result<PageRenderPlanV1, PageRenderError> {
     let _ = query_results;
@@ -166,6 +171,7 @@ pub(crate) fn derive_page_render_plan(
 
     Ok(PageRenderPlanV1 {
         report_title: report_title.to_string(),
+        assets: assets.clone(),
         pages,
     })
 }
@@ -272,6 +278,7 @@ fn render_widget_from_object(object: &PageObjectV1) -> PageRenderWidgetV1 {
 fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
     match &object.kind {
         PageObjectKindV1::TextFrame(_) => PageRenderWidgetKindV1::TextFrame,
+        PageObjectKindV1::CurrentDate(_) => PageRenderWidgetKindV1::CurrentDate,
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
@@ -293,8 +300,8 @@ mod tests {
     };
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
     use crate::state::{
-        LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
-        RectV1, TextFrameObjectV1, TextRunV1,
+        LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
+        ReportAssetsV1, TextFrameObjectV1, TextRunV1,
     };
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]
@@ -304,8 +311,9 @@ mod tests {
             PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()),
             PageDefinitionV1::new_default("page-2".to_string(), "Page 2".to_string()),
         ];
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
 
         let pages = render_plan_pages(&plan);
         assert_eq!(pages.len(), 2);
@@ -379,8 +387,9 @@ mod tests {
         same_z.z_index = 2;
 
         layout.objects = vec![low, high, same_z];
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
         let widgets = &render_plan_pages(&plan)[0].widgets;
 
         assert_eq!(widgets.len(), 3);
@@ -411,8 +420,9 @@ mod tests {
             ),
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("table".to_string())),
         ));
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
         let first = render_plan_pages(&plan);
         let second = render_plan_pages(&plan);
 
@@ -451,8 +461,9 @@ mod tests {
             ),
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("beta".to_string())),
         ));
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
         let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
         let pdf_text = String::from_utf8_lossy(&pdf_bytes);
         let first_label_index = pdf_text.find(&plan.pages[0].label).unwrap();
@@ -491,8 +502,9 @@ mod tests {
                 table,
             }),
         ));
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
         assert_eq!(plan.pages.len(), 2);
         assert_eq!(plan.pages[0].role, PageRenderPageRoleV1::Primary);
         assert_eq!(plan.pages[1].role, PageRenderPageRoleV1::Continuation);

@@ -256,7 +256,7 @@ impl OpenReportState {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_RUNTIME_ZOOM_PERCENT, OpenReportState};
-    use crate::state::{QueryPart, ReportDefinition, ReportLayout, ReportQuery};
+    use crate::state::{QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery};
     use std::collections::HashMap;
 
     /// Builds a report definition with the requested number of named queries.
@@ -284,6 +284,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: DEFAULT_RUNTIME_ZOOM_PERCENT,
             prompts: Vec::new(),
         }

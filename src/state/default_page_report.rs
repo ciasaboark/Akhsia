@@ -1,7 +1,7 @@
 use super::report_layout::{
-    LengthV1, LineObjectV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
-    PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, StrokeV1, TextAlignmentV1,
-    TextFrameObjectV1, TextStyleV1,
+    CurrentDateObjectV1, LengthV1, LineObjectV1, PageDefinitionV1, PageLayoutV1,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+    RectV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextStyleV1,
 };
 
 /// Builds the default page layout shell for a report query.
@@ -12,7 +12,7 @@ pub(crate) fn build_default_page_layout_for_query(query_name: String) -> PageLay
         "page-1".to_string(),
         "Page 1".to_string(),
     )];
-    let mut title_frame = TextFrameObjectV1::report_title();
+    let mut title_frame = TextFrameObjectV1::literal(query_name.clone());
     title_frame.style = TextStyleV1 {
         font_size: LengthV1::points(14.0),
         bold: true,
@@ -30,7 +30,7 @@ pub(crate) fn build_default_page_layout_for_query(query_name: String) -> PageLay
         ),
         PageObjectKindV1::TextFrame(title_frame),
     ));
-    let mut date_frame = TextFrameObjectV1::generated_date(Some("%Y-%m-%d %H:%M".to_string()));
+    let mut date_frame = CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string()));
     date_frame.style = TextStyleV1 {
         font_size: LengthV1::points(10.0),
         alignment: TextAlignmentV1::Right,
@@ -45,7 +45,7 @@ pub(crate) fn build_default_page_layout_for_query(query_name: String) -> PageLay
             LengthV1::points(180.0),
             LengthV1::points(24.0),
         ),
-        PageObjectKindV1::TextFrame(date_frame),
+        PageObjectKindV1::CurrentDate(date_frame),
     );
     generated_date.z_index = 1;
     layout.objects.push(generated_date);
@@ -123,10 +123,10 @@ mod tests {
         assert_eq!(query_table_object.frame.y.value, 96.0);
 
         match &query_table_object.kind {
-            PageObjectKindV1::QueryTable(query_table) => {
-                assert_eq!(query_table.query_name, "sales");
-            }
-            _ => panic!("expected default page object to be a query table"),
+                PageObjectKindV1::QueryTable(query_table) => {
+                    assert_eq!(query_table.query_name, "sales");
+                }
+                _ => panic!("expected default page object to be a query table"),
         }
     }
 
@@ -158,23 +158,49 @@ mod tests {
 
         match &layout.objects[0].kind {
             PageObjectKindV1::TextFrame(text_frame) => {
-                assert_eq!(text_frame.runs, vec![TextRunV1::ReportTitle]);
+                assert_eq!(text_frame.runs, vec![TextRunV1::Literal {
+                    value: "sales".to_string(),
+                }]);
             }
-            _ => panic!("expected first object to be a report title text frame"),
+            _ => panic!("expected first object to be a literal text frame"),
         }
         match &layout.objects[1].kind {
-            PageObjectKindV1::TextFrame(text_frame) => {
-                assert!(matches!(
-                    text_frame.runs.as_slice(),
-                    [TextRunV1::GeneratedDate { .. }]
-                ));
+            PageObjectKindV1::CurrentDate(date) => {
+                assert_eq!(date.format.as_deref(), Some("%Y-%m-%d %H:%M"));
             }
-            _ => panic!("expected second object to be a generated date text frame"),
+            _ => panic!("expected second object to be a current date object"),
         }
         assert!(matches!(layout.objects[2].kind, PageObjectKindV1::Line(_)));
         assert!(matches!(
             layout.objects[3].kind,
             PageObjectKindV1::QueryTable(_)
         ));
+    }
+
+    /// Confirms the default layout uses a plain editable text frame for the report title.
+    #[test]
+    fn default_page_layout_uses_plain_text_frame_for_report_title() {
+        /*
+         * The title should stay editable as ordinary text so a user can rename
+         * it later without changing the widget type or losing text formatting.
+         */
+        let layout = build_default_page_layout_for_query("sales".to_string());
+        let title = layout
+            .objects
+            .iter()
+            .find(|object| object.id == "report-title")
+            .expect("Default layout should include the report title object.");
+
+        match &title.kind {
+            PageObjectKindV1::TextFrame(text_frame) => {
+                assert_eq!(
+                    text_frame.runs,
+                    vec![TextRunV1::Literal {
+                        value: "sales".to_string(),
+                    }]
+                );
+            }
+            _ => panic!("The report title should be a literal text frame, not a generated widget."),
+        }
     }
 }

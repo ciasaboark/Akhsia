@@ -431,8 +431,8 @@ mod tests {
         report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::state::{
-        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportDefinition,
-        ReportLayout, ReportQuery,
+        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
+        ReportDefinition, ReportLayout, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -460,6 +460,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }
@@ -789,6 +790,17 @@ impl SimpleComponent for AppModel {
                         .find(|report| report.id == report_id)
                     {
                         report.report.page_layout = Some(page_layout);
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageAssetsChanged { report_id, assets } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.report.assets = assets;
                         self.sync_shell_state();
                     }
                 }
@@ -1762,6 +1774,7 @@ impl AppModel {
             selected_schema: active_schema_name.clone(),
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: crate::state::ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: draft.prompts,
         };
@@ -3047,14 +3060,14 @@ fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
     } else {
         report_definition.connection_name = None;
     }
-    report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
-        report.active_schema_name.clone()
-    } else {
-        None
-    };
-    report_definition.sync_legacy_query_fields_from_first_query();
-    report_definition
-}
+        report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
+            report.active_schema_name.clone()
+        } else {
+            None
+        };
+        report_definition.sync_legacy_query_fields_from_first_query();
+        report_definition
+    }
 
 /// Applies saved runtime compatibility fields back to the open report state.
 fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &ReportDefinition) {
@@ -3062,6 +3075,7 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.selected_schema = saved_definition.selected_schema.clone();
     report.report.queries = saved_definition.queries.clone();
     report.report.page_layout = saved_definition.page_layout.clone();
+    report.report.assets = saved_definition.assets.clone();
     report.report.sync_legacy_query_fields_from_first_query();
 }
 

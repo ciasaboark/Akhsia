@@ -114,8 +114,8 @@ fn parameter_for_prompt(
 mod tests {
     use super::{ExecutableQuery, QueryParameter, build_executable_query};
     use crate::state::{
-        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportDefinition,
-        ReportLayout, ReportPrompt, ReportQuery,
+        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportAssetsV1,
+        ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -134,6 +134,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![
                 ReportPrompt {

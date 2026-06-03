@@ -156,7 +156,7 @@ pub(crate) fn default_layout_version() -> u32 {
 }
 
 /// Stores embedded assets for a report.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ReportAssetsV1 {
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) images: HashMap<String, ImageAssetV1>,
@@ -742,11 +742,45 @@ pub(crate) struct PageEditorSettingsV1 {
     pub(crate) show_grid: bool,
 }
 
+/// Returns the default opacity percentage for image widgets.
+pub(crate) fn default_image_opacity_percent() -> u8 {
+    100
+}
+
+/// Describes how an image frame scales its asset within the frame bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImageFitModeV1 {
+    /// Leaves the image at its intrinsic size.
+    None,
+    /// Stretches the image to fill the frame exactly.
+    Fill,
+    /// Scales the image to fit fully within the frame without cropping.
+    Contain,
+    /// Scales the image to cover the frame, cropping any overflow.
+    Cover,
+}
+
+impl Default for ImageFitModeV1 {
+    fn default() -> Self {
+        Self::Contain
+    }
+}
+
 /// Payload for an image frame that points at an image asset by ID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ImageFrameObjectV1 {
     /// ID of the image asset to display.
     pub(crate) asset_id: String,
+    /// Optional frame background color behind the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
+    /// Opacity percentage applied to the rendered image.
+    #[serde(default = "default_image_opacity_percent")]
+    pub(crate) opacity_percent: u8,
+    /// Scaling policy used to fit the image into the frame bounds.
+    #[serde(default)]
+    pub(crate) fit_mode: ImageFitModeV1,
 }
 
 /// Text fragment that can render literal text or generated report values.
@@ -847,6 +881,39 @@ impl TextFrameObjectV1 {
     }
 }
 
+/// Current-date payload with a stored format and the same visual fields a text frame uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CurrentDateObjectV1 {
+    /// Optional date/time format used when rendering the current date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) format: Option<String>,
+    /// Visual styling used when rendering the current date.
+    #[serde(default)]
+    pub(crate) style: TextStyleV1,
+    /// Optional fill color for the object bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
+    /// Optional border drawn around the object bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) border: Option<StrokeV1>,
+    /// Overflow behavior used when the rendered date does not fit the frame.
+    #[serde(default)]
+    pub(crate) overflow: TextOverflowModeV1,
+}
+
+impl CurrentDateObjectV1 {
+    /// Creates a current-date object with the supplied format and default visual fields.
+    pub(crate) fn new(format: Option<String>) -> Self {
+        Self {
+            format,
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+}
+
 /// Stores a line segment inside a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LineObjectV1 {
@@ -886,6 +953,8 @@ pub(crate) enum PageObjectKindV1 {
     ImageFrame(ImageFrameObjectV1),
     /// Text frame payload.
     TextFrame(TextFrameObjectV1),
+    /// Current-date payload.
+    CurrentDate(CurrentDateObjectV1),
     /// Line object payload.
     Line(LineObjectV1),
     /// Query table frame payload.
@@ -1114,13 +1183,14 @@ impl QueryTableColumnV1 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ColumnSizingModeV1, FrameOriginV1, HorizontalOverflowModeV1, ImageAssetV1,
-        ImageFrameObjectV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1,
-        PageFrameV1, PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageOrientationV1,
-        PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
-        RectV1, ReportAssetsV1, StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1,
-        TextRenderContextV1, TextRunV1, VerticalOverflowModeV1, default_alpha,
-        default_page_start_number, default_true,
+        ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
+        ImageAssetV1, ImageFrameObjectV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1,
+        PageDefinitionV1, PageFrameV1, PageGridPrintOrderV1, PageNumberScopeV1,
+        PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
+        QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
+        StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
+        TextRunV1, VerticalOverflowModeV1, default_alpha, default_page_start_number,
+        default_true,
     };
     use crate::app_settings::TableTextStylePreference;
 
@@ -1280,6 +1350,9 @@ mod tests {
     fn page_object_kind_serializes_with_snake_case_kind_tag() {
         let kind = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
             asset_id: "logo".to_string(),
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
         });
 
         let value = serde_json::to_value(kind).unwrap();
@@ -1368,6 +1441,9 @@ mod tests {
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
                 asset_id: "logo".to_string(),
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
             }),
         );
 
@@ -1627,6 +1703,37 @@ mod tests {
             panic!("The literal constructor should create a literal text run.");
         };
         assert_eq!(value, "Hello");
+    }
+
+    /// Confirms current-date page objects use their own serialized kind tag instead of text-frame tags.
+    #[test]
+    fn current_date_page_object_serializes_with_distinct_kind_tag() {
+        let object = PageObjectV1::new(
+            "date-object".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(10.0),
+                LengthV1::points(20.0),
+                LengthV1::points(80.0),
+                LengthV1::points(24.0),
+            ),
+            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some(
+                "%Y-%m-%d".to_string(),
+            ))),
+        );
+        let value = serde_json::to_value(object)
+            .expect("Current-date objects should serialize to JSON cleanly.");
+
+        assert_eq!(
+            value.get("kind").and_then(|value| value.as_str()),
+            Some("current_date"),
+            "The current-date widget must stay distinct from text frames on disk."
+        );
+        assert_eq!(
+            value.get("format").and_then(|value| value.as_str()),
+            Some("%Y-%m-%d"),
+            "The current-date format should round-trip through its own payload."
+        );
     }
 
     /// Confirms generated-value constructors create stable report title and date runs.

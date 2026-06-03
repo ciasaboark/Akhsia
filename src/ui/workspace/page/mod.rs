@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use self::layout_adapter::PageSetSummary;
-use crate::state::{PageLayoutV1, QueryResult};
+use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
@@ -39,6 +39,7 @@ pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
 pub(crate) fn build_page_layout_widget(
     report_id: u64,
     page_layout: Option<&PageLayoutV1>,
+    report_assets: &ReportAssetsV1,
     report_title: &str,
     query_names: &[String],
     _query_results: &[Option<&QueryResult>],
@@ -46,9 +47,12 @@ pub(crate) fn build_page_layout_widget(
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
     let page_sets = Rc::new(RefCell::new(match page_layout {
-        Some(page_layout) => layout_adapter::page_sets_from_layout(page_layout, query_names),
-        None => layout_adapter::generated_page_sets_for_queries(query_names),
+        Some(page_layout) => {
+            layout_adapter::page_sets_from_layout(page_layout, query_names, report_assets)
+        }
+        None => layout_adapter::generated_page_sets_for_queries(query_names, report_assets),
     }));
+    let editor_behavior = Rc::new(RefCell::new(editor::EditorBehaviorState::default()));
     let report_title = report_title.to_string();
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.set_hexpand(true);
@@ -56,7 +60,7 @@ pub(crate) fn build_page_layout_widget(
     root.add_css_class("page-layout-root");
     let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     breadcrumb.set_valign(gtk::Align::Center);
-    root.append(&build_header_row(&breadcrumb));
+    root.append(&build_header_row(&breadcrumb, editor_behavior.clone()));
 
     let content_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content_host.set_hexpand(true);
@@ -69,6 +73,7 @@ pub(crate) fn build_page_layout_widget(
         page_sets,
         report_id,
         report_title,
+        editor_behavior,
         input_sender,
     );
 
@@ -76,7 +81,10 @@ pub(crate) fn build_page_layout_widget(
 }
 
 /// Builds the page-layout navigation header shared by all page-layout subviews.
-fn build_header_row(breadcrumb: &gtk::Box) -> gtk::Box {
+fn build_header_row(
+    breadcrumb: &gtk::Box,
+    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
+) -> gtk::Box {
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header.add_css_class("page-layout-header");
     header.set_hexpand(true);
@@ -87,14 +95,60 @@ fn build_header_row(breadcrumb: &gtk::Box) -> gtk::Box {
     spacer.set_hexpand(true);
     header.append(&spacer);
 
-    let add_button = gtk::Button::with_label("Add Page Set");
-    add_button.set_sensitive(false);
-    add_button.set_tooltip_text(Some(
-        "Page set creation will be enabled after editable page layouts are stored in memory.",
+    header.append(&build_behavior_toggle(
+        "view-grid-symbolic",
+        "Snap to grid",
+        editor_behavior.clone(),
+        |behavior| behavior.snap_to_grid,
+        |behavior, value| behavior.snap_to_grid = value,
     ));
-    header.append(&add_button);
+    header.append(&build_behavior_toggle(
+        "crosshair-symbolic",
+        "Snap to nearby objects",
+        editor_behavior.clone(),
+        |behavior| behavior.snap_to_objects,
+        |behavior, value| behavior.snap_to_objects = value,
+    ));
+    header.append(&build_behavior_toggle(
+        "format-indent-less-symbolic",
+        "Snap to margins",
+        editor_behavior.clone(),
+        |behavior| behavior.snap_to_margins,
+        |behavior, value| behavior.snap_to_margins = value,
+    ));
+    header.append(&build_behavior_toggle(
+        "grid-symbolic",
+        "Show grid overlay",
+        editor_behavior,
+        |behavior| behavior.show_grid_overlay,
+        |behavior, value| behavior.show_grid_overlay = value,
+    ));
 
     header
+}
+
+/// Builds one toggle button used to control page-layout editor behavior.
+fn build_behavior_toggle<FGet, FSet>(
+    icon_name: &str,
+    tooltip: &str,
+    behavior: Rc<RefCell<editor::EditorBehaviorState>>,
+    get: FGet,
+    set: FSet,
+) -> gtk::ToggleButton
+where
+    FGet: Fn(&editor::EditorBehaviorState) -> bool + 'static,
+    FSet: Fn(&mut editor::EditorBehaviorState, bool) + 'static,
+{
+    let button = gtk::ToggleButton::new();
+    button.set_tooltip_text(Some(tooltip));
+    button.set_active(get(&behavior.borrow()));
+    let image = gtk::Image::from_icon_name(icon_name);
+    button.set_child(Some(&image));
+    button.connect_toggled(move |button| {
+        set(&mut behavior.borrow_mut(), button.is_active());
+        editor::queue_active_page_editor_redraw();
+    });
+    button
 }
 
 /// Shows the page-set browser and makes the breadcrumb represent the top-level view.
@@ -104,6 +158,7 @@ fn show_page_set_list(
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_id: u64,
     report_title: String,
+    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
 ) {
     clear_box_children(content_host);
@@ -131,6 +186,7 @@ fn show_page_set_list(
             page_sets_for_edit.clone(),
             report_id,
             report_title_for_edit.clone(),
+            editor_behavior.clone(),
             input_sender_for_edit.clone(),
             page_set,
         );
@@ -145,6 +201,7 @@ fn show_page_set_editor(
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_id: u64,
     report_title: String,
+    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
     page_set: PageSetSummary,
 ) {
@@ -155,6 +212,7 @@ fn show_page_set_editor(
         page_sets.clone(),
         report_id,
         report_title.clone(),
+        editor_behavior.clone(),
         input_sender.clone(),
         &page_set.name,
     );
@@ -173,6 +231,7 @@ fn show_page_set_editor(
         page_set,
         report_id,
         &report_title,
+        editor_behavior,
         input_sender,
         on_objects_changed,
     );
@@ -228,6 +287,7 @@ fn show_page_set_editor_breadcrumb(
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_id: u64,
     report_title: String,
+    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
     page_set_name: &str,
 ) {
@@ -242,6 +302,7 @@ fn show_page_set_editor_breadcrumb(
             page_sets.clone(),
             report_id,
             report_title.clone(),
+            editor_behavior.clone(),
             input_sender.clone(),
         );
     });

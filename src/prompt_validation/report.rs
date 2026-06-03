@@ -146,8 +146,8 @@ fn collect_prompt_names_for_query(
 mod tests {
     use crate::prompt_validation::{PromptValidationStatus, validate_prompt_references};
     use crate::state::{
-        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportDefinition, ReportLayout,
-        ReportPrompt, ReportQuery,
+        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportAssetsV1,
+        ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
 
     use super::validate_report_prompts;
@@ -268,6 +268,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }

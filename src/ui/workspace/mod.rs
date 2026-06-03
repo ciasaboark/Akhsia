@@ -17,8 +17,8 @@ use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
-    AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportLayout,
-    ReportPreview, ReportSelection,
+    AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
+    ReportLayout, ReportPreview, ReportSelection,
 };
 
 /// Returns the shell action capabilities for one report layout.
@@ -159,6 +159,11 @@ pub(crate) enum WorkspaceInput {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
+    /// Stores changed embedded assets for one page-layout report.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
+    },
     /// Requests undo from the active rendered report view.
     UndoActiveEdit,
     /// Requests redo from the active rendered report view.
@@ -202,6 +207,11 @@ pub(crate) enum WorkspaceOutput {
     PageLayoutChanged {
         report_id: u64,
         page_layout: PageLayoutV1,
+    },
+    /// Reports that a page-layout report's embedded assets changed.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
     },
     /// Updates app-level undo/redo availability for one rendered report.
     PageEditHistoryChanged {
@@ -482,6 +492,11 @@ impl SimpleComponent for WorkspaceHostComponent {
                     })
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::PageAssetsChanged { report_id, assets } => {
+                sender
+                    .output(WorkspaceOutput::PageAssetsChanged { report_id, assets })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
             WorkspaceInput::UndoActiveEdit => {
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
                     page::undo_active_page_editor()
@@ -647,6 +662,7 @@ impl WorkspaceHostComponent {
             &self.state.view_table_body_style(),
             active_report.id,
             active_report.report.page_layout.as_ref(),
+            &active_report.report.assets,
             &active_report
                 .report
                 .queries_for_storage()
@@ -1120,6 +1136,7 @@ fn build_active_report_widget(
     body_style: &TableTextStylePreference,
     report_id: u64,
     page_layout: Option<&PageLayoutV1>,
+    report_assets: &ReportAssetsV1,
     query_names: &[String],
     report_title: &str,
     active_query_index: usize,
@@ -1158,6 +1175,7 @@ fn build_active_report_widget(
             widget: page::build_page_layout_widget(
                 report_id,
                 page_layout,
+                report_assets,
                 report_title,
                 query_names,
                 &query_views
@@ -1505,6 +1523,12 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: alpha(@theme_fg_color, 0.035);
         }
 
+        box.page-layout-sidebar {
+            border-right: 1px solid alpha(@theme_fg_color, 0.12);
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
         box.page-layout-header {
             padding: 8px 12px;
             border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
@@ -1558,6 +1582,77 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             border-left: 1px solid alpha(@theme_fg_color, 0.12);
             background-image: none;
             background-color: @theme_bg_color;
+        }
+
+        box.page-layout-widget-tree {
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        button.page-layout-tree-icon,
+        menubutton.page-layout-tree-icon {
+            min-width: 28px;
+            min-height: 28px;
+            padding: 0;
+            border: none;
+            border-radius: 6px;
+            background-image: none;
+            background-color: transparent;
+            box-shadow: none;
+        }
+
+        button.page-layout-tree-icon:hover,
+        menubutton.page-layout-tree-icon:hover {
+            background-color: alpha(@accent_color, 0.10);
+        }
+
+        button.page-layout-tree-row {
+            min-height: 28px;
+            padding: 0;
+            border-radius: 6px;
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+        }
+
+        button.page-layout-tree-row:hover {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-hover {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected {
+            background-color: alpha(@accent_color, 0.18);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected.page-layout-tree-row-hover {
+            background-color: alpha(@accent_color, 0.22);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
+            color: @theme_fg_color;
+        }
+
+        label.page-layout-tree-row-label {
+            padding: 4px 8px;
+            border-radius: 4px;
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-hover label.page-layout-tree-row-label {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
+            background-color: alpha(@accent_color, 0.18);
+        }
+
+        label.page-layout-tree-branch {
+            padding: 0;
+            color: alpha(@theme_fg_color, 0.35);
+            font-family: monospace;
         }
 
         label.page-layout-validation-error {

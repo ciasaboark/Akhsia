@@ -1,4 +1,5 @@
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
+use crate::image_support::{decode_image_asset, decoded_image_to_cairo_surface, fit_image_to_frame};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
@@ -6,7 +7,8 @@ use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
 use super::render_plan::derive_page_render_plan;
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use crate::state::{
-    LineObjectV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextFrameObjectV1,
+    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
+    PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1,
     TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
 };
 
@@ -30,7 +32,8 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
         objects: page_set.objects.clone(),
         ..PageLayoutV1::default()
     };
-    let plan = derive_page_render_plan(report_title, &layout, &[]).ok()?;
+    let assets = page_set.assets.borrow();
+    let plan = derive_page_render_plan(report_title, &layout, &assets, &[]).ok()?;
     let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).ok()?;
     let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
     let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
@@ -98,11 +101,12 @@ fn draw_page_set(
     scale: f64,
 ) {
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    let assets = page_set.assets.borrow();
     draw_page_shell(context, page_width, page_height, scale);
     draw_margin_guides(context, page_set, scale);
 
     for object in sorted_visible_objects(page_set) {
-        draw_page_object(context, object, report_title, scale);
+        draw_page_object(context, object, report_title, scale, &assets);
     }
 }
 
@@ -154,11 +158,16 @@ fn draw_page_object(
     object: &PageObjectV1,
     report_title: &str,
     scale: f64,
+    assets: &ReportAssetsV1,
 ) {
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
             draw_text_frame(context, &rect, text_frame, report_title, scale);
+        }
+        PageObjectKindV1::CurrentDate(current_date) => {
+            let rect = scaled_rect(&object.top_left_rect(), scale);
+            draw_current_date(context, &rect, current_date, scale);
         }
         PageObjectKindV1::Line(line) => draw_line(context, line, scale),
         PageObjectKindV1::QueryTable(query_table) => {
@@ -172,13 +181,9 @@ fn draw_page_object(
             context.move_to(rect.x + 4.0, rect.y + 12.0);
             let _ = context.show_text(&query_table.query_name);
         }
-        PageObjectKindV1::ImageFrame(_) => {
+        PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            context.set_source_rgba(0.45, 0.45, 0.45, 0.14);
-            context.rectangle(rect.x, rect.y, rect.width, rect.height);
-            let _ = context.fill_preserve();
-            context.set_source_rgb(0.45, 0.45, 0.45);
-            let _ = context.stroke();
+            draw_image_frame(context, &rect, image_frame, assets);
         }
     }
 }
@@ -224,6 +229,94 @@ fn draw_text_frame(
     let _ = context.restore();
 }
 
+/// Draws one current-date object in scaled page coordinates.
+fn draw_current_date(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    current_date: &CurrentDateObjectV1,
+    scale: f64,
+) {
+    draw_text_frame_background_like(context, rect, current_date.background_color.as_deref());
+    let text = current_date_text(&current_date.format);
+    if text.is_empty() {
+        return;
+    }
+
+    let _ = context.save();
+    if matches!(current_date.overflow, TextOverflowModeV1::Clip) {
+        context.rectangle(rect.x, rect.y, rect.width, rect.height);
+        context.clip();
+    }
+
+    apply_text_style(context, &current_date.style, scale);
+    let extents = context.text_extents(&text).ok();
+    let text_width = extents
+        .as_ref()
+        .map(|extents| extents.width())
+        .unwrap_or(0.0);
+    let text_height = extents
+        .as_ref()
+        .map(|extents| extents.height())
+        .unwrap_or(length_to_points(current_date.style.font_size) * scale);
+    context.move_to(
+        aligned_text_x(rect, text_width, current_date.style.alignment),
+        rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height,
+    );
+    let _ = context.show_text(&text);
+    let _ = context.restore();
+}
+
+/// Draws one image frame using the embedded asset map and frame scaling rules.
+fn draw_image_frame(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    image_frame: &ImageFrameObjectV1,
+    assets: &ReportAssetsV1,
+) {
+    if let Some(color) = &image_frame.background_color
+        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+    {
+        context.set_source_rgb(red, green, blue);
+        context.rectangle(rect.x, rect.y, rect.width, rect.height);
+        let _ = context.fill();
+    }
+
+    let Some(asset) = assets.find_image(image_frame.asset_id.as_str()) else {
+        return;
+    };
+    let Ok(decoded) = decode_image_asset(asset) else {
+        return;
+    };
+    let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
+        return;
+    };
+    let placement = fit_image_to_frame(
+        image_frame.fit_mode,
+        rect.width,
+        rect.height,
+        decoded.width,
+        decoded.height,
+    );
+    let opacity = f64::from(image_frame.opacity_percent.min(100)) / 100.0;
+    let _ = context.save();
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    context.clip();
+    context.translate(rect.x + placement.x, rect.y + placement.y);
+    if placement.width > 0.0 && placement.height > 0.0 {
+        context.scale(
+            placement.width / decoded.width.max(1) as f64,
+            placement.height / decoded.height.max(1) as f64,
+        );
+        let _ = context.set_source_surface(&surface, 0.0, 0.0);
+        let _ = context.paint_with_alpha(opacity);
+    }
+    let _ = context.restore();
+
+    context.set_source_rgba(0.45, 0.45, 0.45, 0.8);
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.stroke();
+}
+
 /// Applies saved text style values to a Cairo context.
 fn apply_text_style(context: &gtk::cairo::Context, style: &TextStyleV1, scale: f64) {
     let slant = if style.italic {
@@ -252,6 +345,27 @@ fn aligned_text_x(rect: &ScaledRect, text_width: f64, alignment: TextAlignmentV1
     }
 }
 
+/// Returns the current generated date text used by preview-only page rendering.
+fn current_generated_date_text() -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    now.format("%Y-%m-%d %H:%M")
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Formats the current date with an optional saved format string.
+fn current_date_text(format: &Option<String>) -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
+    now.format(format)
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
 /// Parses a six-digit hex color into normalized Cairo channel values.
 fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
     let hex = value.strip_prefix('#')?;
@@ -269,12 +383,23 @@ fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
-/// Returns the current generated date text used by preview-only page rendering.
-fn current_generated_date_text() -> String {
-    gtk::glib::DateTime::now_local()
-        .and_then(|date_time| date_time.format("%Y-%m-%d %H:%M"))
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+/// Draws a filled background for text-like page objects.
+fn draw_text_frame_background_like(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    color: Option<&str>,
+) {
+    let Some(color) = color else {
+        return;
+    };
+    let Some((red, green, blue, alpha)) = parse_hex_color(color) else {
+        return;
+    };
+    let _ = context.save();
+    context.set_source_rgba(red, green, blue, alpha);
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = context.fill();
+    let _ = context.restore();
 }
 
 /// Draws a line object in scaled page coordinates.

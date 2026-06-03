@@ -68,6 +68,11 @@ pub(crate) enum ShellOutput {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
+    /// Reports that a page-layout report's embedded assets changed.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
+    },
     /// Reports updated undo/redo availability for one report view.
     PageEditHistoryChanged {
         report_id: u64,
@@ -312,6 +317,11 @@ impl SimpleComponent for ShellComponent {
                             can_redo,
                             is_dirty,
                         })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageAssetsChanged { report_id, assets } => {
+                    sender
+                        .output(ShellOutput::PageAssetsChanged { report_id, assets })
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::Command(command) => {

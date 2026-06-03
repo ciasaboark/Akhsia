@@ -232,6 +232,9 @@ mod tests {
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
                 asset_id: " ".to_string(),
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
             }),
         ));
 
@@ -262,6 +265,9 @@ mod tests {
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
                 asset_id: "logo".to_string(),
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
             }),
         ));
         let assets = ReportAssetsV1::default();

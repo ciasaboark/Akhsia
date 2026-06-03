@@ -37,7 +37,7 @@ pub(crate) fn save_report(
             } else {
                 Some(report.prompts.clone())
             },
-            assets: ReportAssetsV1::default(),
+            assets: report.assets.clone(),
         },
         last_run: None,
         preview: preview.map(StoredPreview::from),
@@ -367,6 +367,7 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
         selected_schema: stored_report.report.selected_schema,
         layout: stored_report.report.layout,
         page_layout: None,
+        assets: ReportAssetsV1::default(),
         zoom_percent: stored_report.report.zoom_percent,
         prompts: stored_report.report.prompts,
     })
@@ -442,6 +443,7 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         selected_schema: report.selected_schema,
         layout,
         page_layout,
+        assets: report.assets,
         zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
         prompts: report.prompts.unwrap_or_default(),
     })
@@ -939,6 +941,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -976,6 +979,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Page,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1038,6 +1042,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Page,
             page_layout: Some(page_layout),
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1341,6 +1346,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Page,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1449,6 +1455,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Page,
             page_layout: Some(page_layout),
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1554,6 +1561,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1625,6 +1633,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![crate::state::ReportPrompt {
                 variable_name: String::from("customer_name"),
@@ -1713,6 +1722,7 @@ mod tests {
             selected_schema: None,
             layout: ReportLayout::Table,
             page_layout: None,
+            assets: ReportAssetsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };

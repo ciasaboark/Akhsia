@@ -1,12 +1,18 @@
+use std::collections::HashMap;
+
+use crate::image_support::{
+    decode_image_asset, decoded_image_to_pdf_bytes, fit_image_to_frame,
+};
 use crate::state::{
-    PageObjectKindV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryTableColumnV1,
-    TextFrameObjectV1, TextRenderContextV1, TextStyleV1, length_to_points,
+    CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
+    PaperSizeV1, QueryTableColumnV1, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1,
+    TextStyleV1, length_to_points,
 };
 use crate::ui::workspace::page::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
     paginate_query_table_columns,
 };
-use pdf_writer::{Name, Pdf, Rect, Ref};
+use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
 
 /// Human-readable error returned when PDF export cannot be assembled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,9 +49,41 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
         next_ref += 1;
         let font_ref = Ref::new(next_ref);
         next_ref += 1;
+        let mut image_specs = Vec::new();
+
+        for widget in &page.widgets {
+            if let (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) =
+                (&widget.kind, &widget.source)
+                && let Some(spec) =
+                    build_image_xobject_spec(widget, image_frame, &plan.assets, &mut next_ref)
+                {
+                    next_ref = spec.next_ref;
+                    image_specs.push(spec.spec);
+            }
+        }
 
         let (page_width, page_height) = page_size_points(&page.page_setup);
         pdf.type1_font(font_ref).base_font(Name(b"Helvetica"));
+        for image_spec in &image_specs {
+            let mut image = pdf.image_xobject(image_spec.image_ref, &image_spec.rgb);
+            image.width(image_spec.width as i32);
+            image.height(image_spec.height as i32);
+            image.color_space().device_rgb();
+            image.bits_per_component(8);
+            if let Some(mask_ref) = image_spec.mask_ref {
+                image.s_mask(mask_ref);
+            }
+            image.finish();
+
+            if let Some(alpha) = &image_spec.alpha && let Some(mask_ref) = image_spec.mask_ref {
+                let mut mask = pdf.image_xobject(mask_ref, alpha);
+                mask.width(image_spec.width as i32);
+                mask.height(image_spec.height as i32);
+                mask.color_space().device_gray();
+                mask.bits_per_component(8);
+                mask.finish();
+            }
+        }
         {
             let mut page_builder = pdf.page(page_ref);
             page_builder
@@ -60,10 +98,26 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
                 .resources()
                 .fonts()
                 .pair(Name(b"F1"), font_ref);
+            for image_spec in &image_specs {
+                page_builder
+                    .resources()
+                    .x_objects()
+                    .pair(Name(image_spec.name.as_bytes()), image_spec.image_ref);
+            }
             page_builder.contents(contents_ref);
         }
 
-        let content = build_page_content(page, page_width, page_height, plan.report_title.as_str());
+        let image_specs = image_specs
+            .into_iter()
+            .map(|spec| (spec.name.clone(), spec))
+            .collect::<HashMap<_, _>>();
+        let content = build_page_content(
+            page,
+            page_width,
+            page_height,
+            plan.report_title.as_str(),
+            &image_specs,
+        );
         pdf.stream(contents_ref, &content);
         page_refs.push(page_ref);
     }
@@ -81,6 +135,7 @@ fn build_page_content(
     page_width: f64,
     page_height: f64,
     report_title: &str,
+    image_specs: &HashMap<String, ImageXObjectSpec>,
 ) -> Vec<u8> {
     let mut content = String::new();
     push_line(&mut content, "q");
@@ -117,19 +172,31 @@ fn build_page_content(
                     report_title,
                 );
             }
+            (PageRenderWidgetKindV1::CurrentDate, PageObjectKindV1::CurrentDate(current_date)) => {
+                build_current_date_content(
+                    &mut content,
+                    &current_date,
+                    &widget.bounds,
+                    page_height,
+                );
+            }
             (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => {
                 build_line_content(&mut content, &line, page_height);
             }
-            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(_)) => {
-                build_placeholder_box(
-                    &mut content,
-                    &widget.bounds,
-                    page_height,
-                    "Image",
-                    0.42,
-                    0.42,
-                    0.42,
-                );
+            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) => {
+                if let Some(spec) = image_specs.get(&widget.object_id) {
+                    build_image_content(&mut content, widget, image_frame, spec, page_height);
+                } else {
+                    build_placeholder_box(
+                        &mut content,
+                        &widget.bounds,
+                        page_height,
+                        "Image",
+                        0.42,
+                        0.42,
+                        0.42,
+                    );
+                }
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 build_query_table_content(
@@ -199,6 +266,151 @@ fn build_text_frame_content(
         rect.0 + 4.0,
         rect.1 + rect.3 - 4.0,
     );
+}
+
+/// Draws one current-date object into the PDF content stream.
+fn build_current_date_content(
+    content: &mut String,
+    current_date: &CurrentDateObjectV1,
+    bounds: &crate::state::RectV1,
+    page_height: f64,
+) {
+    let rect = page_rect(bounds, page_height);
+    if let Some(color) = &current_date.background_color
+        && let Some((red, green, blue)) = parse_hex_color(color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+        push_rect_fill(content, rect.0, rect.1, rect.2, rect.3);
+    }
+
+    if let Some(border) = &current_date.border
+        && let Some((red, green, blue)) = parse_hex_color(&border.color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+        push_line(content, &format!("{:.2} w", length_to_points(border.width).max(0.5)));
+        push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
+    }
+
+    let text = current_date_text(&current_date.format);
+    if text.is_empty() {
+        return;
+    }
+
+    push_pdf_text(
+        content,
+        &text,
+        &current_date.style,
+        rect.0 + 4.0,
+        rect.1 + rect.3 - 4.0,
+    );
+}
+
+/// Stores one prepared PDF image resource and its encoded bytes.
+struct ImageXObjectSpec {
+    /// PDF resource name used by the content stream.
+    name: String,
+    /// Indirect object reference for the image resource.
+    image_ref: Ref,
+    /// Optional soft-mask reference used to preserve transparency.
+    mask_ref: Option<Ref>,
+    /// Image width in pixels.
+    width: u32,
+    /// Image height in pixels.
+    height: u32,
+    /// Raw RGB samples used by the PDF image stream.
+    rgb: Vec<u8>,
+    /// Raw alpha samples used as the soft mask stream when transparency is present.
+    alpha: Option<Vec<u8>>,
+}
+
+/// Captures one image resource together with the next free object reference.
+struct PreparedImageXObject {
+    /// Prepared image resource data.
+    spec: ImageXObjectSpec,
+    /// Next available indirect object reference after reserving the image.
+    next_ref: i32,
+}
+
+/// Prepares one image frame for PDF output when the embedded asset can be decoded.
+fn build_image_xobject_spec(
+    widget: &PageRenderWidgetV1,
+    image_frame: &ImageFrameObjectV1,
+    assets: &ReportAssetsV1,
+    next_ref: &mut i32,
+) -> Option<PreparedImageXObject> {
+    let asset = assets.find_image(image_frame.asset_id.as_str())?;
+    let decoded = decode_image_asset(asset).ok()?;
+    let (rgb, mut alpha) = decoded_image_to_pdf_bytes(&decoded);
+    let opacity = image_frame.opacity_percent.min(100);
+    if opacity < 100 {
+        for value in &mut alpha {
+            *value = (((u16::from(*value) * u16::from(opacity)) + 50) / 100) as u8;
+        }
+    }
+
+    let image_ref = Ref::new(*next_ref);
+    *next_ref += 1;
+    let mask_ref = if alpha.iter().all(|value| *value == 255) {
+        None
+    } else {
+        let mask_ref = Ref::new(*next_ref);
+        *next_ref += 1;
+        Some(mask_ref)
+    };
+
+    Some(PreparedImageXObject {
+        spec: ImageXObjectSpec {
+            name: widget.object_id.clone(),
+            image_ref,
+            mask_ref,
+            width: decoded.width,
+            height: decoded.height,
+            rgb,
+            alpha: if mask_ref.is_some() { Some(alpha) } else { None },
+        },
+        next_ref: *next_ref,
+    })
+}
+
+/// Draws one image widget into the PDF content stream.
+fn build_image_content(
+    content: &mut String,
+    widget: &PageRenderWidgetV1,
+    image_frame: &ImageFrameObjectV1,
+    image_spec: &ImageXObjectSpec,
+    page_height: f64,
+) {
+    let rect = page_rect(&widget.bounds, page_height);
+    if let Some(color) = &image_frame.background_color
+        && let Some((red, green, blue)) = parse_hex_color(color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+        push_rect_fill(content, rect.0, rect.1, rect.2, rect.3);
+    }
+
+    let placement = fit_image_to_frame(
+        image_frame.fit_mode,
+        rect.2,
+        rect.3,
+        image_spec.width,
+        image_spec.height,
+    );
+    if placement.width <= 0.0 || placement.height <= 0.0 {
+        return;
+    }
+
+    let draw_x = rect.0 + placement.x;
+    let draw_y = rect.1 + rect.3 - placement.y - placement.height;
+    push_line(content, "q");
+    push_line(
+        content,
+        &format!(
+            "{:.2} 0 0 {:.2} {:.2} {:.2} cm",
+            placement.width, placement.height, draw_x, draw_y
+        ),
+    );
+    push_line(content, &format!("/{name} Do", name = image_spec.name));
+    push_line(content, "Q");
 }
 
 /// Draws one line object into the PDF content stream.
@@ -335,8 +547,21 @@ fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
 
 /// Returns the current generated date string used for PDF-only report rendering.
 fn current_generated_date_text() -> String {
-    relm4::gtk::glib::DateTime::now_local()
-        .and_then(|date_time| date_time.format("%Y-%m-%d %H:%M"))
+    let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    now.format("%Y-%m-%d %H:%M")
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Formats the current date with an optional saved format string.
+fn current_date_text(format: &Option<String>) -> String {
+    let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
+    now.format(format)
         .map(|text| text.to_string())
         .unwrap_or_default()
 }
@@ -395,7 +620,7 @@ mod tests {
     use super::render_page_render_plan_to_pdf_bytes;
     use crate::state::{
         LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
-        TextFrameObjectV1,
+        ReportAssetsV1, TextFrameObjectV1,
     };
     use crate::ui::workspace::page::derive_page_render_plan;
 
@@ -424,8 +649,9 @@ mod tests {
         ];
         layout.objects.push(text_object("a", "page-a", "Alpha"));
         layout.objects.push(text_object("b", "page-b", "Beta"));
+        let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Preview Report", &layout, &[]).unwrap();
+        let plan = derive_page_render_plan("Preview Report", &layout, &assets, &[]).unwrap();
         let bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let first = text.find(&plan.pages[0].label).unwrap();

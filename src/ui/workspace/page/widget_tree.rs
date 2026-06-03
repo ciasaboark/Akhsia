@@ -11,6 +11,45 @@ use crate::state::{
     TextFrameObjectV1, TextRunV1,
 };
 
+/// Identifies a new widget the page-tree popup can create.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageWidgetCreationKindV1 {
+    /// Creates a blank literal text frame.
+    Text,
+    /// Creates a current-date widget.
+    CurrentDate,
+    /// Creates a line widget.
+    Line,
+    /// Creates an image widget.
+    Image,
+    /// Creates a query table widget.
+    QueryTable,
+}
+
+impl PageWidgetCreationKindV1 {
+    /// Returns the user-facing label shown in the add-widget popup.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::CurrentDate => "Current Date",
+            Self::Line => "Line",
+            Self::Image => "Image",
+            Self::QueryTable => "Query Table",
+        }
+    }
+
+    /// Returns the popup choices in the order the UI should display them.
+    pub(crate) fn all() -> [Self; 5] {
+        [
+            Self::Text,
+            Self::CurrentDate,
+            Self::Line,
+            Self::Image,
+            Self::QueryTable,
+        ]
+    }
+}
+
 /// Describes one row in the page-set widget tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SelectableNodeV1 {
@@ -52,6 +91,8 @@ pub(crate) fn show_widget_tree_sidebar(
     objects: &[PageObjectV1],
     selection_state: Rc<RefCell<SelectionStateV1>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
+    on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
+    on_move_selection_z: impl Fn(i32) + Clone + 'static,
     on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
     on_tree_changed: impl Fn() + Clone + 'static,
 ) {
@@ -61,6 +102,8 @@ pub(crate) fn show_widget_tree_sidebar(
         objects,
         selection_state,
         expanded_widget_ids,
+        on_widget_added,
+        on_move_selection_z,
         on_selection_changed,
         on_tree_changed,
     );
@@ -69,10 +112,12 @@ pub(crate) fn show_widget_tree_sidebar(
 
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
 pub(crate) fn build_widget_tree_sidebar(
-    report_title: &str,
+    _report_title: &str,
     objects: &[PageObjectV1],
     selection_state: Rc<RefCell<SelectionStateV1>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
+    on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
+    on_move_selection_z: impl Fn(i32) + Clone + 'static,
     on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
     on_tree_changed: impl Fn() + Clone + 'static,
 ) -> gtk::Widget {
@@ -81,22 +126,12 @@ pub(crate) fn build_widget_tree_sidebar(
     root.set_vexpand(true);
     root.add_css_class("page-layout-widget-tree");
 
-    let header = gtk::Label::new(Some("Components"));
-    header.set_xalign(0.0);
-    header.set_margin_top(14);
-    header.set_margin_bottom(8);
-    header.set_margin_start(14);
-    header.set_margin_end(14);
-    header.add_css_class("heading");
+    let header = build_widget_tree_header(
+        selection_state.clone(),
+        on_widget_added,
+        on_move_selection_z,
+    );
     root.append(&header);
-
-    let report_label = gtk::Label::new(Some(report_title));
-    report_label.set_xalign(0.0);
-    report_label.set_margin_start(14);
-    report_label.set_margin_end(14);
-    report_label.set_margin_bottom(8);
-    report_label.add_css_class("dim-label");
-    root.append(&report_label);
 
     let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
     list.set_hexpand(true);
@@ -107,15 +142,16 @@ pub(crate) fn build_widget_tree_sidebar(
 
     let nodes = build_widget_tree_nodes(objects, &expanded_widget_ids.borrow());
     let flattened_targets = flatten_tree_targets(&nodes);
-    for node in &nodes {
+    for (index, node) in nodes.iter().enumerate() {
         append_tree_node(
             &list,
             node,
+            index + 1 == nodes.len(),
             &selection_state,
             &expanded_widget_ids,
             &flattened_targets,
-            on_selection_changed.clone(),
             on_tree_changed.clone(),
+            on_selection_changed.clone(),
         );
     }
 
@@ -136,6 +172,92 @@ pub(crate) fn build_widget_tree_sidebar(
     }
 
     root.upcast()
+}
+
+/// Builds the widget-tree header line with move and add controls.
+fn build_widget_tree_header(
+    _selection_state: Rc<RefCell<SelectionStateV1>>,
+    on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
+    on_move_selection_z: impl Fn(i32) + Clone + 'static,
+) -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.set_margin_top(14);
+    header.set_margin_bottom(8);
+    header.set_margin_start(14);
+    header.set_margin_end(14);
+
+    let title = gtk::Label::new(Some("Page Components"));
+    title.set_xalign(0.0);
+    title.add_css_class("heading");
+    header.append(&title);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    header.append(&spacer);
+
+    let move_up = gtk::Button::new();
+    move_up.set_tooltip_text(Some("Move selected widget up"));
+    move_up.set_child(Some(&gtk::Image::from_icon_name("go-up-symbolic")));
+    move_up.add_css_class("flat");
+    move_up.add_css_class("page-layout-tree-icon");
+    move_up.set_sensitive(false);
+    {
+        let on_move_selection_z = on_move_selection_z.clone();
+        move_up.connect_clicked(move |_| {
+            on_move_selection_z(1);
+        });
+    }
+    header.append(&move_up);
+
+    let move_down = gtk::Button::new();
+    move_down.set_tooltip_text(Some("Move selected widget down"));
+    move_down.set_child(Some(&gtk::Image::from_icon_name("go-down-symbolic")));
+    move_down.add_css_class("flat");
+    move_down.add_css_class("page-layout-tree-icon");
+    move_down.set_sensitive(false);
+    {
+        let on_move_selection_z = on_move_selection_z.clone();
+        move_down.connect_clicked(move |_| {
+            on_move_selection_z(-1);
+        });
+    }
+    header.append(&move_down);
+
+    let add_button = gtk::MenuButton::new();
+    add_button.set_tooltip_text(Some("Add page widget"));
+    add_button.set_child(Some(&gtk::Image::from_icon_name("list-add-symbolic")));
+    add_button.set_has_frame(false);
+    add_button.add_css_class("flat");
+    add_button.add_css_class("page-layout-tree-icon");
+    add_button.set_popover(Some(&build_widget_creation_popover(on_widget_added)));
+    header.append(&add_button);
+
+    header
+}
+
+/// Builds the add-widget popup attached to the widget-tree header.
+fn build_widget_creation_popover(
+    on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
+) -> gtk::Popover {
+    let popover = gtk::Popover::new();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
+    content.set_margin_start(8);
+    content.set_margin_end(8);
+    for kind in PageWidgetCreationKindV1::all() {
+        let button = gtk::Button::with_label(kind.label());
+        button.set_halign(gtk::Align::Fill);
+        button.set_hexpand(true);
+        let kind_copy = kind;
+        let on_widget_added = on_widget_added.clone();
+        button.connect_clicked(move |_| {
+            on_widget_added(kind_copy);
+        });
+        content.append(&button);
+    }
+    popover.set_child(Some(&content));
+    popover
 }
 
 /// Builds the pure tree model used by the widget tree and its tests.
@@ -230,6 +352,7 @@ fn query_table_object(object: &PageObjectV1) -> Option<&QueryTableObjectV1> {
 fn widget_tree_label(object: &PageObjectV1) -> String {
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => text_frame_label(text_frame),
+        PageObjectKindV1::CurrentDate(_) => "Current Date".to_string(),
         PageObjectKindV1::ImageFrame(_) => "Image".to_string(),
         PageObjectKindV1::Line(_) => "Line".to_string(),
         PageObjectKindV1::QueryTable(table) => {
@@ -248,8 +371,8 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
         [TextRunV1::Literal { value }] if !value.trim().is_empty() => {
             format!("Text <{}>", truncate_label(value, 18))
         }
-        [TextRunV1::GeneratedDate { .. }] => "Current Date".to_string(),
-        [TextRunV1::ReportTitle] => "Report Title".to_string(),
+        [TextRunV1::GeneratedDate { .. }] => "Text".to_string(),
+        [TextRunV1::ReportTitle] => "Text".to_string(),
         [TextRunV1::PageNumber] => "Page Number".to_string(),
         _ => "Text".to_string(),
     }
@@ -277,53 +400,76 @@ fn truncate_label(value: &str, max_chars: usize) -> String {
 fn append_tree_node(
     list: &gtk::Box,
     node: &SelectableNodeV1,
+    is_last_sibling: bool,
     selection_state: &Rc<RefCell<SelectionStateV1>>,
     expanded_widget_ids: &Rc<RefCell<BTreeSet<String>>>,
     flattened_targets: &[SelectionTargetV1],
-    on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
     on_tree_changed: impl Fn() + Clone + 'static,
+    on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
 ) {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let row = gtk::Button::new();
     row.set_hexpand(true);
+    row.set_halign(gtk::Align::Fill);
     row.set_margin_start((node.depth as i32) * 18 + 6);
     row.set_margin_top(2);
     row.set_margin_bottom(2);
+    row.set_has_frame(false);
+    row.add_css_class("flat");
+    row.add_css_class("page-layout-tree-row");
+    if is_target_selected(selection_state.borrow().selected_targets(), &node.target) {
+        row.add_css_class("page-layout-tree-row-selected");
+    }
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let row_for_enter = row.clone();
+        motion.connect_enter(move |_, _, _| {
+            row_for_enter.add_css_class("page-layout-tree-row-hover");
+        });
+    }
+    {
+        let row_for_leave = row.clone();
+        motion.connect_leave(move |_| {
+            row_for_leave.remove_css_class("page-layout-tree-row-hover");
+        });
+    }
+    row.add_controller(motion);
 
+    let prefix = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    prefix.set_width_request(32);
+    prefix.set_halign(gtk::Align::Start);
+    prefix.set_valign(gtk::Align::Center);
     if node.has_children {
-        let toggle = gtk::Button::with_label(if node.expanded { "−" } else { "+" });
-        toggle.set_width_request(28);
+        let toggle = gtk::Image::from_icon_name(if node.expanded {
+            "go-down-symbolic"
+        } else {
+            "go-next-symbolic"
+        });
+        toggle.add_css_class("page-layout-tree-icon");
         let widget_id = node.target.widget_id().to_string();
         let expanded_widget_ids_for_toggle = expanded_widget_ids.clone();
         let on_tree_changed_for_toggle = on_tree_changed.clone();
-        toggle.connect_clicked(move |_| {
+        let toggle_click = gtk::GestureClick::new();
+        toggle_click.connect_pressed(move |_, _, _, _| {
             toggle_widget_tree_expanded(
                 &widget_id,
                 &expanded_widget_ids_for_toggle,
                 on_tree_changed_for_toggle.clone(),
             );
         });
-        row.append(&toggle);
-    } else {
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_width_request(28);
-        row.append(&spacer);
+        toggle.add_controller(toggle_click);
+        prefix.append(&toggle);
+    } else if node.depth > 0 {
+        let branch = gtk::Label::new(Some(if is_last_sibling { "└─" } else { "├─" }));
+        branch.add_css_class("page-layout-tree-branch");
+        prefix.append(&branch);
     }
-
-    let button = gtk::Button::with_label(&node.label);
-    button.set_halign(gtk::Align::Start);
+    let button = gtk::Label::new(Some(&node.label));
+    button.set_halign(gtk::Align::Fill);
     button.set_hexpand(true);
-    button.add_css_class("flat");
-    if is_target_selected(selection_state.borrow().selected_targets(), &node.target) {
-        button.add_css_class("suggested-action");
-    }
-    if node.has_children {
-        button.set_tooltip_text(Some("Click to select this widget. Click the arrow to expand or collapse its sub-components."));
-    } else {
-        button.set_tooltip_text(Some("Click to select this sub-component."));
-    }
+    button.set_xalign(0.0);
+    button.add_css_class("page-layout-tree-row-label");
     {
         let selection_state = selection_state.clone();
-        let expanded_widget_ids = expanded_widget_ids.clone();
         let on_selection_changed = on_selection_changed.clone();
         let target = node.target.clone();
         let flattened_targets = flattened_targets.to_vec();
@@ -340,23 +486,27 @@ fn append_tree_node(
             }
             drop(selection);
             on_selection_changed(target.clone());
-            let _ = &expanded_widget_ids;
         });
-        button.add_controller(gesture);
+        row.add_controller(gesture);
     }
-    row.append(&button);
-
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_hexpand(true);
+    content.set_halign(gtk::Align::Fill);
+    content.append(&prefix);
+    content.append(&button);
+    row.set_child(Some(&content));
     list.append(&row);
 
-    for child in &node.children {
+    for (index, child) in node.children.iter().enumerate() {
         append_tree_node(
             list,
             child,
+            index + 1 == node.children.len(),
             selection_state,
             expanded_widget_ids,
             flattened_targets,
-            on_selection_changed.clone(),
             on_tree_changed.clone(),
+            on_selection_changed.clone(),
         );
     }
 }
@@ -400,7 +550,8 @@ fn clear_box_children(container: &gtk::Box) {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_widget_tree_nodes, query_table_header_label, TreeRowKindV1,
+        build_widget_tree_nodes, query_table_header_label, PageWidgetCreationKindV1,
+        TreeRowKindV1,
     };
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1,
@@ -516,5 +667,23 @@ mod tests {
         );
 
         assert_eq!(label, "Header <unnamed #1>");
+    }
+
+    /// Confirms the add-widget popup exposes only the known page widget types.
+    #[test]
+    fn widget_tree_add_popup_lists_known_page_widget_types() {
+        let labels = PageWidgetCreationKindV1::all()
+            .into_iter()
+            .map(PageWidgetCreationKindV1::label)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec!["Text", "Current Date", "Line", "Image", "Query Table"]
+        );
+        assert!(
+            !labels.contains(&"Report Title"),
+            "Report Title should remain a preset, not a standalone widget choice."
+        );
     }
 }

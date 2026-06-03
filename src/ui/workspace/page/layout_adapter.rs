@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::state::{
     LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectV1, PageOrientationV1, PageSetupV1,
-    PaperSizeV1,
+    PaperSizeV1, ReportAssetsV1,
 };
 
 /// Stores one page set ready for page-layout browser rendering.
@@ -20,10 +23,15 @@ pub(super) struct PageSetSummary {
     pub(super) setup: PageSetupV1,
     /// Objects that belong to this page set.
     pub(super) objects: Vec<PageObjectV1>,
+    /// Shared embedded image assets used by the page widgets.
+    pub(super) assets: Rc<RefCell<ReportAssetsV1>>,
 }
 
 /// Builds generated page-set summaries from the current report query names.
-pub(super) fn generated_page_sets_for_queries(query_names: &[String]) -> Vec<PageSetSummary> {
+pub(super) fn generated_page_sets_for_queries(
+    query_names: &[String],
+    assets: &ReportAssetsV1,
+) -> Vec<PageSetSummary> {
     let query_names = if query_names.is_empty() {
         vec![crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string()]
     } else {
@@ -31,19 +39,22 @@ pub(super) fn generated_page_sets_for_queries(query_names: &[String]) -> Vec<Pag
     };
     let layout = generated_page_layout_for_queries(&query_names);
 
-    page_sets_from_layout(&layout, &query_names)
+    page_sets_from_layout(&layout, &query_names, assets)
 }
 
 /// Builds page-set summaries from a concrete saved page layout.
 pub(super) fn page_sets_from_layout(
     layout: &PageLayoutV1,
     query_names: &[String],
+    assets: &ReportAssetsV1,
 ) -> Vec<PageSetSummary> {
     let query_names = if query_names.is_empty() {
         vec![crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string()]
     } else {
         query_names.to_vec()
     };
+
+    let shared_assets = Rc::new(RefCell::new(assets.clone()));
 
     layout
         .page_definitions
@@ -69,6 +80,7 @@ pub(super) fn page_sets_from_layout(
                 page: page.clone(),
                 setup: layout.page_setup.clone(),
                 objects,
+                assets: shared_assets.clone(),
             }
         })
         .collect()
@@ -154,7 +166,9 @@ fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
 #[cfg(test)]
 mod tests {
     use super::{generated_page_sets_for_queries, length_to_points, page_size_points};
-    use crate::state::{LengthV1, PageDefinitionV1, PageOrientationV1, PageSetupV1, PaperSizeV1};
+    use crate::state::{
+        LengthV1, PageDefinitionV1, PageOrientationV1, PageSetupV1, PaperSizeV1, ReportAssetsV1,
+    };
 
     /// Checks the unit conversion used by page rendering dimensions.
     #[test]
@@ -199,8 +213,11 @@ mod tests {
          * before full editable page-layout persistence is wired into runtime
          * state.
          */
-        let page_sets =
-            generated_page_sets_for_queries(&["sales".to_string(), "inventory".to_string()]);
+        let assets = ReportAssetsV1::default();
+        let page_sets = generated_page_sets_for_queries(
+            &["sales".to_string(), "inventory".to_string()],
+            &assets,
+        );
 
         assert_eq!(page_sets.len(), 2);
         assert_eq!(page_sets[0].page_id, "page-1");
