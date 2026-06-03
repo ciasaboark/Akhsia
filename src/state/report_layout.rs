@@ -3,6 +3,21 @@ use std::collections::HashMap;
 
 use crate::app_settings::TableTextStylePreference;
 
+/// Returns all embedded attachment hashes referenced by image widgets in a report.
+pub(crate) fn get_referenced_attachment_hashes(
+    objects: &[PageObjectV1],
+) -> Vec<String> {
+    let mut hashes = Vec::new();
+    for object in objects {
+        if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
+            if let ImageSourceV1::Embedded { attachment_hash } = &image_frame.source {
+                hashes.push(attachment_hash.clone());
+            }
+        }
+    }
+    hashes
+}
+
 /// Identifies which renderer should present one report inside the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -171,6 +186,90 @@ impl ReportAssetsV1 {
     /// Returns the image asset stored under the supplied asset ID.
     pub(crate) fn find_image(&self, id: &str) -> Option<&ImageAssetV1> {
         self.images.get(id)
+    }
+}
+
+/// Stores attachment records keyed by their content hash.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReportAttachmentsV1 {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) attachments: HashMap<String, ReportAttachmentV1>,
+}
+
+impl ReportAttachmentsV1 {
+    /// Returns true when no attachments need to be persisted.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.attachments.is_empty()
+    }
+}
+
+/// Represents a single attachment stored in the report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReportAttachmentV1 {
+    /// Content hash used as the map key for deduplication.
+    pub(crate) source_hash: String,
+    /// Category of attachment (image, font, etc.).
+    pub(crate) kind: ReportAttachmentKindV1,
+    /// MIME type of the attachment data.
+    pub(crate) mime_type: String,
+    /// Pixel width of the image, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) width: Option<u32>,
+    /// Pixel height of the image, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<u32>,
+    /// Base64-encoded attachment data.
+    pub(crate) data_base64: String,
+    /// Original filename when the attachment was uploaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) original_filename: Option<String>,
+}
+
+/// Defines the category of attachment stored in the report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportAttachmentKindV1 {
+    /// An image file attachment.
+    Image,
+    /// A font file attachment.
+    Font,
+}
+
+/// Specifies how an image path should be interpreted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImageLinkPathKindV1 {
+    /// The path is an absolute filesystem path.
+    Absolute,
+    /// The path is relative to the report file location.
+    Relative,
+}
+
+/// Defines where an image's source data comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source_type", rename_all = "snake_case")]
+pub(crate) enum ImageSourceV1 {
+    /// Image data is embedded in the report as an attachment.
+    Embedded {
+        /// Content hash of the attached data.
+        attachment_hash: String,
+    },
+    /// Image is referenced from an external path.
+    Linked {
+        /// Path to the image file.
+        path: String,
+        /// How to interpret the path.
+        path_kind: ImageLinkPathKindV1,
+    },
+}
+
+impl ImageSourceV1 {
+    /// Returns the attachment hash for embedded images, or None if linked.
+    pub(crate) fn attachment_hash(&self) -> Option<&str> {
+        match self {
+            Self::Embedded { attachment_hash } => Some(attachment_hash.as_str()),
+            Self::Linked { .. } => None,
+        }
     }
 }
 
@@ -770,8 +869,11 @@ impl Default for ImageFitModeV1 {
 /// Payload for an image frame that points at an image asset by ID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ImageFrameObjectV1 {
-    /// ID of the image asset to display.
-    pub(crate) asset_id: String,
+    /// DEPRECATED: Use `source` instead. ID of the image asset to display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) asset_id: Option<String>,
+    /// Source of the image data (embedded or linked).
+    pub(crate) source: ImageSourceV1,
     /// Optional frame background color behind the image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) background_color: Option<String>,
@@ -1184,13 +1286,14 @@ impl QueryTableColumnV1 {
 mod tests {
     use super::{
         ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
-        ImageAssetV1, ImageFrameObjectV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1,
-        PageDefinitionV1, PageFrameV1, PageGridPrintOrderV1, PageNumberScopeV1,
-        PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
-        QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
-        StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
-        TextRunV1, VerticalOverflowModeV1, default_alpha, default_page_start_number,
-        default_true,
+        ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
+        InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
+        PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageObjectV1,
+        PageOrientationV1, PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1,
+        QueryTableObjectV1, RectV1, ReportAttachmentKindV1, ReportAttachmentV1,
+        ReportAttachmentsV1, ReportAssetsV1, StrokeDashV1, StrokeV1, TextFrameObjectV1,
+        TextOverflowModeV1, TextRenderContextV1, TextRunV1, VerticalOverflowModeV1,
+        default_alpha, default_page_start_number, default_true,
     };
     use crate::app_settings::TableTextStylePreference;
 
@@ -1349,7 +1452,10 @@ mod tests {
     #[test]
     fn page_object_kind_serializes_with_snake_case_kind_tag() {
         let kind = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-            asset_id: "logo".to_string(),
+            asset_id: None,
+            source: ImageSourceV1::Embedded {
+                attachment_hash: "logo".to_string(),
+            },
             background_color: None,
             opacity_percent: 100,
             fit_mode: Default::default(),
@@ -1361,7 +1467,10 @@ mod tests {
             value.get("kind").and_then(|v| v.as_str()),
             Some("image_frame")
         );
-        assert_eq!(value.get("asset_id").and_then(|v| v.as_str()), Some("logo"));
+        assert_eq!(
+            value.get("source").and_then(|v| v.get("attachment_hash")).and_then(|v| v.as_str()),
+            Some("logo")
+        );
     }
 
     /// Confirms a new table frame starts empty so result metadata can populate columns later.
@@ -1440,7 +1549,10 @@ mod tests {
                 LengthV1::points(4.0),
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-                asset_id: "logo".to_string(),
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: "logo".to_string(),
+                },
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
@@ -1483,7 +1595,10 @@ mod tests {
                 "height": { "value": 4.0, "unit": "pt" }
             },
             "kind": "image_frame",
-            "asset_id": "logo"
+            "source": {
+                "source_type": "embedded",
+                "attachment_hash": "logo"
+            }
         });
 
         /*
@@ -1811,5 +1926,129 @@ mod tests {
             panic!("The field constructor should create a field-backed source.");
         };
         assert_eq!(name, "amount");
+    }
+
+    /// Confirms attachment schema round-trips with all metadata intact.
+    #[test]
+    fn report_attachment_schema_roundtrips_with_metadata() {
+        let mut attachments = super::ReportAttachmentsV1::default();
+        let attachment = super::ReportAttachmentV1 {
+            source_hash: "abc123".to_string(),
+            kind: super::ReportAttachmentKindV1::Image,
+            mime_type: "image/png".to_string(),
+            width: Some(1920),
+            height: Some(1080),
+            data_base64: "c29tZS1kYXRh".to_string(),
+            original_filename: Some("screenshot.png".to_string()),
+        };
+        attachments.attachments.insert(attachment.source_hash.clone(), attachment);
+
+        let json = serde_json::to_string(&attachments).expect("Serialization should succeed");
+        let restored: super::ReportAttachmentsV1 =
+            serde_json::from_str(&json).expect("Deserialization should succeed");
+
+        assert_eq!(restored.attachments.len(), 1);
+        let restored_attachment = restored.attachments.get("abc123").expect("Hash lookup should succeed");
+        assert_eq!(restored_attachment.source_hash, "abc123");
+        assert_eq!(restored_attachment.mime_type, "image/png");
+        assert_eq!(restored_attachment.width, Some(1920));
+        assert_eq!(restored_attachment.height, Some(1080));
+        assert_eq!(restored_attachment.original_filename, Some("screenshot.png".to_string()));
+    }
+
+    /// Confirms image source variants serialize with correct tags.
+    #[test]
+    fn image_source_serializes_linked_and_embedded_variants() {
+        let embedded = super::ImageSourceV1::Embedded {
+            attachment_hash: "def456".to_string(),
+        };
+        let linked = super::ImageSourceV1::Linked {
+            path: "/path/to/image.png".to_string(),
+            path_kind: super::ImageLinkPathKindV1::Absolute,
+        };
+
+        let embedded_value = serde_json::to_value(embedded).expect("Embedded should serialize");
+        let linked_value = serde_json::to_value(linked).expect("Linked should serialize");
+
+        assert_eq!(embedded_value.get("source_type").and_then(|v| v.as_str()), Some("embedded"));
+        assert_eq!(
+            embedded_value
+                .get("attachment_hash")
+                .and_then(|v| v.as_str()),
+            Some("def456")
+        );
+
+        assert_eq!(linked_value.get("source_type").and_then(|v| v.as_str()), Some("linked"));
+        assert_eq!(
+            linked_value.get("path").and_then(|v| v.as_str()),
+            Some("/path/to/image.png")
+        );
+        assert_eq!(
+            linked_value
+                .get("path_kind")
+                .and_then(|v| v.as_str()),
+            Some("absolute")
+        );
+    }
+
+    /// Confirms image frame serializes source variants and preserves styling fields.
+    #[test]
+    fn image_frame_serializes_source_variants() {
+        let frame_embedded = super::ImageFrameObjectV1 {
+            asset_id: None,
+            source: super::ImageSourceV1::Embedded {
+                attachment_hash: "embedded-hash".to_string(),
+            },
+            background_color: Some("#ffffff".to_string()),
+            opacity_percent: 80,
+            fit_mode: ImageFitModeV1::Contain,
+        };
+
+        let frame_linked = super::ImageFrameObjectV1 {
+            asset_id: None,
+            source: super::ImageSourceV1::Linked {
+                path: "/external.png".to_string(),
+                path_kind: ImageLinkPathKindV1::Relative,
+            },
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: ImageFitModeV1::Cover,
+        };
+
+        let embedded_json = serde_json::to_string(&frame_embedded).expect("Embedded frame should serialize");
+        let linked_json = serde_json::to_string(&frame_linked).expect("Linked frame should serialize");
+
+        let embedded_parsed: super::ImageFrameObjectV1 =
+            serde_json::from_str(&embedded_json).expect("Embedded should deserialize");
+        let linked_parsed: super::ImageFrameObjectV1 =
+            serde_json::from_str(&linked_json).expect("Linked should deserialize");
+
+        assert_eq!(frame_embedded.background_color, embedded_parsed.background_color);
+        assert_eq!(frame_embedded.opacity_percent, embedded_parsed.opacity_percent);
+        assert_eq!(frame_embedded.fit_mode, embedded_parsed.fit_mode);
+
+        assert_eq!(frame_linked.background_color, linked_parsed.background_color);
+        assert_eq!(frame_linked.opacity_percent, linked_parsed.opacity_percent);
+        assert_eq!(frame_linked.fit_mode, linked_parsed.fit_mode);
+    }
+
+    /// Confirms attachment lookup uses hash as the map key.
+    #[test]
+    fn report_attachments_lookup_uses_hash_key() {
+        let mut attachments = super::ReportAttachmentsV1::default();
+        let hash = "known-hash";
+        let attachment = super::ReportAttachmentV1 {
+            source_hash: hash.to_string(),
+            kind: super::ReportAttachmentKindV1::Image,
+            mime_type: "image/jpeg".to_string(),
+            data_base64: "data".to_string(),
+            width: None,
+            height: None,
+            original_filename: None,
+        };
+        attachments.attachments.insert(hash.to_string(), attachment);
+
+        assert!(attachments.attachments.contains_key(hash));
+        assert!(attachments.attachments.get("missing-hash").is_none());
     }
 }

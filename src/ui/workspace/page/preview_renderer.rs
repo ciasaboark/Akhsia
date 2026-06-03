@@ -281,7 +281,7 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Some(asset) = assets.find_image(image_frame.asset_id.as_str()) else {
+    let Some(asset) = image_frame.asset_id.as_deref().and_then(|id| assets.find_image(id)) else {
         return;
     };
     let Ok(decoded) = decode_image_asset(asset) else {

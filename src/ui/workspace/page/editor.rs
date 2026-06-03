@@ -14,10 +14,10 @@ use super::widget_tree::{self, PageWidgetCreationKindV1};
 use crate::image_support::{decode_image_asset, decoded_image_to_cairo_surface, fit_image_to_frame};
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageAssetV1, ImageFitModeV1,
-    ImageFrameObjectV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1,
-    RectV1, ReportAssetsV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1,
-    TextRenderContextV1, TextRunV1, TextStyleV1,
+    ImageFrameObjectV1, ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1,
+    PageLayoutEdit, PageObjectKindV1, PageObjectV1, PageSetupV1, QueryTableFrameObjectV1,
+    QueryTableObjectV1, RectV1, ReportAssetsV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1,
+    TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
 };
 use crate::state::FrameOriginV1;
 
@@ -1429,7 +1429,7 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Some(asset) = assets.find_image(image_frame.asset_id.as_str()) else {
+    let Some(asset) = image_frame.asset_id.as_deref().and_then(|id| assets.find_image(id)) else {
         return;
     };
     let Ok(decoded) = decode_image_asset(asset) else {
@@ -2508,9 +2508,10 @@ fn build_image_frame_inspector(
     ));
 
     let file_row = inspector_setting_row("File");
+    let asset_id = image_frame.asset_id.as_deref().unwrap_or_default();
     let file_label = gtk::Label::new(Some(&image_asset_display_name(
         &assets.borrow(),
-        image_frame.asset_id.as_str(),
+        asset_id,
     )));
     file_label.set_hexpand(true);
     file_label.set_xalign(0.0);
@@ -2535,7 +2536,7 @@ fn build_image_frame_inspector(
                 &objects_changed,
                 &object_id,
                 |frame| {
-                    frame.asset_id.clear();
+                    frame.asset_id = None;
                 },
             );
             let asset_id = image_asset_id_for_object(&object_id);
@@ -2635,9 +2636,9 @@ fn build_image_frame_inspector(
                     &history_changed,
                     &objects_changed,
                     &object_id,
-                    |frame| {
-                        frame.asset_id = asset_id.clone();
-                    },
+                     |frame| {
+                         frame.asset_id = Some(asset_id.clone());
+                     },
                 );
                 file_label.set_label(
                     original_filename
@@ -4406,7 +4407,10 @@ fn create_new_page_widget(
         )),
         PageWidgetCreationKindV1::Image => {
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-                asset_id: String::new(),
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: String::new(),
+                },
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),

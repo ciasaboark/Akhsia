@@ -1,4 +1,4 @@
-use super::report_layout::{PageLayoutV1, PageObjectKindV1, ReportAssetsV1};
+use super::report_layout::{get_referenced_attachment_hashes, PageLayoutV1, PageObjectKindV1, PageObjectV1, ReportAttachmentsV1, ReportAssetsV1};
 use std::collections::HashSet;
 
 /// Human-readable validation error for report layout files.
@@ -78,15 +78,16 @@ pub(crate) fn validate_page_layout_with_references(
 
     for object in layout.objects.iter() {
         if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
-            let asset_id = image_frame.asset_id.trim();
+            // Support both new source field and legacy asset_id field
+            let asset_id = image_frame.source.attachment_hash().or(image_frame.asset_id.as_deref()).unwrap_or("");
             if asset_id.is_empty() {
                 errors.push(PageLayoutValidationError {
-                    field: "objects.image_frame.asset_id".to_string(),
-                    message: "image asset id is required".to_string(),
+                    field: "objects.image_frame.source.embedded".to_string(),
+                    message: "image attachment hash is required".to_string(),
                 });
             } else if assets.find_image(asset_id).is_none() {
                 errors.push(PageLayoutValidationError {
-                    field: "objects.image_frame.asset_id".to_string(),
+                    field: "objects.image_frame.source.embedded".to_string(),
                     message: "missing image asset".to_string(),
                 });
             }
@@ -111,13 +112,20 @@ pub(crate) fn validate_page_layout_with_references(
 
 #[cfg(test)]
 mod tests {
-    use crate::state::report_layout::{
-        ImageFrameObjectV1, LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1,
-        PageObjectV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
-        TextFrameObjectV1, TextRunV1,
-    };
     use crate::state::report_layout_validation::{
         validate_page_layout, validate_page_layout_with_references,
+        validate_attachment_metadata, validate_image_attachment_references,
+        validate_report_for_save,
+    };
+    use crate::state::{
+        CurrentDateObjectV1, FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1,
+        ImageSourceV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1,
+        PageFrameV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
+        PageSetupV1, PaperSizeV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
+        ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportAssetsV1,
+        ReportLayout, ReportLayoutV5, StrokeV1, TableLayoutV1, TextAlignmentV1,
+        TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
+        length_to_points,
     };
 
     #[test]
@@ -231,7 +239,10 @@ mod tests {
                 LengthV1::points(50.0),
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-                asset_id: " ".to_string(),
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: "".to_string(),
+                },
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
@@ -242,9 +253,9 @@ mod tests {
 
         let error = errors
             .iter()
-            .find(|error| error.field == "objects.image_frame.asset_id")
+            .find(|error| error.field == "objects.image_frame.source.embedded")
             .expect("Blank image asset IDs should be reported.");
-        assert!(error.message.contains("image asset id is required"));
+        assert!(error.message.contains("image attachment hash is required"), "Got: {}", error.message);
     }
 
     #[test]
@@ -264,7 +275,10 @@ mod tests {
                 LengthV1::points(50.0),
             ),
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-                asset_id: "logo".to_string(),
+                asset_id: Some("logo".to_string()),
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: "logo".to_string(),
+                },
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
@@ -276,7 +290,7 @@ mod tests {
 
         let error = errors
             .iter()
-            .find(|error| error.field == "objects.image_frame.asset_id")
+            .find(|error| error.field == "objects.image_frame.source.embedded")
             .expect("Missing image asset references should be reported.");
         assert!(error.message.contains("missing image asset"));
     }
@@ -349,4 +363,316 @@ mod tests {
             .expect("Duplicate object IDs should be reported.");
         assert!(error.message.contains("duplicate object id"));
     }
+
+    #[test]
+    fn validate_image_attachment_references_rejects_missing_embedded_attachment() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions.push(PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        ));
+        layout.objects.push(PageObjectV1::new(
+            "image-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(1.0),
+                LengthV1::points(2.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: "missing-hash".to_string(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            }),
+        ));
+
+        let attachments = ReportAttachmentsV1::default();
+
+        let errors = validate_image_attachment_references(&layout.objects, &attachments);
+
+        let error = errors
+            .iter()
+            .find(|error| error.field == "objects.image_frame.source.embedded")
+            .expect("Missing embedded attachment should be reported.");
+        assert!(error.message.contains("Missing embedded attachment reference"));
+        assert!(error.message.contains("missing-hash"));
+    }
+
+    #[test]
+    fn validate_image_attachment_references_accepts_referenced_attachment() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions.push(PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        ));
+        layout.objects.push(PageObjectV1::new(
+            "image-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(1.0),
+                LengthV1::points(2.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: "existing-hash".to_string(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            }),
+        ));
+
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "existing-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "existing-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let errors = validate_image_attachment_references(&layout.objects, &attachments);
+
+        assert!(
+            errors.is_empty(),
+            "Valid attachment reference should not produce errors, got: {:?}",
+            errors
+        );
+    }
+
+    #[test]
+    fn validate_attachment_metadata_rejects_mismatched_source_hash() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "correct-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "wrong-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let errors = validate_attachment_metadata(&attachments);
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("Attachment hash mismatch"));
+        assert!(errors[0].message.contains("correct-hash"));
+        assert!(errors[0].message.contains("wrong-hash"));
+    }
+
+    #[test]
+    fn validate_attachment_metadata_accepts_consistent_attachment() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "correct-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "correct-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let errors = validate_attachment_metadata(&attachments);
+
+        assert!(
+            errors.is_empty(),
+            "Consistent attachment should not produce errors, got: {:?}",
+            errors
+        );
+    }
+
+    #[test]
+    fn validate_report_for_save_rejects_missing_embedded_attachment() {
+        let layout = Some(PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default(),
+            page_definitions: vec![PageDefinitionV1::new_default(
+                "page-1".to_string(),
+                "Page 1".to_string(),
+            )],
+            objects: vec![PageObjectV1::new(
+                "image-1".to_string(),
+                "page-1".to_string(),
+                RectV1::new(
+                    LengthV1::points(1.0),
+                    LengthV1::points(2.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                ),
+                PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                    asset_id: None,
+                    source: ImageSourceV1::Embedded {
+                        attachment_hash: "missing-hash".to_string(),
+                    },
+                    background_color: None,
+                    opacity_percent: 100,
+                    fit_mode: Default::default(),
+                }),
+            )],
+        });
+
+        let attachments = ReportAttachmentsV1::default();
+
+        let errors = validate_report_for_save(&layout, &attachments);
+
+        assert!(
+            !errors.is_empty(),
+            "Missing embedded attachment should be detected"
+        );
+        assert!(errors.iter().any(|e| e.message.contains("Missing embedded attachment reference")));
+    }
+
+    #[test]
+    fn validate_report_for_save_accepts_valid_report() {
+        let layout = Some(PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default(),
+            page_definitions: vec![PageDefinitionV1::new_default(
+                "page-1".to_string(),
+                "Page 1".to_string(),
+            )],
+            objects: vec![PageObjectV1::new(
+                "image-1".to_string(),
+                "page-1".to_string(),
+                RectV1::new(
+                    LengthV1::points(1.0),
+                    LengthV1::points(2.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                ),
+                PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                    asset_id: None,
+                    source: ImageSourceV1::Embedded {
+                        attachment_hash: "valid-hash".to_string(),
+                    },
+                    background_color: None,
+                    opacity_percent: 100,
+                    fit_mode: Default::default(),
+                }),
+            )],
+        });
+
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "valid-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "valid-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let errors = validate_report_for_save(&layout, &attachments);
+
+        assert!(
+            errors.is_empty(),
+            "Valid report should pass validation, got: {:?}",
+            errors
+        );
+    }
+
+    #[test]
+    fn validate_report_for_save_accepts_report_without_layout() {
+        let layout = None;
+        let attachments = ReportAttachmentsV1::default();
+
+        let errors = validate_report_for_save(&layout, &attachments);
+
+        assert!(
+            errors.is_empty(),
+            "Report without layout should pass validation, got: {:?}",
+            errors
+        );
+    }
+}
+
+/// Validates that all embedded image references point to existing attachments.
+pub(crate) fn validate_image_attachment_references(
+    objects: &[PageObjectV1],
+    attachments: &ReportAttachmentsV1,
+) -> Vec<PageLayoutValidationError> {
+    let mut errors = Vec::new();
+    let referenced_hashes = get_referenced_attachment_hashes(objects);
+    let mut seen_hashes = HashSet::new();
+
+    for hash in referenced_hashes {
+        if !seen_hashes.insert(hash.clone()) {
+            // Already reported, skip duplicate validation
+            continue;
+        }
+
+        if !attachments.attachments.contains_key(&hash) {
+            errors.push(PageLayoutValidationError {
+                field: "objects.image_frame.source.embedded".to_string(),
+                message: format!("Missing embedded attachment reference: {}", hash),
+            });
+        }
+    }
+
+    errors
+}
+
+/// Validates attachment metadata consistency.
+/// Returns errors if any attachment's source_hash does not match its actual content hash.
+pub(crate) fn validate_attachment_metadata(
+    attachments: &ReportAttachmentsV1,
+) -> Vec<PageLayoutValidationError> {
+    let mut errors = Vec::new();
+
+    for (hash, attachment) in &attachments.attachments {
+        if attachment.source_hash != *hash {
+            errors.push(PageLayoutValidationError {
+                field: format!("attachments.{}.source_hash", hash),
+                message: format!(
+                    "Attachment hash mismatch: key '{}' does not match source_hash '{}'",
+                    hash, attachment.source_hash
+                ),
+            });
+        }
+    }
+
+    errors
+}
+
+/// Validates a report definition before saving.
+/// Checks that all embedded image references point to existing attachments
+/// and that attachment metadata is consistent.
+pub(crate) fn validate_report_for_save(
+    layout: &Option<PageLayoutV1>,
+    attachments: &ReportAttachmentsV1,
+) -> Vec<PageLayoutValidationError> {
+    let mut errors = Vec::new();
+
+    if let Some(page_layout) = layout {
+        errors.extend(validate_image_attachment_references(&page_layout.objects, attachments));
+    }
+
+    errors.extend(validate_attachment_metadata(attachments));
+
+    errors
 }

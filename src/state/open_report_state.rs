@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{
-    EditHistory, ExecutionState, QueryResult, ReportDefinition, ReportEdit, ReportPreview,
-    ReportSelection,
+    EditHistory, ExecutionState, QueryResult, ReportAttachmentsV1, ReportDefinition, ReportEdit,
+    ReportPreview, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
 
@@ -256,7 +256,7 @@ impl OpenReportState {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_RUNTIME_ZOOM_PERCENT, OpenReportState};
-    use crate::state::{QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery};
+    use crate::state::{QueryPart, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery};
     use std::collections::HashMap;
 
     /// Builds a report definition with the requested number of named queries.
@@ -285,6 +285,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: DEFAULT_RUNTIME_ZOOM_PERCENT,
             prompts: Vec::new(),
         }

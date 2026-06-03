@@ -42,9 +42,9 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportDefinition, ReportLayout,
-    ReportPreview, ReportPrompt, ReportQuery, ReportSelection, next_select_all_target,
-    selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
@@ -431,8 +431,8 @@ mod tests {
         report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::state::{
-        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
-        ReportDefinition, ReportLayout, ReportQuery,
+        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAttachmentsV1,
+        ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -461,6 +461,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }
@@ -1775,6 +1776,7 @@ impl AppModel {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: draft.prompts,
         };

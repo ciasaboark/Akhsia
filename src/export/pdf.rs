@@ -338,7 +338,8 @@ fn build_image_xobject_spec(
     assets: &ReportAssetsV1,
     next_ref: &mut i32,
 ) -> Option<PreparedImageXObject> {
-    let asset = assets.find_image(image_frame.asset_id.as_str())?;
+    let asset_id = image_frame.asset_id.as_deref()?;
+    let asset = assets.find_image(asset_id)?;
     let decoded = decode_image_asset(asset).ok()?;
     let (rgb, mut alpha) = decoded_image_to_pdf_bytes(&decoded);
     let opacity = image_frame.opacity_percent.min(100);

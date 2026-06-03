@@ -6,11 +6,39 @@ use serde::{Deserialize, Serialize};
 use crate::akh_wrapper::{read_unversioned_akh, write_v1_akh, RecoveryConfigV1};
 use crate::state::default_page_report::build_default_page_layout_for_query;
 use crate::state::{
-    QueryPart, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5, ReportPreview,
-    ReportPrompt, ReportQuery, TableLayoutV1,
+    QueryPart, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
+    ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
+use crate::state::report_layout_validation::validate_report_for_save;
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 5;
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 6;
+
+/// Cleans up unreferenced attachments from the report.
+pub(crate) fn cleanup_unreferenced_attachments(
+    report: &ReportDefinition,
+) -> ReportAttachmentsV1 {
+    use crate::state::{PageObjectKindV1, ImageSourceV1};
+    
+    let mut referenced_hashes = Vec::new();
+    if let Some(layout) = &report.page_layout {
+        for object in &layout.objects {
+            if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
+                if let ImageSourceV1::Embedded { attachment_hash } = &image_frame.source {
+                    referenced_hashes.push(attachment_hash.clone());
+                }
+            }
+        }
+    }
+    
+    let mut cleaned = ReportAttachmentsV1::default();
+    for hash in referenced_hashes {
+        if let Some(attachment) = report.attachments.attachments.get(&hash) {
+            cleaned.attachments.insert(hash, attachment.clone());
+        }
+    }
+    
+    cleaned
+}
 
 /// Writes the newest `.akh` file format to disk for the supplied report.
 pub(crate) fn save_report(
@@ -18,13 +46,27 @@ pub(crate) fn save_report(
     report: &ReportDefinition,
     preview: Option<PersistedReportPreview<'_>>,
 ) -> Result<(), String> {
-    let stored_report = AkhFileV5 {
+    let cleaned_attachments = cleanup_unreferenced_attachments(report);
+    
+    let validation_errors = validate_report_for_save(&report.page_layout, &cleaned_attachments);
+    if !validation_errors.is_empty() {
+        let error_messages: Vec<String> = validation_errors
+            .iter()
+            .map(|e| format!("{}: {}", e.field, e.message))
+            .collect();
+        return Err(format!(
+            "Report validation failed before save: {}",
+            error_messages.join("; ")
+        ));
+    }
+
+    let stored_report = AkhFileV6 {
         format_version: CURRENT_REPORT_FORMAT_VERSION,
         created_with: CreatedWith {
             app_name: String::from("Akhsia"),
             app_version: String::from(env!("CARGO_PKG_VERSION")),
         },
-        report: ReportBodyV5 {
+        report: ReportBodyV6 {
             title: report.title.clone(),
             description: report.description.clone(),
             author: report.author.clone(),
@@ -38,6 +80,7 @@ pub(crate) fn save_report(
                 Some(report.prompts.clone())
             },
             assets: report.assets.clone(),
+            attachments: cleaned_attachments,
         },
         last_run: None,
         preview: preview.map(StoredPreview::from),
@@ -118,6 +161,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
             .map_err(|error| legacy_upgrade_error(path, format_version, error)),
         4 => import_report_v4(raw_value),
         5 => import_report_v5(raw_value),
+        6 => import_report_v6(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
@@ -206,6 +250,38 @@ fn import_report_v5(raw_value: serde_json::Value) -> Result<ReportDefinition, St
     open_akh_v5_current(stored_report)
 }
 
+/// Converts a ReportBodyV6 to ReportBodyV5 for v5 import compatibility.
+impl From<ReportBodyV6> for ReportBodyV5 {
+    fn from(v6: ReportBodyV6) -> Self {
+        Self {
+            title: v6.title,
+            description: v6.description,
+            author: v6.author,
+            safe_mode: v6.safe_mode,
+            queries: v6.queries,
+            selected_schema: v6.selected_schema,
+            layout: v6.layout,
+            prompts: v6.prompts,
+            assets: v6.assets,
+            attachments: ReportAttachmentsV1::default(),
+        }
+    }
+}
+
+/// Imports report format version 6 into the current in-memory report model.
+fn import_report_v6(raw_value: serde_json::Value) -> Result<ReportDefinition, String> {
+    let stored_report: AkhFileV6 = serde_json::from_value(raw_value)
+        .map_err(|error| format!("Unable to decode v6 report file: {error}"))?;
+    let report_body_v5: ReportBodyV5 = ReportBodyV5::from(stored_report.report);
+    open_akh_v5_current(AkhFileV5 {
+        format_version: stored_report.format_version,
+        created_with: stored_report.created_with,
+        report: report_body_v5,
+        last_run: stored_report.last_run,
+        preview: stored_report.preview,
+    })
+}
+
 /// Upgrades an importable v1 report payload to the v2 persisted shape.
 fn open_akh_v1_to_v2(
     stored_report: StoredReportV1Imported,
@@ -260,6 +336,7 @@ fn open_akh_v2_to_v3(
             layout: stored_report.report.layout,
             zoom_percent: stored_report.report.zoom_percent,
             prompts: stored_report.report.prompts,
+            attachments: ReportAttachmentsV1::default(),
         },
     })
 }
@@ -298,6 +375,7 @@ fn open_akh_v3_to_v4(
             layout: stored_report.report.layout,
             zoom_percent: stored_report.report.zoom_percent,
             prompts: stored_report.report.prompts,
+            attachments: stored_report.report.attachments,
         },
     })
 }
@@ -368,6 +446,7 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
         layout: stored_report.report.layout,
         page_layout: None,
         assets: ReportAssetsV1::default(),
+        attachments: stored_report.report.attachments.clone(),
         zoom_percent: stored_report.report.zoom_percent,
         prompts: stored_report.report.prompts,
     })
@@ -444,6 +523,7 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         layout,
         page_layout,
         assets: report.assets,
+        attachments: report.attachments,
         zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
         prompts: report.prompts.unwrap_or_default(),
     })
@@ -475,6 +555,54 @@ struct AkhFileV5 {
     preview: Option<StoredPreview>,
 }
 
+/// Stores the newest persisted report file payload (v6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AkhFileV6 {
+    /// Declares which on-disk schema this file follows.
+    format_version: u32,
+    /// Identifies the app version that wrote this file.
+    created_with: CreatedWith,
+    /// Stores the user-authored report definition.
+    report: ReportBodyV6,
+    /// Reserves space for future execution metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run: Option<serde_json::Value>,
+    /// Reserves space for future embedded preview images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<StoredPreview>,
+}
+
+/// Stores the v6 saveable report body contents (with attachments).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ReportBodyV6 {
+    /// Human-readable report title.
+    pub(crate) title: String,
+    /// Optional user-authored description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// Optional user-authored author or owner information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<String>,
+    /// Whether the report editor should prevent unsafe SQL statements.
+    pub(crate) safe_mode: bool,
+    /// Ordered named queries stored in this report.
+    pub(crate) queries: Vec<ReportQuery>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_schema: Option<String>,
+    /// Saved workspace layout engine used when reopening the report.
+    pub(crate) layout: ReportLayoutV5,
+    /// Prompt variables defined for the report query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prompts: Option<Vec<ReportPrompt>>,
+    /// Embedded assets for the report.
+    #[serde(default, skip_serializing_if = "ReportAssetsV1::is_empty")]
+    pub(crate) assets: ReportAssetsV1,
+    /// Embedded attachments for the report.
+    #[serde(default, skip_serializing_if = "ReportAttachmentsV1::is_empty")]
+    pub(crate) attachments: ReportAttachmentsV1,
+}
+
 /// Stores the v5 saveable report body contents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ReportBodyV5 {
@@ -501,6 +629,9 @@ struct ReportBodyV5 {
     /// Embedded assets for the report.
     #[serde(default, skip_serializing_if = "ReportAssetsV1::is_empty")]
     pub(crate) assets: ReportAssetsV1,
+    /// Embedded attachments for the report.
+    #[serde(default, skip_serializing_if = "ReportAttachmentsV1::is_empty")]
+    pub(crate) attachments: ReportAttachmentsV1,
 }
 
 /// Stores the v4 saveable report contents.
@@ -655,6 +786,9 @@ struct StoredReportBodyV3Imported {
     /// Prompt variables defined for the report query.
     #[serde(default)]
     prompts: Vec<ReportPrompt>,
+    /// Embedded attachments for the report (v6+).
+    #[serde(default)]
+    attachments: ReportAttachmentsV1,
 }
 
 /// Stores the importable report body for schema version 4.
@@ -684,6 +818,9 @@ struct StoredReportBodyV4Imported {
     /// Prompt variables defined for the report query.
     #[serde(default)]
     prompts: Vec<ReportPrompt>,
+    /// Embedded attachments for the report (v6+).
+    #[serde(default)]
+    attachments: ReportAttachmentsV1,
 }
 
 /// Reserves the future structure for non-sensitive execution metadata.
@@ -732,15 +869,21 @@ mod tests {
     use super::{
         AkhFileV5, CreatedWith, PersistedReportPreview, ReportBodyV5, StoredReportBodyImported,
         StoredReportBodyV2Imported, StoredReportV1Imported, StoredReportV2Imported,
-        import_report_v1, import_report_v2, import_report_v3, import_report_v4, import_report_v5,
-        open_akh_v1_to_v2, open_akh_v2_to_v3, save_report, saved_layout_for_report,
+        cleanup_unreferenced_attachments, import_report_v1, import_report_v2, import_report_v3,
+        import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3, save_report,
+        saved_layout_for_report,
     };
     use crate::akh_wrapper::read_unversioned_akh;
     use crate::state::{
-        InsetsV1, LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
-        PageSetupV1, PromptDataType, PromptStringConfig, QueryPart, RectV1, ReportAssetsV1,
-        ReportDefinition, ReportLayout, ReportLayoutV5, ReportQuery, TableLayoutV1,
-        TextFrameObjectV1, TextRunV1,
+        FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1, InsetsV1,
+        LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1, PageLayoutV1,
+        PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
+        PromptDataType, PromptStringConfig, QueryColumnSourceV1, QueryPart, QueryTableColumnV1,
+        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentKindV1,
+        ReportAttachmentV1, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout,
+        ReportLayoutV5, ReportQuery, StrokeV1, TableLayoutV1, TextAlignmentV1,
+        TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
+        length_to_points,
     };
 
     /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
@@ -942,6 +1085,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -980,6 +1124,7 @@ mod tests {
             layout: ReportLayout::Page,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1043,6 +1188,7 @@ mod tests {
             layout: ReportLayout::Page,
             page_layout: Some(page_layout),
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1347,6 +1493,7 @@ mod tests {
             layout: ReportLayout::Page,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1456,6 +1603,7 @@ mod tests {
             layout: ReportLayout::Page,
             page_layout: Some(page_layout),
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1562,6 +1710,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1581,8 +1730,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(
-            json["format_version"], 5,
-            "Saving should write the new v5 report format."
+            json["format_version"], 6,
+            "Saving should write the new v6 report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -1634,6 +1783,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![crate::state::ReportPrompt {
                 variable_name: String::from("customer_name"),
@@ -1723,6 +1873,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -1732,7 +1883,7 @@ mod tests {
         let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(json["format_version"], 5);
+        assert_eq!(json["format_version"], 6);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(
@@ -1765,6 +1916,7 @@ mod tests {
             layout: ReportLayoutV5::Table(TableLayoutV1::default()),
             prompts: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
         };
 
         let json =
@@ -1811,6 +1963,7 @@ mod tests {
                 layout: ReportLayoutV5::Table(TableLayoutV1::default()),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             },
             last_run: None,
             preview: None,
@@ -1882,6 +2035,7 @@ mod tests {
                 }),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             },
             last_run: None,
             preview: None,
@@ -1911,6 +2065,287 @@ mod tests {
             page_layout.page_definitions.len(),
             1,
             "The minimal page layout should preserve its one page definition."
+        );
+    }
+
+    #[test]
+    fn report_save_removes_unreferenced_attachments() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "referenced-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "referenced-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "referenced-data".to_string(),
+                original_filename: None,
+            },
+        );
+        attachments.attachments.insert(
+            "unreferenced-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "unreferenced-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "unreferenced-data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let report = ReportDefinition {
+            title: String::from("Cleanup Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(PageLayoutV1 {
+                layout_version: 1,
+                page_setup: PageSetupV1::default(),
+                page_definitions: vec![PageDefinitionV1::new_default(
+                    "page-1".to_string(),
+                    "Page 1".to_string(),
+                )],
+                objects: vec![PageObjectV1::new(
+                    "image-1".to_string(),
+                    "page-1".to_string(),
+                    RectV1::new(
+                        LengthV1::points(1.0),
+                        LengthV1::points(2.0),
+                        LengthV1::points(100.0),
+                        LengthV1::points(50.0),
+                    ),
+                    PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                        asset_id: None,
+                        source: ImageSourceV1::Embedded {
+                            attachment_hash: "referenced-hash".to_string(),
+                        },
+                        background_color: None,
+                        opacity_percent: 100,
+                        fit_mode: Default::default(),
+                    }),
+                )],
+            }),
+            assets: ReportAssetsV1::default(),
+            attachments,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let cleaned = cleanup_unreferenced_attachments(&report);
+
+        assert!(
+            cleaned.attachments.contains_key("referenced-hash"),
+            "Referenced attachment should be kept"
+        );
+        assert!(
+            !cleaned.attachments.contains_key("unreferenced-hash"),
+            "Unreferenced attachment should be removed"
+        );
+        assert_eq!(
+            cleaned.attachments.len(),
+            1,
+            "Only one attachment should remain after cleanup"
+        );
+    }
+
+    #[test]
+    fn multiple_widgets_can_share_one_embedded_attachment_without_duplicates() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "shared-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "shared-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "shared-data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let report = ReportDefinition {
+            title: String::from("Deduplication Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(PageLayoutV1 {
+                layout_version: 1,
+                page_setup: PageSetupV1::default(),
+                page_definitions: vec![PageDefinitionV1::new_default(
+                    "page-1".to_string(),
+                    "Page 1".to_string(),
+                )],
+                objects: vec![
+                    PageObjectV1::new(
+                        "image-1".to_string(),
+                        "page-1".to_string(),
+                        RectV1::new(
+                            LengthV1::points(1.0),
+                            LengthV1::points(2.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                            asset_id: None,
+                            source: ImageSourceV1::Embedded {
+                                attachment_hash: "shared-hash".to_string(),
+                            },
+                            background_color: None,
+                            opacity_percent: 100,
+                            fit_mode: Default::default(),
+                        }),
+                    ),
+                    PageObjectV1::new(
+                        "image-2".to_string(),
+                        "page-1".to_string(),
+                        RectV1::new(
+                            LengthV1::points(101.0),
+                            LengthV1::points(2.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                            asset_id: None,
+                            source: ImageSourceV1::Embedded {
+                                attachment_hash: "shared-hash".to_string(),
+                            },
+                            background_color: None,
+                            opacity_percent: 100,
+                            fit_mode: Default::default(),
+                        }),
+                    ),
+                ],
+            }),
+            assets: ReportAssetsV1::default(),
+            attachments,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let cleaned = cleanup_unreferenced_attachments(&report);
+
+        assert!(
+            cleaned.attachments.contains_key("shared-hash"),
+            "Shared attachment should be kept"
+        );
+        assert_eq!(
+            cleaned.attachments.len(),
+            1,
+            "Multiple widgets sharing one attachment should result in only one attachment after cleanup"
+        );
+    }
+
+    #[test]
+    fn linked_images_are_not_removed_during_cleanup() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "embedded-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "embedded-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "embedded-data".to_string(),
+                original_filename: None,
+            },
+        );
+
+        let report = ReportDefinition {
+            title: String::from("Linked Image Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(PageLayoutV1 {
+                layout_version: 1,
+                page_setup: PageSetupV1::default(),
+                page_definitions: vec![PageDefinitionV1::new_default(
+                    "page-1".to_string(),
+                    "Page 1".to_string(),
+                )],
+                objects: vec![
+                    PageObjectV1::new(
+                        "embedded-image".to_string(),
+                        "page-1".to_string(),
+                        RectV1::new(
+                            LengthV1::points(1.0),
+                            LengthV1::points(2.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                            asset_id: None,
+                            source: ImageSourceV1::Embedded {
+                                attachment_hash: "embedded-hash".to_string(),
+                            },
+                            background_color: None,
+                            opacity_percent: 100,
+                            fit_mode: Default::default(),
+                        }),
+                    ),
+                    PageObjectV1::new(
+                        "linked-image".to_string(),
+                        "page-1".to_string(),
+                        RectV1::new(
+                            LengthV1::points(101.0),
+                            LengthV1::points(2.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                            asset_id: None,
+                            source: ImageSourceV1::Linked {
+                                path: "/path/to/image.png".to_string(),
+                                path_kind: ImageLinkPathKindV1::Absolute,
+                            },
+                            background_color: None,
+                            opacity_percent: 100,
+                            fit_mode: Default::default(),
+                        }),
+                    ),
+                ],
+            }),
+            assets: ReportAssetsV1::default(),
+            attachments,
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let cleaned = cleanup_unreferenced_attachments(&report);
+
+        assert!(
+            cleaned.attachments.contains_key("embedded-hash"),
+            "Embedded attachment should be kept"
+        );
+        assert_eq!(
+            cleaned.attachments.len(),
+            1,
+            "Only the embedded attachment should remain"
         );
     }
 }

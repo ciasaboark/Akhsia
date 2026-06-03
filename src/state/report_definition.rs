@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{PageLayoutV1, ReportAssetsV1, ReportLayout, ReportPrompt};
+use super::{PageLayoutV1, ReportAttachmentsV1, ReportAssetsV1, ReportLayout, ReportPrompt};
 
 /// Maximum number of query tabs a single report can contain.
 pub(crate) const MAX_REPORT_QUERIES: usize = 1000;
@@ -259,6 +259,8 @@ pub(crate) struct ReportDefinition {
     pub(crate) page_layout: Option<PageLayoutV1>,
     /// Embedded image assets referenced by page widgets.
     pub(crate) assets: ReportAssetsV1,
+    /// Embedded attachments referenced by page widgets.
+    pub(crate) attachments: ReportAttachmentsV1,
     /// Legacy saved zoom value imported from older report files.
     #[allow(dead_code)]
     pub(crate) zoom_percent: f64,
@@ -315,9 +317,9 @@ impl ReportDefinition {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_REPORT_QUERIES, QueryMoveDirection, QueryPart, ReportAssetsV1, ReportDefinition,
-        ReportQuery, can_add_report_query, delete_report_query, move_report_query,
-        rename_report_query, unique_report_query_name,
+        MAX_REPORT_QUERIES, QueryMoveDirection, QueryPart, ReportAttachmentsV1, ReportAssetsV1,
+        ReportDefinition, ReportQuery, can_add_report_query, delete_report_query,
+        move_report_query, rename_report_query, unique_report_query_name,
     };
 
     #[test]
@@ -385,6 +387,7 @@ mod tests {
             layout: crate::state::ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -433,6 +436,7 @@ mod tests {
             layout: crate::state::ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };
@@ -477,6 +481,7 @@ mod tests {
             layout: crate::state::ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         };

@@ -1,7 +1,5 @@
 use relm4::gtk::glib;
 
-use crate::state::PromptDateDefaultKind;
-
 /// Represents one parsed date format token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DateToken {
@@ -56,6 +54,42 @@ pub(super) struct ParsedTime {
     pub(super) is_pm: bool,
 }
 
+/// Stores the reference date used when resolving smart prompt defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DateReference {
+    /// Four-digit year.
+    pub(super) year: i32,
+    /// One-based month.
+    pub(super) month: i32,
+    /// One-based day of month.
+    pub(super) day: i32,
+}
+
+impl DateReference {
+    /// Builds a reference date from the supplied calendar fields.
+    pub(super) fn new(year: i32, month: i32, day: i32) -> Self {
+        Self { year, month, day }
+    }
+
+    /// Returns the reference date moved forward or backward by the supplied number of days.
+    fn add_days(self, offset: i64) -> Self {
+        let days = days_from_civil(self.year, self.month, self.day) + offset;
+        let (year, month, day) = civil_from_days(days);
+        Self { year, month, day }
+    }
+
+    /// Returns the weekday as a Sunday-based index where Sunday is 0 and Saturday is 6.
+    fn weekday_sunday_based(self) -> i64 {
+        (days_from_civil(self.year, self.month, self.day) + 4).rem_euclid(7)
+    }
+}
+
+/// Returns the current local date as a reference for smart prompt resolution.
+pub(super) fn current_local_date_reference() -> Option<DateReference> {
+    let now = glib::DateTime::now_local().ok()?;
+    Some(DateReference::new(now.year(), now.month(), now.day_of_month()))
+}
+
 /// Stores split date/time portions for a date-time format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DateTimeFormatParts {
@@ -106,29 +140,37 @@ pub(super) fn format_date(year: i32, month: i32, day: i32, format: &str) -> Stri
     output
 }
 
-/// Resolves a smart date value to formatted local-date text.
-pub(super) fn resolve_smart_date(kind: &PromptDateDefaultKind, format: &str) -> String {
-    let Ok(today) = glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let offset = match kind {
-        PromptDateDefaultKind::TypeIn => 0,
-        PromptDateDefaultKind::Today => 0,
-        PromptDateDefaultKind::Tomorrow => 1,
-        PromptDateDefaultKind::Yesterday => -1,
-        PromptDateDefaultKind::BeginningOfWeek => -(today.day_of_week() % 7),
-        PromptDateDefaultKind::EndOfWeek => {
-            let day_of_week = today.day_of_week();
-            if day_of_week <= 6 { 6 - day_of_week } else { 6 }
-        }
-    };
-    let resolved = today.add_days(offset).unwrap_or(today);
-    format_date(
-        resolved.year(),
-        resolved.month(),
-        resolved.day_of_month(),
-        format,
-    )
+/// Resolves the `today` smart date value against a supplied reference date.
+pub(super) fn resolve_today_date(reference: DateReference, format: &str) -> String {
+    format_reference_date(reference, 0, format)
+}
+
+/// Resolves the `tomorrow` smart date value against a supplied reference date.
+pub(super) fn resolve_tomorrow_date(reference: DateReference, format: &str) -> String {
+    format_reference_date(reference, 1, format)
+}
+
+/// Resolves the `yesterday` smart date value against a supplied reference date.
+pub(super) fn resolve_yesterday_date(reference: DateReference, format: &str) -> String {
+    format_reference_date(reference, -1, format)
+}
+
+/// Resolves the `beginning_of_week` smart date value against a supplied reference date.
+pub(super) fn resolve_beginning_of_week_date(reference: DateReference, format: &str) -> String {
+    let offset = -reference.weekday_sunday_based();
+    format_reference_date(reference, offset, format)
+}
+
+/// Resolves the `end_of_week` smart date value against a supplied reference date.
+pub(super) fn resolve_end_of_week_date(reference: DateReference, format: &str) -> String {
+    let offset = 6 - reference.weekday_sunday_based();
+    format_reference_date(reference, offset, format)
+}
+
+/// Applies a day offset to a reference date and renders it with the supplied format.
+fn format_reference_date(reference: DateReference, offset: i64, format: &str) -> String {
+    let resolved = reference.add_days(offset);
+    format_date(resolved.year, resolved.month, resolved.day, format)
 }
 
 /// Parses a time string according to the configured time prompt format.
@@ -364,6 +406,113 @@ fn parse_time_format(format: &str) -> Result<(Vec<TimeToken>, bool), String> {
         ));
     }
     Ok((tokens, hour_12_count == 1))
+}
+
+/// Converts a civil calendar date into a day count relative to the Unix epoch.
+fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    let year = year as i64 - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month = month as i64;
+    let month_prime = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day as i64 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Converts a Unix-epoch-relative day count back into a civil calendar date.
+fn civil_from_days(days: i64) -> (i32, i32, i32) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096)
+        / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era
+        - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year as i32, month as i32, day as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DateReference, resolve_beginning_of_week_date, resolve_end_of_week_date,
+        resolve_today_date, resolve_tomorrow_date, resolve_yesterday_date,
+    };
+
+    /// Confirms `today` resolves from the provided reference date.
+    #[test]
+    fn resolve_today_date_uses_reference_date() {
+        /*
+         * The scheduled-run implementation will need smart values to resolve
+         * from the intended execution date rather than wall-clock "now", so
+         * this test pins the input date and checks the simple offset cases.
+         */
+        let reference = DateReference::new(2026, 6, 3);
+
+        assert_eq!(
+            resolve_today_date(reference, "YYYY-MM-DD"),
+            "2026-06-03",
+            "Today should resolve to the provided reference date."
+        );
+    }
+
+    /// Confirms `tomorrow` resolves from the provided reference date.
+    #[test]
+    fn resolve_tomorrow_date_uses_reference_date() {
+        let reference = DateReference::new(2026, 6, 3);
+
+        assert_eq!(
+            resolve_tomorrow_date(reference, "YYYY-MM-DD"),
+            "2026-06-04",
+            "Tomorrow should resolve one day after the provided reference date."
+        );
+    }
+
+    /// Confirms `yesterday` resolves from the provided reference date.
+    #[test]
+    fn resolve_yesterday_date_uses_reference_date() {
+        let reference = DateReference::new(2026, 6, 3);
+
+        assert_eq!(
+            resolve_yesterday_date(reference, "YYYY-MM-DD"),
+            "2026-06-02",
+            "Yesterday should resolve one day before the provided reference date."
+        );
+    }
+
+    /// Confirms `beginning_of_week` resolves from the provided reference date.
+    #[test]
+    fn resolve_beginning_of_week_date_uses_reference_date() {
+        /*
+         * These values are the most likely to drift if the implementation falls
+         * back to the current clock, because missed runs may be replayed later.
+         */
+        let reference = DateReference::new(2026, 6, 3);
+
+        assert_eq!(
+            resolve_beginning_of_week_date(reference, "YYYY-MM-DD"),
+            "2026-05-31",
+            "Beginning of week should resolve to the Sunday at the start of the reference week."
+        );
+    }
+
+    /// Confirms `end_of_week` resolves from the provided reference date.
+    #[test]
+    fn resolve_end_of_week_date_uses_reference_date() {
+        let reference = DateReference::new(2026, 6, 3);
+
+        assert_eq!(
+            resolve_end_of_week_date(reference, "YYYY-MM-DD"),
+            "2026-06-06",
+            "End of week should resolve to the Saturday at the end of the reference week."
+        );
+    }
+
 }
 
 /// Recursively parses date tokens so one-character D/M tokens can consume one or two digits.

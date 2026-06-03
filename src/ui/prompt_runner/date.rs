@@ -6,7 +6,11 @@ use relm4::gtk::prelude::*;
 
 use crate::state::{PromptDateConfig, ReportPrompt};
 
-use super::format::{format_date, parse_date, resolve_smart_date, validate_date_format};
+use super::format::{
+    current_local_date_reference, format_date, parse_date, resolve_beginning_of_week_date,
+    resolve_end_of_week_date, resolve_today_date, resolve_tomorrow_date,
+    resolve_yesterday_date, validate_date_format,
+};
 use super::{PromptValueRow, append_help_text, build_error_label, build_prompt_row, set_error};
 
 /// Builds a runtime row for a date prompt.
@@ -30,10 +34,26 @@ pub(crate) fn build(
         }
     }));
     if current_value.is_none() && !config.default_kind.uses_typed_value() {
-        entry.set_text(&resolve_smart_date(
-            &config.default_kind,
-            &config.date_format,
-        ));
+        if let Some(reference) = current_local_date_reference() {
+            entry.set_text(&match config.default_kind {
+                crate::state::PromptDateDefaultKind::Today => {
+                    resolve_today_date(reference, &config.date_format)
+                }
+                crate::state::PromptDateDefaultKind::Tomorrow => {
+                    resolve_tomorrow_date(reference, &config.date_format)
+                }
+                crate::state::PromptDateDefaultKind::Yesterday => {
+                    resolve_yesterday_date(reference, &config.date_format)
+                }
+                crate::state::PromptDateDefaultKind::BeginningOfWeek => {
+                    resolve_beginning_of_week_date(reference, &config.date_format)
+                }
+                crate::state::PromptDateDefaultKind::EndOfWeek => {
+                    resolve_end_of_week_date(reference, &config.date_format)
+                }
+                crate::state::PromptDateDefaultKind::TypeIn => String::new(),
+            });
+        }
     }
     let calendar_button = gtk::Button::from_icon_name("x-office-calendar-symbolic");
     calendar_button.set_tooltip_text(Some("Select date"));

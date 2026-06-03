@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::state::{PromptDataType, QueryPart, ReportDefinition, ReportQuery};
+use crate::state::{PromptDataType, QueryPart, ReportAttachmentsV1, ReportDefinition, ReportQuery};
 
 /// Stores one runtime query parameter value after prompt tokens are resolved.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,8 +114,8 @@ fn parameter_for_prompt(
 mod tests {
     use super::{ExecutableQuery, QueryParameter, build_executable_query};
     use crate::state::{
-        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportAssetsV1,
-        ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
+        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportAttachmentsV1,
+        ReportAssetsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -135,6 +135,7 @@ mod tests {
             layout: ReportLayout::Table,
             page_layout: None,
             assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: vec![
                 ReportPrompt {

@@ -7,7 +7,9 @@ use relm4::gtk::prelude::*;
 use crate::state::{PromptDateTimeConfig, ReportPrompt};
 
 use super::format::{
-    format_date, format_time, parse_date_time, resolve_smart_date, split_date_time_format,
+    current_local_date_reference, format_date, format_time, parse_date_time,
+    resolve_beginning_of_week_date, resolve_end_of_week_date, resolve_today_date,
+    resolve_tomorrow_date, resolve_yesterday_date, split_date_time_format,
 };
 use super::time::install_time_popover;
 use super::{PromptValueRow, append_help_text, build_error_label, build_prompt_row, set_error};
@@ -83,7 +85,25 @@ fn default_date_time_value(config: &PromptDateTimeConfig) -> Option<String> {
     let date_value = if config.date_default_kind.uses_typed_value() {
         config.default_date.as_deref()?.trim().to_string()
     } else {
-        resolve_smart_date(&config.date_default_kind, &parts.date_format)
+        let reference = current_local_date_reference()?;
+        match config.date_default_kind {
+            crate::state::PromptDateDefaultKind::Today => {
+                resolve_today_date(reference, &parts.date_format)
+            }
+            crate::state::PromptDateDefaultKind::Tomorrow => {
+                resolve_tomorrow_date(reference, &parts.date_format)
+            }
+            crate::state::PromptDateDefaultKind::Yesterday => {
+                resolve_yesterday_date(reference, &parts.date_format)
+            }
+            crate::state::PromptDateDefaultKind::BeginningOfWeek => {
+                resolve_beginning_of_week_date(reference, &parts.date_format)
+            }
+            crate::state::PromptDateDefaultKind::EndOfWeek => {
+                resolve_end_of_week_date(reference, &parts.date_format)
+            }
+            crate::state::PromptDateDefaultKind::TypeIn => String::new(),
+        }
     };
     if date_value.is_empty() {
         return None;
