@@ -5,12 +5,14 @@ use crate::image_support::{
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
-    PaperSizeV1, QueryTableColumnV1, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1,
-    TextStyleV1, length_to_points,
+    PaperSizeV1, QueryResult, QueryTableColumnV1, ReportAssetsV1, TextFrameObjectV1,
+    TextRenderContextV1, TextStyleV1, length_to_points,
 };
 use crate::ui::workspace::page::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
-    paginate_query_table_columns,
+    paginate_query_table_columns, paginate_query_table_rows, query_table_rows_for_page_slice,
+    QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
+    QUERY_TABLE_ROW_HEIGHT_POINTS,
 };
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
 
@@ -116,6 +118,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             page_width,
             page_height,
             plan.report_title.as_str(),
+            &plan.query_results_by_query_name,
             &image_specs,
         );
         pdf.stream(contents_ref, &content);
@@ -135,6 +138,7 @@ fn build_page_content(
     page_width: f64,
     page_height: f64,
     report_title: &str,
+    query_results_by_query_name: &HashMap<String, QueryResult>,
     image_specs: &HashMap<String, ImageXObjectSpec>,
 ) -> Vec<u8> {
     let mut content = String::new();
@@ -204,6 +208,7 @@ fn build_page_content(
                     page,
                     widget,
                     &table.table.columns,
+                    query_results_by_query_name.get(&table.query_name),
                     page_height,
                 );
             }
@@ -455,14 +460,28 @@ fn build_query_table_content(
     page: &PageRenderPageV1,
     widget: &PageRenderWidgetV1,
     columns: &[QueryTableColumnV1],
+    query_result: Option<&QueryResult>,
     page_height: f64,
 ) {
     let rect = page_rect(&widget.bounds, page_height);
     let page_width = rect.2;
-    let slices = paginate_query_table_columns(columns, page_width);
-    let Some(page_columns) = slices.get(widget.page_index) else {
-        return;
-    };
+    let column_slices = paginate_query_table_columns(columns, page_width);
+    let column_page_count = column_slices.len().max(1);
+    let row_slices = query_result
+        .map(|result| paginate_query_table_rows(&result.rows, rect.3))
+        .unwrap_or_else(|| vec![Vec::new()]);
+    let row_page_count = row_slices.len().max(1);
+    let total_page_count = column_page_count.saturating_mul(row_page_count).max(1);
+    let page_index = widget.page_index.min(total_page_count.saturating_sub(1));
+    let column_index = page_index % column_page_count;
+    let row_index = page_index / column_page_count;
+    let page_columns = column_slices
+        .get(column_index)
+        .map(|columns| columns.as_slice())
+        .unwrap_or(&[]);
+    let page_rows = query_result
+        .map(|result| query_table_rows_for_page_slice(&result.rows, rect.3, row_index))
+        .unwrap_or_default();
 
     let (red, green, blue) = (0.2, 0.34, 0.48);
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
@@ -471,7 +490,9 @@ fn build_query_table_content(
     push_line(content, "1 w");
     push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
 
-    let header_height = 20.0;
+    let header_height = QUERY_TABLE_HEADER_HEIGHT_POINTS;
+    let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
+    let footer_height = QUERY_TABLE_FOOTER_HEIGHT_POINTS;
     let mut column_x = rect.0;
     for column in page_columns {
         let column_width = column.width.max(1.0);
@@ -497,17 +518,48 @@ fn build_query_table_content(
         column_x += column_width;
     }
 
-    let label = if page_columns.is_empty() {
-        page.label.as_str().to_string()
-    } else {
-        format!("{} page {}", page.label, widget.page_index + 1)
-    };
+    let mut row_top = rect.1 + rect.3 - header_height;
+    for row in &page_rows {
+        row_top -= row_height;
+        let mut cell_x = rect.0;
+        for (column_offset, column) in page_columns.iter().enumerate() {
+            let column_width = column.width.max(1.0);
+            let body_rect = (cell_x, row_top, column_width, row_height);
+            push_line(content, "1 1 1 rg");
+            push_rect_fill(content, body_rect.0, body_rect.1, body_rect.2, body_rect.3);
+            push_line(content, "0.2 0.34 0.48 RG");
+            push_line(content, "0.6 w");
+            push_rect_stroke(content, body_rect.0, body_rect.1, body_rect.2, body_rect.3);
+
+            let cell_text = column
+                .last_seen_index
+                .and_then(|index| row.values.get(index))
+                .or_else(|| row.values.get(column_offset))
+                .map(|cell| cell.text_or_null())
+                .unwrap_or("");
+            push_pdf_text(
+                content,
+                cell_text,
+                &TextStyleV1::default(),
+                body_rect.0 + 3.0,
+                body_rect.1 + body_rect.3 - 4.0,
+            );
+            cell_x += column_width;
+        }
+    }
+
+    let label = format!(
+        "{} page {} / {}",
+        page.label,
+        page_index + 1,
+        total_page_count
+    );
     push_pdf_text(
         content,
         &label,
         &TextStyleV1::default(),
         rect.0 + 4.0,
-        rect.1 + rect.3 - 4.0 - header_height,
+        rect.1 + footer_height.max(4.0) - 4.0,
     );
 }
 
@@ -658,6 +710,7 @@ mod tests {
         let attachments = crate::state::ReportAttachmentsV1::default();
         let plan = derive_page_render_plan(
             "Preview Report",
+            &[],
             &layout,
             &assets,
             &attachments,

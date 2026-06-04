@@ -29,6 +29,11 @@ pub(crate) use edit_history::{
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
 pub(crate) use open_report_state::OpenReportState;
 pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
+pub(crate) use query_table_column_matching::{
+    ColumnValueTypeV1, CurrentQueryColumnV1, QueryColumnMatchV1, match_query_column,
+    reconcile_query_table_columns, refresh_query_table_columns,
+    saved_query_table_column_from_current, stable_query_column_key,
+};
 pub(crate) use report_definition::{
     QueryMoveDirection, QueryPart, ReportDefinition, ReportQuery, can_add_report_query,
     delete_report_query, move_report_query, rename_report_query, unique_report_query_name,

@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 
-use super::{CurrentDateObjectV1, ImageFrameObjectV1, PageFrameV1, PageObjectV1, TextFrameObjectV1};
+use super::{
+    CurrentDateObjectV1, ImageFrameObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
+    TextFrameObjectV1,
+};
 
 /// Default number of reversible edits retained for one report editing session.
 pub(crate) const DEFAULT_EDIT_HISTORY_LIMIT: usize = 100;
@@ -59,6 +62,17 @@ pub(crate) enum PageLayoutEdit {
         before: ImageFrameObjectV1,
         /// Image payload after the edit.
         after: ImageFrameObjectV1,
+    },
+    /// Changed one query-table object's columns or per-column styling.
+    UpdateQueryTable {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Query-table payload before the edit.
+        before: QueryTableFrameObjectV1,
+        /// Query-table payload after the edit.
+        after: QueryTableFrameObjectV1,
     },
     /// Removed an object from the page layout.
     DeleteObject {

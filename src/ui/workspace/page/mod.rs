@@ -22,7 +22,12 @@ mod widget_tree;
 
 pub(crate) use render_plan::derive_page_render_plan;
 pub(crate) use render_plan::paginate_query_table_columns;
+pub(crate) use render_plan::paginate_query_table_rows;
 pub(crate) use render_plan::{PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1};
+pub(crate) use render_plan::{
+    QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, query_table_rows_for_page_slice,
+};
 
 /// Capability declaration owned by the future print-oriented page layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
@@ -45,7 +50,7 @@ pub(crate) fn build_page_layout_widget(
     report_file_path: Option<&Path>,
     report_title: &str,
     query_names: &[String],
-    _query_results: &[Option<&QueryResult>],
+    query_results: &[Option<&QueryResult>],
     _zoom_percent: f64,
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
@@ -54,6 +59,7 @@ pub(crate) fn build_page_layout_widget(
             layout_adapter::page_sets_from_layout(
                 page_layout,
                 query_names,
+                query_results,
                 report_assets,
                 report_attachments,
                 report_file_path,
@@ -61,6 +67,7 @@ pub(crate) fn build_page_layout_widget(
         }
         None => layout_adapter::generated_page_sets_for_queries(
             query_names,
+            query_results,
             report_assets,
             report_attachments,
             report_file_path,

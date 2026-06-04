@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use relm4::gtk;
@@ -7,8 +7,8 @@ use relm4::gtk::prelude::*;
 
 use super::selection::{SelectionStateV1, SelectionTargetV1};
 use crate::state::{
-    PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableObjectV1,
-    TextFrameObjectV1, TextRunV1,
+    PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1,
+    QueryTableObjectV1, TextFrameObjectV1, TextRunV1,
 };
 
 /// Identifies a new widget the page-tree popup can create.
@@ -89,6 +89,8 @@ pub(crate) fn show_widget_tree_sidebar(
     host: &gtk::Box,
     report_title: &str,
     objects: &[PageObjectV1],
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
@@ -100,6 +102,8 @@ pub(crate) fn show_widget_tree_sidebar(
     let widget = build_widget_tree_sidebar(
         report_title,
         objects,
+        query_result_column_names,
+        query_result_column_names_by_query_name,
         selection_state,
         expanded_widget_ids,
         on_widget_added,
@@ -114,6 +118,8 @@ pub(crate) fn show_widget_tree_sidebar(
 pub(crate) fn build_widget_tree_sidebar(
     _report_title: &str,
     objects: &[PageObjectV1],
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
     selection_state: Rc<RefCell<SelectionStateV1>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
@@ -140,7 +146,12 @@ pub(crate) fn build_widget_tree_sidebar(
     list.set_margin_end(6);
     list.set_margin_bottom(10);
 
-    let nodes = build_widget_tree_nodes(objects, &expanded_widget_ids.borrow());
+    let nodes = build_widget_tree_nodes(
+        objects,
+        query_result_column_names,
+        query_result_column_names_by_query_name,
+        &expanded_widget_ids.borrow(),
+    );
     let flattened_targets = flatten_tree_targets(&nodes);
     for (index, node) in nodes.iter().enumerate() {
         append_tree_node(
@@ -263,6 +274,8 @@ fn build_widget_creation_popover(
 /// Builds the pure tree model used by the widget tree and its tests.
 pub(crate) fn build_widget_tree_nodes(
     objects: &[PageObjectV1],
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
 ) -> Vec<SelectableNodeV1> {
     let mut widgets = objects.to_vec();
@@ -270,19 +283,32 @@ pub(crate) fn build_widget_tree_nodes(
 
     widgets
         .into_iter()
-        .map(|object| build_widget_tree_node(object, expanded_widget_ids))
+        .map(|object| {
+            build_widget_tree_node(
+                object,
+                query_result_column_names,
+                query_result_column_names_by_query_name,
+                expanded_widget_ids,
+            )
+        })
         .collect()
 }
 
 /// Builds one top-level tree node and its nested selectable children.
 fn build_widget_tree_node(
     object: PageObjectV1,
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
 ) -> SelectableNodeV1 {
     let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_));
     let expanded = has_children && expanded_widget_ids.contains(&object.id);
     let children = if expanded {
-        query_table_child_nodes(&object)
+        query_table_child_nodes(
+            &object,
+            query_result_column_names,
+            query_result_column_names_by_query_name,
+        )
     } else {
         Vec::new()
     };
@@ -302,20 +328,46 @@ fn build_widget_tree_node(
 }
 
 /// Builds the nested query-table child rows for one table widget.
-fn query_table_child_nodes(object: &PageObjectV1) -> Vec<SelectableNodeV1> {
-    let Some(query_table) = query_table_object(object) else {
+fn query_table_child_nodes(
+    object: &PageObjectV1,
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+) -> Vec<SelectableNodeV1> {
+    let Some(query_table_frame) = query_table_frame_object(object) else {
         return Vec::new();
     };
+    let query_table = &query_table_frame.table;
+    let live_column_names = live_query_result_column_names(
+        query_table_frame,
+        query_result_column_names,
+        query_result_column_names_by_query_name,
+    );
 
     let mut rows = Vec::new();
-    for (index, column) in query_table.columns.iter().enumerate() {
+    let source_labels = if query_table.columns.is_empty() && !live_column_names.is_empty() {
+        live_column_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| QueryTableColumnV1::field(
+                format!("live-{index}"),
+                name.clone(),
+                name.clone(),
+            ))
+            .collect::<Vec<_>>()
+    } else {
+        query_table.columns.clone()
+    };
+
+    for (index, column) in source_labels.iter().enumerate() {
+        let header_label = query_table_child_label("Header", column, index);
+        let body_label = query_table_child_label("Column", column, index);
         rows.push(SelectableNodeV1 {
             target: SelectionTargetV1::SubComponent {
                 widget_id: object.id.clone(),
                 component_id: format!("header:{index}"),
             },
             kind: TreeRowKindV1::QueryTableHeader,
-            label: query_table_header_label(column, index),
+            label: header_label,
             depth: 1,
             z_index: object.z_index,
             has_children: false,
@@ -328,7 +380,7 @@ fn query_table_child_nodes(object: &PageObjectV1) -> Vec<SelectableNodeV1> {
                 component_id: format!("column:{index}"),
             },
             kind: TreeRowKindV1::QueryTableBodyColumn,
-            label: format!("Column {}", index + 1),
+            label: body_label,
             depth: 1,
             z_index: object.z_index,
             has_children: false,
@@ -341,11 +393,27 @@ fn query_table_child_nodes(object: &PageObjectV1) -> Vec<SelectableNodeV1> {
 }
 
 /// Returns the query-table payload stored inside one page object.
-fn query_table_object(object: &PageObjectV1) -> Option<&QueryTableObjectV1> {
+fn query_table_frame_object(object: &PageObjectV1) -> Option<&crate::state::QueryTableFrameObjectV1> {
     let PageObjectKindV1::QueryTable(table) = &object.kind else {
         return None;
     };
-    Some(&table.table)
+    Some(table)
+}
+
+/// Returns the live result column names for one query table's bound query.
+fn live_query_result_column_names(
+    query_table_frame: &crate::state::QueryTableFrameObjectV1,
+    query_result_column_names: &[String],
+    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let query_name = query_table_frame.query_name.trim();
+    if !query_name.is_empty() {
+        if let Some(names) = query_result_column_names_by_query_name.get(query_name) {
+            return names.clone();
+        }
+    }
+
+    query_result_column_names.to_vec()
 }
 
 /// Returns a deterministic label for one top-level widget row.
@@ -378,13 +446,57 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
     }
 }
 
-/// Returns a deterministic header label for one query-table header row.
-fn query_table_header_label(column: &QueryTableColumnV1, index: usize) -> String {
+/// Returns one deterministic label for a query-table child row.
+pub(crate) fn query_table_child_label(prefix: &str, column: &QueryTableColumnV1, index: usize) -> String {
+    let visible_label = query_table_display_label(column, index);
+    let query_result_name = query_table_query_result_name(column, index);
+    if visible_label == query_result_name {
+        format!("{prefix}: {visible_label}")
+    } else {
+        format!("{prefix}: {visible_label} ({query_result_name})")
+    }
+}
+
+/// Returns the label shown for one query-table column in the tree.
+fn query_table_display_label(column: &QueryTableColumnV1, index: usize) -> String {
     let label = column.label.trim();
     if label.is_empty() {
-        return format!("Header <unnamed #{}>", index + 1);
+        query_table_query_result_name(column, index)
+    } else {
+        label.to_string()
     }
-    format!("Header <#{} {}>", index + 1, truncate_label(label, 18))
+}
+
+/// Returns the original SQL result name for one saved query-table column.
+fn query_table_query_result_name(column: &QueryTableColumnV1, index: usize) -> String {
+    let candidate = match &column.source {
+        QueryColumnSourceV1::Field { name, .. } => column
+            .original_name
+            .as_deref()
+            .or(column.last_seen_name.as_deref())
+            .or_else(|| {
+                let trimmed = name.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }),
+        QueryColumnSourceV1::Expression { expression } => column
+            .original_name
+            .as_deref()
+            .or(column.last_seen_name.as_deref())
+            .or_else(|| {
+                let trimmed = expression.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }),
+    };
+
+    candidate
+        .map(|name| name.to_string())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| fallback_query_result_name(index))
+}
+
+/// Returns a stable fallback result name when the driver did not supply one.
+fn fallback_query_result_name(index: usize) -> String {
+    format!("Field {}", index + 1)
 }
 
 /// Truncates one label to a stable short length for tree display.
@@ -550,9 +662,10 @@ fn clear_box_children(container: &gtk::Box) {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_widget_tree_nodes, query_table_header_label, PageWidgetCreationKindV1,
+        build_widget_tree_nodes, query_table_child_label, PageWidgetCreationKindV1,
         TreeRowKindV1,
     };
+    use std::collections::HashMap;
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1,
         QueryTableObjectV1, RectV1, TextFrameObjectV1,
@@ -598,7 +711,8 @@ mod tests {
         ];
         let expanded = BTreeSet::new();
 
-        let nodes = build_widget_tree_nodes(&objects, &expanded);
+        let query_results_by_name = HashMap::new();
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
 
         assert_eq!(
             nodes
@@ -618,11 +732,16 @@ mod tests {
             "first_name".to_string(),
             "First Name".to_string(),
         ));
-        table.columns.push(QueryTableColumnV1::field(
+        table.columns[0].original_name = Some("First Name".to_string());
+        table.columns[0].last_seen_name = Some("First Name".to_string());
+        let mut renamed = QueryTableColumnV1::field(
             "column-2".to_string(),
             "last_name".to_string(),
             "Last Name".to_string(),
-        ));
+        );
+        renamed.original_name = Some("surname".to_string());
+        renamed.last_seen_name = Some("surname".to_string());
+        table.columns.push(renamed);
         let objects = vec![widget(
             "query-table",
             1,
@@ -634,7 +753,11 @@ mod tests {
         let mut expanded = BTreeSet::new();
         expanded.insert("query-table".to_string());
 
-        let nodes = build_widget_tree_nodes(&objects, &expanded);
+        let query_results_by_name = HashMap::from([(
+            "Query 1".to_string(),
+            vec!["first_name".to_string(), "last_name".to_string()],
+        )]);
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
 
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].label, "Query Table <Query 1>");
@@ -646,27 +769,78 @@ mod tests {
                 .map(|child| (child.kind.clone(), child.label.clone()))
                 .collect::<Vec<_>>(),
             vec![
-                (TreeRowKindV1::QueryTableHeader, "Header <#1 First Name>".to_string()),
-                (TreeRowKindV1::QueryTableBodyColumn, "Column 1".to_string()),
-                (TreeRowKindV1::QueryTableHeader, "Header <#2 Last Name>".to_string()),
-                (TreeRowKindV1::QueryTableBodyColumn, "Column 2".to_string()),
+                (
+                    TreeRowKindV1::QueryTableHeader,
+                    "Header: First Name".to_string(),
+                ),
+                (
+                    TreeRowKindV1::QueryTableBodyColumn,
+                    "Column: First Name".to_string(),
+                ),
+                (
+                    TreeRowKindV1::QueryTableHeader,
+                    "Header: Last Name (surname)".to_string(),
+                ),
+                (
+                    TreeRowKindV1::QueryTableBodyColumn,
+                    "Column: Last Name (surname)".to_string(),
+                ),
             ]
         );
     }
 
-    /// Confirms empty query-table headers receive a stable placeholder label.
+    /// Confirms unnamed query-table columns fall back to a stable placeholder result name.
     #[test]
-    fn widget_tree_uses_placeholder_text_when_a_header_label_is_empty() {
-        let label = query_table_header_label(
+    fn widget_tree_uses_placeholder_text_when_a_query_result_name_is_missing() {
+        let label = query_table_child_label(
+            "Header",
             &QueryTableColumnV1::field(
                 "column-1".to_string(),
-                "amount".to_string(),
+                "".to_string(),
                 String::new(),
             ),
             0,
         );
 
-        assert_eq!(label, "Header <unnamed #1>");
+        assert_eq!(label, "Header: Field 1");
+    }
+
+    /// Confirms live query result column names are used when the saved table has no columns yet.
+    #[test]
+    fn widget_tree_uses_live_query_result_names_for_empty_query_tables() {
+        let objects = vec![widget(
+            "query-table",
+            1,
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
+                query_name: "Query 1".to_string(),
+                table: QueryTableObjectV1::new(),
+            }),
+        )];
+        let mut expanded = BTreeSet::new();
+        expanded.insert("query-table".to_string());
+        let live_columns = vec!["alpha".to_string(), "beta".to_string()];
+        let query_results_by_name = HashMap::from([("Query 1".to_string(), live_columns.clone())]);
+
+        let nodes = build_widget_tree_nodes(
+            &objects,
+            &[],
+            &query_results_by_name,
+            &expanded,
+        );
+
+        assert_eq!(
+            nodes[0]
+                .children
+                .iter()
+                .map(|child| child.label.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                "Header: alpha".to_string(),
+                "Column: alpha".to_string(),
+                "Header: beta".to_string(),
+                "Column: beta".to_string(),
+            ]
+        );
     }
 
     /// Confirms the add-widget popup exposes only the known page widget types.

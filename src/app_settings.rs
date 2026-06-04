@@ -5,6 +5,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::state::ConnectionProfile;
+use crate::state::TextAlignmentV1;
 
 /// Lowest allowed minimap diff sensitivity value.
 pub(crate) const MINIMAP_DIFF_SENSITIVITY_MIN: f64 = 0.1;
@@ -190,6 +191,8 @@ pub(crate) struct TextStyleConfig {
     pub(crate) text_color: String,
     /// Cell/background color as a CSS hex string.
     pub(crate) background_color: String,
+    /// Text alignment used by table-style cells.
+    pub(crate) alignment: TextAlignmentV1,
 }
 
 impl Default for TextStyleConfig {
@@ -202,6 +205,7 @@ impl Default for TextStyleConfig {
             underline: false,
             text_color: String::from("#111111"),
             background_color: String::from("#ffffff"),
+            alignment: TextAlignmentV1::Left,
         }
     }
 }

@@ -34,13 +34,16 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
     };
     let assets = page_set.assets.borrow();
     let attachments = page_set.attachments.borrow();
+    let query_names = vec![page_set.query_name.clone()];
+    let query_results = [page_set.query_result.as_ref()];
     let plan = derive_page_render_plan(
         report_title,
+        &query_names,
         &layout,
         &assets,
         &attachments,
         page_set.report_file_path.as_deref(),
-        &[],
+        &query_results,
     )
     .ok()?;
     let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).ok()?;

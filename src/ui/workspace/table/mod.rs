@@ -13,8 +13,8 @@ use crate::app_settings::{
     NullDisplayMode, TableMinimapMode, TableTextStylePreference, TextStyleConfig,
 };
 use crate::state::{
-    QueryResult, ReportSelection, ResultCell, TableSelectionMode, apply_table_selection,
-    column_is_selected, data_cell_is_selected, header_cell_is_selected,
+    QueryResult, ReportSelection, ResultCell, TableSelectionMode, TextAlignmentV1,
+    apply_table_selection, column_is_selected, data_cell_is_selected, header_cell_is_selected,
     next_column_gutter_selection, next_select_all_target, row_is_selected,
     selection_to_clipboard_text,
 };
@@ -962,6 +962,14 @@ fn text_style_css(style: &TextStyleConfig, zoom_percent: Option<f64>) -> String 
         "background-color: {};",
         css_color_or_fallback(&style.background_color, "#ffffff")
     ));
+    declarations.push(format!(
+        "text-align: {};",
+        match style.alignment {
+            TextAlignmentV1::Left => "left",
+            TextAlignmentV1::Center => "center",
+            TextAlignmentV1::Right => "right",
+        }
+    ));
 
     declarations.join("\n")
 }
@@ -1024,6 +1032,7 @@ mod tests {
         sampled_row_indices, text_style_css,
     };
     use crate::app_settings::TextStyleConfig;
+    use crate::state::TextAlignmentV1;
 
     #[test]
     fn sampled_row_indices_always_include_the_leading_rows() {
@@ -1075,6 +1084,7 @@ mod tests {
             underline: true,
             text_color: String::from("#123456"),
             background_color: String::from("#abcdef"),
+            alignment: TextAlignmentV1::Center,
         };
 
         let css = text_style_css(&style, Some(150.0));
@@ -1092,6 +1102,7 @@ mod tests {
         assert!(css.contains("text-decoration-line: underline;"));
         assert!(css.contains("color: #123456;"));
         assert!(css.contains("background-color: #abcdef;"));
+        assert!(css.contains("text-align: center;"));
     }
 
     #[test]
