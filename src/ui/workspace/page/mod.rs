@@ -1,10 +1,11 @@
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use self::layout_adapter::PageSetSummary;
-use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1};
+use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
@@ -40,6 +41,8 @@ pub(crate) fn build_page_layout_widget(
     report_id: u64,
     page_layout: Option<&PageLayoutV1>,
     report_assets: &ReportAssetsV1,
+    report_attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
     report_title: &str,
     query_names: &[String],
     _query_results: &[Option<&QueryResult>],
@@ -48,9 +51,20 @@ pub(crate) fn build_page_layout_widget(
 ) -> relm4::gtk::Widget {
     let page_sets = Rc::new(RefCell::new(match page_layout {
         Some(page_layout) => {
-            layout_adapter::page_sets_from_layout(page_layout, query_names, report_assets)
+            layout_adapter::page_sets_from_layout(
+                page_layout,
+                query_names,
+                report_assets,
+                report_attachments,
+                report_file_path,
+            )
         }
-        None => layout_adapter::generated_page_sets_for_queries(query_names, report_assets),
+        None => layout_adapter::generated_page_sets_for_queries(
+            query_names,
+            report_assets,
+            report_attachments,
+            report_file_path,
+        ),
     }));
     let editor_behavior = Rc::new(RefCell::new(editor::EditorBehaviorState::default()));
     let report_title = report_title.to_string();

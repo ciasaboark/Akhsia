@@ -608,6 +608,37 @@ mod tests {
         let display_path = get_image_display_path(path, ImageLinkPathKindV1::Relative, None);
         assert_eq!(display_path, path);
     }
+
+    /// Confirms the standard size picker only offers presets that fit inside the source image.
+    #[test]
+    fn available_standard_sizes_exclude_upscaling_presets() {
+        /*
+         * The resize wizard should never offer a preset that makes the image
+         * larger than its source dimensions. Small source images should have
+         * no built-in downscale presets, while larger images should only list
+         * presets that stay within the original width and height.
+         */
+        assert_eq!(get_available_standard_sizes(50, 50), Vec::<&'static str>::new());
+        assert_eq!(get_available_standard_sizes(100, 20), vec!["Small"]);
+        assert_eq!(
+            get_available_standard_sizes(900, 700),
+            vec!["X-Large", "Large", "Medium", "Small"],
+            "Only the presets that fit inside the source image should be listed."
+        );
+
+        /*
+         * Verify the helper's contract directly so the dropdown can never
+         * reintroduce an option that would upscale the source image.
+         */
+        for preset in get_available_standard_sizes(900, 700) {
+            let dimensions = get_preset_dimensions(preset, 900, 700)
+                .expect("preset dimensions should always resolve for listed presets");
+            assert!(
+                dimensions.0 <= 900 && dimensions.1 <= 700,
+                "Preset {preset} would upscale the source image."
+            );
+        }
+    }
 }
 
 /// Resolves an image source to renderable bytes.
@@ -653,4 +684,3 @@ pub(crate) fn resolve_image_source(
         }
     }
 }
-

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -18,7 +19,7 @@ use super::new_report_dialog::unsafe_sql_statement_names;
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
-    ReportLayout, ReportPreview, ReportSelection,
+    ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
 
 /// Returns the shell action capabilities for one report layout.
@@ -164,6 +165,11 @@ pub(crate) enum WorkspaceInput {
         report_id: u64,
         assets: crate::state::ReportAssetsV1,
     },
+    /// Stores changed embedded attachments for one page-layout report.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
+    },
     /// Requests undo from the active rendered report view.
     UndoActiveEdit,
     /// Requests redo from the active rendered report view.
@@ -212,6 +218,11 @@ pub(crate) enum WorkspaceOutput {
     PageAssetsChanged {
         report_id: u64,
         assets: crate::state::ReportAssetsV1,
+    },
+    /// Reports that a page-layout report's embedded attachments changed.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
     },
     /// Updates app-level undo/redo availability for one rendered report.
     PageEditHistoryChanged {
@@ -497,6 +508,17 @@ impl SimpleComponent for WorkspaceHostComponent {
                     .output(WorkspaceOutput::PageAssetsChanged { report_id, assets })
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::PageAttachmentsChanged {
+                report_id,
+                attachments,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageAttachmentsChanged {
+                        report_id,
+                        attachments,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
             WorkspaceInput::UndoActiveEdit => {
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
                     page::undo_active_page_editor()
@@ -663,6 +685,8 @@ impl WorkspaceHostComponent {
             active_report.id,
             active_report.report.page_layout.as_ref(),
             &active_report.report.assets,
+            &active_report.report.attachments,
+            active_report.file_path(),
             &active_report
                 .report
                 .queries_for_storage()
@@ -1137,6 +1161,8 @@ fn build_active_report_widget(
     report_id: u64,
     page_layout: Option<&PageLayoutV1>,
     report_assets: &ReportAssetsV1,
+    report_attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
     query_names: &[String],
     report_title: &str,
     active_query_index: usize,
@@ -1176,6 +1202,8 @@ fn build_active_report_widget(
                 report_id,
                 page_layout,
                 report_assets,
+                report_attachments,
+                report_file_path,
                 report_title,
                 query_names,
                 &query_views

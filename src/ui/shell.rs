@@ -73,6 +73,11 @@ pub(crate) enum ShellOutput {
         report_id: u64,
         assets: crate::state::ReportAssetsV1,
     },
+    /// Reports that a page-layout report's embedded attachments changed.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
+    },
     /// Reports updated undo/redo availability for one report view.
     PageEditHistoryChanged {
         report_id: u64,
@@ -322,6 +327,17 @@ impl SimpleComponent for ShellComponent {
                 WorkspaceOutput::PageAssetsChanged { report_id, assets } => {
                     sender
                         .output(ShellOutput::PageAssetsChanged { report_id, assets })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageAttachmentsChanged {
+                    report_id,
+                    attachments,
+                } => {
+                    sender
+                        .output(ShellOutput::PageAttachmentsChanged {
+                            report_id,
+                            attachments,
+                        })
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::Command(command) => {

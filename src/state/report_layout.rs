@@ -236,7 +236,7 @@ pub(crate) enum ReportAttachmentKindV1 {
 }
 
 /// Specifies how an image path should be interpreted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImageLinkPathKindV1 {
     /// The path is an absolute filesystem path.
@@ -867,7 +867,7 @@ impl Default for ImageFitModeV1 {
 }
 
 /// Payload for an image frame that points at an image asset by ID.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ImageFrameObjectV1 {
     /// DEPRECATED: Use `source` instead. ID of the image asset to display.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -883,6 +883,56 @@ pub(crate) struct ImageFrameObjectV1 {
     /// Scaling policy used to fit the image into the frame bounds.
     #[serde(default)]
     pub(crate) fit_mode: ImageFitModeV1,
+}
+
+#[derive(Deserialize)]
+struct ImageFrameObjectV1Serde {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_id: Option<String>,
+    #[serde(default)]
+    source: Option<ImageSourceV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_color: Option<String>,
+    #[serde(default = "default_image_opacity_percent")]
+    opacity_percent: u8,
+    #[serde(default)]
+    fit_mode: ImageFitModeV1,
+}
+
+impl<'de> Deserialize<'de> for ImageFrameObjectV1 {
+    /// Deserializes image frames while accepting the legacy `asset_id`-only form.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = ImageFrameObjectV1Serde::deserialize(deserializer)?;
+        let source = match raw.source {
+            Some(source) => source,
+            None => {
+                let Some(asset_id) = raw.asset_id.clone() else {
+                    return Err(serde::de::Error::custom(
+                        "image frame is missing both source and legacy asset_id",
+                    ));
+                };
+                if asset_id.trim().is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "image frame legacy asset_id cannot be empty",
+                    ));
+                }
+                ImageSourceV1::Embedded {
+                    attachment_hash: asset_id,
+                }
+            }
+        };
+
+        Ok(Self {
+            asset_id: raw.asset_id,
+            source,
+            background_color: raw.background_color,
+            opacity_percent: raw.opacity_percent,
+            fit_mode: raw.fit_mode,
+        })
+    }
 }
 
 /// Text fragment that can render literal text or generated report values.
@@ -2030,6 +2080,46 @@ mod tests {
         assert_eq!(frame_linked.background_color, linked_parsed.background_color);
         assert_eq!(frame_linked.opacity_percent, linked_parsed.opacity_percent);
         assert_eq!(frame_linked.fit_mode, linked_parsed.fit_mode);
+    }
+
+    /// Confirms that legacy image frames still deserialize when they only
+    /// store the deprecated asset identifier.
+    #[test]
+    fn image_frame_deserializes_legacy_asset_id_only() {
+        let json = serde_json::json!({
+            "asset_id": "legacy-hash",
+            "background_color": "#ffffff",
+            "opacity_percent": 75,
+            "fit_mode": "contain"
+        });
+
+        let frame: super::ImageFrameObjectV1 =
+            serde_json::from_value(json).expect("Legacy image frame should deserialize");
+
+        assert_eq!(
+            frame.source,
+            super::ImageSourceV1::Embedded {
+                attachment_hash: String::from("legacy-hash"),
+            }
+        );
+        assert_eq!(frame.asset_id.as_deref(), Some("legacy-hash"));
+    }
+
+    /// Confirms malformed image frames without any source data are rejected.
+    #[test]
+    fn image_frame_rejects_missing_source_and_asset_id() {
+        let json = serde_json::json!({
+            "background_color": "#ffffff",
+            "opacity_percent": 75,
+            "fit_mode": "contain"
+        });
+
+        let error = serde_json::from_value::<super::ImageFrameObjectV1>(json)
+            .expect_err("Malformed image frame should fail to deserialize");
+        assert!(
+            error.to_string().contains("missing both source and legacy asset_id"),
+            "The deserializer should report a clear error when both fields are absent."
+        );
     }
 
     /// Confirms attachment lookup uses hash as the map key.

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::image_support::{
-    decode_image_asset, decoded_image_to_pdf_bytes, fit_image_to_frame,
+    decoded_image_to_pdf_bytes, fit_image_to_frame, resolve_image_source,
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
@@ -55,7 +55,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             if let (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) =
                 (&widget.kind, &widget.source)
                 && let Some(spec) =
-                    build_image_xobject_spec(widget, image_frame, &plan.assets, &mut next_ref)
+                    build_image_xobject_spec(widget, image_frame, &plan, &mut next_ref)
                 {
                     next_ref = spec.next_ref;
                     image_specs.push(spec.spec);
@@ -335,12 +335,15 @@ struct PreparedImageXObject {
 fn build_image_xobject_spec(
     widget: &PageRenderWidgetV1,
     image_frame: &ImageFrameObjectV1,
-    assets: &ReportAssetsV1,
+    plan: &PageRenderPlanV1,
     next_ref: &mut i32,
 ) -> Option<PreparedImageXObject> {
-    let asset_id = image_frame.asset_id.as_deref()?;
-    let asset = assets.find_image(asset_id)?;
-    let decoded = decode_image_asset(asset).ok()?;
+    let decoded = resolve_image_source(
+        &image_frame.source,
+        &plan.attachments,
+        plan.report_file_path.as_deref(),
+    )
+    .ok()?;
     let (rgb, mut alpha) = decoded_image_to_pdf_bytes(&decoded);
     let opacity = image_frame.opacity_percent.min(100);
     if opacity < 100 {
@@ -652,7 +655,16 @@ mod tests {
         layout.objects.push(text_object("b", "page-b", "Beta"));
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Preview Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Preview Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
         let bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let first = text.find(&plan.pages[0].label).unwrap();

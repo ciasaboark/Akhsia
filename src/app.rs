@@ -636,6 +636,49 @@ mod tests {
             "Every query should persist the runtime footer connection override."
         );
     }
+
+    /// Checks that saving preserves embedded attachments from the open report state.
+    #[test]
+    fn report_definition_for_save_preserves_attachments() {
+        /*
+         * Embedded images are now stored in attachments, not just the legacy
+         * asset map. Saving must carry those attachments forward so the
+         * validator sees the same image data that the editor rendered.
+         */
+        let mut report_definition = report_with_queries(vec![connected_report_query(
+            "Query 1",
+            "select 1",
+            "Missing Warehouse",
+        )]);
+        report_definition.attachments.attachments.insert(
+            "image-hash".to_string(),
+            crate::state::ReportAttachmentV1 {
+                source_hash: "image-hash".to_string(),
+                kind: crate::state::ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: Some(100),
+                height: Some(80),
+                data_base64: "data".to_string(),
+                original_filename: Some("image.png".to_string()),
+            },
+        );
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        let saved_report = report_definition_for_save(&open_report);
+
+        assert!(
+            saved_report.attachments.attachments.contains_key("image-hash"),
+            "Saving should preserve the embedded attachment map."
+        );
+    }
 }
 
 #[relm4::component(pub(crate))]
@@ -802,6 +845,20 @@ impl SimpleComponent for AppModel {
                         .find(|report| report.id == report_id)
                     {
                         report.report.assets = assets;
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageAttachmentsChanged {
+                    report_id,
+                    attachments,
+                } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.report.attachments = attachments;
                         self.sync_shell_state();
                     }
                 }
@@ -3062,14 +3119,14 @@ fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
     } else {
         report_definition.connection_name = None;
     }
-        report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
-            report.active_schema_name.clone()
-        } else {
-            None
-        };
-        report_definition.sync_legacy_query_fields_from_first_query();
-        report_definition
-    }
+    report_definition.selected_schema = if report_uses_selected_schema(&report_definition) {
+        report.active_schema_name.clone()
+    } else {
+        None
+    };
+    report_definition.sync_legacy_query_fields_from_first_query();
+    report_definition
+}
 
 /// Applies saved runtime compatibility fields back to the open report state.
 fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &ReportDefinition) {
@@ -3078,6 +3135,7 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.queries = saved_definition.queries.clone();
     report.report.page_layout = saved_definition.page_layout.clone();
     report.report.assets = saved_definition.assets.clone();
+    report.report.attachments = saved_definition.attachments.clone();
     report.report.sync_legacy_query_fields_from_first_query();
 }
 

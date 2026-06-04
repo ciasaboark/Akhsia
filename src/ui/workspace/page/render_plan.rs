@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use crate::state::{
     PageLayoutV1, PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, QueryTableColumnV1,
-    RectV1, ReportAssetsV1, length_to_points,
+    RectV1, ReportAttachmentsV1, ReportAssetsV1, length_to_points,
 };
 
 /// Shared print-oriented page composition used by preview and PDF export.
@@ -10,6 +12,10 @@ pub(crate) struct PageRenderPlanV1 {
     pub(crate) report_title: String,
     /// Embedded image assets available to image widgets during rendering.
     pub(crate) assets: ReportAssetsV1,
+    /// Embedded attachments available to image widgets during rendering.
+    pub(crate) attachments: ReportAttachmentsV1,
+    /// Report file path used to resolve relative linked images.
+    pub(crate) report_file_path: Option<PathBuf>,
     /// Derived pages in the same order the report should render or print.
     pub(crate) pages: Vec<PageRenderPageV1>,
 }
@@ -97,6 +103,8 @@ pub(crate) fn derive_page_render_plan(
     report_title: &str,
     page_layout: &PageLayoutV1,
     assets: &ReportAssetsV1,
+    attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&std::path::Path>,
     query_results: &[Option<&QueryResult>],
 ) -> Result<PageRenderPlanV1, PageRenderError> {
     let _ = query_results;
@@ -172,6 +180,8 @@ pub(crate) fn derive_page_render_plan(
     Ok(PageRenderPlanV1 {
         report_title: report_title.to_string(),
         assets: assets.clone(),
+        attachments: attachments.clone(),
+        report_file_path: report_file_path.map(PathBuf::from),
         pages,
     })
 }
@@ -313,7 +323,16 @@ mod tests {
         ];
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
 
         let pages = render_plan_pages(&plan);
         assert_eq!(pages.len(), 2);
@@ -389,7 +408,16 @@ mod tests {
         layout.objects = vec![low, high, same_z];
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
         let widgets = &render_plan_pages(&plan)[0].widgets;
 
         assert_eq!(widgets.len(), 3);
@@ -422,7 +450,16 @@ mod tests {
         ));
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
         let first = render_plan_pages(&plan);
         let second = render_plan_pages(&plan);
 
@@ -463,7 +500,16 @@ mod tests {
         ));
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
         let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
         let pdf_text = String::from_utf8_lossy(&pdf_bytes);
         let first_label_index = pdf_text.find(&plan.pages[0].label).unwrap();
@@ -504,7 +550,16 @@ mod tests {
         ));
         let assets = ReportAssetsV1::default();
 
-        let plan = derive_page_render_plan("Sample Report", &layout, &assets, &[]).unwrap();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        )
+        .unwrap();
         assert_eq!(plan.pages.len(), 2);
         assert_eq!(plan.pages[0].role, PageRenderPageRoleV1::Primary);
         assert_eq!(plan.pages[1].role, PageRenderPageRoleV1::Continuation);

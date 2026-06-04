@@ -4,9 +4,11 @@ use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::akh_wrapper::{read_unversioned_akh, write_v1_akh, RecoveryConfigV1};
+use crate::image_support::{get_image_dimensions, image_source_hash};
 use crate::state::default_page_report::build_default_page_layout_for_query;
 use crate::state::{
-    QueryPart, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
+    ImageSourceV1, PageObjectKindV1, QueryPart, ReportAttachmentKindV1, ReportAttachmentV1,
+    ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
 use crate::state::report_layout_validation::validate_report_for_save;
@@ -17,8 +19,6 @@ const CURRENT_REPORT_FORMAT_VERSION: u32 = 6;
 pub(crate) fn cleanup_unreferenced_attachments(
     report: &ReportDefinition,
 ) -> ReportAttachmentsV1 {
-    use crate::state::{PageObjectKindV1, ImageSourceV1};
-    
     let mut referenced_hashes = Vec::new();
     if let Some(layout) = &report.page_layout {
         for object in &layout.objects {
@@ -38,6 +38,63 @@ pub(crate) fn cleanup_unreferenced_attachments(
     }
     
     cleaned
+}
+
+/// Migrates legacy image frames and assets into the attachment-backed image source model.
+fn normalize_legacy_image_sources(report: &mut ReportDefinition) {
+    let Some(layout) = &mut report.page_layout else {
+        return;
+    };
+
+    let assets = report.assets.clone();
+    let mut attachments = report.attachments.clone();
+    let mut migrated_asset_ids = Vec::new();
+
+    for object in &mut layout.objects {
+        let PageObjectKindV1::ImageFrame(image_frame) = &mut object.kind else {
+            continue;
+        };
+
+        let Some(legacy_asset_id) = image_frame.asset_id.clone() else {
+            continue;
+        };
+
+        let Some(asset) = assets.find_image(&legacy_asset_id) else {
+            continue;
+        };
+
+        let bytes = glib::base64_decode(&asset.data_base64);
+        let attachment_hash = image_source_hash(&bytes);
+        if !attachments.attachments.contains_key(&attachment_hash) {
+            let (width, height) = get_image_dimensions(&bytes)
+                .ok()
+                .map(|(width, height)| (Some(width), Some(height)))
+                .unwrap_or((None, None));
+            attachments.attachments.insert(
+                attachment_hash.clone(),
+                ReportAttachmentV1 {
+                    source_hash: attachment_hash.clone(),
+                    kind: ReportAttachmentKindV1::Image,
+                    mime_type: asset.mime_type.clone(),
+                    width,
+                    height,
+                    data_base64: asset.data_base64.clone(),
+                    original_filename: asset.original_filename.clone(),
+                },
+            );
+        }
+
+        image_frame.source = ImageSourceV1::Embedded {
+            attachment_hash,
+        };
+        image_frame.asset_id = None;
+        migrated_asset_ids.push(legacy_asset_id);
+    }
+
+    for asset_id in migrated_asset_ids {
+        report.assets.images.remove(&asset_id);
+    }
+    report.attachments = attachments;
 }
 
 /// Writes the newest `.akh` file format to disk for the supplied report.
@@ -454,7 +511,7 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
 
 /// Converts a current v5 persisted payload into the in-memory report model.
 fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, String> {
-    let report = stored_report.report;
+    let mut report = stored_report.report;
     if report.queries.is_empty() {
         return Err(String::from("Imported report is missing its queries."));
     }
@@ -509,7 +566,7 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         ReportLayoutV5::Page(page_layout) => (ReportLayout::Page, Some(page_layout)),
     };
 
-    Ok(ReportDefinition {
+    let mut report_definition = ReportDefinition {
         title,
         description: report.description,
         author: report.author,
@@ -526,7 +583,9 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         attachments: report.attachments,
         zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
         prompts: report.prompts.unwrap_or_default(),
-    })
+    };
+    normalize_legacy_image_sources(&mut report_definition);
+    Ok(report_definition)
 }
 
 /// Stores metadata about which application build wrote the file.

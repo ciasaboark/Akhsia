@@ -1,5 +1,5 @@
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
-use crate::image_support::{decode_image_asset, decoded_image_to_cairo_surface, fit_image_to_frame};
+use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
@@ -33,7 +33,16 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
         ..PageLayoutV1::default()
     };
     let assets = page_set.assets.borrow();
-    let plan = derive_page_render_plan(report_title, &layout, &assets, &[]).ok()?;
+    let attachments = page_set.attachments.borrow();
+    let plan = derive_page_render_plan(
+        report_title,
+        &layout,
+        &assets,
+        &attachments,
+        page_set.report_file_path.as_deref(),
+        &[],
+    )
+    .ok()?;
     let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).ok()?;
     let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
     let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
@@ -102,11 +111,20 @@ fn draw_page_set(
 ) {
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let assets = page_set.assets.borrow();
+    let attachments = page_set.attachments.borrow();
     draw_page_shell(context, page_width, page_height, scale);
     draw_margin_guides(context, page_set, scale);
 
     for object in sorted_visible_objects(page_set) {
-        draw_page_object(context, object, report_title, scale, &assets);
+        draw_page_object(
+            context,
+            object,
+            report_title,
+            scale,
+            &assets,
+            &attachments,
+            page_set.report_file_path.as_deref(),
+        );
     }
 }
 
@@ -159,6 +177,8 @@ fn draw_page_object(
     report_title: &str,
     scale: f64,
     assets: &ReportAssetsV1,
+    attachments: &crate::state::ReportAttachmentsV1,
+    report_file_path: Option<&std::path::Path>,
 ) {
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => {
@@ -183,7 +203,7 @@ fn draw_page_object(
         }
         PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_image_frame(context, &rect, image_frame, assets);
+            draw_image_frame(context, &rect, image_frame, assets, attachments, report_file_path);
         }
     }
 }
@@ -272,6 +292,8 @@ fn draw_image_frame(
     rect: &ScaledRect,
     image_frame: &ImageFrameObjectV1,
     assets: &ReportAssetsV1,
+    attachments: &crate::state::ReportAttachmentsV1,
+    report_file_path: Option<&std::path::Path>,
 ) {
     if let Some(color) = &image_frame.background_color
         && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
@@ -281,10 +303,7 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Some(asset) = image_frame.asset_id.as_deref().and_then(|id| assets.find_image(id)) else {
-        return;
-    };
-    let Ok(decoded) = decode_image_asset(asset) else {
+    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path) else {
         return;
     };
     let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
