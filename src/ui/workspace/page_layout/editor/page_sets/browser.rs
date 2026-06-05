@@ -4,9 +4,9 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::details_panel::PageSetDetailsPanel;
-use super::layout_adapter::PageSetSummary;
-use super::page_set_card;
+use super::details::PageSetDetailsPanel;
+use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::editor::page_set_card;
 
 thread_local! {
     /// Temporarily stores the edit callback for the most recently built page-set browser.
@@ -14,7 +14,7 @@ thread_local! {
 }
 
 /// Builds the top-level page set browser with cards and a details sidebar.
-pub(super) fn build(
+pub(crate) fn build(
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_title: &str,
 ) -> gtk::Widget {
@@ -67,7 +67,7 @@ pub(super) fn build(
 }
 
 /// Installs the callback invoked when a selected page set enters edit mode.
-pub(super) fn install_edit_handler(
+pub(crate) fn install_edit_handler(
     _widget: &gtk::Widget,
     on_edit: impl Fn(PageSetSummary) + 'static,
 ) {

@@ -1,0 +1,464 @@
+use crate::state::{QueryTableColumnV1, ResultRow};
+
+/// Height of the query-table header row in page points.
+pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
+/// Height reserved for the query-table footer label in page points.
+pub(crate) const QUERY_TABLE_FOOTER_HEIGHT_POINTS: f64 = 16.0;
+/// Height of one query-table body row in page points.
+pub(crate) const QUERY_TABLE_ROW_HEIGHT_POINTS: f64 = 18.0;
+
+/// Slices visible query-table columns into the pages they fit on.
+pub(crate) fn paginate_query_table_columns<'a>(
+    columns: &'a [QueryTableColumnV1],
+    table_width_points: f64,
+) -> Vec<Vec<&'a QueryTableColumnV1>> {
+    let mut pages: Vec<Vec<&'a QueryTableColumnV1>> = Vec::new();
+    let mut current_page: Vec<&'a QueryTableColumnV1> = Vec::new();
+    let mut current_width = 0.0;
+
+    for column in columns.iter().filter(|column| column.visible) {
+        let column_width = normalized_column_width(column);
+        let would_overflow =
+            !current_page.is_empty() && current_width + column_width > table_width_points;
+
+        if would_overflow {
+            pages.push(current_page);
+            current_page = Vec::new();
+            current_width = 0.0;
+        }
+
+        current_width += column_width;
+        current_page.push(column);
+    }
+
+    if !current_page.is_empty() {
+        pages.push(current_page);
+    }
+
+    pages
+}
+
+/// Returns the number of horizontal pages a query table needs for the supplied width.
+pub(crate) fn query_table_page_count(columns: &[QueryTableColumnV1], table_width_points: f64) -> usize {
+    let page_count = paginate_query_table_columns(columns, table_width_points).len();
+    page_count.max(1)
+}
+
+/// Returns the number of vertical pages a query table needs for the supplied height.
+pub(crate) fn query_table_row_page_count(rows: &[ResultRow], table_height_points: f64) -> usize {
+    let page_count = paginate_query_table_rows(rows, table_height_points).len();
+    page_count.max(1)
+}
+
+/// Returns the total number of pages a query table needs for the supplied width and height.
+pub(crate) fn query_table_total_page_count(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+    table_width_points: f64,
+    table_height_points: f64,
+) -> usize {
+    query_table_page_count(columns, table_width_points)
+        .saturating_mul(query_table_row_page_count(rows, table_height_points))
+        .max(1)
+}
+
+/// Returns the total width consumed by a column slice in page points.
+pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
+    columns.iter().map(|column| normalized_column_width(column)).sum()
+}
+
+/// Returns one page slice from a paginated query-table column set.
+pub(crate) fn query_table_columns_for_page_slice<'a>(
+    columns: &'a [QueryTableColumnV1],
+    table_width_points: f64,
+    page_index: usize,
+) -> Vec<&'a QueryTableColumnV1> {
+    paginate_query_table_columns(columns, table_width_points)
+        .into_iter()
+        .nth(page_index)
+        .unwrap_or_default()
+}
+
+/// Returns the rows assigned to one vertical page slice.
+pub(crate) fn query_table_rows_for_page_slice<'a>(
+    rows: &'a [ResultRow],
+    table_height_points: f64,
+    page_index: usize,
+) -> Vec<&'a ResultRow> {
+    paginate_query_table_rows(rows, table_height_points)
+        .into_iter()
+        .nth(page_index)
+        .unwrap_or_default()
+}
+
+/// Slices visible query-table rows into the pages they fit on.
+pub(crate) fn paginate_query_table_rows<'a>(
+    rows: &'a [ResultRow],
+    table_height_points: f64,
+) -> Vec<Vec<&'a ResultRow>> {
+    let rows_per_page = query_table_rows_per_page(table_height_points);
+    if rows.is_empty() {
+        return vec![Vec::new()];
+    }
+
+    rows.chunks(rows_per_page)
+        .map(|chunk| chunk.iter().collect::<Vec<_>>())
+        .collect()
+}
+
+/// Returns the number of body rows that fit on one query-table page slice.
+fn query_table_rows_per_page(table_height_points: f64) -> usize {
+    let usable_height = (table_height_points
+        - QUERY_TABLE_HEADER_HEIGHT_POINTS
+        - QUERY_TABLE_FOOTER_HEIGHT_POINTS)
+        .max(QUERY_TABLE_ROW_HEIGHT_POINTS);
+    (usable_height / QUERY_TABLE_ROW_HEIGHT_POINTS).floor().max(1.0) as usize
+}
+
+/// Returns the width that should participate in page-slice pagination.
+fn normalized_column_width(column: &QueryTableColumnV1) -> f64 {
+    if column.width.is_finite() {
+        column.width.max(1.0)
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::app_settings::TableTextStylePreference;
+    use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
+    use crate::state::{
+        ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
+        PageObjectKindV1, PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ResultCell,
+        ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1, reconcile_query_table_columns,
+        saved_query_table_column_from_current,
+    };
+    use crate::ui::workspace::page_layout::renderer::render_plan::{
+        derive_page_render_plan, render_plan_pages, PageRenderPageRoleV1, PageRenderWidgetKindV1,
+    };
+
+    /// Confirms row pagination creates additional pages when the table is tall.
+    #[test]
+    fn paginate_query_table_rows_creates_additional_pages_when_row_count_exceeds_available_height() {
+        let rows = (0..8)
+            .map(|index| ResultRow {
+                values: vec![ResultCell::value(format!("row-{index}"))],
+            })
+            .collect::<Vec<_>>();
+
+        let pages = paginate_query_table_rows(&rows, 80.0);
+
+        assert!(pages.len() > 1);
+        assert_eq!(pages.iter().map(|page| page.len()).sum::<usize>(), rows.len());
+        assert_eq!(query_table_row_page_count(&rows, 80.0), pages.len());
+    }
+
+    /// Confirms total page counts combine horizontal and vertical pagination.
+    #[test]
+    fn query_table_total_page_count_combines_column_and_row_slices() {
+        let columns = vec![query_column("a", 100.0), query_column("b", 100.0)];
+        let rows = (0..5)
+            .map(|index| ResultRow {
+                values: vec![
+                    ResultCell::value(format!("row-{index}-a")),
+                    ResultCell::value(format!("row-{index}-b")),
+                ],
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(query_table_total_page_count(&columns, &rows, 140.0, 90.0), 4);
+    }
+
+    /// Confirms stable columns keep their order while new results are appended to the right.
+    #[test]
+    fn paginate_query_table_columns_keeps_stable_columns_before_new_columns() {
+        let saved_stable_a = saved_query_table_column_from_current(&CurrentQueryColumnV1::new(
+            Some("stable-a".to_string()),
+            "Alpha".to_string(),
+            0,
+            ColumnValueTypeV1::Unknown,
+        ));
+        let saved_stable_b = saved_query_table_column_from_current(&CurrentQueryColumnV1::new(
+            Some("stable-b".to_string()),
+            "Beta".to_string(),
+            1,
+            ColumnValueTypeV1::Unknown,
+        ));
+        let saved_columns = vec![saved_stable_a, saved_stable_b];
+        let current_columns = vec![
+            CurrentQueryColumnV1::new(
+                Some("stable-a".to_string()),
+                "Alpha".to_string(),
+                0,
+                ColumnValueTypeV1::Unknown,
+            ),
+            CurrentQueryColumnV1::new(
+                Some("stable-b".to_string()),
+                "Beta".to_string(),
+                1,
+                ColumnValueTypeV1::Unknown,
+            ),
+            CurrentQueryColumnV1::new(
+                Some("new-c".to_string()),
+                "Gamma".to_string(),
+                2,
+                ColumnValueTypeV1::Unknown,
+            ),
+        ];
+
+        let reconciled = reconcile_query_table_columns(&saved_columns, &current_columns);
+
+        assert_eq!(
+            reconciled
+                .iter()
+                .map(|column| column.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["source:stable-a", "source:stable-b", "source:new-c"]
+        );
+        assert_eq!(reconciled[2].last_seen_index, Some(2));
+    }
+
+    /// Confirms preview and PDF output use the same query-table slices and page order.
+    #[test]
+    fn preview_and_pdf_use_the_same_query_table_page_slices() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        )];
+
+        let columns = vec![
+            query_column("a", 120.0),
+            query_column("b", 120.0),
+            query_column("c", 120.0),
+        ];
+        let mut table = crate::state::QueryTableObjectV1::new();
+        table.columns = columns.clone();
+        layout.objects.push(PageObjectV1::new(
+            "table".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(240.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                query_name: "Query 1".to_string(),
+                table,
+            }),
+        ));
+
+        let assets = ReportAssetsV1::default();
+        let query_result = query_result();
+        let query_names = vec![String::from("Query 1")];
+        let query_results = [Some(&query_result)];
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &query_names,
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &query_results,
+        )
+        .unwrap();
+
+        assert_eq!(plan.pages.len(), 4);
+        assert_eq!(plan.pages[0].label, "Page 1");
+        assert_eq!(plan.pages[1].label, "Page 1 - Continuation 2");
+        assert_eq!(plan.pages[2].label, "Page 1 - Continuation 3");
+        assert_eq!(plan.pages[3].label, "Page 1 - Continuation 4");
+        assert_eq!(plan.pages[0].widgets[0].page_count, 4);
+        assert_eq!(plan.pages[0].widgets[0].page_index, 0);
+        assert_eq!(plan.pages[3].widgets[0].page_index, 3);
+        assert_eq!(query_table_total_page_count(&columns, &query_result.rows, 240.0, 100.0), 4);
+
+        let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
+        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+        let first = pdf_text.find(&plan.pages[0].label).unwrap();
+        let second = pdf_text.find(&plan.pages[1].label).unwrap();
+        let third = pdf_text.find(&plan.pages[2].label).unwrap();
+        let fourth = pdf_text.find(&plan.pages[3].label).unwrap();
+
+        assert!(first < second && second < third && third < fourth);
+    }
+
+    /// Confirms query-table columns remain in source order and hidden ones are skipped.
+    #[test]
+    fn paginate_query_table_columns_keeps_visible_columns_in_source_order() {
+        let mut hidden = query_column("hidden", 60.0);
+        hidden.visible = false;
+        let columns = vec![
+            query_column("a", 40.0),
+            hidden,
+            query_column("b", 50.0),
+            query_column("c", 60.0),
+        ];
+
+        let pages = paginate_query_table_columns(&columns, 500.0);
+
+        assert_eq!(pages.len(), 1);
+        assert_eq!(
+            pages[0].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
+        assert!(pages[0].iter().all(|column| column.visible));
+    }
+
+    /// Confirms columns move to the next page when the current slice runs out of room.
+    #[test]
+    fn paginate_query_table_columns_moves_following_columns_to_the_next_page_when_space_runs_out() {
+        let columns = vec![
+            query_column("a", 100.0),
+            query_column("b", 120.0),
+            query_column("c", 140.0),
+        ];
+
+        let pages = paginate_query_table_columns(&columns, 230.0);
+
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            pages[0].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(pages[1].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(), vec!["c"]);
+        assert_eq!(query_table_page_slice_width(&pages[0]), 220.0);
+    }
+
+    /// Confirms narrowing an early column can pull later columns onto the same page.
+    #[test]
+    fn paginate_query_table_columns_shifts_columns_left_when_width_is_reduced() {
+        let mut columns = vec![
+            query_column("a", 180.0),
+            query_column("b", 120.0),
+            query_column("c", 90.0),
+            query_column("d", 90.0),
+        ];
+
+        let original = paginate_query_table_columns(&columns, 300.0);
+        assert_eq!(
+            original
+                .iter()
+                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["a", "b"], vec!["c", "d"]]
+        );
+
+        columns[0].width = 90.0;
+        let shifted = paginate_query_table_columns(&columns, 300.0);
+
+        assert_eq!(
+            shifted
+                .iter()
+                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["a", "b", "c"], vec!["d"]]
+        );
+    }
+
+    /// Confirms label edits do not break the stable saved column identity.
+    #[test]
+    fn query_table_column_identity_survives_label_edits() {
+        let mut column = crate::state::QueryTableColumnV1::field(
+            "sales-0".to_string(),
+            "sales".to_string(),
+            "Sales".to_string(),
+        );
+        column.label = "Total Sales".to_string();
+        column.width = 144.0;
+        column.visible = false;
+
+        assert_eq!(column.id, "sales-0");
+        assert_eq!(column.label, "Total Sales");
+        assert_eq!(column.width, 144.0);
+        assert!(!column.visible);
+        assert_eq!(column.header_style, TableTextStylePreference::default());
+        assert_eq!(column.body_style, TableTextStylePreference::default());
+    }
+
+    /// Confirms hidden query-table columns are not included in rendered page slices.
+    #[test]
+    fn query_table_hidden_columns_do_not_appear_in_the_render_plan() {
+        let mut hidden = query_column("hidden", 60.0);
+        hidden.visible = false;
+        let columns = vec![query_column("visible-a", 60.0), hidden, query_column("visible-b", 60.0)];
+
+        let pages = paginate_query_table_columns(&columns, 500.0);
+
+        assert_eq!(pages.len(), 1);
+        assert_eq!(
+            pages[0]
+                .iter()
+                .map(|column| column.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["visible-a", "visible-b"]
+        );
+    }
+
+    /// Confirms widening an early column can push later columns onto the next page slice.
+    #[test]
+    fn query_table_column_resizing_moves_later_columns_to_the_right_when_needed() {
+        let mut columns = vec![
+            query_column("a", 100.0),
+            query_column("b", 100.0),
+            query_column("c", 100.0),
+        ];
+
+        let original = paginate_query_table_columns(&columns, 210.0);
+        assert_eq!(
+            original
+                .iter()
+                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["a", "b"], vec!["c"]]
+        );
+
+        columns[0].width = 160.0;
+        let shifted = paginate_query_table_columns(&columns, 210.0);
+        assert_eq!(
+            shifted
+                .iter()
+                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["a"], vec!["b", "c"]]
+        );
+    }
+
+    fn query_column(id: &str, width: f64) -> crate::state::QueryTableColumnV1 {
+        let mut column = crate::state::QueryTableColumnV1::field(
+            id.to_string(),
+            format!("field-{id}"),
+            format!("Field {id}"),
+        );
+        column.width = width;
+        column
+    }
+
+    /// Builds a compact query result fixture for pagination and body rendering tests.
+    fn query_result() -> QueryResult {
+        QueryResult {
+            columns: vec![
+                ResultColumn {
+                    name: "left".to_string(),
+                },
+                ResultColumn {
+                    name: "right".to_string(),
+                },
+            ],
+            rows: (0..5)
+                .map(|index| ResultRow {
+                    values: vec![
+                        ResultCell::value(format!("row-{index}-left")),
+                        ResultCell::value(format!("row-{index}-right")),
+                    ],
+                })
+                .collect(),
+            row_count: 5,
+        }
+    }
+}

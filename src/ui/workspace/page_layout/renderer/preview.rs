@@ -1,22 +1,27 @@
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
-use relm4::gtk;
-use relm4::gtk::prelude::*;
-
-use super::layout_adapter::{PageSetSummary, length_to_points, page_size_points};
-use super::render_plan::derive_page_render_plan;
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
     PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1,
-    TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
+    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, length_to_points,
 };
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
+use relm4::gtk;
+use relm4::gtk::prelude::*;
+
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    page_size_points, PageSetSummary,
+};
+use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
-pub(super) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
+pub(crate) fn build_thumbnail(
+    page_set: &PageSetSummary,
+    report_title: &str,
+) -> gtk::Widget {
     if let Some(widget) = build_pdf_thumbnail(page_set, report_title) {
         return widget;
     }
@@ -294,7 +299,7 @@ fn draw_image_frame(
     context: &gtk::cairo::Context,
     rect: &ScaledRect,
     image_frame: &ImageFrameObjectV1,
-    assets: &ReportAssetsV1,
+    _assets: &ReportAssetsV1,
     attachments: &crate::state::ReportAttachmentsV1,
     report_file_path: Option<&std::path::Path>,
 ) {

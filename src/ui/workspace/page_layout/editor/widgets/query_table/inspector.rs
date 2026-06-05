@@ -1,0 +1,341 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::prelude::*;
+
+use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
+use crate::ui::workspace::page_layout::editor::inspector::{
+    build_delete_object_button, field_label, show_selected_object_inspector,
+};
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, PageEditorEdit, MIN_OBJECT_SIZE_PT,
+};
+use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
+use crate::ui::workspace::page_layout::editor::geometry_controls;
+use crate::ui::workspace::page_layout::editor::selection::{
+    SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
+};
+use crate::ui::workspace::page_layout::editor::widget_tree;
+use super::child::{
+    query_table_child_breadcrumb_label, query_table_child_kind_label,
+    query_table_child_selection, query_table_child_style_values,
+    restore_hidden_query_table_column_to_far_right, update_query_table_frame,
+};
+use super::controls::append_query_table_style_controls;
+
+/// Builds the top-level inspector controls for a query-table widget.
+pub(crate) fn build_query_table_widget_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<crate::state::ReportAssetsV1>>,
+    attachments: Rc<RefCell<crate::state::ReportAttachmentsV1>>,
+    report_file_path: Option<PathBuf>,
+    assets_changed: Rc<dyn Fn()>,
+    attachments_changed: Rc<dyn Fn()>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    object_frame: PageFrameV1,
+    query_table: QueryTableFrameObjectV1,
+    canvas: gtk::DrawingArea,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    scroller.set_child(Some(&root));
+
+    let title = gtk::Label::new(Some("Query Table"));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    root.append(&title);
+
+    let geometry_object_id = object_id.clone();
+    let geometry_objects = objects.clone();
+    let geometry_history = history.clone();
+    let geometry_history_changed = history_changed.clone();
+    let geometry_objects_changed = objects_changed.clone();
+    let geometry_canvas = canvas.clone();
+    root.append(&geometry_controls::build(
+        &object_frame,
+        MIN_OBJECT_SIZE_PT,
+        move |frame| {
+            update_object_frame_from_inspector(
+                &geometry_objects,
+                &geometry_history,
+                &geometry_history_changed,
+                &geometry_objects_changed,
+                &geometry_object_id,
+                frame,
+            );
+            geometry_canvas.queue_draw();
+        },
+    ));
+
+    root.append(&field_label("Hidden Columns"));
+    let hidden_columns = query_table
+        .table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| !column.visible)
+        .map(|(index, column)| (index, column.clone()))
+        .collect::<Vec<_>>();
+    if hidden_columns.is_empty() {
+        let label = gtk::Label::new(Some("No hidden columns"));
+        label.set_xalign(0.0);
+        label.add_css_class("dim-label");
+        root.append(&label);
+    } else {
+        for (index, column) in hidden_columns {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.set_hexpand(true);
+            let label = gtk::Label::new(Some(&widget_tree::query_table_child_label(
+                "Hidden",
+                &column,
+                index,
+            )));
+            label.set_hexpand(true);
+            label.set_xalign(0.0);
+            let restore = gtk::Button::with_label("Restore");
+            {
+                let objects = objects.clone();
+                let history = history.clone();
+                let history_changed = history_changed.clone();
+                let objects_changed = objects_changed.clone();
+                let object_id = object_id.clone();
+                let canvas = canvas.clone();
+                restore.connect_clicked(move |_| {
+                    update_query_table_frame(
+                        &objects,
+                        &history,
+                        &history_changed,
+                        &objects_changed,
+                        &object_id,
+                        |query_table| {
+                            restore_hidden_query_table_column_to_far_right(
+                                query_table,
+                                &column.id,
+                            );
+                        },
+                    );
+                    canvas.queue_draw();
+                });
+            }
+            row.append(&label);
+            row.append(&restore);
+            root.append(&row);
+        }
+    }
+
+    content.append(&scroller);
+    content.append(&build_delete_object_button(
+        state,
+        objects,
+        selection_state,
+        history,
+        history_changed,
+        objects_changed,
+        host.clone(),
+        canvas,
+    ));
+    host.append(&content);
+}
+
+/// Builds the nested inspector controls for a query-table child selection.
+pub(crate) fn build_query_table_child_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionStateV1>>,
+    assets: Rc<RefCell<crate::state::ReportAssetsV1>>,
+    attachments: Rc<RefCell<crate::state::ReportAttachmentsV1>>,
+    report_file_path: Option<PathBuf>,
+    assets_changed: Rc<dyn Fn()>,
+    attachments_changed: Rc<dyn Fn()>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    object_frame: PageFrameV1,
+    query_table: QueryTableFrameObjectV1,
+    canvas: gtk::DrawingArea,
+    selected_targets: Vec<SelectionTargetV1>,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+    scroller.set_child(Some(&root));
+
+    let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let back = gtk::Button::with_label("Query Table");
+    back.add_css_class("link");
+    {
+        let selection_state = selection_state.clone();
+        let object_id = object_id.clone();
+        let state = state.clone();
+        let objects = objects.clone();
+        let assets = assets.clone();
+        let attachments = attachments.clone();
+        let report_file_path = report_file_path.clone();
+        let assets_changed = assets_changed.clone();
+        let attachments_changed = attachments_changed.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let host = host.clone();
+        let canvas = canvas.clone();
+        back.connect_clicked(move |_| {
+            selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
+                widget_id: object_id.clone(),
+            });
+            show_selected_object_inspector(
+                &host,
+                state.clone(),
+                objects.clone(),
+                selection_state.clone(),
+                assets.clone(),
+                attachments.clone(),
+                report_file_path.clone(),
+                assets_changed.clone(),
+                attachments_changed.clone(),
+                history.clone(),
+                history_changed.clone(),
+                objects_changed.clone(),
+                canvas.clone(),
+            );
+        });
+    }
+    breadcrumb.append(&back);
+    breadcrumb.append(&gtk::Label::new(Some(">")));
+    breadcrumb.append(&gtk::Label::new(Some(query_table_child_kind_label(
+        &selected_targets,
+    ))));
+    root.append(&breadcrumb);
+
+    let Some(selection) = query_table_child_selection(&selection_state.borrow(), &object_id) else {
+        let label = gtk::Label::new(Some("No query-table child selected"));
+        label.add_css_class("dim-label");
+        root.append(&label);
+        content.append(&scroller);
+        content.append(&build_delete_object_button(
+            state,
+            objects,
+            selection_state,
+            history,
+            history_changed,
+            objects_changed,
+            host.clone(),
+            canvas,
+        ));
+        host.append(&content);
+        return;
+    };
+
+    let selected_styles = query_table_child_style_values(&query_table, &selection);
+    let font_families = selected_styles
+        .iter()
+        .map(|style| {
+            style
+                .as_ref()
+                .map(|style| style.style.font_family.clone().unwrap_or_default())
+        })
+        .collect::<Vec<_>>();
+    let font_sizes = selected_styles
+        .iter()
+        .map(|style| style.as_ref().and_then(|style| style.style.size_pt))
+        .collect::<Vec<_>>();
+    let bold_values = selected_styles
+        .iter()
+        .map(|style| style.as_ref().map(|style| style.style.bold))
+        .collect::<Vec<_>>();
+    let italic_values = selected_styles
+        .iter()
+        .map(|style| style.as_ref().map(|style| style.style.italic))
+        .collect::<Vec<_>>();
+    let underline_values = selected_styles
+        .iter()
+        .map(|style| style.as_ref().map(|style| style.style.underline))
+        .collect::<Vec<_>>();
+    let font_colors = selected_styles
+        .iter()
+        .map(|style| {
+            style
+                .as_ref()
+                .map(|style| style.style.text_color.clone())
+        })
+        .collect::<Vec<_>>();
+    let background_colors = selected_styles
+        .iter()
+        .map(|style| {
+            style
+                .as_ref()
+                .map(|style| style.style.background_color.clone())
+        })
+        .collect::<Vec<_>>();
+    let alignments = selected_styles
+        .iter()
+        .map(|style| style.as_ref().map(|style| style.style.alignment))
+        .collect::<Vec<_>>();
+
+    let font_family_state = SelectionPropertyStateV1::from_values(&font_families);
+    let font_size_state = SelectionPropertyStateV1::from_values(&font_sizes);
+    let bold_state = SelectionPropertyStateV1::from_values(&bold_values);
+    let italic_state = SelectionPropertyStateV1::from_values(&italic_values);
+    let underline_state = SelectionPropertyStateV1::from_values(&underline_values);
+    let font_color_state = SelectionPropertyStateV1::from_values(&font_colors);
+    let background_color_state = SelectionPropertyStateV1::from_values(&background_colors);
+    let alignment_state = SelectionPropertyStateV1::from_values(&alignments);
+
+    append_query_table_style_controls(
+        &root,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        selection.clone(),
+        font_family_state,
+        font_size_state,
+        bold_state,
+        italic_state,
+        underline_state,
+        font_color_state,
+        background_color_state,
+        alignment_state,
+        canvas.clone(),
+    );
+
+    content.append(&scroller);
+    content.append(&build_delete_object_button(
+        state,
+        objects,
+        selection_state,
+        history,
+        history_changed,
+        objects_changed,
+        host.clone(),
+        canvas,
+    ));
+    host.append(&content);
+}

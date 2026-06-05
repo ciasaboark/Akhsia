@@ -1,11 +1,13 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::layout_adapter::{PageSetSummary, page_setup_label, page_size_points};
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    page_setup_label, page_size_points, PageSetSummary,
+};
 
 /// Widgets that show metadata for the currently selected page set.
 #[derive(Clone)]
-pub(super) struct PageSetDetailsPanel {
+pub(crate) struct PageSetDetailsPanel {
     root: gtk::Box,
     name_label: gtk::Label,
     page_id_label: gtk::Label,
@@ -17,7 +19,7 @@ pub(super) struct PageSetDetailsPanel {
 
 impl PageSetDetailsPanel {
     /// Builds the right-side page set details panel.
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("page-layout-details");
         root.set_width_request(260);
@@ -63,12 +65,12 @@ impl PageSetDetailsPanel {
     }
 
     /// Returns the panel root widget.
-    pub(super) fn widget(&self) -> gtk::Widget {
+    pub(crate) fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
     }
 
     /// Replaces the displayed values with the selected page set's metadata.
-    pub(super) fn set_page_set(&self, page_set: Option<&PageSetSummary>) {
+    pub(crate) fn set_page_set(&self, page_set: Option<&PageSetSummary>) {
         let Some(page_set) = page_set else {
             self.name_label.set_label("No page set selected");
             self.page_id_label.set_label("-");

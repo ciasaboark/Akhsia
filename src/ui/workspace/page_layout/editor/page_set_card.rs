@@ -1,11 +1,11 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::layout_adapter::{PageSetSummary, page_setup_label};
-use super::preview_renderer;
+use crate::ui::workspace::page_layout::common::layout_adapter::{page_setup_label, PageSetSummary};
+use crate::ui::workspace::page_layout::renderer::preview;
 
 /// Builds one selectable page set card for the top-level browser.
-pub(super) fn build(
+pub(crate) fn build(
     page_set: &PageSetSummary,
     report_title: &str,
     selected: bool,
@@ -27,7 +27,7 @@ pub(super) fn build(
     content.set_margin_start(10);
     content.set_margin_end(10);
 
-    content.append(&preview_renderer::build_thumbnail(page_set, report_title));
+    content.append(&preview::build_thumbnail(page_set, report_title));
 
     let name = gtk::Label::new(Some(&page_set.name));
     name.add_css_class("heading");

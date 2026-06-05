@@ -5,7 +5,7 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1,
     QueryTableObjectV1, TextFrameObjectV1, TextRunV1,
@@ -82,36 +82,6 @@ pub(crate) enum TreeRowKindV1 {
     QueryTableBodyColumn,
     /// The expand/collapse control associated with a parent row.
     ExpandCollapse,
-}
-
-/// Rebuilds the widget-tree sidebar in place.
-pub(crate) fn show_widget_tree_sidebar(
-    host: &gtk::Box,
-    report_title: &str,
-    objects: &[PageObjectV1],
-    query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
-    expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
-    on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
-    on_move_selection_z: impl Fn(i32) + Clone + 'static,
-    on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
-    on_tree_changed: impl Fn() + Clone + 'static,
-) {
-    clear_box_children(host);
-    let widget = build_widget_tree_sidebar(
-        report_title,
-        objects,
-        query_result_column_names,
-        query_result_column_names_by_query_name,
-        selection_state,
-        expanded_widget_ids,
-        on_widget_added,
-        on_move_selection_z,
-        on_selection_changed,
-        on_tree_changed,
-    );
-    host.append(&widget);
 }
 
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
@@ -650,13 +620,6 @@ fn toggle_widget_tree_expanded(
     }
     drop(expanded_widget_ids);
     on_tree_changed();
-}
-
-/// Removes every child from one GTK box.
-fn clear_box_children(container: &gtk::Box) {
-    while let Some(child) = container.first_child() {
-        container.remove(&child);
-    }
 }
 
 #[cfg(test)]

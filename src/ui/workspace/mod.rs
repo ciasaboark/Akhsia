@@ -9,7 +9,7 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 mod common;
-pub(crate) mod page;
+pub(crate) mod page_layout;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -26,7 +26,7 @@ use crate::state::{
 pub(crate) fn capabilities_for_layout(layout: ReportLayout) -> ReportViewCapabilities {
     match layout {
         ReportLayout::Table => table::CAPABILITIES,
-        ReportLayout::Page => page::CAPABILITIES,
+        ReportLayout::Page => page_layout::CAPABILITIES,
     }
 }
 
@@ -521,7 +521,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             }
             WorkspaceInput::UndoActiveEdit => {
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
-                    page::undo_active_page_editor()
+                    page_layout::undo_active_page_editor()
                 {
                     sender
                         .output(WorkspaceOutput::PageEditHistoryChanged {
@@ -535,7 +535,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             }
             WorkspaceInput::RedoActiveEdit => {
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
-                    page::redo_active_page_editor()
+                    page_layout::redo_active_page_editor()
                 {
                     sender
                         .output(WorkspaceOutput::PageEditHistoryChanged {
@@ -564,7 +564,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             }
             WorkspaceInput::MarkActiveEditSaved { report_id } => {
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
-                    page::mark_active_page_editor_saved(report_id)
+                    page_layout::mark_active_page_editor_saved(report_id)
                 {
                     sender
                         .output(WorkspaceOutput::PageEditHistoryChanged {
@@ -1198,7 +1198,7 @@ fn build_active_report_widget(
          * persist the preference before the print-oriented renderer lands.
          */
         ReportLayout::Page => BuiltActiveReportWidget {
-            widget: page::build_page_layout_widget(
+            widget: page_layout::build_page_layout_widget(
                 report_id,
                 page_layout,
                 report_assets,

@@ -1,47 +1,50 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
-    PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryResult,
-    QueryTableFrameObjectV1, ReportAttachmentsV1, ReportAssetsV1, reconcile_query_table_columns,
+    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryResult,
+    ReportAttachmentsV1, ReportAssetsV1,
+};
+use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+
+pub(crate) use crate::ui::workspace::page_layout::common::geometry::{
+    length_to_points, page_size_points,
 };
 
 /// Stores one page set ready for page-layout browser rendering.
 #[derive(Clone, Debug)]
-pub(super) struct PageSetSummary {
+pub(crate) struct PageSetSummary {
     /// Zero-based page set index in the current layout.
-    pub(super) index: usize,
+    pub(crate) index: usize,
     /// Stable page definition ID used by page objects.
-    pub(super) page_id: String,
+    pub(crate) page_id: String,
     /// User-visible page set name.
-    pub(super) name: String,
+    pub(crate) name: String,
     /// Query name this generated page set is bound to.
-    pub(super) query_name: String,
+    pub(crate) query_name: String,
     /// Page definition used for first-page preview rendering.
-    pub(super) page: PageDefinitionV1,
+    pub(crate) page: PageDefinitionV1,
     /// Shared setup for all page sets in this generated layout.
-    pub(super) setup: PageSetupV1,
+    pub(crate) setup: PageSetupV1,
     /// Objects that belong to this page set.
-    pub(super) objects: Vec<PageObjectV1>,
+    pub(crate) objects: Vec<crate::state::PageObjectV1>,
     /// Shared embedded image assets used by the page widgets.
-    pub(super) assets: Rc<RefCell<ReportAssetsV1>>,
+    pub(crate) assets: Rc<RefCell<ReportAssetsV1>>,
     /// Shared embedded image attachments used by the page widgets.
-    pub(super) attachments: Rc<RefCell<ReportAttachmentsV1>>,
+    pub(crate) attachments: Rc<RefCell<ReportAttachmentsV1>>,
     /// Report file path used to resolve relative image links.
-    pub(super) report_file_path: Option<PathBuf>,
+    pub(crate) report_file_path: Option<PathBuf>,
     /// Live query result column names for the page set's bound query.
-    pub(super) query_result_column_names: Vec<String>,
+    pub(crate) query_result_column_names: Vec<String>,
     /// Live query result column names keyed by report query name.
-    pub(super) query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    pub(crate) query_result_column_names_by_query_name: std::collections::HashMap<String, Vec<String>>,
     /// Live query result rows for the page set's bound query, if available.
-    pub(super) query_result: Option<QueryResult>,
+    pub(crate) query_result: Option<QueryResult>,
 }
 
 /// Builds generated page-set summaries from the current report query names.
-pub(super) fn generated_page_sets_for_queries(
+pub(crate) fn generated_page_sets_for_queries(
     query_names: &[String],
     query_results: &[Option<&QueryResult>],
     assets: &ReportAssetsV1,
@@ -53,12 +56,13 @@ pub(super) fn generated_page_sets_for_queries(
     } else {
         query_names.to_vec()
     };
+    let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, query_results);
     let layout = generated_page_layout_for_queries(&query_names);
 
     page_sets_from_layout(
         &layout,
         &query_names,
-        query_results,
+        &runtime,
         assets,
         attachments,
         report_file_path,
@@ -66,10 +70,10 @@ pub(super) fn generated_page_sets_for_queries(
 }
 
 /// Builds page-set summaries from a concrete saved page layout.
-pub(super) fn page_sets_from_layout(
+pub(crate) fn page_sets_from_layout(
     layout: &PageLayoutV1,
     query_names: &[String],
-    query_results: &[Option<&QueryResult>],
+    runtime: &PageLayoutQueryRuntime,
     assets: &ReportAssetsV1,
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
@@ -79,35 +83,6 @@ pub(super) fn page_sets_from_layout(
     } else {
         query_names.to_vec()
     };
-    let query_result_column_names_by_query_name = query_names
-        .iter()
-        .enumerate()
-        .map(|(index, query_name)| {
-            let query_result_column_names = query_results
-                .get(index)
-                .and_then(|result| result.as_ref())
-                .map(|result| {
-                    result
-                        .columns
-                        .iter()
-                        .map(|column| column.name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            (query_name.clone(), query_result_column_names)
-        })
-        .collect::<HashMap<_, _>>();
-    let query_result_by_query_name = query_names
-        .iter()
-        .enumerate()
-        .filter_map(|(index, query_name)| {
-            query_results
-                .get(index)
-                .and_then(|result| *result)
-                .cloned()
-                .map(|result| (query_name.clone(), result))
-        })
-        .collect::<HashMap<_, _>>();
 
     let shared_assets = Rc::new(RefCell::new(assets.clone()));
     let shared_attachments = Rc::new(RefCell::new(attachments.clone()));
@@ -121,31 +96,21 @@ pub(super) fn page_sets_from_layout(
                 .get(index)
                 .cloned()
                 .unwrap_or_else(|| crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string());
-            let query_result_column_names = query_results
-                .get(index)
-                .and_then(|result| result.as_ref())
-                .map(|result| {
-                    result
-                        .columns
-                        .iter()
-                        .map(|column| column.name.clone())
-                        .collect::<Vec<_>>()
-                })
+            let query_result_column_names = runtime
+                .query_result_column_names_by_query_name
+                .get(&query_name)
+                .cloned()
                 .unwrap_or_default();
-            let objects = reconcile_query_table_objects(
+            let objects = runtime.reconcile_query_table_objects(
                 layout
                     .objects
                     .iter()
                     .filter(|object| object.page_id == page.id)
                     .cloned()
                     .collect(),
-                query_result_column_names_by_query_name
-                    .get(&query_name)
-                    .map(|names| names.clone())
-                    .unwrap_or_else(|| query_result_column_names.clone()),
-                &query_result_column_names_by_query_name,
+                &query_result_column_names,
             );
-            let query_result = query_result_by_query_name.get(&query_name).cloned();
+            let query_result = runtime.query_results_by_query_name.get(&query_name).cloned();
 
             PageSetSummary {
                 index,
@@ -159,7 +124,8 @@ pub(super) fn page_sets_from_layout(
                 attachments: shared_attachments.clone(),
                 report_file_path: report_file_path.map(PathBuf::from),
                 query_result_column_names,
-                query_result_column_names_by_query_name: query_result_column_names_by_query_name
+                query_result_column_names_by_query_name: runtime
+                    .query_result_column_names_by_query_name
                     .clone(),
                 query_result,
             }
@@ -167,33 +133,8 @@ pub(super) fn page_sets_from_layout(
         .collect()
 }
 
-/// Converts one layout length into PDF points for page rendering.
-pub(super) fn length_to_points(length: LengthV1) -> f64 {
-    crate::state::length_to_points(length)
-}
-
-/// Returns the rendered page size in points for one page setup.
-pub(super) fn page_size_points(setup: &PageSetupV1, fallback: &PageDefinitionV1) -> (f64, f64) {
-    let (mut width, mut height) = match &setup.paper_size {
-        PaperSizeV1::Letter => (612.0, 792.0),
-        PaperSizeV1::Custom { width, height } => {
-            (length_to_points(*width), length_to_points(*height))
-        }
-    };
-
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
-        std::mem::swap(&mut width, &mut height);
-    }
-
-    if width <= 0.0 || height <= 0.0 {
-        return (fallback.width.max(1.0), fallback.height.max(1.0));
-    }
-
-    (width, height)
-}
-
 /// Returns a compact page setup summary for browser cards and details.
-pub(super) fn page_setup_label(setup: &PageSetupV1) -> String {
+pub(crate) fn page_setup_label(setup: &PageSetupV1) -> String {
     let paper = match setup.paper_size {
         PaperSizeV1::Letter => "Letter".to_string(),
         PaperSizeV1::Custom { width, height } => {
@@ -244,89 +185,18 @@ fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
     layout
 }
 
-/// Reconciles query-table widgets in one page set against the live query result columns.
-fn reconcile_query_table_objects(
-    objects: Vec<PageObjectV1>,
-    query_result_column_names: Vec<String>,
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
-) -> Vec<PageObjectV1> {
-    objects
-        .into_iter()
-        .map(|mut object| {
-            if let Some(query_table_frame) = query_table_frame_object_mut(&mut object) {
-                let live_columns = live_query_result_columns(
-                    query_table_frame,
-                    &query_result_column_names,
-                    query_result_column_names_by_query_name,
-                );
-                query_table_frame.table.columns = reconcile_query_table_columns(
-                    &query_table_frame.table.columns,
-                    &live_columns,
-                );
-            }
-            object
-        })
-        .collect()
-}
-
-/// Returns the query-table payload stored inside one page object for mutation.
-fn query_table_frame_object_mut(
-    object: &mut PageObjectV1,
-) -> Option<&mut QueryTableFrameObjectV1> {
-    let PageObjectKindV1::QueryTable(table) = &mut object.kind else {
-        return None;
-    };
-    Some(table)
-}
-
-/// Converts the live query result names for one query table into runtime metadata.
-fn live_query_result_columns(
-    query_table_frame: &QueryTableFrameObjectV1,
-    query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
-) -> Vec<CurrentQueryColumnV1> {
-    let query_result_column_names = live_query_result_column_names(
-        query_table_frame,
-        query_result_column_names,
-        query_result_column_names_by_query_name,
-    );
-
-    query_result_column_names
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| {
-            CurrentQueryColumnV1::new(None, name, index, ColumnValueTypeV1::Unknown)
-        })
-        .collect()
-}
-
-/// Returns the live query result column names for one query table's bound query.
-fn live_query_result_column_names(
-    query_table_frame: &QueryTableFrameObjectV1,
-    query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
-) -> Vec<String> {
-    let query_name = query_table_frame.query_name.trim();
-    if !query_name.is_empty() {
-        if let Some(names) = query_result_column_names_by_query_name.get(query_name) {
-            return names.clone();
-        }
-    }
-
-    query_result_column_names.to_vec()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_size_points,
     };
+    use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::state::{
-        LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
-        PageOrientationV1, PageSetupV1, PaperSizeV1, QueryResult, QueryTableColumnV1,
-        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentsV1,
-        ReportAssetsV1, ResultColumn,
+        LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
+        QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
+        ReportAttachmentsV1, ReportAssetsV1, ResultColumn,
     };
+    use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 
     /// Checks the unit conversion used by page rendering dimensions.
     #[test]
@@ -450,10 +320,14 @@ mod tests {
             rows: Vec::new(),
             row_count: 0,
         };
+        let runtime = PageLayoutQueryRuntime::from_query_results(
+            &["Query 1".to_string()],
+            &[Some(&query_result)],
+        );
         let page_sets = page_sets_from_layout(
             &layout,
             &["Query 1".to_string()],
-            &[Some(&query_result)],
+            &runtime,
             &ReportAssetsV1::default(),
             &ReportAttachmentsV1::default(),
             None,

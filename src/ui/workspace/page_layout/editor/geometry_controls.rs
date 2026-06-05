@@ -4,13 +4,13 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::layout_adapter::length_to_points;
+use crate::ui::workspace::page_layout::common::layout_adapter::length_to_points;
 use crate::state::{FrameOriginV1, LengthV1, PageFrameV1};
 
 const INCHES_PER_POINT: f64 = 1.0 / 72.0;
 
 /// Builds reusable origin-point position and size controls for a selected page object.
-pub(super) fn build(
+pub(crate) fn build(
     frame: &PageFrameV1,
     min_size_points: f64,
     on_changed: impl Fn(PageFrameV1) + Clone + 'static,
