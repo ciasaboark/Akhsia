@@ -7,16 +7,21 @@ use crate::state::{
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
+use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     page_size_points, PageSetSummary,
 };
+use crate::ui::workspace::page_layout::common::text_layout::{
+    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
+};
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
+use pangocairo::functions as pangocairo;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
@@ -107,8 +112,9 @@ fn build_fallback_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gt
     area.set_width_request(width);
     area.set_height_request(height);
     area.add_css_class("page-layout-thumbnail");
-    area.set_draw_func(move |_, context, _, _| {
-        draw_page_set(context, &page_set, &report_title, scale);
+    area.set_draw_func(move |widget, context, _, _| {
+        let pango_context = widget.create_pango_context();
+        draw_page_set(context, &page_set, &report_title, scale, &pango_context);
     });
 
     area.upcast()
@@ -120,6 +126,7 @@ fn draw_page_set(
     page_set: &PageSetSummary,
     report_title: &str,
     scale: f64,
+    pango_context: &gtk::pango::Context,
 ) {
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let assets = page_set.assets.borrow();
@@ -136,6 +143,7 @@ fn draw_page_set(
             &assets,
             &attachments,
             page_set.report_file_path.as_deref(),
+            pango_context,
         );
     }
 }
@@ -191,19 +199,20 @@ fn draw_page_object(
     assets: &ReportAssetsV1,
     attachments: &crate::state::ReportAttachmentsV1,
     report_file_path: Option<&std::path::Path>,
+    pango_context: &gtk::pango::Context,
 ) {
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_text_frame(context, &rect, text_frame, report_title, scale);
+            draw_text_frame(context, &rect, text_frame, report_title, scale, pango_context);
         }
         PageObjectKindV1::CurrentDate(current_date) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_current_date(context, &rect, current_date, scale);
+            draw_current_date(context, &rect, current_date, scale, pango_context);
         }
         PageObjectKindV1::Watermark(watermark) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_watermark(context, &rect, watermark, scale);
+            draw_watermark(context, &rect, watermark, scale, pango_context);
         }
         PageObjectKindV1::Line(line) => draw_line(context, line, scale),
         PageObjectKindV1::QueryTable(query_table) => {
@@ -224,6 +233,46 @@ fn draw_page_object(
     }
 }
 
+/// Draws a Pango layout into a Cairo context with clipping.
+fn draw_pango_text_layout(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    spec: &PangoTextLayoutSpec,
+    pango_context: &gtk::pango::Context,
+) {
+    let layout = build_pango_text_layout(pango_context, spec);
+
+    context.save().ok();
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    context.clip();
+    let _ = pangocairo::show_layout(context, &layout);
+    context.restore().ok();
+}
+
+/// Returns a Pango layout specification for a text frame.
+fn text_frame_layout_spec(
+    text: &str,
+    rect: &ScaledRect,
+    style: &TextStyleV1,
+    scale: f64,
+) -> PangoTextLayoutSpec {
+    let font_size = length_to_points(style.font_size) * scale;
+    let width = rect.width;
+
+    PangoTextLayoutSpec {
+        text: text.to_string(),
+        width_points: width,
+        font_family: Some(style.font_family.clone()),
+        font_size_pt: font_size,
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        alignment: style.alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::End,
+    }
+}
+
 /// Draws one text frame in scaled page coordinates.
 fn draw_text_frame(
     context: &gtk::cairo::Context,
@@ -231,6 +280,7 @@ fn draw_text_frame(
     text_frame: &TextFrameObjectV1,
     report_title: &str,
     scale: f64,
+    pango_context: &gtk::pango::Context,
 ) {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
         report_title: report_title.to_string(),
@@ -241,28 +291,9 @@ fn draw_text_frame(
         return;
     }
 
-    let _ = context.save();
-    if matches!(text_frame.overflow, TextOverflowModeV1::Clip) {
-        context.rectangle(rect.x, rect.y, rect.width, rect.height);
-        context.clip();
-    }
+    let layout_spec = text_frame_layout_spec(&text, rect, &text_frame.style, scale);
 
-    apply_text_style(context, &text_frame.style, scale);
-    let extents = context.text_extents(&text).ok();
-    let text_width = extents
-        .as_ref()
-        .map(|extents| extents.width())
-        .unwrap_or(0.0);
-    let text_height = extents
-        .as_ref()
-        .map(|extents| extents.height())
-        .unwrap_or(length_to_points(text_frame.style.font_size) * scale);
-    context.move_to(
-        aligned_text_x(rect, text_width, text_frame.style.alignment),
-        rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height,
-    );
-    let _ = context.show_text(&text);
-    let _ = context.restore();
+    draw_pango_text_layout(context, rect, &layout_spec, pango_context);
 }
 
 /// Draws one watermark object in scaled page coordinates.
@@ -271,30 +302,44 @@ fn draw_watermark(
     rect: &ScaledRect,
     watermark: &WatermarkObjectV1,
     scale: f64,
+    pango_context: &gtk::pango::Context,
 ) {
     let text = watermark.resolved_text();
     if text.trim().is_empty() {
         return;
     }
 
+    let font_size = length_to_points(watermark.style.font_size) * scale;
+    let layout_spec = PangoTextLayoutSpec {
+        text: text.to_string(),
+        width_points: f64::INFINITY,
+        font_family: Some(watermark.style.font_family.clone()),
+        font_size_pt: font_size,
+        bold: watermark.style.bold,
+        italic: watermark.style.italic,
+        underline: watermark.style.underline,
+        alignment: watermark.style.alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::None,
+    };
+
+    let layout = build_pango_text_layout(pango_context, &layout_spec);
+    let (text_width, text_height) = {
+        let size = layout.pixel_size();
+        (size.0 as f64, size.1 as f64)
+    };
+
+    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
+
     let _ = context.save();
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
     context.translate(rect.x + (rect.width / 2.0), rect.y + (rect.height / 2.0));
     context.rotate((-45.0_f64).to_radians());
-    apply_text_style(context, &watermark.style, scale);
     let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
     let (red, green, blue, alpha) =
         parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
     context.set_source_rgba(red, green, blue, alpha * opacity);
-    let extents = context.text_extents(&text).ok();
-    let text_width = extents.as_ref().map(|extents| extents.width()).unwrap_or(0.0);
-    let text_height = extents
-        .as_ref()
-        .map(|extents| extents.height())
-        .unwrap_or(length_to_points(watermark.style.font_size) * scale);
-    let font_size = length_to_points(watermark.style.font_size) * scale;
-    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
     for tile in watermark_tile_positions(
         rect.width,
         rect.height,
@@ -304,7 +349,7 @@ fn draw_watermark(
         font_size,
     ) {
         context.move_to(tile.x - (text_width / 2.0), tile.y + (text_height / 2.0));
-        let _ = context.show_text(&text);
+        let _ = pangocairo::show_layout(context, &layout);
     }
     let _ = context.restore();
 }
@@ -315,6 +360,7 @@ fn draw_current_date(
     rect: &ScaledRect,
     current_date: &CurrentDateObjectV1,
     scale: f64,
+    pango_context: &gtk::pango::Context,
 ) {
     draw_text_frame_background_like(context, rect, current_date.background_color.as_deref());
     let text = current_date_text(&current_date.format);
@@ -322,28 +368,9 @@ fn draw_current_date(
         return;
     }
 
-    let _ = context.save();
-    if matches!(current_date.overflow, TextOverflowModeV1::Clip) {
-        context.rectangle(rect.x, rect.y, rect.width, rect.height);
-        context.clip();
-    }
+    let layout_spec = text_frame_layout_spec(&text, rect, &current_date.style, scale);
 
-    apply_text_style(context, &current_date.style, scale);
-    let extents = context.text_extents(&text).ok();
-    let text_width = extents
-        .as_ref()
-        .map(|extents| extents.width())
-        .unwrap_or(0.0);
-    let text_height = extents
-        .as_ref()
-        .map(|extents| extents.height())
-        .unwrap_or(length_to_points(current_date.style.font_size) * scale);
-    context.move_to(
-        aligned_text_x(rect, text_width, current_date.style.alignment),
-        rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height,
-    );
-    let _ = context.show_text(&text);
-    let _ = context.restore();
+    draw_pango_text_layout(context, rect, &layout_spec, pango_context);
 }
 
 /// Draws one image frame using the embedded asset map and frame scaling rules.
@@ -494,5 +521,79 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
         y: length_to_points(rect.y) * scale,
         width: length_to_points(rect.width) * scale,
         height: length_to_points(rect.height) * scale,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1};
+    use relm4::gtk;
+    use relm4::gtk::prelude::*;
+
+    fn make_length(value: f64, unit: LengthUnitV1) -> crate::state::LengthV1 {
+        crate::state::LengthV1 { value, unit }
+    }
+
+    #[test]
+    fn preview_text_frame_clips_text_to_widget_bounds() {
+        let text_frame = TextFrameObjectV1 {
+            runs: vec![],
+            style: TextStyleV1 {
+                font_family: "Arial".to_string(),
+                font_size: make_length(12.0, LengthUnitV1::Pt),
+                bold: false,
+                italic: false,
+                underline: false,
+                alignment: TextAlignmentV1::Center,
+                color: "#000000".to_string(),
+            },
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::Clip,
+        };
+
+        let rect = RectV1 {
+            x: make_length(0.0, LengthUnitV1::Pt),
+            y: make_length(0.0, LengthUnitV1::Pt),
+            width: make_length(100.0, LengthUnitV1::Pt),
+            height: make_length(20.0, LengthUnitV1::Pt),
+        };
+
+        let scaled = scaled_rect(&rect, 1.0);
+
+        assert_eq!(scaled.width, 100.0);
+        assert_eq!(scaled.height, 20.0);
+    }
+
+    #[test]
+    fn preview_current_date_preserves_alignment_with_clipped_bounds() {
+        let current_date = CurrentDateObjectV1 {
+            format: Some("%Y-%m-%d".to_string()),
+            style: TextStyleV1 {
+                font_family: "Arial".to_string(),
+                font_size: make_length(10.0, LengthUnitV1::Pt),
+                bold: false,
+                italic: false,
+                underline: false,
+                alignment: TextAlignmentV1::Right,
+                color: "#000000".to_string(),
+            },
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::Clip,
+        };
+
+        let rect = RectV1 {
+            x: make_length(0.0, LengthUnitV1::Pt),
+            y: make_length(0.0, LengthUnitV1::Pt),
+            width: make_length(150.0, LengthUnitV1::Pt),
+            height: make_length(20.0, LengthUnitV1::Pt),
+        };
+
+        let scaled = scaled_rect(&rect, 1.0);
+
+        assert_eq!(scaled.width, 150.0);
+        assert_eq!(scaled.height, 20.0);
     }
 }
