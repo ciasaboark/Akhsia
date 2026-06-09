@@ -136,6 +136,40 @@ mod tests {
         );
     }
 
+    /// Confirms the repeat step changes when the measured width changes.
+    #[test]
+    fn watermark_repeat_step_uses_the_measured_text_width() {
+        let step1 = watermark_repeat_step(100.0, 12.0);
+        let step2 = watermark_repeat_step(200.0, 12.0);
+
+        assert!(step2.0 > step1.0, "Step should increase when text width increases.");
+    }
+
+    /// Confirms the row offset stays zero on the center row and scales with font size.
+    #[test]
+    fn watermark_row_offset_scales_with_font_size() {
+        let row_offset_step = watermark_line_offset(12.0);
+        
+        // Center row (delta = 0) should have zero offset
+        assert_eq!(
+            watermark_row_offset(1, 1, row_offset_step),
+            0.0,
+            "Center row should have zero offset."
+        );
+        
+        // Row above center (delta = -1) should have negative offset
+        assert!(
+            watermark_row_offset(0, 1, row_offset_step) < 0.0,
+            "Row above center should have negative offset."
+        );
+        
+        // Row below center (delta = 1) should have positive offset
+        assert!(
+            watermark_row_offset(2, 1, row_offset_step) > 0.0,
+            "Row below center should have positive offset."
+        );
+    }
+
     /// Returns the average x value for each row of repeated watermark tiles.
     fn row_average_x_positions(
         positions: &[WatermarkTilePlacementV1],

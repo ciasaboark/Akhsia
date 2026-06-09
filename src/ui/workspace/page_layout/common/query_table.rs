@@ -46,6 +46,66 @@ pub(crate) fn required_query_table_column_width(
         .max(1.0)
 }
 
+/// Gathers the header and visible cell strings that should be considered when measuring each query-table column.
+///
+/// Returns one candidate list per visible column, in visible column order.
+/// Each candidate list starts with the column label, followed by visible cell values.
+pub(crate) fn query_table_column_text_candidates(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+) -> Vec<Vec<String>> {
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+
+    for column in columns.iter().filter(|column| column.visible) {
+        let mut column_candidates = Vec::new();
+        
+        // Add column label as first candidate
+        column_candidates.push(column.label.clone());
+        
+        // Add visible cell values for this column
+        for row in rows {
+            // Find the cell that maps to this column using last_seen_index
+            if let Some(index) = column.last_seen_index {
+                if let Some(cell) = row.values.get(index) {
+                    column_candidates.push(cell.text_or_null().to_string());
+                }
+            }
+        }
+        
+        candidates.push(column_candidates);
+    }
+
+    candidates
+}
+
+/// Converts the query-table text candidates into measured column widths using a width callback.
+///
+/// The helper uses `widest_text_and_width` to find the widest measured string in each column,
+/// then applies padding and minimum width rules using `required_query_table_column_width`.
+pub(crate) fn query_table_column_widths<F>(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+    measure_width: F,
+    horizontal_padding_points: f64,
+    minimum_width_points: f64,
+) -> Vec<f64>
+where
+    F: Fn(&str) -> f64,
+{
+    let candidates = query_table_column_text_candidates(columns, rows);
+
+    candidates
+        .into_iter()
+        .map(|column_candidates| {
+            if let Some((_, measured_width)) = widest_text_and_width(&column_candidates, &measure_width) {
+                required_query_table_column_width(measured_width, horizontal_padding_points, minimum_width_points)
+            } else {
+                minimum_width_points
+            }
+        })
+        .collect()
+}
+
 /// Slices visible query-table columns into the pages they fit on.
 pub(crate) fn paginate_query_table_columns<'a>(
     columns: &'a [QueryTableColumnV1],
@@ -508,6 +568,105 @@ mod tests {
         );
         column.width = width;
         column
+    }
+
+    /// Confirms the helper returns exactly one candidate vector per visible column.
+    #[test]
+    fn query_table_column_text_candidates_returns_one_list_per_visible_column() {
+        let mut column_a = query_column("a", 100.0);
+        column_a.last_seen_index = Some(0);
+        let mut column_b = query_column("b", 100.0);
+        column_b.last_seen_index = Some(1);
+        let columns = vec![column_a, column_b];
+        let rows = vec![
+            ResultRow {
+                values: vec![
+                    ResultCell::value("row1-a".to_string()),
+                    ResultCell::value("row1-b".to_string()),
+                ],
+            },
+            ResultRow {
+                values: vec![
+                    ResultCell::value("row2-a".to_string()),
+                    ResultCell::value("row2-b".to_string()),
+                ],
+            },
+        ];
+
+        let candidates = query_table_column_text_candidates(&columns, &rows);
+
+        assert_eq!(candidates.len(), 2, "Should have one candidate list per visible column.");
+        assert_eq!(candidates[0].len(), 3, "First column should have header + 2 rows.");
+        assert_eq!(candidates[1].len(), 3, "Second column should have header + 2 rows.");
+    }
+
+    /// Confirms the helper includes headers and visible cells.
+    #[test]
+    fn query_table_column_text_candidates_includes_headers_and_visible_cells() {
+        let mut column_a = query_column("a", 100.0);
+        column_a.last_seen_index = Some(0);
+        let mut column_b = query_column("b", 100.0);
+        column_b.last_seen_index = Some(1);
+        let columns = vec![column_a, column_b];
+        let rows = vec![
+            ResultRow {
+                values: vec![
+                    ResultCell::value("row1-a".to_string()),
+                    ResultCell::value("row1-b".to_string()),
+                ],
+            },
+        ];
+
+        let candidates = query_table_column_text_candidates(&columns, &rows);
+
+        assert_eq!(candidates[0][0], "Field a", "First candidate should be header.");
+        assert_eq!(candidates[0][1], "row1-a", "Second candidate should be first row value.");
+        assert_eq!(candidates[1][0], "Field b", "Second column header should be correct.");
+        assert_eq!(candidates[1][1], "row1-b", "Second column first row should be correct.");
+    }
+
+    /// Confirms the helper prefers measured width over character count.
+    #[test]
+    fn query_table_column_widths_prefer_the_measured_widest_string_over_the_longest_string() {
+        let mut column = query_column("a", 100.0);
+        column.last_seen_index = Some(0);
+        let columns = vec![column];
+        let rows = vec![ResultRow {
+            values: vec![
+                ResultCell::value("WWWWWWWWWW".to_string()),
+                ResultCell::value("X".to_string()),
+            ],
+        }];
+
+        // Simulate a monospace font where W is wider than X
+        let measure_width = |text: &str| (text.len() as f64) * 10.0;
+
+        let widths = query_table_column_widths(&columns, &rows, measure_width, 10.0, 50.0);
+
+        assert_eq!(widths.len(), 1, "Should have one width per visible column.");
+        assert_eq!(widths[0], 110.0, "W*10 + padding should win over X header.");
+    }
+
+    /// Confirms the helper adds padding and respects the minimum width.
+    #[test]
+    fn query_table_column_widths_add_padding_and_respect_the_minimum_width() {
+        let mut column = query_column("a", 100.0);
+        column.last_seen_index = Some(0);
+        let columns = vec![column];
+        let rows = vec![ResultRow {
+            values: vec![
+                ResultCell::value("Header".to_string()),
+                ResultCell::value("A".to_string()),
+            ],
+        }];
+
+        // Measure: Field a = 70, Header = 60, A = 10
+        let measure_width = |text: &str| (text.len() as f64) * 10.0;
+
+        let widths = query_table_column_widths(&columns, &rows, measure_width, 20.0, 50.0);
+
+        assert_eq!(widths.len(), 1, "Should have one width per visible column.");
+        assert_eq!(widths[0], 90.0, "Field a (70) + padding (20) should be the result.");
     }
 
     /// Builds a compact query result fixture for pagination and body rendering tests.

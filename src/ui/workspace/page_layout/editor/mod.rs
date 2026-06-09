@@ -273,6 +273,7 @@ fn build_editor_page(
         let report_title = report_title.clone();
         let query_result = query_result.clone();
         let behavior_state = behavior_state.clone();
+        let area_clone = area.clone();
         area.set_draw_func(move |_, context, width, height| {
             let attachments = attachments.borrow();
             draw_editor_view(
@@ -286,6 +287,7 @@ fn build_editor_page(
                 &report_title,
                 query_result.as_ref(),
                 &behavior_state.borrow(),
+                &area_clone,
             );
         });
     }
