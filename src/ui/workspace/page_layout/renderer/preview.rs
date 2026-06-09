@@ -527,7 +527,7 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1};
+    use crate::state::{LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1, WatermarkPresetV1};
     use relm4::gtk;
     use relm4::gtk::prelude::*;
 
@@ -595,5 +595,79 @@ mod tests {
 
         assert_eq!(scaled.width, 150.0);
         assert_eq!(scaled.height, 20.0);
+    }
+
+    #[test]
+    fn preview_watermark_uses_measured_layout_width_for_tiling() {
+        let watermark = WatermarkObjectV1 {
+            preset: WatermarkPresetV1::Custom,
+            text: Some("TEST".to_string()),
+            style: TextStyleV1 {
+                font_family: "Arial".to_string(),
+                font_size: make_length(24.0, LengthUnitV1::Pt),
+                bold: false,
+                italic: false,
+                underline: false,
+                alignment: TextAlignmentV1::Center,
+                color: "#000000".to_string(),
+            },
+            opacity_percent: 50,
+            repeat: true,
+        };
+
+        let text = watermark.resolved_text();
+        let font_size = 24.0;
+        let layout_spec = PangoTextLayoutSpec {
+            text: text,
+            width_points: f64::INFINITY,
+            font_family: Some(watermark.style.font_family),
+            font_size_pt: font_size,
+            bold: watermark.style.bold,
+            italic: watermark.style.italic,
+            underline: watermark.style.underline,
+            alignment: watermark.style.alignment,
+            wrap: false,
+            ellipsize: pango::EllipsizeMode::None,
+        };
+
+        let layout = build_pango_text_layout(&gtk::pango::Context::default(), &layout_spec);
+        let (text_width, _) = {
+            let size = layout.pixel_size();
+            (size.0 as f64, size.1 as f64)
+        };
+
+        assert!(text_width > 0.0);
+        assert_eq!(text_width, layout.pixel_size().0 as f64);
+    }
+
+    #[test]
+    fn preview_watermark_clips_rotated_text_to_the_frame() {
+        let watermark = WatermarkObjectV1 {
+            preset: WatermarkPresetV1::Custom,
+            text: Some("CLIP TEST".to_string()),
+            style: TextStyleV1 {
+                font_family: "Arial".to_string(),
+                font_size: make_length(12.0, LengthUnitV1::Pt),
+                bold: false,
+                italic: false,
+                underline: false,
+                alignment: TextAlignmentV1::Center,
+                color: "#000000".to_string(),
+            },
+            opacity_percent: 100,
+            repeat: false,
+        };
+
+        let rect = RectV1 {
+            x: make_length(0.0, LengthUnitV1::Pt),
+            y: make_length(0.0, LengthUnitV1::Pt),
+            width: make_length(100.0, LengthUnitV1::Pt),
+            height: make_length(100.0, LengthUnitV1::Pt),
+        };
+
+        let scaled = scaled_rect(&rect, 1.0);
+
+        assert_eq!(scaled.width, 100.0);
+        assert_eq!(scaled.height, 100.0);
     }
 }

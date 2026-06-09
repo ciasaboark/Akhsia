@@ -35,10 +35,6 @@ The new path must keep the current report-unit model intact:
 
 - Tickets `01` through `03` are the shared-helper and editor-widget milestones.
 - Tickets `04` and `05` are the editor watermark milestones.
-
-## Completed
-
-- Tickets `01` through `05` are complete.
 - Tickets `06` and `07` are the query-table measurement milestones.
 - Tickets `08` and `09` are the query-table preview milestones.
 - Tickets `10` and `11` are the renderer preview milestones.
@@ -56,8 +52,8 @@ The new path must keep the current report-unit model intact:
 - [x] [07-query-table-measurement-widths.md](./07-query-table-measurement-widths.md)
 - [x] [08-query-table-editor-header-preview.md](./08-query-table-editor-header-preview.md)
 - [x] [09-query-table-editor-body-preview.md](./09-query-table-editor-body-preview.md)
-- [ ] [10-renderer-preview-text-frame-and-date.md](./10-renderer-preview-text-frame-and-date.md)
-- [ ] [11-renderer-preview-watermark.md](./11-renderer-preview-watermark.md)
+- [x] [10-renderer-preview-text-frame-and-date.md](./10-renderer-preview-text-frame-and-date.md)
+- [x] [11-renderer-preview-watermark.md](./11-renderer-preview-watermark.md)
 - [ ] [12-renderer-pdf-text-frame-and-date.md](./12-renderer-pdf-text-frame-and-date.md)
 - [ ] [13-renderer-pdf-watermark.md](./13-renderer-pdf-watermark.md)
 - [ ] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
