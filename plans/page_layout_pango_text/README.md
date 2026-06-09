@@ -54,7 +54,7 @@ The new path must keep the current report-unit model intact:
 - [x] [09-query-table-editor-body-preview.md](./09-query-table-editor-body-preview.md)
 - [x] [10-renderer-preview-text-frame-and-date.md](./10-renderer-preview-text-frame-and-date.md)
 - [x] [11-renderer-preview-watermark.md](./11-renderer-preview-watermark.md)
-- [ ] [12-renderer-pdf-text-frame-and-date.md](./12-renderer-pdf-text-frame-and-date.md)
+- [x] [12-renderer-pdf-text-frame-and-date.md](./12-renderer-pdf-text-frame-and-date.md)
 - [ ] [13-renderer-pdf-watermark.md](./13-renderer-pdf-watermark.md)
 - [ ] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
 

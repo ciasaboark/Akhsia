@@ -278,6 +278,7 @@ mod tests {
         LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
         ReportAssetsV1, TextFrameObjectV1, TextRunV1,
     };
+    use relm4::gtk::{pango, pango::Context};
 
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]
@@ -480,7 +481,8 @@ mod tests {
             &[],
         )
         .unwrap();
-        let pdf_bytes = crate::export::pdf::render_page_render_plan_to_pdf_bytes(&plan).unwrap();
+        let pango_context = Context::new();
+        let pdf_bytes = crate::export::pdf::render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
         let pdf_text = String::from_utf8_lossy(&pdf_bytes);
         let first_label_index = pdf_text.find(&plan.pages[0].label).unwrap();
         let second_label_index = pdf_text.find(&plan.pages[1].label).unwrap();

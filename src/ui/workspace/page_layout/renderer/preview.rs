@@ -60,7 +60,8 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
         &query_results,
     )
     .ok()?;
-    let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).ok()?;
+    let pango_context = pango::Context::new();
+    let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).ok()?;
     let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
     let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
     let page = document.pages().get(0).ok()?;

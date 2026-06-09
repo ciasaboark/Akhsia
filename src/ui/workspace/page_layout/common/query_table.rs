@@ -238,6 +238,7 @@ mod tests {
     use crate::ui::workspace::page_layout::renderer::render_plan::{
         derive_page_render_plan, render_plan_pages, PageRenderPageRoleV1, PageRenderWidgetKindV1,
     };
+    use relm4::gtk::pango;
 
     /// Confirms row pagination creates additional pages when the table is tall.
     #[test]
@@ -377,7 +378,8 @@ mod tests {
         assert_eq!(plan.pages[3].widgets[0].page_index, 3);
         assert_eq!(query_table_total_page_count(&columns, &query_result.rows, 240.0, 100.0), 4);
 
-        let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
+        let pango_context = pango::Context::new();
+        let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
         let pdf_text = String::from_utf8_lossy(&pdf_bytes);
         let first = pdf_text.find(&plan.pages[0].label).unwrap();
         let second = pdf_text.find(&plan.pages[1].label).unwrap();

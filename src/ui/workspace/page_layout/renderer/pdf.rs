@@ -8,14 +8,19 @@ use crate::state::{
     PaperSizeV1, QueryResult, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1, TextStyleV1,
     WatermarkObjectV1, length_to_points,
 };
-use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
-use crate::ui::workspace::page_layout::renderer::render_plan::{
-    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
-};
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
+use crate::ui::workspace::page_layout::common::text_layout::{
+    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
+};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+};
+use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
+use relm4::gtk;
+use relm4::gtk::pango;
 
 /// Human-readable error returned when PDF export cannot be assembled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +41,7 @@ impl PdfExportError {
 /// Converts one derived page render plan into a printable PDF byte stream.
 pub(crate) fn render_page_render_plan_to_pdf_bytes(
     plan: &PageRenderPlanV1,
+    pango_context: &pango::Context,
 ) -> Result<Vec<u8>, PdfExportError> {
     let mut pdf = Pdf::new();
     let catalog_ref = Ref::new(1);
@@ -145,6 +151,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             &plan.query_results_by_query_name,
             &image_specs,
             &watermark_specs,
+            pango_context,
         );
         pdf.stream(contents_ref, &content);
         page_refs.push(page_ref);
@@ -166,6 +173,7 @@ fn build_page_content(
     query_results_by_query_name: &HashMap<String, QueryResult>,
     image_specs: &HashMap<String, ImageXObjectSpec>,
     watermark_specs: &[WatermarkGraphicsStateSpec],
+    pango_context: &pango::Context,
 ) -> Vec<u8> {
     let mut content = String::new();
     push_line(&mut content, "q");
@@ -200,6 +208,7 @@ fn build_page_content(
                     page_height,
                     page.page_index + 1,
                     report_title,
+                    pango_context,
                 );
             }
             (PageRenderWidgetKindV1::CurrentDate, PageObjectKindV1::CurrentDate(current_date)) => {
@@ -208,6 +217,7 @@ fn build_page_content(
                     &current_date,
                     &widget.bounds,
                     page_height,
+                    pango_context,
                 );
             }
             (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => {
@@ -272,6 +282,7 @@ fn build_text_frame_content(
     page_height: f64,
     page_number: usize,
     report_title: &str,
+    pango_context: &pango::Context,
 ) {
     let rect = page_rect(bounds, page_height);
     if let Some(color) = &text_frame.background_color
@@ -298,12 +309,41 @@ fn build_text_frame_content(
         return;
     }
 
-    push_pdf_text(
+    // Measure text width using Pango
+    let font_size = length_to_points(text_frame.style.font_size).max(6.0);
+    let layout_spec = PangoTextLayoutSpec {
+        text: text.clone(),
+        width_points: rect.2,
+        font_family: Some(text_frame.style.font_family.clone()),
+        font_size_pt: font_size,
+        bold: text_frame.style.bold,
+        italic: text_frame.style.italic,
+        underline: text_frame.style.underline,
+        alignment: text_frame.style.alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::None,
+    };
+
+    let layout = build_pango_text_layout(pango_context, &layout_spec);
+    let (text_width, _) = {
+        let size = layout.pixel_size();
+        (size.0 as f64, size.1 as f64)
+    };
+
+    // Calculate alignment offset
+    let x_offset = pango_text_alignment_offset(rect.2, text_width, text_frame.style.alignment);
+
+    // Emit PDF text with clipping
+    emit_pdf_pango_text(
         content,
         &text,
         &text_frame.style,
-        rect.0 + 4.0,
+        rect.0 + x_offset,
         rect.1 + rect.3 - 4.0,
+        rect.0,
+        rect.1,
+        rect.2,
+        rect.3,
     );
 }
 
@@ -313,6 +353,7 @@ fn build_current_date_content(
     current_date: &CurrentDateObjectV1,
     bounds: &crate::state::RectV1,
     page_height: f64,
+    pango_context: &pango::Context,
 ) {
     let rect = page_rect(bounds, page_height);
     if let Some(color) = &current_date.background_color
@@ -335,12 +376,41 @@ fn build_current_date_content(
         return;
     }
 
-    push_pdf_text(
+    // Measure text width using Pango
+    let font_size = length_to_points(current_date.style.font_size).max(6.0);
+    let layout_spec = PangoTextLayoutSpec {
+        text: text.clone(),
+        width_points: rect.2,
+        font_family: Some(current_date.style.font_family.clone()),
+        font_size_pt: font_size,
+        bold: current_date.style.bold,
+        italic: current_date.style.italic,
+        underline: current_date.style.underline,
+        alignment: current_date.style.alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::None,
+    };
+
+    let layout = build_pango_text_layout(pango_context, &layout_spec);
+    let (text_width, _) = {
+        let size = layout.pixel_size();
+        (size.0 as f64, size.1 as f64)
+    };
+
+    // Calculate alignment offset
+    let x_offset = pango_text_alignment_offset(rect.2, text_width, current_date.style.alignment);
+
+    // Emit PDF text with clipping
+    emit_pdf_pango_text(
         content,
         &text,
         &current_date.style,
-        rect.0 + 4.0,
+        rect.0 + x_offset,
         rect.1 + rect.3 - 4.0,
+        rect.0,
+        rect.1,
+        rect.2,
+        rect.3,
     );
 }
 
@@ -588,7 +658,7 @@ fn build_placeholder_box(
     push_pdf_text(content, label, &TextStyleV1::default(), rect.0 + 4.0, rect.1 + rect.3 - 4.0);
 }
 
-/// Emits a PDF text object with a simple Helvetica font.
+/// Emits a PDF text object with a simple Helvetica font (no Pango measurement).
 fn push_pdf_text(content: &mut String, text: &str, style: &TextStyleV1, x: f64, y: f64) {
     let escaped = escape_pdf_text(text);
     let font_size = length_to_points(style.font_size).max(6.0);
@@ -599,6 +669,38 @@ fn push_pdf_text(content: &mut String, text: &str, style: &TextStyleV1, x: f64, 
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
     push_line(content, &format!("({escaped}) Tj"));
     push_line(content, "ET");
+}
+
+/// Emits a PDF text object with clipping for Pango layout text.
+fn emit_pdf_pango_text(
+    content: &mut String,
+    text: &str,
+    style: &TextStyleV1,
+    x: f64,
+    y: f64,
+    clip_x: f64,
+    clip_y: f64,
+    clip_width: f64,
+    clip_height: f64,
+) {
+    let escaped = escape_pdf_text(text);
+    let font_size = length_to_points(style.font_size).max(6.0);
+    let (red, green, blue) = parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14));
+
+    // Emit clipping rectangle
+    push_line(content, "q");
+    push_line(content, &format!("{clip_x:.2} {clip_y:.2} {clip_width:.2} {clip_height:.2} re W n"));
+
+    // Emit text
+    push_line(content, "BT");
+    push_line(content, "/F1 1 Tf");
+    push_line(content, &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"));
+    push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+    push_line(content, &format!("({escaped}) Tj"));
+    push_line(content, "ET");
+
+    // Restore graphics state
+    push_line(content, "Q");
 }
 
 /// Converts a top-left page rectangle into PDF bottom-left coordinates.
@@ -707,6 +809,7 @@ mod tests {
         ReportAssetsV1, TextFrameObjectV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
+    use relm4::gtk::{pango, pango::Context};
 
     /// Builds a text frame page object for PDF export fixtures.
     fn text_object(id: &str, page_id: &str, label: &str) -> PageObjectV1 {
@@ -746,7 +849,8 @@ mod tests {
             &[],
         )
         .unwrap();
-        let bytes = render_page_render_plan_to_pdf_bytes(&plan).unwrap();
+        let pango_context = Context::new();
+        let bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let first = text.find(&plan.pages[0].label).unwrap();
         let second = text.find(&plan.pages[1].label).unwrap();
