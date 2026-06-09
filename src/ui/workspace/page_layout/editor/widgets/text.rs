@@ -1,12 +1,13 @@
 use crate::state::{
     EditHistory, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, StrokeV1,
-    TextAlignmentV1, TextFrameObjectV1, TextRunV1, TextStyleV1,
+    TextFrameObjectV1, TextRunV1, TextStyleV1,
 };
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::app_settings::TextStyleConfig;
 use crate::ui::workspace::page_layout::common::color::{
     hex_from_rgba, parse_hex_color, rgba_from_hex,
 };
@@ -20,6 +21,9 @@ use crate::ui::workspace::page_layout::editor::{
     record_page_editor_edit, EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit,
 };
 use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
+use crate::ui::font_style_widget::{
+    build_text_style_widget, TextStylePatch, TextStyleWidgetCapabilities,
+};
 
 /// Applies one text-frame update and returns the before/after snapshots when the value changed.
 ///
@@ -183,27 +187,15 @@ pub(crate) fn build_text_frame_inspector(
         );
     }
 
-    append_font_controls(
+    append_text_style_widget(
         &root,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
         &text_frame.style,
-        canvas.clone(),
-    );
-    append_color_button_row(
-        &root,
-        "Font Color",
-        &text_frame.style.color,
         objects.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
         object_id.clone(),
         canvas.clone(),
-        |frame, value| frame.style.color = value,
     );
     append_optional_color_button_row(
         &root,
@@ -324,32 +316,29 @@ fn append_date_format_controls(
     root.append(&error);
 }
 
-/// Appends font family, size, style, and alignment controls for text frames.
-fn append_font_controls(
+/// Appends the reusable font-style widget for text frames.
+fn append_text_style_widget(
     root: &gtk::Box,
+    style: &TextStyleV1,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
     object_id: String,
-    style: &TextStyleV1,
     canvas: gtk::DrawingArea,
 ) {
-    root.append(&field_label("Font"));
-    let font = gtk::ComboBoxText::new();
-    for font_name in ["Sans", "Serif", "Monospace"] {
-        font.append(Some(font_name), font_name);
-    }
-    font.set_active_id(Some(&style.font_family));
-    {
-        let objects = objects.clone();
-        let history = history.clone();
-        let history_changed = history_changed.clone();
-        let objects_changed = objects_changed.clone();
-        let object_id = object_id.clone();
-        let canvas = canvas.clone();
-        font.connect_changed(move |font| {
-            if let Some(font_family) = font.active_id() {
+    let style_widget = build_text_style_widget(
+        root,
+        text_style_config_from_frame_style(style),
+        TextStyleWidgetCapabilities::all(),
+        {
+            let objects = objects.clone();
+            let history = history.clone();
+            let history_changed = history_changed.clone();
+            let objects_changed = objects_changed.clone();
+            let object_id = object_id.clone();
+            let canvas = canvas.clone();
+            move |patch| {
                 update_text_frame(
                     &objects,
                     &history,
@@ -357,135 +346,14 @@ fn append_font_controls(
                     &objects_changed,
                     &object_id,
                     |frame| {
-                        frame.style.font_family = font_family.to_string();
+                        apply_text_style_patch_to_frame_style(&mut frame.style, &patch);
                     },
                 );
                 canvas.queue_draw();
             }
-        });
-    }
-    root.append(&font);
-
-    root.append(&field_label("Size"));
-    let size = gtk::SpinButton::with_range(1.0, 144.0, 1.0);
-    size.set_value(length_to_points(style.font_size));
-    {
-        let objects = objects.clone();
-        let history = history.clone();
-        let history_changed = history_changed.clone();
-        let objects_changed = objects_changed.clone();
-        let object_id = object_id.clone();
-        let canvas = canvas.clone();
-        size.connect_value_changed(move |size| {
-            update_text_frame(
-                &objects,
-                &history,
-                &history_changed,
-                &objects_changed,
-                &object_id,
-                |frame| {
-                    frame.style.font_size = LengthV1::points(size.value());
-                },
-            );
-            canvas.queue_draw();
-        });
-    }
-    root.append(&size);
-
-    let style_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let bold = gtk::ToggleButton::with_label("B");
-    bold.set_active(style.bold);
-    let italic = gtk::ToggleButton::with_label("I");
-    italic.set_active(style.italic);
-    let underline = gtk::ToggleButton::with_label("U");
-    underline.set_active(style.underline);
-    connect_style_toggle(
-        &bold,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        canvas.clone(),
-        |frame, value| {
-            frame.style.bold = value;
         },
     );
-    connect_style_toggle(
-        &italic,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        canvas.clone(),
-        |frame, value| {
-            frame.style.italic = value;
-        },
-    );
-    connect_style_toggle(
-        &underline,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        canvas.clone(),
-        |frame, value| {
-            frame.style.underline = value;
-        },
-    );
-    style_row.append(&bold);
-    style_row.append(&italic);
-    style_row.append(&underline);
-    root.append(&field_label("Style"));
-    root.append(&style_row);
-
-    root.append(&field_label("Alignment"));
-    let align_row = build_alignment_controls(
-        objects,
-        history,
-        history_changed,
-        objects_changed,
-        object_id,
-        style.alignment,
-        canvas,
-    );
-    root.append(&align_row);
-}
-
-/// Appends a required color swatch row for text frames.
-fn append_color_button_row<F>(
-    root: &gtk::Box,
-    label: &str,
-    value: &str,
-    objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
-    history_changed: Rc<dyn Fn(bool, bool, bool)>,
-    objects_changed: Rc<dyn Fn()>,
-    object_id: String,
-    canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut TextFrameObjectV1, String) + 'static,
-{
-    let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
-    button.set_rgba(&rgba_from_hex(value));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
-        update_text_frame(
-            &objects,
-            &history,
-            &history_changed,
-            &objects_changed,
-            &object_id,
-            |frame| apply(frame, value.clone()),
-        );
-        canvas.queue_draw();
-    });
-    row.append(&button);
-    root.append(&row);
+    root.append(&style_widget);
 }
 
 /// Appends an optional color swatch row for text frames.
@@ -525,6 +393,46 @@ fn append_optional_color_button_row<F>(
     });
     row.append(&button);
     root.append(&row);
+}
+
+/// Converts a saved frame style into the reusable widget's style model.
+fn text_style_config_from_frame_style(style: &TextStyleV1) -> TextStyleConfig {
+    TextStyleConfig {
+        font_family: Some(style.font_family.clone()),
+        size_pt: Some(length_to_points(style.font_size)),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        text_color: style.color.clone(),
+        background_color: String::from("#ffffff"),
+        alignment: style.alignment,
+    }
+}
+
+/// Applies a reusable widget patch back onto the concrete frame style.
+fn apply_text_style_patch_to_frame_style(style: &mut TextStyleV1, patch: &TextStylePatch) {
+    let defaults = TextStyleV1::default();
+    if let Some(font_family) = &patch.font_family {
+        style.font_family = font_family.clone().unwrap_or(defaults.font_family);
+    }
+    if let Some(size_pt) = patch.size_pt {
+        style.font_size = size_pt.map(LengthV1::points).unwrap_or(defaults.font_size);
+    }
+    if let Some(bold) = patch.bold {
+        style.bold = bold;
+    }
+    if let Some(italic) = patch.italic {
+        style.italic = italic;
+    }
+    if let Some(underline) = patch.underline {
+        style.underline = underline;
+    }
+    if let Some(text_color) = &patch.text_color {
+        style.color = text_color.clone();
+    }
+    if let Some(alignment) = patch.alignment {
+        style.alignment = alignment;
+    }
 }
 
 /// Appends controls for toggling and styling a text frame border.
@@ -610,32 +518,6 @@ fn append_border_controls(
     root.append(&width);
 }
 
-/// Connects a style toggle to one boolean text frame style field.
-fn connect_style_toggle<F>(
-    button: &gtk::ToggleButton,
-    objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
-    history_changed: Rc<dyn Fn(bool, bool, bool)>,
-    objects_changed: Rc<dyn Fn()>,
-    object_id: String,
-    canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut TextFrameObjectV1, bool) + 'static,
-{
-    button.connect_toggled(move |button| {
-        update_text_frame(
-            &objects,
-            &history,
-            &history_changed,
-            &objects_changed,
-            &object_id,
-            |frame| apply(frame, button.is_active()),
-        );
-        canvas.queue_draw();
-    });
-}
-
 /// Connects the border color entry to the selected text frame border.
 fn connect_border_change(
     entry: &gtk::Entry,
@@ -698,82 +580,6 @@ fn connect_border_width_change(
     });
 }
 
-/// Builds mutually-exclusive icon buttons for text alignment.
-fn build_alignment_controls(
-    objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
-    history_changed: Rc<dyn Fn(bool, bool, bool)>,
-    objects_changed: Rc<dyn Fn()>,
-    object_id: String,
-    selected_alignment: TextAlignmentV1,
-    canvas: gtk::DrawingArea,
-) -> gtk::Box {
-    let align_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let buttons = Rc::new(vec![
-        alignment_button(
-            "format-justify-left-symbolic",
-            "Align left",
-            selected_alignment == TextAlignmentV1::Left,
-        ),
-        alignment_button(
-            "format-justify-center-symbolic",
-            "Align center",
-            selected_alignment == TextAlignmentV1::Center,
-        ),
-        alignment_button(
-            "format-justify-right-symbolic",
-            "Align right",
-            selected_alignment == TextAlignmentV1::Right,
-        ),
-    ]);
-
-    for (index, alignment) in [
-        TextAlignmentV1::Left,
-        TextAlignmentV1::Center,
-        TextAlignmentV1::Right,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let button = buttons[index].clone();
-        let buttons_for_click = buttons.clone();
-        let objects = objects.clone();
-        let history = history.clone();
-        let history_changed = history_changed.clone();
-        let objects_changed = objects_changed.clone();
-        let object_id = object_id.clone();
-        let canvas = canvas.clone();
-        button.connect_clicked(move |_| {
-            for (button_index, button) in buttons_for_click.iter().enumerate() {
-                button.set_active(button_index == index);
-            }
-            update_text_frame(
-                &objects,
-                &history,
-                &history_changed,
-                &objects_changed,
-                &object_id,
-                |frame| {
-                    frame.style.alignment = alignment;
-                },
-            );
-            canvas.queue_draw();
-        });
-        align_row.append(&button);
-    }
-
-    align_row
-}
-
-/// Builds one icon-only text alignment button.
-fn alignment_button(icon_name: &str, tooltip: &str, active: bool) -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::new();
-    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
-    button.set_tooltip_text(Some(tooltip));
-    button.set_active(active);
-    button
-}
-
 /// Updates one selected text frame and records a reversible text-frame edit.
 fn update_text_frame<F>(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
@@ -815,7 +621,7 @@ fn inspector_setting_row(label: &str) -> gtk::Box {
 mod tests {
     use super::*;
 
-    use crate::state::{LengthV1, RectV1};
+    use crate::state::{LengthV1, RectV1, TextAlignmentV1};
 
     /// Confirms the generated-date helper falls back to the editor's default format.
     #[test]
@@ -916,5 +722,55 @@ mod tests {
                 value: "after".to_string(),
             }]
         );
+    }
+
+    /// Confirms the reusable widget mapping preserves the concrete frame style values.
+    #[test]
+    fn text_style_config_from_frame_style_preserves_frame_values() {
+        let frame_style = TextStyleV1 {
+            font_family: "Montserrat".to_string(),
+            font_size: LengthV1::points(18.0),
+            bold: true,
+            italic: false,
+            underline: true,
+            color: "#224466".to_string(),
+            alignment: TextAlignmentV1::Center,
+        };
+
+        let style = text_style_config_from_frame_style(&frame_style);
+        assert_eq!(style.font_family.as_deref(), Some("Montserrat"));
+        assert_eq!(style.size_pt, Some(18.0));
+        assert!(style.bold);
+        assert!(!style.italic);
+        assert!(style.underline);
+        assert_eq!(style.text_color, "#224466");
+        assert_eq!(style.alignment, TextAlignmentV1::Center);
+    }
+
+    /// Confirms the reusable widget patch writes back to the concrete frame style.
+    #[test]
+    fn apply_text_style_patch_to_frame_style_updates_frame_values() {
+        let mut frame_style = TextStyleV1::default();
+
+        apply_text_style_patch_to_frame_style(
+            &mut frame_style,
+            &TextStylePatch {
+                font_family: Some(Some("Caudex".to_string())),
+                size_pt: Some(Some(24.0)),
+                bold: Some(true),
+                italic: Some(true),
+                underline: Some(true),
+                text_color: Some("#abcdef".to_string()),
+                alignment: Some(TextAlignmentV1::Right),
+            },
+        );
+
+        assert_eq!(frame_style.font_family, "Caudex");
+        assert_eq!(length_to_points(frame_style.font_size), 24.0);
+        assert!(frame_style.bold);
+        assert!(frame_style.italic);
+        assert!(frame_style.underline);
+        assert_eq!(frame_style.color, "#abcdef");
+        assert_eq!(frame_style.alignment, TextAlignmentV1::Right);
     }
 }

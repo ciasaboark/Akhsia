@@ -13,6 +13,7 @@ use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::widgets::current_date::build_current_date_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_inspector;
+use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 
 use super::{
@@ -135,6 +136,21 @@ pub(crate) fn show_selected_object_inspector(
                 object.id,
                 object_frame,
                 current_date,
+                canvas,
+            );
+        }
+        PageObjectKindV1::Watermark(watermark) => {
+            build_watermark_inspector(
+                host,
+                state,
+                objects,
+                selection_state,
+                history,
+                history_changed,
+                objects_changed,
+                object.id,
+                object_frame,
+                watermark,
                 canvas,
             );
         }

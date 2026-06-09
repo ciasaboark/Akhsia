@@ -6,11 +6,14 @@ use crate::image_support::{
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
     PaperSizeV1, QueryResult, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1, TextStyleV1,
-    length_to_points,
+    WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+};
+use crate::ui::workspace::page_layout::common::watermark::{
+    watermark_repeat_step, watermark_tile_positions,
 };
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
 
@@ -50,6 +53,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
         let font_ref = Ref::new(next_ref);
         next_ref += 1;
         let mut image_specs = Vec::new();
+        let mut watermark_specs = Vec::new();
 
         for widget in &page.widgets {
             if let (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) =
@@ -60,6 +64,22 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
                     next_ref = spec.next_ref;
                     image_specs.push(spec.spec);
                 }
+            if let (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) =
+                (&widget.kind, &widget.source)
+                && let Some(spec) =
+                    build_watermark_spec(widget, watermark, &mut next_ref)
+            {
+                next_ref = spec.next_ref;
+                watermark_specs.push(spec.spec);
+            }
+        }
+
+        for watermark_spec in &watermark_specs {
+            let mut state = pdf.ext_graphics(watermark_spec.gstate_ref);
+            state
+                .non_stroking_alpha(watermark_spec.opacity)
+                .stroking_alpha(watermark_spec.opacity);
+            state.finish();
         }
 
         let (page_width, page_height) = page_size_points(&page.page_setup);
@@ -98,6 +118,12 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
                 .resources()
                 .fonts()
                 .pair(Name(b"F1"), font_ref);
+            for watermark_spec in &watermark_specs {
+                page_builder
+                    .resources()
+                    .ext_g_states()
+                    .pair(Name(watermark_spec.name.as_bytes()), watermark_spec.gstate_ref);
+            }
             for image_spec in &image_specs {
                 page_builder
                     .resources()
@@ -118,6 +144,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             plan.report_title.as_str(),
             &plan.query_results_by_query_name,
             &image_specs,
+            &watermark_specs,
         );
         pdf.stream(contents_ref, &content);
         page_refs.push(page_ref);
@@ -138,6 +165,7 @@ fn build_page_content(
     report_title: &str,
     query_results_by_query_name: &HashMap<String, QueryResult>,
     image_specs: &HashMap<String, ImageXObjectSpec>,
+    watermark_specs: &[WatermarkGraphicsStateSpec],
 ) -> Vec<u8> {
     let mut content = String::new();
     push_line(&mut content, "q");
@@ -198,6 +226,14 @@ fn build_page_content(
                         0.42,
                         0.42,
                     );
+                }
+            }
+            (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
+                if let Some(spec) = watermark_specs
+                    .iter()
+                    .find(|spec| spec.object_id == widget.object_id)
+                {
+                    build_watermark_content(&mut content, widget, watermark, spec, page_height);
                 }
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
@@ -306,6 +342,50 @@ fn build_current_date_content(
         rect.0 + 4.0,
         rect.1 + rect.3 - 4.0,
     );
+}
+
+/// Stores one prepared watermark graphics state and its PDF resource name.
+struct WatermarkGraphicsStateSpec {
+    /// Stable PDF resource name used by the content stream.
+    name: String,
+    /// Indirect object reference for the opacity graphics state.
+    gstate_ref: Ref,
+    /// Stable object ID of the watermark widget.
+    object_id: String,
+    /// Opacity value applied to the watermark text.
+    opacity: f32,
+}
+
+/// Captures one watermark graphics state together with the next free object reference.
+struct PreparedWatermarkGraphicsState {
+    /// Prepared watermark resource data.
+    spec: WatermarkGraphicsStateSpec,
+    /// Next available indirect object reference after reserving the watermark state.
+    next_ref: i32,
+}
+
+/// Prepares the watermark opacity state for PDF output.
+fn build_watermark_spec(
+    widget: &PageRenderWidgetV1,
+    watermark: &WatermarkObjectV1,
+    next_ref: &mut i32,
+) -> Option<PreparedWatermarkGraphicsState> {
+    let opacity = f32::from(watermark.opacity_percent.min(100)) / 100.0;
+    if opacity <= 0.0 {
+        return None;
+    }
+
+    let gstate_ref = Ref::new(*next_ref);
+    *next_ref += 1;
+    Some(PreparedWatermarkGraphicsState {
+        spec: WatermarkGraphicsStateSpec {
+            name: widget.object_id.clone(),
+            gstate_ref,
+            object_id: widget.object_id.clone(),
+            opacity,
+        },
+        next_ref: *next_ref,
+    })
 }
 
 /// Stores one prepared PDF image resource and its encoded bytes.
@@ -420,6 +500,62 @@ fn build_image_content(
     push_line(content, "Q");
 }
 
+/// Draws one watermark object into the PDF content stream.
+fn build_watermark_content(
+    content: &mut String,
+    widget: &PageRenderWidgetV1,
+    watermark: &WatermarkObjectV1,
+    spec: &WatermarkGraphicsStateSpec,
+    page_height: f64,
+) {
+    let text = watermark.resolved_text();
+    if text.trim().is_empty() {
+        return;
+    }
+
+    let rect = page_rect(&widget.bounds, page_height);
+    let font_size = length_to_points(watermark.style.font_size).max(1.0);
+    let (red, green, blue) = parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14));
+    let approx_width = text.chars().count() as f64 * font_size * 0.58;
+    let angle = (-45.0_f64).to_radians();
+    let cos = angle.cos();
+    let sin = angle.sin();
+    let (step_x, step_y) = watermark_repeat_step(approx_width.max(font_size), font_size);
+    let positions = watermark_tile_positions(
+        rect.2,
+        rect.3,
+        watermark.repeat,
+        step_x,
+        step_y,
+        font_size,
+    );
+
+    push_line(content, "q");
+    push_line(content, &format!("/{} gs", spec.name));
+    for tile in positions {
+        let center_x = rect.0 + (rect.2 / 2.0) + tile.x;
+        let center_y = rect.1 + (rect.3 / 2.0) + tile.y;
+        push_line(content, "BT");
+        push_line(content, "/F1 1 Tf");
+        push_line(
+            content,
+            &format!(
+                "{:.3} {:.3} {:.3} {:.3} {:.2} {:.2} Tm",
+                font_size * cos,
+                font_size * sin,
+                -font_size * sin,
+                font_size * cos,
+                center_x - (approx_width / 2.0),
+                center_y,
+            ),
+        );
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+        push_line(content, &format!("({}) Tj", escape_pdf_text(&text)));
+        push_line(content, "ET");
+    }
+    push_line(content, "Q");
+}
+
 /// Draws one line object into the PDF content stream.
 fn build_line_content(content: &mut String, line: &crate::state::LineObjectV1, page_height: f64) {
     let start_x = length_to_points(line.start.x);
@@ -476,12 +612,15 @@ fn page_rect(bounds: &crate::state::RectV1, page_height: f64) -> (f64, f64, f64,
 
 /// Returns the page size in PDF points for one page setup.
 fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
-    let (mut width, mut height) = match &setup.paper_size {
-        PaperSizeV1::Letter => (612.0, 792.0),
-        PaperSizeV1::Custom { width, height } => {
-            (length_to_points(*width), length_to_points(*height))
-        }
-    };
+    let (mut width, mut height) = setup
+        .paper_size
+        .points()
+        .unwrap_or_else(|| match &setup.paper_size {
+            PaperSizeV1::Custom { width, height } => {
+                (length_to_points(*width), length_to_points(*height))
+            }
+            _ => (612.0, 792.0),
+        });
 
     if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
         std::mem::swap(&mut width, &mut height);

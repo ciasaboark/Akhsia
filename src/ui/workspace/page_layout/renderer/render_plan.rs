@@ -78,6 +78,8 @@ pub(crate) enum PageRenderWidgetKindV1 {
     TextFrame,
     /// Current-date object.
     CurrentDate,
+    /// Watermark object.
+    Watermark,
     /// Line object.
     Line,
     /// Image frame object.
@@ -255,6 +257,7 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
     match &object.kind {
         PageObjectKindV1::TextFrame(_) => PageRenderWidgetKindV1::TextFrame,
         PageObjectKindV1::CurrentDate(_) => PageRenderWidgetKindV1::CurrentDate,
+        PageObjectKindV1::Watermark(_) => PageRenderWidgetKindV1::Watermark,
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,

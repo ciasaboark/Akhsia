@@ -22,6 +22,8 @@ pub(crate) enum PageWidgetCreationKindV1 {
     Line,
     /// Creates an image widget.
     Image,
+    /// Creates a watermark widget.
+    Watermark,
     /// Creates a query table widget.
     QueryTable,
 }
@@ -34,17 +36,19 @@ impl PageWidgetCreationKindV1 {
             Self::CurrentDate => "Current Date",
             Self::Line => "Line",
             Self::Image => "Image",
+            Self::Watermark => "Watermark",
             Self::QueryTable => "Query Table",
         }
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 5] {
+    pub(crate) fn all() -> [Self; 6] {
         [
             Self::Text,
             Self::CurrentDate,
             Self::Line,
             Self::Image,
+            Self::Watermark,
             Self::QueryTable,
         ]
     }
@@ -392,6 +396,14 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
         PageObjectKindV1::TextFrame(text_frame) => text_frame_label(text_frame),
         PageObjectKindV1::CurrentDate(_) => "Current Date".to_string(),
         PageObjectKindV1::ImageFrame(_) => "Image".to_string(),
+        PageObjectKindV1::Watermark(watermark) => {
+            let text = watermark.resolved_text();
+            if text.trim().is_empty() {
+                "Watermark".to_string()
+            } else {
+                format!("Watermark <{}>", truncate_label(&text, 18))
+            }
+        }
         PageObjectKindV1::Line(_) => "Line".to_string(),
         PageObjectKindV1::QueryTable(table) => {
             if table.query_name.trim().is_empty() {
@@ -816,7 +828,14 @@ mod tests {
 
         assert_eq!(
             labels,
-            vec!["Text", "Current Date", "Line", "Image", "Query Table"]
+            vec![
+                "Text",
+                "Current Date",
+                "Line",
+                "Image",
+                "Watermark",
+                "Query Table",
+            ]
         );
         assert!(
             !labels.contains(&"Report Title"),

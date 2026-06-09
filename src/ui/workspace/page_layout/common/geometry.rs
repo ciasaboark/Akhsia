@@ -7,12 +7,15 @@ pub(crate) fn length_to_points(length: LengthV1) -> f64 {
 
 /// Returns the rendered page size in points for one page setup.
 pub(crate) fn page_size_points(setup: &PageSetupV1, fallback: &PageDefinitionV1) -> (f64, f64) {
-    let (mut width, mut height) = match &setup.paper_size {
-        PaperSizeV1::Letter => (612.0, 792.0),
-        PaperSizeV1::Custom { width, height } => {
-            (length_to_points(*width), length_to_points(*height))
-        }
-    };
+    let (mut width, mut height) = setup
+        .paper_size
+        .points()
+        .unwrap_or_else(|| match &setup.paper_size {
+            PaperSizeV1::Custom { width, height } => {
+                (length_to_points(*width), length_to_points(*height))
+            }
+            _ => (612.0, 792.0),
+        });
 
     if matches!(setup.orientation, PageOrientationV1::Landscape) {
         std::mem::swap(&mut width, &mut height);

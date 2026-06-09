@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use super::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
-    TextFrameObjectV1,
+    TextFrameObjectV1, WatermarkObjectV1,
 };
 
 /// Default number of reversible edits retained for one report editing session.
@@ -51,6 +51,17 @@ pub(crate) enum PageLayoutEdit {
         before: CurrentDateObjectV1,
         /// Current-date payload after the edit.
         after: CurrentDateObjectV1,
+    },
+    /// Changed one watermark's preset, text, or visual style.
+    UpdateWatermark {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Watermark payload before the edit.
+        before: WatermarkObjectV1,
+        /// Watermark payload after the edit.
+        after: WatermarkObjectV1,
     },
     /// Changed one image frame's asset or visual style.
     UpdateImageFrame {

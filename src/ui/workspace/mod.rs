@@ -1579,7 +1579,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         box.page-set-card.page-set-card-selected {
             background-color: alpha(@accent_color, 0.10);
-            box-shadow: inset 0 0 0 1px alpha(@accent_color, 0.5);
+            box-shadow: inset 0 0 0 2px alpha(@accent_color, 0.9);
         }
 
         button.page-set-corner-action {

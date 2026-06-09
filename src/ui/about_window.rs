@@ -10,6 +10,8 @@ use serde::Deserialize;
 use crate::i18n::trc;
 
 const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
+const ABOUT_WINDOW_WIDTH: i32 = 400;
+const ABOUT_WINDOW_HEIGHT: i32 = 640;
 const ALPHA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_silver.png");
 const BETA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_red.png");
 const STABLE_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_brown.png");
@@ -37,6 +39,32 @@ struct LibraryCredit {
     /// License texts associated with the declared license expression.
     license_texts: Vec<CreditLicenseText>,
 }
+
+/// Stores one bundled font family shown in the About window.
+#[derive(Clone, Debug)]
+struct FontCredit {
+    /// Font family folder name shown in the title row.
+    name: String,
+    /// Font filenames bundled for that family.
+    files: Vec<String>,
+    /// License texts associated with the bundled font family.
+    license_texts: Vec<CreditLicenseText>,
+}
+
+/// Generated bundled font metadata written by the build script.
+#[derive(Clone, Debug)]
+struct BundledFontCredit {
+    /// Font family folder name written by build.rs.
+    name: &'static str,
+    /// Font filenames collected from that family folder.
+    files: &'static [&'static str],
+    /// License file name discovered for that family folder.
+    license_name: &'static str,
+    /// Full license text copied from the family folder.
+    license_text: &'static str,
+}
+
+include!(env!("AKHSIA_FONT_CREDITS_RS"));
 
 /// Identifies the release channel encoded in the Cargo package version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,8 +96,8 @@ pub(crate) fn show_about_window(parent: &gtk::ApplicationWindow) {
     let window = gtk::Window::builder()
         .application(&relm4::main_application())
         .title(trc("about.window.title", "About Akhsia"))
-        .default_width(400)
-        .default_height(640)
+        .default_width(ABOUT_WINDOW_WIDTH)
+        .default_height(ABOUT_WINDOW_HEIGHT)
         .modal(true)
         .transient_for(parent)
         .build();
@@ -81,13 +109,15 @@ pub(crate) fn show_about_window(parent: &gtk::ApplicationWindow) {
     stack.set_vexpand(true);
 
     stack.add_named(&build_about_home(&window, &stack, &header), Some("home"));
-    stack.add_named(&build_legal_page(), Some("legal"));
+    stack.add_named(&build_license_page(), Some("license"));
     stack.add_named(&build_credits_page(), Some("credits"));
+    stack.add_named(&build_assets_page(), Some("assets"));
     stack.set_visible_child_name("home");
     header.set_visible(false);
 
     root.append(&header);
     root.append(&stack);
+    root.set_size_request(ABOUT_WINDOW_WIDTH, ABOUT_WINDOW_HEIGHT);
     window.set_child(Some(&root));
     install_about_escape_handler(&window);
     window.present();
@@ -186,12 +216,35 @@ fn build_about_home(
         },
     ));
     card_box.append(&build_navigation_card(
-        &trc("about.card.legal", "Legal"),
+        &trc("about.card.assets", "Assets"),
         "go-next-symbolic",
         {
             let stack = stack.clone();
             let header = header.clone();
-            move || show_child_page(&stack, &header, "legal", &trc("about.card.legal", "Legal"))
+            move || {
+                show_child_page(
+                    &stack,
+                    &header,
+                    "assets",
+                    &trc("about.card.assets", "Assets"),
+                )
+            }
+        },
+    ));
+    card_box.append(&build_navigation_card(
+        &trc("about.card.license", "License"),
+        "go-next-symbolic",
+        {
+            let stack = stack.clone();
+            let header = header.clone();
+            move || {
+                show_child_page(
+                    &stack,
+                    &header,
+                    "license",
+                    &trc("about.card.license", "License"),
+                )
+            }
         },
     ));
 
@@ -266,8 +319,8 @@ fn open_website(parent: &gtk::Window) {
     }
 }
 
-/// Builds the Legal child page.
-fn build_legal_page() -> gtk::ScrolledWindow {
+/// Builds the License child page.
+fn build_license_page() -> gtk::ScrolledWindow {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.add_css_class("about-child-page");
     content.set_margin_top(8);
@@ -295,6 +348,29 @@ fn build_credits_page() -> gtk::ScrolledWindow {
     let open_expander = Rc::new(RefCell::new(None::<gtk::Expander>));
     for credit in credits {
         content.append(&build_credit_card(credit, open_expander.clone()));
+    }
+
+    scrolled_page(&content)
+}
+
+/// Builds the Assets child page from the bundled font metadata generated at build time.
+fn build_assets_page() -> gtk::ScrolledWindow {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.add_css_class("about-child-page");
+    content.set_margin_top(8);
+    content.set_margin_bottom(18);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+
+    let fonts = load_font_credits();
+    let open_expander = Rc::new(RefCell::new(None::<gtk::Expander>));
+    for font in fonts {
+        content.append(&build_font_card(font, open_expander.clone()));
+    }
+
+    if content.first_child().is_none() {
+        let label = wrapped_label("No bundled font assets were generated for this build.");
+        content.append(&label);
     }
 
     scrolled_page(&content)
@@ -370,6 +446,72 @@ fn build_credit_card(
     card
 }
 
+/// Builds one expandable bundled-font credit card.
+fn build_font_card(font: FontCredit, open_expander: Rc<RefCell<Option<gtk::Expander>>>) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("about-card");
+    card.add_css_class("about-credit-card");
+    card.set_hexpand(true);
+
+    let expander = gtk::Expander::new(None);
+    expander.add_css_class("about-credit-expander");
+    expander.set_hexpand(true);
+
+    let header = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let name = gtk::Label::new(Some(&format!("Font {}", font.name)));
+    name.set_xalign(0.0);
+    name.add_css_class("heading");
+    header.append(&name);
+
+    let files = gtk::Label::new(Some(&font.files.join(", ")));
+    files.set_xalign(0.0);
+    files.set_wrap(false);
+    files.set_single_line_mode(true);
+    files.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    files.add_css_class("dim-label");
+    header.append(&files);
+
+    expander.set_label_widget(Some(&header));
+
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    details.set_margin_top(10);
+    let full_files = gtk::Label::new(Some(&font.files.join(", ")));
+    full_files.set_xalign(0.0);
+    full_files.set_wrap(true);
+    full_files.add_css_class("dim-label");
+    details.append(&full_files);
+
+    details.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+    for (index, license_text) in font.license_texts.into_iter().enumerate() {
+        if index > 0 {
+            details.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let text = gtk::Label::new(Some(&license_text.text));
+        text.set_xalign(0.0);
+        text.set_wrap(true);
+        text.set_selectable(true);
+        details.append(&text);
+    }
+    expander.set_child(Some(&details));
+
+    let expander_for_signal = expander.clone();
+    expander.connect_expanded_notify(move |expander| {
+        if !expander.is_expanded() {
+            return;
+        }
+        if let Some(previous) = open_expander
+            .borrow_mut()
+            .replace(expander_for_signal.clone())
+            && previous != expander_for_signal
+        {
+            previous.set_expanded(false);
+        }
+    });
+    card.append(&expander);
+    card
+}
+
 /// Parses bundled credit data, falling back to an explanatory placeholder.
 fn load_credits() -> Vec<LibraryCredit> {
     serde_json::from_str(CREDITS_JSON).unwrap_or_else(|_| {
@@ -385,6 +527,21 @@ fn load_credits() -> Vec<LibraryCredit> {
             }],
         }]
     })
+}
+
+/// Converts build-time bundled font data into owned About-window values.
+fn load_font_credits() -> Vec<FontCredit> {
+    BUNDLED_FONT_CREDITS
+        .iter()
+        .map(|font| FontCredit {
+            name: font.name.to_string(),
+            files: font.files.iter().map(|file| file.to_string()).collect(),
+            license_texts: vec![CreditLicenseText {
+                name: font.license_name.to_string(),
+                text: font.license_text.to_string(),
+            }],
+        })
+        .collect()
 }
 
 /// Wraps a box in a scrolled page container.

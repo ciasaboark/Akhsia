@@ -41,6 +41,8 @@ pub(crate) struct PageSetSummary {
     pub(crate) query_result_column_names_by_query_name: std::collections::HashMap<String, Vec<String>>,
     /// Live query result rows for the page set's bound query, if available.
     pub(crate) query_result: Option<QueryResult>,
+    /// Total number of pages in this page set (derived from render plan).
+    pub(crate) page_count: usize,
 }
 
 /// Builds generated page-set summaries from the current report query names.
@@ -111,6 +113,15 @@ pub(crate) fn page_sets_from_layout(
                 &query_result_column_names,
             );
             let query_result = runtime.query_results_by_query_name.get(&query_name).cloned();
+            let page_count = compute_page_count_for_page_set(
+                page,
+                &query_name,
+                &layout.page_setup,
+                &objects,
+                assets,
+                attachments,
+                report_file_path,
+            );
 
             PageSetSummary {
                 index,
@@ -128,23 +139,48 @@ pub(crate) fn page_sets_from_layout(
                     .query_result_column_names_by_query_name
                     .clone(),
                 query_result,
+                page_count,
             }
         })
         .collect()
 }
 
+fn compute_page_count_for_page_set(
+    page: &PageDefinitionV1,
+    query_name: &str,
+    setup: &PageSetupV1,
+    objects: &[crate::state::PageObjectV1],
+    assets: &ReportAssetsV1,
+    attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
+) -> usize {
+    let layout = PageLayoutV1 {
+        page_setup: setup.clone(),
+        page_definitions: vec![page.clone()],
+        objects: objects.to_vec(),
+        ..PageLayoutV1::default()
+    };
+    let plan = crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan(
+        "",
+        &[query_name.to_string()],
+        &layout,
+        assets,
+        attachments,
+        report_file_path,
+        &[None],
+    );
+    match plan {
+        Ok(plan) => {
+            let pages = crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan);
+            pages.len().max(1)
+        }
+        Err(_) => 1,
+    }
+}
+
 /// Returns a compact page setup summary for browser cards and details.
 pub(crate) fn page_setup_label(setup: &PageSetupV1) -> String {
-    let paper = match setup.paper_size {
-        PaperSizeV1::Letter => "Letter".to_string(),
-        PaperSizeV1::Custom { width, height } => {
-            format!(
-                "{:.2} x {:.2}",
-                length_to_points(width),
-                length_to_points(height)
-            )
-        }
-    };
+    let paper = setup.paper_size.label();
     let orientation = match setup.orientation {
         PageOrientationV1::Portrait => "Portrait",
         PageOrientationV1::Landscape => "Landscape",

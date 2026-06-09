@@ -1,7 +1,7 @@
 mod about_window;
 mod desktop_integration;
-mod font_style_dialog;
-mod format_toolbar;
+mod font_selector;
+mod font_style_widget;
 mod main_toolbar;
 mod manage_connections;
 mod manage_prompts;
@@ -19,7 +19,6 @@ use crate::state::ReportLayout;
 
 pub(crate) use about_window::show_about_window;
 pub(crate) use desktop_integration::show_desktop_integration_prompt;
-pub(crate) use format_toolbar::{FormatToolbarComponent, FormatToolbarInput};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
 pub(crate) use manage_prompts::show_manage_prompts_window;
@@ -70,12 +69,6 @@ pub(crate) enum ShellCommand {
     ConnectionInfo,
     Manual,
     About,
-    BoldText,
-    ItalicText,
-    UnderlineText,
-    AlignLeft,
-    AlignCenter,
-    AlignRight,
     ApplyZoomPercent(String),
     ActivateWindow(u64),
     SelectConnection(Option<String>),

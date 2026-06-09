@@ -7,6 +7,45 @@ pub(crate) const QUERY_TABLE_FOOTER_HEIGHT_POINTS: f64 = 16.0;
 /// Height of one query-table body row in page points.
 pub(crate) const QUERY_TABLE_ROW_HEIGHT_POINTS: f64 = 18.0;
 
+/// Finds the widest string by measured width instead of by character count.
+///
+/// This stays pure by delegating width measurement to the caller. The editor
+/// and renderer can each pass their own font-specific measurement callback
+/// without duplicating the "pick the widest label/value" logic.
+pub(crate) fn widest_text_and_width<S, F>(values: &[S], measure_width: F) -> Option<(String, f64)>
+where
+    S: AsRef<str>,
+    F: Fn(&str) -> f64,
+{
+    let mut widest: Option<(String, f64)> = None;
+    for value in values {
+        let text = value.as_ref();
+        let width = measure_width(text);
+        let should_replace = widest
+            .as_ref()
+            .map(|(_, current_width)| width > *current_width)
+            .unwrap_or(true);
+        if should_replace {
+            widest = Some((text.to_string(), width));
+        }
+    }
+    widest
+}
+
+/// Converts a measured text width into the final width reserved for a column.
+///
+/// Padding is added around the measured text, then the result is clamped to a
+/// minimum usable width so narrow values still render like a table column.
+pub(crate) fn required_query_table_column_width(
+    measured_text_width: f64,
+    horizontal_padding_points: f64,
+    minimum_width_points: f64,
+) -> f64 {
+    (measured_text_width + horizontal_padding_points)
+        .max(minimum_width_points)
+        .max(1.0)
+}
+
 /// Slices visible query-table columns into the pages they fit on.
 pub(crate) fn paginate_query_table_columns<'a>(
     columns: &'a [QueryTableColumnV1],
@@ -426,6 +465,38 @@ mod tests {
                 .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["a"], vec!["b", "c"]]
+        );
+    }
+
+    /// Confirms the widest-text helper uses measured width, not character count.
+    #[test]
+    fn widest_text_and_width_prefers_the_widest_measured_value() {
+        let values = vec!["Header", "iiiiii", "WWW", "Tail"];
+        let widest = widest_text_and_width(&values, |text| match text {
+            "Header" => 18.0,
+            "iiiiii" => 24.0,
+            "WWW" => 30.0,
+            "Tail" => 14.0,
+            _ => 0.0,
+        })
+        .expect("The helper should return the widest string from a non-empty set.");
+
+        assert_eq!(widest.0, "WWW");
+        assert_eq!(widest.1, 30.0);
+    }
+
+    /// Confirms the column-width helper adds padding and enforces a minimum width.
+    #[test]
+    fn required_query_table_column_width_adds_padding_and_respects_minimum_width() {
+        assert_eq!(
+            required_query_table_column_width(20.0, 10.0, 40.0),
+            40.0,
+            "The reserved width should not shrink below the configured minimum."
+        );
+        assert_eq!(
+            required_query_table_column_width(32.0, 12.0, 20.0),
+            44.0,
+            "The reserved width should include the requested padding when the text is wider."
         );
     }
 

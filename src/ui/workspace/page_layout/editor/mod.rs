@@ -44,6 +44,7 @@ use crate::ui::workspace::page_layout::editor::interaction::{
     update_object_frame_from_inspector, PointRect,
 };
 use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
+use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark_snapshot;
 use crate::ui::workspace::page_layout::editor::canvas::{
     draw_editor_view, draw_page, ordered_page_objects_for_draw,
     update_editor_canvas_extent as canvas_update_editor_canvas_extent,
@@ -55,10 +56,10 @@ use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKi
 use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1,
+    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, QueryResult,
     PageLayoutEdit, PageObjectKindV1, PageObjectV1, PageSetupV1,
     QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentsV1, ReportAssetsV1,
-    StrokeV1, TextAlignmentV1,
+    StrokeV1, TextAlignmentV1, WatermarkObjectV1, WatermarkPresetV1,
     TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
 };
 use crate::state::FrameOriginV1;
@@ -116,6 +117,7 @@ pub(crate) fn build(
     let assets = page_set.assets.clone();
     let query_result_column_names_by_query_name =
         page_set.query_result_column_names_by_query_name.clone();
+    let query_result = page_set.query_result.clone();
     let page = build_editor_page(
         page_set,
         report_id,
@@ -126,6 +128,7 @@ pub(crate) fn build(
         &inspector_host,
         assets,
         query_result_column_names_by_query_name,
+        query_result,
         input_sender,
         on_objects_changed,
     );
@@ -193,6 +196,7 @@ fn build_editor_page(
     inspector_host: &gtk::Box,
     assets: Rc<RefCell<ReportAssetsV1>>,
     query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    query_result: Option<QueryResult>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
 ) -> gtk::DrawingArea {
@@ -267,6 +271,7 @@ fn build_editor_page(
         let attachments = attachments.clone();
         let report_file_path = report_file_path.clone();
         let report_title = report_title.clone();
+        let query_result = query_result.clone();
         let behavior_state = behavior_state.clone();
         area.set_draw_func(move |_, context, width, height| {
             let attachments = attachments.borrow();
@@ -279,6 +284,7 @@ fn build_editor_page(
                 &attachments,
                 report_file_path.as_deref(),
                 &report_title,
+                query_result.as_ref(),
                 &behavior_state.borrow(),
             );
         });
@@ -664,6 +670,7 @@ fn refresh_editor_sidebars(
         let state_snapshot = state.borrow();
         (state_snapshot.page_width, state_snapshot.page_height)
     };
+    let page_setup = state.borrow().page_setup.clone();
     canvas_update_editor_canvas_extent(canvas, page_width, page_height, &objects.borrow());
     state.borrow_mut().selected_object_id = selection_state
         .borrow()
@@ -738,6 +745,7 @@ fn refresh_editor_sidebars(
                 let selection_state = selection_state.clone();
                 let area = canvas.clone();
                 let page_id = page_id_for_widgets.clone();
+                let page_setup = page_setup.clone();
                 let refresh_again = refresh_again_for_add.clone();
                 move |kind| {
                     if add_widget_to_page(
@@ -746,6 +754,9 @@ fn refresh_editor_sidebars(
                         &objects_changed,
                         &area,
                         &page_id,
+                        &page_setup,
+                        page_width,
+                        page_height,
                         kind,
                     ) {
                         refresh_again();
@@ -923,6 +934,9 @@ fn apply_page_editor_edit(
             object_id,
             after.clone(),
         ),
+        PageEditorEdit::UpdateWatermark {
+            object_id, after, ..
+        } => set_watermark_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, after, ..
         } => set_image_frame_snapshot(objects, object_id, after.clone()),
@@ -962,6 +976,9 @@ fn undo_page_editor_edit(
             object_id,
             before.clone(),
         ),
+        PageEditorEdit::UpdateWatermark {
+            object_id, before, ..
+        } => set_watermark_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, before, ..
         } => set_image_frame_snapshot(objects, object_id, before.clone()),
@@ -1049,9 +1066,19 @@ fn add_widget_to_page(
     objects_changed: &Rc<dyn Fn()>,
     area: &gtk::DrawingArea,
     page_id: &str,
+    page_setup: &PageSetupV1,
+    page_width: f64,
+    page_height: f64,
     kind: PageWidgetCreationKindV1,
 ) -> bool {
-    let object = create_new_page_widget(objects.borrow().as_slice(), page_id, kind);
+    let object = create_new_page_widget(
+        objects.borrow().as_slice(),
+        page_id,
+        page_setup,
+        page_width,
+        page_height,
+        kind,
+    );
     objects.borrow_mut().push(object.clone());
     selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
         widget_id: object.id.clone(),
@@ -1108,6 +1135,9 @@ fn move_selected_widget_z_index(
 fn create_new_page_widget(
     existing_objects: &[PageObjectV1],
     page_id: &str,
+    page_setup: &PageSetupV1,
+    page_width: f64,
+    page_height: f64,
     kind: PageWidgetCreationKindV1,
 ) -> PageObjectV1 {
     let next_index = existing_objects
@@ -1142,6 +1172,7 @@ fn create_new_page_widget(
             LengthV1::points(120.0),
             LengthV1::points(120.0),
         ),
+        PageWidgetCreationKindV1::Watermark => watermark_bounds(page_setup, page_width, page_height),
         PageWidgetCreationKindV1::QueryTable => RectV1::new(
             LengthV1::points(36.0),
             LengthV1::points(96.0),
@@ -1173,6 +1204,9 @@ fn create_new_page_widget(
                 fit_mode: Default::default(),
             })
         }
+        PageWidgetCreationKindV1::Watermark => {
+            PageObjectKindV1::Watermark(WatermarkObjectV1::new())
+        }
         PageWidgetCreationKindV1::QueryTable => PageObjectKindV1::QueryTable(
             QueryTableFrameObjectV1 {
                 query_name: String::new(),
@@ -1181,8 +1215,32 @@ fn create_new_page_widget(
         ),
     };
     let mut object = PageObjectV1::new(object_id, page_id.to_string(), bounds, widget_kind);
-    object.z_index = existing_objects.iter().map(|object| object.z_index).max().unwrap_or(0) + 1;
+    object.z_index = match kind {
+        PageWidgetCreationKindV1::Watermark => {
+            existing_objects
+                .iter()
+                .map(|object| object.z_index)
+                .min()
+                .unwrap_or(0)
+                - 1
+        }
+        _ => existing_objects.iter().map(|object| object.z_index).max().unwrap_or(0) + 1,
+    };
     object
+}
+
+/// Builds the default watermark bounds so the overlay covers the printable page area.
+fn watermark_bounds(page_setup: &PageSetupV1, page_width: f64, page_height: f64) -> RectV1 {
+    let left = length_to_points(page_setup.margins.left);
+    let right = length_to_points(page_setup.margins.right);
+    let top = length_to_points(page_setup.margins.top);
+    let bottom = length_to_points(page_setup.margins.bottom);
+    RectV1::new(
+        LengthV1::points(left),
+        LengthV1::points(top),
+        LengthV1::points((page_width - left - right).max(1.0)),
+        LengthV1::points((page_height - top - bottom).max(1.0)),
+    )
 }
 
 /// Returns a cloned frame for one object.
@@ -1472,6 +1530,9 @@ mod tests {
         let object = create_new_page_widget(
             &[],
             "page-1",
+            &PageSetupV1::default(),
+            612.0,
+            792.0,
             PageWidgetCreationKindV1::CurrentDate,
         );
 
@@ -1484,6 +1545,53 @@ mod tests {
             Some("%Y-%m-%d %H:%M"),
             "Current-date widgets should use the same default format as the existing page shell."
         );
+    }
+
+    /// Confirms the add-widget popup can build a watermark widget with the confidential preset.
+    #[test]
+    fn widget_tree_add_popup_creates_watermark_widget_with_default_overlay() {
+        /*
+         * The popup should create a usable watermark widget so the editor does
+         * not need a follow-up conversion step.
+         */
+        let setup = PageSetupV1::default();
+        let object = create_new_page_widget(
+            &[],
+            "page-1",
+            &setup,
+            612.0,
+            792.0,
+            PageWidgetCreationKindV1::Watermark,
+        );
+
+        assert!(matches!(object.kind, PageObjectKindV1::Watermark(_)));
+        let rect = object.top_left_rect();
+        let PageObjectKindV1::Watermark(watermark) = &object.kind else {
+            panic!("The add-widget popup should create a watermark object.");
+        };
+        assert_eq!(
+            watermark.preset,
+            WatermarkPresetV1::Confidential,
+            "Watermark widgets should default to the common confidential preset."
+        );
+        assert_eq!(
+            watermark.style.font_size,
+            LengthV1::points(30.0),
+            "Watermark widgets should start with the larger overlay font size."
+        );
+        assert_eq!(
+            watermark.opacity_percent,
+            5,
+            "Watermark widgets should start with a faint overlay opacity."
+        );
+        let left = length_to_points(setup.margins.left);
+        let right = length_to_points(setup.margins.right);
+        let top = length_to_points(setup.margins.top);
+        let bottom = length_to_points(setup.margins.bottom);
+        assert_eq!(length_to_points(rect.x), left);
+        assert_eq!(length_to_points(rect.y), top);
+        assert_eq!(length_to_points(rect.width), (612.0 - left - right).max(1.0));
+        assert_eq!(length_to_points(rect.height), (792.0 - top - bottom).max(1.0));
     }
 
     /// Confirms the PNG size heuristic stays on a small floor for tiny images.

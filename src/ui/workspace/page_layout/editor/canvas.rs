@@ -7,9 +7,14 @@ use relm4::gtk::prelude::*;
 
 use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
 use crate::state::{
-    CurrentDateObjectV1, ImageFrameObjectV1, LengthUnitV1, LengthV1, PageFrameV1,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, RectV1, ReportAttachmentsV1, TextAlignmentV1,
-    TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1, length_to_points,
+    CurrentDateObjectV1, ImageFrameObjectV1, LengthV1, PageFrameV1,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1,
+    TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
+    WatermarkObjectV1, length_to_points,
+};
+use crate::ui::workspace::page_layout::common::color::parse_hex_color;
+use crate::ui::workspace::page_layout::common::watermark::{
+    watermark_repeat_step, watermark_tile_positions,
 };
 
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
@@ -31,6 +36,7 @@ pub(crate) fn draw_page(
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
     report_title: &str,
+    query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
     page_count: usize,
@@ -43,6 +49,7 @@ pub(crate) fn draw_page(
         report_file_path,
         selected_object_id,
         report_title,
+        query_result,
         zoom,
         page_index,
         page_count,
@@ -76,6 +83,7 @@ pub(crate) fn draw_page_objects(
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
     report_title: &str,
+    query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
     page_count: usize,
@@ -86,6 +94,8 @@ pub(crate) fn draw_page_objects(
             draw_text_frame(context, &rect, text_frame, report_title);
         } else if let PageObjectKindV1::CurrentDate(current_date) = &object.kind {
             draw_current_date(context, &rect, current_date);
+        } else if let PageObjectKindV1::Watermark(watermark) = &object.kind {
+            draw_watermark(context, &rect, watermark);
         } else if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
             draw_image_frame(
                 context,
@@ -121,7 +131,14 @@ pub(crate) fn draw_page_objects(
             draw_resize_handles(context, &rect, zoom);
         }
         if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
-            draw_query_table_widget(context, object, query_table, page_index, page_count);
+            draw_query_table_widget(
+                context,
+                object,
+                query_table,
+                query_result,
+                page_index,
+                page_count,
+            );
         }
     }
 }
@@ -150,6 +167,7 @@ pub(crate) fn draw_editor_view(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     report_title: &str,
+    query_result: Option<&QueryResult>,
     behavior_state: &EditorBehaviorState,
 ) {
     let mut state = state.borrow_mut();
@@ -175,19 +193,20 @@ pub(crate) fn draw_editor_view(
             draw_grid_overlay(context, page_width, page_height, &page_setup);
         }
         draw_margin_guides(context, page_width, page_height, &page_setup);
-        draw_page(
-            context,
-            page_width,
-            page_height,
-            objects,
-            attachments,
-            report_file_path,
-            selected_object_id.as_deref(),
-            report_title,
-            zoom,
-            page_index,
-            continuation_pages,
-        );
+            draw_page(
+                context,
+                page_width,
+                page_height,
+                objects,
+                attachments,
+                report_file_path,
+                selected_object_id.as_deref(),
+                report_title,
+                query_result,
+                zoom,
+                page_index,
+                continuation_pages,
+            );
         if page_index == 0 {
             if let Some((snap_x, snap_y)) = drag_snap_point {
                 draw_crosshair(context, snap_x, snap_y, zoom);
@@ -321,6 +340,53 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
     }
     let _ = context.restore();
     draw_current_date_border(context, rect, current_date);
+}
+
+/// Draws one watermark object as a large faint diagonal overlay.
+fn draw_watermark(context: &gtk::cairo::Context, rect: &RectV1, watermark: &WatermarkObjectV1) {
+    let text = watermark.resolved_text();
+    if text.trim().is_empty() {
+        return;
+    }
+
+    let _ = context.save();
+    context.rectangle(
+        length_to_points(rect.x),
+        length_to_points(rect.y),
+        length_to_points(rect.width),
+        length_to_points(rect.height),
+    );
+    context.clip();
+
+    let center_x = length_to_points(rect.x) + (length_to_points(rect.width) / 2.0);
+    let center_y = length_to_points(rect.y) + (length_to_points(rect.height) / 2.0);
+    context.translate(center_x, center_y);
+    context.rotate((-45.0_f64).to_radians());
+    apply_text_style(context, &watermark.style, 1.0);
+    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
+    let (red, green, blue, alpha) =
+        parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
+    context.set_source_rgba(red, green, blue, alpha * opacity);
+    let extents = context.text_extents(&text).ok();
+    let text_width = extents.as_ref().map(|extents| extents.width()).unwrap_or(0.0);
+    let text_height = extents
+        .as_ref()
+        .map(|extents| extents.height())
+        .unwrap_or(length_to_points(watermark.style.font_size));
+    let font_size = length_to_points(watermark.style.font_size);
+    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
+    for tile in watermark_tile_positions(
+        length_to_points(rect.width),
+        length_to_points(rect.height),
+        watermark.repeat,
+        step_x,
+        step_y,
+        font_size,
+    ) {
+        context.move_to(tile.x - (text_width / 2.0), tile.y + (text_height / 2.0));
+        let _ = context.show_text(&text);
+    }
+    let _ = context.restore();
 }
 
 /// Draws one image widget in editor coordinates using the embedded asset map.
@@ -515,23 +581,6 @@ fn aligned_text_x(x: f64, width: f64, text_width: f64, alignment: TextAlignmentV
     }
 }
 
-/// Parses a six-digit hex color into normalized Cairo channel values.
-pub(crate) fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
-    let hex = value.strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some((
-        f64::from(red) / 255.0,
-        f64::from(green) / 255.0,
-        f64::from(blue) / 255.0,
-        1.0,
-    ))
-}
-
 /// Returns the current generated date text used by preview-only page rendering.
 fn current_generated_date_text() -> String {
     let Ok(now) = gtk::glib::DateTime::now_local() else {
@@ -700,12 +749,9 @@ fn draw_margin_guides(
 
 /// Returns the active grid spacing in page points for the current paper setup.
 pub(crate) fn editor_grid_step_points(setup: &PageSetupV1) -> f64 {
-    let step = match &setup.paper_size {
-        crate::state::PaperSizeV1::Custom { width, .. } => match width.unit {
-            LengthUnitV1::Mm => LengthV1::millimeters(1.0),
-            _ => LengthV1::inches(1.0 / 8.0),
-        },
-        crate::state::PaperSizeV1::Letter => LengthV1::inches(1.0 / 8.0),
+    let step = match setup.unit_system {
+        crate::state::PageUnitSystemV1::Metric => LengthV1::millimeters(1.0),
+        crate::state::PageUnitSystemV1::UsCustomary => LengthV1::inches(1.0 / 8.0),
     };
     length_to_points(step)
 }

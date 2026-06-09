@@ -314,6 +314,27 @@ pub(crate) enum PageOrientationV1 {
     Landscape,
 }
 
+/// Identifies the unit system that a page setup uses for its page measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PageUnitSystemV1 {
+    /// Uses U.S. customary sizes and inch-based defaults.
+    #[default]
+    UsCustomary,
+    /// Uses metric sizes and millimeter-based defaults.
+    Metric,
+}
+
+impl PageUnitSystemV1 {
+    /// Returns the user-facing label used in the sidebar and confirmation messages.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::UsCustomary => "US Customary System",
+            Self::Metric => "Metric",
+        }
+    }
+}
+
 /// Identifies the measurement unit used by a layout length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -781,6 +802,16 @@ impl PageDefinitionV1 {
 pub(crate) enum PaperSizeV1 {
     /// US Letter, 8.5 by 11 inches.
     Letter,
+    /// US Legal, 8.5 by 14 inches.
+    Legal,
+    /// US Tabloid, 11 by 17 inches.
+    Tabloid,
+    /// ISO A4, 210 by 297 millimeters.
+    A4,
+    /// ISO A5, 148 by 210 millimeters.
+    A5,
+    /// ISO A6, 105 by 148 millimeters.
+    A6,
     /// Explicit custom paper size.
     Custom {
         /// Custom paper width.
@@ -796,12 +827,60 @@ impl Default for PaperSizeV1 {
     }
 }
 
+impl PaperSizeV1 {
+    /// Returns the page-size family used to group options in the editor.
+    pub(crate) fn unit_system(&self) -> PageUnitSystemV1 {
+        match self {
+            Self::A4 | Self::A5 | Self::A6 => PageUnitSystemV1::Metric,
+            Self::Letter | Self::Legal | Self::Tabloid | Self::Custom { .. } => {
+                PageUnitSystemV1::UsCustomary
+            }
+        }
+    }
+
+    /// Returns a user-facing size label for the selected paper size.
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Letter => "Letter".to_string(),
+            Self::Legal => "Legal".to_string(),
+            Self::Tabloid => "Tabloid".to_string(),
+            Self::A4 => "A4".to_string(),
+            Self::A5 => "A5".to_string(),
+            Self::A6 => "A6".to_string(),
+            Self::Custom { width, height } => format!(
+                "Custom ({:.2} x {:.2})",
+                length_to_points(*width),
+                length_to_points(*height)
+            ),
+        }
+    }
+
+    /// Returns the size in points for standard paper sizes.
+    pub(crate) fn points(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Letter => Some((612.0, 792.0)),
+            Self::Legal => Some((612.0, 1008.0)),
+            Self::Tabloid => Some((792.0, 1224.0)),
+            Self::A4 => Some((595.2755905511812, 841.8897637795277)),
+            Self::A5 => Some((419.52755905511816, 595.2755905511812)),
+            Self::A6 => Some((297.6377952755906, 419.52755905511816)),
+            Self::Custom { width, height } => Some((
+                length_to_points(*width),
+                length_to_points(*height),
+            )),
+        }
+    }
+}
+
 /// Configuration for the page editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageSetupV1 {
     /// Paper size used by every generated page.
     #[serde(default)]
     pub(crate) paper_size: PaperSizeV1,
+    /// The measurement system used by the current page setup.
+    #[serde(default)]
+    pub(crate) unit_system: PageUnitSystemV1,
     /// Paper orientation.
     #[serde(default)]
     pub(crate) orientation: PageOrientationV1,
@@ -816,6 +895,7 @@ impl Default for PageSetupV1 {
     fn default() -> Self {
         Self {
             paper_size: PaperSizeV1::Letter,
+            unit_system: PageUnitSystemV1::UsCustomary,
             orientation: PageOrientationV1::Portrait,
             margins: InsetsV1::all(LengthV1::inches(0.25)),
             background_color: None,
@@ -828,6 +908,7 @@ impl PageSetupV1 {
     pub(crate) fn default_letter_portrait() -> Self {
         Self {
             paper_size: PaperSizeV1::Letter,
+            unit_system: PageUnitSystemV1::UsCustomary,
             orientation: PageOrientationV1::Portrait,
             margins: InsetsV1::all(LengthV1::inches(0.25)),
             background_color: None,
@@ -844,6 +925,21 @@ pub(crate) struct PageEditorSettingsV1 {
 /// Returns the default opacity percentage for image widgets.
 pub(crate) fn default_image_opacity_percent() -> u8 {
     100
+}
+
+/// Returns the default font size for watermark widgets.
+pub(crate) fn default_watermark_font_size() -> LengthV1 {
+    LengthV1::points(30.0)
+}
+
+/// Returns the default opacity percentage for watermark widgets.
+pub(crate) fn default_watermark_opacity_percent() -> u8 {
+    5
+}
+
+/// Returns the default repeat setting for watermark widgets.
+pub(crate) fn default_watermark_repeat() -> bool {
+    false
 }
 
 /// Describes how an image frame scales its asset within the frame bounds.
@@ -1066,6 +1162,162 @@ impl CurrentDateObjectV1 {
     }
 }
 
+/// Preset watermark labels exposed by the editor dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WatermarkPresetV1 {
+    /// Uses the most common built-in watermark label.
+    #[default]
+    Confidential,
+    /// Uses a draft watermark label.
+    Draft,
+    /// Uses an internal-use-only watermark label.
+    InternalUseOnly,
+    /// Uses a for-review watermark label.
+    ForReview,
+    /// Uses a do-not-distribute watermark label.
+    DoNotDistribute,
+    /// Uses a sample watermark label.
+    Sample,
+    /// Uses a specimen watermark label.
+    Specimen,
+    /// Uses a proof watermark label.
+    Proof,
+    /// Uses an uncontrolled-copy watermark label.
+    UncontrolledCopy,
+    /// Uses a preliminary watermark label.
+    Preliminary,
+    /// Uses a rejected watermark label.
+    Rejected,
+    /// Uses an approved watermark label.
+    Approved,
+    /// Uses a final watermark label.
+    Final,
+    /// Uses a private watermark label.
+    Private,
+    /// Uses a sensitive watermark label.
+    Sensitive,
+    /// Uses custom free-form watermark text.
+    Custom,
+}
+
+impl WatermarkPresetV1 {
+    /// Returns the preset options in the order shown in the editor dropdown.
+    pub(crate) fn all() -> [Self; 16] {
+        [
+            Self::Custom,
+            Self::Confidential,
+            Self::Draft,
+            Self::InternalUseOnly,
+            Self::ForReview,
+            Self::DoNotDistribute,
+            Self::Sample,
+            Self::Specimen,
+            Self::Proof,
+            Self::UncontrolledCopy,
+            Self::Preliminary,
+            Self::Rejected,
+            Self::Approved,
+            Self::Final,
+            Self::Private,
+            Self::Sensitive,
+        ]
+    }
+
+    /// Returns the label shown in the editor dropdown for one preset.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Confidential => "Confidential",
+            Self::Draft => "Draft",
+            Self::InternalUseOnly => "Internal Use Only",
+            Self::ForReview => "For Review",
+            Self::DoNotDistribute => "Do Not Distribute",
+            Self::Sample => "Sample",
+            Self::Specimen => "Specimen",
+            Self::Proof => "Proof",
+            Self::UncontrolledCopy => "Uncontrolled Copy",
+            Self::Preliminary => "Preliminary",
+            Self::Rejected => "Rejected",
+            Self::Approved => "Approved",
+            Self::Final => "Final",
+            Self::Private => "Private",
+            Self::Sensitive => "Sensitive",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Returns the built-in text string for one preset.
+    pub(crate) fn default_text(self) -> Option<&'static str> {
+        match self {
+            Self::Custom => None,
+            Self::Confidential => Some("Confidential"),
+            Self::Draft => Some("Draft"),
+            Self::InternalUseOnly => Some("Internal Use Only"),
+            Self::ForReview => Some("For Review"),
+            Self::DoNotDistribute => Some("Do Not Distribute"),
+            Self::Sample => Some("Sample"),
+            Self::Specimen => Some("Specimen"),
+            Self::Proof => Some("Proof"),
+            Self::UncontrolledCopy => Some("Uncontrolled Copy"),
+            Self::Preliminary => Some("Preliminary"),
+            Self::Rejected => Some("Rejected"),
+            Self::Approved => Some("Approved"),
+            Self::Final => Some("Final"),
+            Self::Private => Some("Private"),
+            Self::Sensitive => Some("Sensitive"),
+        }
+    }
+}
+
+/// Watermark payload used to draw a large angled page overlay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WatermarkObjectV1 {
+    /// Preset watermark choice shown in the editor dropdown.
+    #[serde(default)]
+    pub(crate) preset: WatermarkPresetV1,
+    /// Custom text used when the preset is set to `Custom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<String>,
+    /// Visual styling used when rendering the watermark.
+    #[serde(default)]
+    pub(crate) style: TextStyleV1,
+    /// Opacity percentage used when drawing the watermark.
+    #[serde(default = "default_watermark_opacity_percent")]
+    pub(crate) opacity_percent: u8,
+    /// Whether the watermark text should repeat across the page area.
+    #[serde(default = "default_watermark_repeat")]
+    pub(crate) repeat: bool,
+}
+
+impl WatermarkObjectV1 {
+    /// Creates a default watermark object using the common confidential preset.
+    pub(crate) fn new() -> Self {
+        Self {
+            preset: WatermarkPresetV1::Confidential,
+            text: None,
+            style: TextStyleV1 {
+                font_size: default_watermark_font_size(),
+                ..TextStyleV1::default()
+            },
+            opacity_percent: default_watermark_opacity_percent(),
+            repeat: default_watermark_repeat(),
+        }
+    }
+
+    /// Returns the text that should be rendered for the current preset.
+    pub(crate) fn resolved_text(&self) -> String {
+        match self.preset {
+            WatermarkPresetV1::Custom => self.text.clone().unwrap_or_default(),
+            preset => preset.default_text().unwrap_or_default().to_string(),
+        }
+    }
+
+    /// Returns true when the watermark is currently configured for custom text.
+    pub(crate) fn is_custom(&self) -> bool {
+        matches!(self.preset, WatermarkPresetV1::Custom)
+    }
+}
+
 /// Stores a line segment inside a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LineObjectV1 {
@@ -1107,6 +1359,8 @@ pub(crate) enum PageObjectKindV1 {
     TextFrame(TextFrameObjectV1),
     /// Current-date payload.
     CurrentDate(CurrentDateObjectV1),
+    /// Watermark payload.
+    Watermark(WatermarkObjectV1),
     /// Line object payload.
     Line(LineObjectV1),
     /// Query table frame payload.
@@ -1343,7 +1597,8 @@ mod tests {
         QueryTableObjectV1, RectV1, ReportAttachmentKindV1, ReportAttachmentV1,
         ReportAttachmentsV1, ReportAssetsV1, StrokeDashV1, StrokeV1, TextFrameObjectV1,
         TextOverflowModeV1, TextRenderContextV1, TextRunV1, VerticalOverflowModeV1,
-        default_alpha, default_page_start_number, default_true,
+        WatermarkObjectV1, WatermarkPresetV1, default_alpha, default_page_start_number,
+        default_true, default_watermark_font_size, default_watermark_opacity_percent,
     };
     use crate::app_settings::TableTextStylePreference;
 
@@ -1389,6 +1644,8 @@ mod tests {
         assert!(default_true());
         assert_eq!(default_alpha(), 255);
         assert_eq!(default_page_start_number(), 1);
+        assert_eq!(default_watermark_font_size(), LengthV1::points(30.0));
+        assert_eq!(default_watermark_opacity_percent(), 5);
     }
 
     /// Confirms layout length convenience constructors set units correctly.
@@ -1898,6 +2155,57 @@ mod tests {
             value.get("format").and_then(|value| value.as_str()),
             Some("%Y-%m-%d"),
             "The current-date format should round-trip through its own payload."
+        );
+    }
+
+    /// Confirms watermark objects default to the expected confidential overlay settings.
+    #[test]
+    fn watermark_object_uses_confidential_defaults_and_serializes_kind_tag() {
+        let watermark = WatermarkObjectV1::new();
+        assert_eq!(
+            watermark.preset,
+            WatermarkPresetV1::Confidential,
+            "Watermarks should start on the common confidential preset."
+        );
+        assert_eq!(
+            watermark.resolved_text(),
+            "Confidential",
+            "The default preset should resolve to the matching built-in text."
+        );
+        assert_eq!(
+            watermark.style.font_size,
+            LengthV1::points(30.0),
+            "Watermarks should start larger than ordinary text widgets."
+        );
+        assert_eq!(
+            watermark.opacity_percent,
+            5,
+            "Watermarks should start faint so they behave like overlays."
+        );
+        assert!(
+            !watermark.repeat,
+            "Watermarks should not repeat by default so a single overlay stays readable."
+        );
+        assert!(!watermark.is_custom());
+
+        let object = PageObjectV1::new(
+            "watermark-object".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(10.0),
+                LengthV1::points(20.0),
+                LengthV1::points(80.0),
+                LengthV1::points(24.0),
+            ),
+            PageObjectKindV1::Watermark(watermark),
+        );
+        let value = serde_json::to_value(object)
+            .expect("Watermark objects should serialize to JSON cleanly.");
+
+        assert_eq!(
+            value.get("kind").and_then(|value| value.as_str()),
+            Some("watermark"),
+            "The watermark widget should keep its own persisted kind tag."
         );
     }
 

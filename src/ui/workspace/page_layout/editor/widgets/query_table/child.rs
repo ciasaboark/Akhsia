@@ -222,6 +222,24 @@ pub(crate) fn query_table_child_style_values(
         .collect()
 }
 
+/// Returns the stored header labels for all selected query-table child columns.
+pub(crate) fn query_table_child_label_values(
+    query_table: &QueryTableFrameObjectV1,
+    selection: &QueryTableChildSelectionV1,
+) -> Vec<Option<String>> {
+    selection
+        .column_indices
+        .iter()
+        .map(|index| {
+            query_table
+                .table
+                .columns
+                .get(*index)
+                .map(|column| column.label.clone())
+        })
+        .collect()
+}
+
 /// Returns the child-label text shown in the breadcrumb and selection tree.
 pub(crate) fn query_table_child_kind_label(selected_targets: &[SelectionTargetV1]) -> &'static str {
     for target in selected_targets {
@@ -238,6 +256,38 @@ pub(crate) fn query_table_child_kind_label(selected_targets: &[SelectionTargetV1
         };
     }
     "Child Component"
+}
+
+/// Updates the stored header labels for every selected query-table child column.
+pub(crate) fn update_query_table_child_labels(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    object_id: &str,
+    selection: &QueryTableChildSelectionV1,
+    update: impl Fn(&mut String) + Clone,
+) {
+    if !matches!(selection.kind, QueryTableChildKindV1::HeaderCell) {
+        return;
+    }
+
+    let selected_indices = selection.column_indices.clone();
+    update_query_table_frame(
+        objects,
+        history,
+        history_changed,
+        objects_changed,
+        object_id,
+        move |query_table| {
+            for index in &selected_indices {
+                let Some(column) = query_table.table.columns.get_mut(*index) else {
+                    continue;
+                };
+                update(&mut column.label);
+            }
+        },
+    );
 }
 
 /// Builds the breadcrumb label shown for one query-table child type.
@@ -271,6 +321,7 @@ pub(crate) fn restore_hidden_query_table_column_to_far_right(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{LengthV1, PageObjectKindV1, RectV1};
 
     /// Confirms the breadcrumb helper uses the query-table child kind.
     #[test]
@@ -339,5 +390,92 @@ mod tests {
         ));
         assert!(query_table.table.columns[2].visible);
         assert_eq!(query_table.table.columns[2].id, hidden_column_id);
+    }
+
+    /// Confirms the child-label helper returns the current visible header labels.
+    #[test]
+    fn query_table_child_label_values_returns_selected_labels() {
+        let query_table = QueryTableFrameObjectV1 {
+            query_name: "Sales".to_string(),
+            table: crate::state::QueryTableObjectV1 {
+                columns: vec![
+                    QueryTableColumnV1::field(
+                        "A".to_string(),
+                        "a".to_string(),
+                        "Alpha".to_string(),
+                    ),
+                    QueryTableColumnV1::field(
+                        "B".to_string(),
+                        "b".to_string(),
+                        "Beta".to_string(),
+                    ),
+                ],
+            },
+        };
+        let selection = QueryTableChildSelectionV1 {
+            kind: QueryTableChildKindV1::HeaderCell,
+            column_indices: vec![0, 1],
+        };
+
+        assert_eq!(
+            query_table_child_label_values(&query_table, &selection),
+            vec![Some(String::from("Alpha")), Some(String::from("Beta"))]
+        );
+    }
+
+    /// Confirms the child-label update helper writes every selected header label.
+    #[test]
+    fn update_query_table_child_labels_applies_header_updates_to_selected_columns() {
+        let objects = Rc::new(RefCell::new(vec![PageObjectV1::new(
+            "table".to_string(),
+            "page".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(120.0),
+                LengthV1::points(80.0),
+            ),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
+                query_name: "Sales".to_string(),
+                table: crate::state::QueryTableObjectV1 {
+                    columns: vec![
+                        QueryTableColumnV1::field(
+                            "A".to_string(),
+                            "a".to_string(),
+                            "Alpha".to_string(),
+                        ),
+                        QueryTableColumnV1::field(
+                            "B".to_string(),
+                            "b".to_string(),
+                            "Beta".to_string(),
+                        ),
+                    ],
+                },
+            }),
+        )]));
+        let history = Rc::new(RefCell::new(EditHistory::new(8)));
+        let history_changed: Rc<dyn Fn(bool, bool, bool)> = Rc::new(|_, _, _| {});
+        let objects_changed: Rc<dyn Fn()> = Rc::new(|| {});
+        let selection = QueryTableChildSelectionV1 {
+            kind: QueryTableChildKindV1::HeaderCell,
+            column_indices: vec![0, 1],
+        };
+
+        update_query_table_child_labels(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            "table",
+            &selection,
+            |label| label.push_str(" Updated"),
+        );
+
+        let objects = objects.borrow();
+        let PageObjectKindV1::QueryTable(query_table) = &objects[0].kind else {
+            panic!("expected a query table");
+        };
+        assert_eq!(query_table.table.columns[0].label, "Alpha Updated");
+        assert_eq!(query_table.table.columns[1].label, "Beta Updated");
     }
 }

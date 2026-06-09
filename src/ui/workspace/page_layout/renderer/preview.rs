@@ -3,14 +3,18 @@ use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, r
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
     PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1,
-    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, length_to_points,
+    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     page_size_points, PageSetSummary,
+};
+use crate::ui::workspace::page_layout::common::watermark::{
+    watermark_repeat_step, watermark_tile_positions,
 };
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 
@@ -197,6 +201,10 @@ fn draw_page_object(
             let rect = scaled_rect(&object.top_left_rect(), scale);
             draw_current_date(context, &rect, current_date, scale);
         }
+        PageObjectKindV1::Watermark(watermark) => {
+            let rect = scaled_rect(&object.top_left_rect(), scale);
+            draw_watermark(context, &rect, watermark, scale);
+        }
         PageObjectKindV1::Line(line) => draw_line(context, line, scale),
         PageObjectKindV1::QueryTable(query_table) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
@@ -254,6 +262,50 @@ fn draw_text_frame(
         rect.y + ((rect.height - text_height) / 2.0).max(0.0) + text_height,
     );
     let _ = context.show_text(&text);
+    let _ = context.restore();
+}
+
+/// Draws one watermark object in scaled page coordinates.
+fn draw_watermark(
+    context: &gtk::cairo::Context,
+    rect: &ScaledRect,
+    watermark: &WatermarkObjectV1,
+    scale: f64,
+) {
+    let text = watermark.resolved_text();
+    if text.trim().is_empty() {
+        return;
+    }
+
+    let _ = context.save();
+    context.rectangle(rect.x, rect.y, rect.width, rect.height);
+    context.clip();
+    context.translate(rect.x + (rect.width / 2.0), rect.y + (rect.height / 2.0));
+    context.rotate((-45.0_f64).to_radians());
+    apply_text_style(context, &watermark.style, scale);
+    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
+    let (red, green, blue, alpha) =
+        parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
+    context.set_source_rgba(red, green, blue, alpha * opacity);
+    let extents = context.text_extents(&text).ok();
+    let text_width = extents.as_ref().map(|extents| extents.width()).unwrap_or(0.0);
+    let text_height = extents
+        .as_ref()
+        .map(|extents| extents.height())
+        .unwrap_or(length_to_points(watermark.style.font_size) * scale);
+    let font_size = length_to_points(watermark.style.font_size) * scale;
+    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
+    for tile in watermark_tile_positions(
+        rect.width,
+        rect.height,
+        watermark.repeat,
+        step_x,
+        step_y,
+        font_size,
+    ) {
+        context.move_to(tile.x - (text_width / 2.0), tile.y + (text_height / 2.0));
+        let _ = context.show_text(&text);
+    }
     let _ = context.restore();
 }
 
@@ -391,23 +443,6 @@ fn current_date_text(format: &Option<String>) -> String {
     now.format(format)
         .map(|text| text.to_string())
         .unwrap_or_default()
-}
-
-/// Parses a six-digit hex color into normalized Cairo channel values.
-fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
-    let hex = value.strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some((
-        f64::from(red) / 255.0,
-        f64::from(green) / 255.0,
-        f64::from(blue) / 255.0,
-        1.0,
-    ))
 }
 
 /// Draws a filled background for text-like page objects.

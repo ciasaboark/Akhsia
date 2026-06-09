@@ -345,18 +345,20 @@ pub(crate) fn snap_resizing_rect(
 
 /// Returns the page width in points for one page setup.
 pub(crate) fn page_width_points(setup: &PageSetupV1) -> f64 {
-    match &setup.paper_size {
-        crate::state::PaperSizeV1::Letter => 612.0,
-        crate::state::PaperSizeV1::Custom { width, .. } => length_to_points(*width),
-    }
+    setup
+        .paper_size
+        .points()
+        .map(|(width, _)| width)
+        .unwrap_or(612.0)
 }
 
 /// Returns the page height in points for one page setup.
 pub(crate) fn page_height_points(setup: &PageSetupV1) -> f64 {
-    match &setup.paper_size {
-        crate::state::PaperSizeV1::Letter => 792.0,
-        crate::state::PaperSizeV1::Custom { height, .. } => length_to_points(*height),
-    }
+    setup
+        .paper_size
+        .points()
+        .map(|(_, height)| height)
+        .unwrap_or(792.0)
 }
 
 /// Rounds one value to the nearest grid step.
@@ -652,9 +654,11 @@ pub(crate) fn rect_from_points(rect: &PointRect) -> RectV1 {
 
 /// Returns the page grid step in points for the current page setup.
 fn editor_grid_step_points(setup: &PageSetupV1) -> f64 {
-    match &setup.paper_size {
-        crate::state::PaperSizeV1::Letter => 18.0,
-        crate::state::PaperSizeV1::Custom { .. } => 14.0,
+    match setup.unit_system {
+        crate::state::PageUnitSystemV1::Metric => length_to_points(LengthV1::millimeters(1.0)),
+        crate::state::PageUnitSystemV1::UsCustomary => {
+            length_to_points(LengthV1::inches(1.0 / 8.0))
+        }
     }
 }
 

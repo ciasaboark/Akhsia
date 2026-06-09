@@ -19,8 +19,9 @@ use crate::ui::workspace::page_layout::editor::selection::{
 };
 use crate::ui::workspace::page_layout::editor::widget_tree;
 use super::child::{
-    query_table_child_breadcrumb_label, query_table_child_kind_label,
-    query_table_child_selection, query_table_child_style_values,
+    query_table_child_kind_label,
+    query_table_child_label_values, query_table_child_selection,
+    query_table_child_style_values, QueryTableChildKindV1, QueryTableChildSelectionV1,
     restore_hidden_query_table_column_to_far_right, update_query_table_frame,
 };
 use super::controls::append_query_table_style_controls;
@@ -253,38 +254,7 @@ pub(crate) fn build_query_table_child_inspector(
     };
 
     let selected_styles = query_table_child_style_values(&query_table, &selection);
-    let font_families = selected_styles
-        .iter()
-        .map(|style| {
-            style
-                .as_ref()
-                .map(|style| style.style.font_family.clone().unwrap_or_default())
-        })
-        .collect::<Vec<_>>();
-    let font_sizes = selected_styles
-        .iter()
-        .map(|style| style.as_ref().and_then(|style| style.style.size_pt))
-        .collect::<Vec<_>>();
-    let bold_values = selected_styles
-        .iter()
-        .map(|style| style.as_ref().map(|style| style.style.bold))
-        .collect::<Vec<_>>();
-    let italic_values = selected_styles
-        .iter()
-        .map(|style| style.as_ref().map(|style| style.style.italic))
-        .collect::<Vec<_>>();
-    let underline_values = selected_styles
-        .iter()
-        .map(|style| style.as_ref().map(|style| style.style.underline))
-        .collect::<Vec<_>>();
-    let font_colors = selected_styles
-        .iter()
-        .map(|style| {
-            style
-                .as_ref()
-                .map(|style| style.style.text_color.clone())
-        })
-        .collect::<Vec<_>>();
+    let selected_labels = query_table_child_label_values(&query_table, &selection);
     let background_colors = selected_styles
         .iter()
         .map(|style| {
@@ -293,19 +263,27 @@ pub(crate) fn build_query_table_child_inspector(
                 .map(|style| style.style.background_color.clone())
         })
         .collect::<Vec<_>>();
-    let alignments = selected_styles
-        .iter()
-        .map(|style| style.as_ref().map(|style| style.style.alignment))
-        .collect::<Vec<_>>();
-
-    let font_family_state = SelectionPropertyStateV1::from_values(&font_families);
-    let font_size_state = SelectionPropertyStateV1::from_values(&font_sizes);
-    let bold_state = SelectionPropertyStateV1::from_values(&bold_values);
-    let italic_state = SelectionPropertyStateV1::from_values(&italic_values);
-    let underline_state = SelectionPropertyStateV1::from_values(&underline_values);
-    let font_color_state = SelectionPropertyStateV1::from_values(&font_colors);
     let background_color_state = SelectionPropertyStateV1::from_values(&background_colors);
-    let alignment_state = SelectionPropertyStateV1::from_values(&alignments);
+
+    if matches!(selection.kind, QueryTableChildKindV1::HeaderCell) {
+        let initial_header_label = selected_labels
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+            .unwrap_or_default();
+        append_query_table_header_text_editor(
+            &root,
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            selection.clone(),
+            initial_header_label,
+            canvas.clone(),
+        );
+    }
 
     append_query_table_style_controls(
         &root,
@@ -315,14 +293,13 @@ pub(crate) fn build_query_table_child_inspector(
         objects_changed.clone(),
         object_id.clone(),
         selection.clone(),
-        font_family_state,
-        font_size_state,
-        bold_state,
-        italic_state,
-        underline_state,
-        font_color_state,
+        selected_styles
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+            .unwrap_or_default(),
         background_color_state,
-        alignment_state,
         canvas.clone(),
     );
 
@@ -338,4 +315,47 @@ pub(crate) fn build_query_table_child_inspector(
         canvas,
     ));
     host.append(&content);
+}
+
+/// Appends the editable header title field for selected query-table header cells.
+fn append_query_table_header_text_editor(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    selection: QueryTableChildSelectionV1,
+    initial_label: String,
+    canvas: gtk::DrawingArea,
+) {
+    root.append(&field_label("Header Text"));
+    let text_view = gtk::TextView::new();
+    text_view.set_wrap_mode(gtk::WrapMode::WordChar);
+    text_view.set_hexpand(true);
+    text_view.set_vexpand(false);
+    text_view.set_size_request(-1, 56);
+    text_view.add_css_class("page-layout-text-entry");
+
+    let buffer = gtk::TextBuffer::new(None);
+    buffer.set_text(&initial_label);
+    text_view.set_buffer(Some(&buffer));
+    buffer.connect_changed(move |buffer| {
+        let start = buffer.start_iter();
+        let end = buffer.end_iter();
+        let label = buffer.text(&start, &end, true).to_string();
+        super::child::update_query_table_child_labels(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            &selection,
+            move |current| {
+                *current = label.clone();
+            },
+        );
+        canvas.queue_draw();
+    });
+    root.append(&text_view);
 }

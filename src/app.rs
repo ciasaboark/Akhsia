@@ -801,10 +801,6 @@ impl SimpleComponent for AppModel {
                     self.state.ui.show_main_toolbar = is_visible;
                     self.sync_shell_state();
                 }
-                ShellOutput::SetFormatToolbarVisible(is_visible) => {
-                    self.state.ui.show_format_toolbar = is_visible;
-                    self.sync_shell_state();
-                }
                 ShellOutput::SetTableMinimapVisible(is_visible) => {
                     self.set_table_minimap_visible(is_visible);
                 }

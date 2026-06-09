@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use relm4::gtk;
+use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
@@ -12,7 +14,9 @@ use crate::app_settings::{
     PreferenceValue, TableMinimapMode, TableTextStylePreference,
 };
 
-use super::font_style_dialog::show_font_style_dialog;
+use super::font_style_widget::{
+    apply_text_style_patch_with_capabilities, build_text_style_widget, TextStyleWidgetCapabilities,
+};
 
 /// Opens the application Preferences window.
 pub(crate) fn show_preferences_window<F>(
@@ -44,7 +48,7 @@ pub(crate) fn show_preferences_window<F>(
         Some(&gtk::Label::new(Some("Reports"))),
     );
     notebook.append_page(
-        &build_layouts_page(&window, &settings, on_change),
+        &build_layouts_page(&settings, on_change),
         Some(&gtk::Label::new(Some("Layouts"))),
     );
     if is_appimage_build() {
@@ -89,7 +93,6 @@ fn build_reports_page(
 
 /// Builds the Layouts preferences page.
 fn build_layouts_page(
-    window: &gtk::Window,
     settings: &AppSettings,
     on_change: Rc<dyn Fn(String, PreferenceValue)>,
 ) -> gtk::ScrolledWindow {
@@ -104,9 +107,7 @@ fn build_layouts_page(
 
     page.append(&subsection_header("Header Style"));
     page.append(&text_style_preference_row(
-        window,
         "Custom Header Font",
-        "Title",
         "view.table_layout.header.enabled",
         "view.table_layout.header.style",
         &settings.view.table_layout.header,
@@ -115,9 +116,7 @@ fn build_layouts_page(
 
     page.append(&subsection_header("Body Style"));
     page.append(&text_style_preference_row(
-        window,
         "Custom Body Font",
-        "body text",
         "view.table_layout.body.enabled",
         "view.table_layout.body.style",
         &settings.view.table_layout.body,
@@ -273,53 +272,102 @@ fn bool_preference_row(
 
 /// Builds the combined checkbox and gear row for one text style preference.
 fn text_style_preference_row(
-    window: &gtk::Window,
     label: &str,
-    preview_text: &'static str,
     enabled_key: &'static str,
     style_key: &'static str,
     preference: &TableTextStylePreference,
     on_change: Rc<dyn Fn(String, PreferenceValue)>,
 ) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 10);
     row.set_hexpand(true);
+
+    let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header_row.set_hexpand(true);
 
     let check = gtk::CheckButton::with_label(label);
     check.set_active(preference.enabled);
     check.set_hexpand(true);
-    let button = gtk::Button::from_icon_name("emblem-system-symbolic");
-    button.add_css_class("flat");
-    button.set_tooltip_text(Some("Edit font style"));
-    button.set_sensitive(preference.enabled);
+    header_row.append(&check);
+    row.append(&header_row);
+
+    let style_state = Rc::new(RefCell::new(preference.style.clone()));
+    let style_widget = build_text_style_widget(
+        &row,
+        preference.style.clone(),
+        TextStyleWidgetCapabilities::all(),
+        {
+            let style_state = style_state.clone();
+            let on_change = on_change.clone();
+            move |patch| {
+                let mut style = style_state.borrow_mut();
+                apply_text_style_patch_with_capabilities(
+                    &mut style,
+                    &patch,
+                    TextStyleWidgetCapabilities::all(),
+                );
+                on_change(
+                    style_key.to_string(),
+                    PreferenceValue::TextStyle(style.clone()),
+                );
+            }
+        },
+    );
+    style_widget.set_sensitive(preference.enabled);
+    row.append(&style_widget);
+
+    let background_row = color_preference_row(
+        "Background color",
+        preference.style.background_color.clone(),
+        {
+            let style_state = style_state.clone();
+            let on_change = on_change.clone();
+            let style_key = style_key.to_string();
+            move |color| {
+                style_state.borrow_mut().background_color = color;
+                on_change(
+                    style_key.clone(),
+                    PreferenceValue::TextStyle(style_state.borrow().clone()),
+                );
+            }
+        },
+    );
+    background_row.set_sensitive(preference.enabled);
+    row.append(&background_row);
+
     check.connect_toggled({
         let on_change = on_change.clone();
-        let button = button.clone();
+        let style_widget = style_widget.clone();
+        let background_row = background_row.clone();
         move |check| {
-            button.set_sensitive(check.is_active());
+            let enabled = check.is_active();
+            style_widget.set_sensitive(enabled);
+            background_row.set_sensitive(enabled);
             on_change(
                 enabled_key.to_string(),
-                PreferenceValue::Bool(check.is_active()),
+                PreferenceValue::Bool(enabled),
             );
         }
     });
-    row.append(&check);
+    row
+}
 
-    let style = preference.style.clone();
-    button.connect_clicked({
-        let window = window.clone();
-        let on_change = on_change.clone();
-        move |_| {
-            let on_change = on_change.clone();
-            show_font_style_dialog(
-                &window,
-                "Font Style",
-                style.clone(),
-                preview_text,
-                move |style| {
-                    on_change(style_key.to_string(), PreferenceValue::TextStyle(style));
-                },
-            );
-        }
+/// Builds one color selector row for preference pages.
+fn color_preference_row(
+    label: &str,
+    current: String,
+    on_change: impl Fn(String) + 'static,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_hexpand(true);
+
+    let label = gtk::Label::new(Some(label));
+    label.set_xalign(0.0);
+    row.append(&label);
+
+    let button = gtk::ColorButton::new();
+    button.set_rgba(&rgba_from_hex(&current));
+    button.connect_rgba_notify(move |button| {
+        on_change(hex_from_rgba(&button.rgba()));
     });
     row.append(&button);
     row
@@ -461,4 +509,19 @@ fn install_preferences_escape_handler(window: &gtk::Window) {
         glib::Propagation::Proceed
     });
     window.add_controller(key_controller);
+}
+
+/// Parses a CSS hex color into a GDK color.
+fn rgba_from_hex(value: &str) -> gdk::RGBA {
+    gdk::RGBA::parse(value).unwrap_or_else(|_| gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
+}
+
+/// Converts one GDK color into a CSS hex color.
+fn hex_from_rgba(value: &gdk::RGBA) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (value.red().clamp(0.0, 1.0) * 255.0).round() as u8,
+        (value.green().clamp(0.0, 1.0) * 255.0).round() as u8,
+        (value.blue().clamp(0.0, 1.0) * 255.0).round() as u8
+    )
 }
