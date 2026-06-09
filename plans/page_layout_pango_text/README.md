@@ -5,6 +5,7 @@
 - Startup checks: complete
 - Feature branch: `features/page-layout`
 - Uncommitted changes: verified none (before starting ticket 08)
+- Ticket 08: complete (commit 49d4490)
 
 ## Goal
 Replace the remaining Cairo text-extents-based text measurement code with a shared Pango-based text layout path.
@@ -39,7 +40,7 @@ The new path must keep the current report-unit model intact:
 
 - Tickets `01` through `05` are complete.
 - Tickets `06` and `07` are the query-table measurement milestones.
-- Tickets `08` and `09` are the query-table preview milestones.
+- Ticket `08` is the query-table header preview milestone.
 - Tickets `10` and `11` are the renderer preview milestones.
 - Tickets `12` and `13` are the renderer PDF milestones.
 - Ticket `14` is the final integration and verification milestone.
@@ -53,7 +54,7 @@ The new path must keep the current report-unit model intact:
 - [x] [05-editor-watermark-repeat-spacing.md](./05-editor-watermark-repeat-spacing.md)
 - [x] [06-query-table-measurement-candidates.md](./06-query-table-measurement-candidates.md)
 - [x] [07-query-table-measurement-widths.md](./07-query-table-measurement-widths.md)
-- [ ] [08-query-table-editor-header-preview.md](./08-query-table-editor-header-preview.md)
+- [x] [08-query-table-editor-header-preview.md](./08-query-table-editor-header-preview.md)
 - [ ] [09-query-table-editor-body-preview.md](./09-query-table-editor-body-preview.md)
 - [ ] [10-renderer-preview-text-frame-and-date.md](./10-renderer-preview-text-frame-and-date.md)
 - [ ] [11-renderer-preview-watermark.md](./11-renderer-preview-watermark.md)

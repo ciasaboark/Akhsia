@@ -145,6 +145,7 @@ pub(crate) fn draw_page_objects(
                 query_result,
                 page_index,
                 page_count,
+                pango_context,
             );
         }
     }

@@ -4,15 +4,20 @@ pub(crate) mod inspector;
 pub(crate) mod selection;
 
 use relm4::gtk;
+use relm4::gtk::pango;
+use pangocairo::functions as pangocairo;
 
 use crate::ui::workspace::page_layout::common::query_table::{
-    paginate_query_table_columns, query_table_page_count, query_table_rows_for_page_slice,
-    QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
-    QUERY_TABLE_ROW_HEIGHT_POINTS,
+    paginate_query_table_columns, query_table_column_widths, query_table_page_count,
+    query_table_rows_for_page_slice, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
+    QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS,
+};
+use crate::ui::workspace::page_layout::common::text_layout::{
+    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
 };
 use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryResult, QueryTableFrameObjectV1, RectV1, ResultRow,
-    length_to_points,
+    TextAlignmentV1, length_to_points,
 };
 
 /// Draws a query-table widget in editor coordinates using the live page-set state.
@@ -23,6 +28,7 @@ pub(crate) fn draw_query_table_widget(
     query_result: Option<&QueryResult>,
     page_index: usize,
     _page_count: usize,
+    pango_context: &gtk::pango::Context,
 ) {
     let rect = rect_to_points(&object.top_left_rect());
     let slices = paginate_query_table_columns(&query_table.table.columns, rect.width);
@@ -51,15 +57,55 @@ pub(crate) fn draw_query_table_widget(
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
 
-    for column in columns {
-        let width = column.width.max(1.0);
+    // Measure column widths using the shared helper
+    let table_width = rect.width;
+    let horizontal_padding = 10.0;
+    let minimum_width = 50.0;
+    let column_widths: Vec<f64> = query_table_column_widths(
+        &query_table.table.columns,
+        query_result.map(|r| &r.rows[..]).unwrap_or(&[]),
+        |text| {
+            let layout = build_pango_text_layout(
+                pango_context,
+                &PangoTextLayoutSpec {
+                    text: text.to_string(),
+                    width_points: 1000.0,
+                    font_family: None,
+                    font_size_pt: 12.0,
+                    bold: true,
+                    italic: false,
+                    underline: false,
+                    alignment: TextAlignmentV1::Left,
+                    wrap: false,
+                    ellipsize: pango::EllipsizeMode::None,
+                },
+            );
+            let (_width, height) = layout.pixel_size();
+            height as f64
+        },
+        horizontal_padding,
+        minimum_width,
+    );
+
+    for (column, &width) in columns.iter().zip(column_widths.iter()) {
+        let width = width.max(1.0);
         context.set_source_rgba(0.94, 0.96, 0.99, if page_index > 0 { 0.84 } else { 1.0 });
         context.rectangle(cursor_x, rect.y, width, header_height);
         let _ = context.fill_preserve();
         context.set_source_rgb(0.2, 0.34, 0.48);
         let _ = context.stroke();
-        context.move_to(cursor_x + 3.0, rect.y + 12.0);
-        let _ = context.show_text(&column.label);
+
+        let layout = build_pango_text_layout(
+            pango_context,
+            &query_table_header_layout_spec(&column.label, width),
+        );
+
+        context.save().ok();
+        context.rectangle(cursor_x, rect.y, width, header_height);
+        context.clip();
+        let _ = pangocairo::show_layout(context, &layout);
+        context.restore().ok();
+
         cursor_x += width;
     }
 
@@ -113,6 +159,22 @@ fn query_table_visible_rows<'a>(
         .unwrap_or_default()
 }
 
+/// Returns a Pango layout specification for query-table header cells.
+fn query_table_header_layout_spec(label: &str, width: f64) -> PangoTextLayoutSpec {
+    PangoTextLayoutSpec {
+        text: label.to_string(),
+        width_points: width,
+        font_family: None,
+        font_size_pt: 12.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        alignment: TextAlignmentV1::Left,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::End,
+    }
+}
+
 /// Returns the number of horizontal continuation pages required by the current objects.
 pub(crate) fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64) -> usize {
     let continuation_pages = objects
@@ -141,8 +203,10 @@ fn rect_to_points(rect: &RectV1) -> PointRect {
 
 #[cfg(test)]
 mod tests {
-    use super::{query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
-    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
+    use relm4::gtk::pango;
+    
+    use super::{query_table_header_layout_spec, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
+    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow, TextAlignmentV1};
 
     /// Confirms query-table preview rows are sliced to the first visible body page.
     #[test]
@@ -186,6 +250,31 @@ mod tests {
     fn query_table_visible_rows_returns_empty_rows_when_no_result_is_available() {
         let visible_rows = query_table_visible_rows(None, 200.0);
         assert!(visible_rows.is_empty());
+    }
+
+    /// Confirms the header layout spec uses the measured column width.
+    #[test]
+    fn query_table_header_layout_spec_uses_the_measured_column_width() {
+        let label = "Column Header";
+        let width = 150.0;
+
+        let spec = query_table_header_layout_spec(label, width);
+
+        assert_eq!(spec.text, label, "Text should match the label.");
+        assert_eq!(spec.width_points, width, "Width should match the measured column width.");
+    }
+
+    /// Confirms the header layout spec preserves alignment and style flags.
+    #[test]
+    fn query_table_header_layout_spec_preserves_alignment_and_style_flags() {
+        let spec = query_table_header_layout_spec("Test", 100.0);
+
+        assert_eq!(spec.bold, true, "Header should be bold.");
+        assert_eq!(spec.italic, false, "Header should not be italic.");
+        assert_eq!(spec.underline, false, "Header should not be underlined.");
+        assert_eq!(spec.alignment, TextAlignmentV1::Left, "Header should use left alignment.");
+        assert_eq!(spec.wrap, false, "Header should not wrap.");
+        assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Header should use end ellipsization.");
     }
 }
 
