@@ -56,7 +56,7 @@ The new path must keep the current report-unit model intact:
 - [x] [11-renderer-preview-watermark.md](./11-renderer-preview-watermark.md)
 - [x] [12-renderer-pdf-text-frame-and-date.md](./12-renderer-pdf-text-frame-and-date.md)
 - [x] [13-renderer-pdf-watermark.md](./13-renderer-pdf-watermark.md)
-- [ ] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
+- [x] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
 
 ## Required Order
 
