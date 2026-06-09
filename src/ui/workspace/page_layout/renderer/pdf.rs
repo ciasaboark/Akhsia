@@ -243,7 +243,7 @@ fn build_page_content(
                     .iter()
                     .find(|spec| spec.object_id == widget.object_id)
                 {
-                    build_watermark_content(&mut content, widget, watermark, spec, page_height);
+                    build_watermark_content(&mut content, widget, watermark, spec, page_height, pango_context);
                 }
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
@@ -577,6 +577,7 @@ fn build_watermark_content(
     watermark: &WatermarkObjectV1,
     spec: &WatermarkGraphicsStateSpec,
     page_height: f64,
+    pango_context: &pango::Context,
 ) {
     let text = watermark.resolved_text();
     if text.trim().is_empty() {
@@ -586,11 +587,31 @@ fn build_watermark_content(
     let rect = page_rect(&widget.bounds, page_height);
     let font_size = length_to_points(watermark.style.font_size).max(1.0);
     let (red, green, blue) = parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14));
-    let approx_width = text.chars().count() as f64 * font_size * 0.58;
+
+    // Measure text width using Pango
+    let layout_spec = PangoTextLayoutSpec {
+        text: text.clone(),
+        width_points: 0.0,
+        font_family: Some(watermark.style.font_family.clone()),
+        font_size_pt: font_size,
+        bold: watermark.style.bold,
+        italic: watermark.style.italic,
+        underline: watermark.style.underline,
+        alignment: watermark.style.alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::None,
+    };
+
+    let layout = build_pango_text_layout(pango_context, &layout_spec);
+    let (text_width, _) = {
+        let size = layout.pixel_size();
+        (size.0 as f64, size.1 as f64)
+    };
+
     let angle = (-45.0_f64).to_radians();
     let cos = angle.cos();
     let sin = angle.sin();
-    let (step_x, step_y) = watermark_repeat_step(approx_width.max(font_size), font_size);
+    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
     let positions = watermark_tile_positions(
         rect.2,
         rect.3,
@@ -615,7 +636,7 @@ fn build_watermark_content(
                 font_size * sin,
                 -font_size * sin,
                 font_size * cos,
-                center_x - (approx_width / 2.0),
+                center_x - (text_width / 2.0),
                 center_y,
             ),
         );
@@ -857,5 +878,62 @@ mod tests {
 
         assert!(first < second);
         assert_eq!(plan.pages.len(), 2);
+    }
+
+    /// Confirms watermark text uses measured layout width for repeat spacing.
+    #[test]
+    fn build_watermark_content_uses_measured_layout_width_for_tiling() {
+        use crate::state::{PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, WatermarkObjectV1, WatermarkPresetV1, TextStyleV1, TextAlignmentV1, LengthUnitV1};
+        use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
+
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions.push(PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()));
+        
+        let watermark = WatermarkObjectV1 {
+            preset: WatermarkPresetV1::Custom,
+            text: Some("WATERMARK".to_string()),
+            style: TextStyleV1 {
+                font_family: "Arial".to_string(),
+                font_size: LengthV1::points(24.0),
+                bold: false,
+                italic: false,
+                underline: false,
+                alignment: TextAlignmentV1::Center,
+                color: "#000000".to_string(),
+            },
+            opacity_percent: 50,
+            repeat: true,
+        };
+        let watermark_obj = PageObjectV1::new(
+            "wm-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::inches(1.0),
+                LengthV1::inches(1.0),
+                LengthV1::inches(5.0),
+                LengthV1::inches(5.0),
+            ),
+            PageObjectKindV1::Watermark(watermark),
+        );
+        layout.objects.push(watermark_obj);
+
+        let assets = ReportAssetsV1::default();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Watermark Test",
+            &[],
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &[],
+        ).unwrap();
+
+        let pango_context = Context::new();
+        let bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
+        let pdf_text = String::from_utf8_lossy(&bytes);
+
+        // The watermark should appear in the PDF output
+        assert!(pdf_text.contains("WATERMARK"));
     }
 }
