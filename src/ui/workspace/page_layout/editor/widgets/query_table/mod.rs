@@ -20,6 +20,58 @@ use crate::state::{
     TextAlignmentV1, length_to_points,
 };
 
+/// Returns the query-table rows that fit in the body area of the first page slice.
+fn query_table_visible_rows<'a>(
+    query_result: Option<&'a QueryResult>,
+    table_height: f64,
+) -> Vec<&'a ResultRow> {
+    query_result
+        .map(|result| query_table_rows_for_page_slice(&result.rows, table_height, 0))
+        .unwrap_or_default()
+}
+
+/// Returns a Pango layout specification for query-table header cells.
+fn query_table_header_layout_spec(label: &str, width: f64) -> PangoTextLayoutSpec {
+    PangoTextLayoutSpec {
+        text: label.to_string(),
+        width_points: width,
+        font_family: None,
+        font_size_pt: 12.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        alignment: TextAlignmentV1::Left,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::End,
+    }
+}
+
+/// Returns a Pango layout specification for query-table body cells.
+fn query_table_cell_layout_spec(text: &str, width: f64, alignment: TextAlignmentV1) -> PangoTextLayoutSpec {
+    PangoTextLayoutSpec {
+        text: text.to_string(),
+        width_points: width,
+        font_family: None,
+        font_size_pt: 12.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        alignment,
+        wrap: false,
+        ellipsize: pango::EllipsizeMode::End,
+    }
+}
+
+/// Converts a stored page-object rectangle into point coordinates for rendering.
+fn rect_to_points(rect: &RectV1) -> PointRect {
+    PointRect {
+        x: length_to_points(rect.x),
+        y: length_to_points(rect.y),
+        width: length_to_points(rect.width),
+        height: length_to_points(rect.height),
+    }
+}
+
 /// Draws a query-table widget in editor coordinates using the live page-set state.
 pub(crate) fn draw_query_table_widget(
     context: &gtk::cairo::Context,
@@ -58,7 +110,6 @@ pub(crate) fn draw_query_table_widget(
     context.clip();
 
     // Measure column widths using the shared helper
-    let table_width = rect.width;
     let horizontal_padding = 10.0;
     let minimum_width = 50.0;
     let column_widths: Vec<f64> = query_table_column_widths(
@@ -130,8 +181,18 @@ pub(crate) fn draw_query_table_widget(
                 .or_else(|| row.values.get(column_offset))
                 .map(|cell| cell.text_or_null())
                 .unwrap_or("");
-            context.move_to(cell_x + 3.0, row_top + row_height - 4.0);
-            let _ = context.show_text(cell_text);
+
+            let layout = build_pango_text_layout(
+                pango_context,
+                &query_table_cell_layout_spec(&cell_text, width, column.header_style.style.alignment),
+            );
+
+            context.save().ok();
+            context.rectangle(cell_x, row_top, width, row_height);
+            context.clip();
+            let _ = pangocairo::show_layout(context, &layout);
+            context.restore().ok();
+
             cell_x += width;
         }
 
@@ -147,32 +208,6 @@ pub(crate) fn draw_query_table_widget(
     ));
     let _ = context.restore();
     let _ = context.restore();
-}
-
-/// Returns the query-table rows that fit in the body area of the first page slice.
-fn query_table_visible_rows<'a>(
-    query_result: Option<&'a QueryResult>,
-    table_height: f64,
-) -> Vec<&'a ResultRow> {
-    query_result
-        .map(|result| query_table_rows_for_page_slice(&result.rows, table_height, 0))
-        .unwrap_or_default()
-}
-
-/// Returns a Pango layout specification for query-table header cells.
-fn query_table_header_layout_spec(label: &str, width: f64) -> PangoTextLayoutSpec {
-    PangoTextLayoutSpec {
-        text: label.to_string(),
-        width_points: width,
-        font_family: None,
-        font_size_pt: 12.0,
-        bold: true,
-        italic: false,
-        underline: false,
-        alignment: TextAlignmentV1::Left,
-        wrap: false,
-        ellipsize: pango::EllipsizeMode::End,
-    }
 }
 
 /// Returns the number of horizontal continuation pages required by the current objects.
@@ -191,21 +226,11 @@ pub(crate) fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64
     continuation_pages.max(1)
 }
 
-/// Converts a stored page-object rectangle into point coordinates for rendering.
-fn rect_to_points(rect: &RectV1) -> PointRect {
-    PointRect {
-        x: length_to_points(rect.x),
-        y: length_to_points(rect.y),
-        width: length_to_points(rect.width),
-        height: length_to_points(rect.height),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use relm4::gtk::pango;
     
-    use super::{query_table_header_layout_spec, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
+    use super::{query_table_cell_layout_spec, query_table_header_layout_spec, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
     use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow, TextAlignmentV1};
 
     /// Confirms query-table preview rows are sliced to the first visible body page.
@@ -275,6 +300,41 @@ mod tests {
         assert_eq!(spec.alignment, TextAlignmentV1::Left, "Header should use left alignment.");
         assert_eq!(spec.wrap, false, "Header should not wrap.");
         assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Header should use end ellipsization.");
+    }
+
+    /// Confirms the cell layout spec uses the measured column width.
+    #[test]
+    fn query_table_cell_layout_spec_clips_to_the_cell_bounds() {
+        let text = "Very long text that should be clipped";
+        let width = 100.0;
+        let alignment = TextAlignmentV1::Center;
+
+        let spec = query_table_cell_layout_spec(text, width, alignment);
+
+        assert_eq!(spec.text, text, "Text should match the cell content.");
+        assert_eq!(spec.width_points, width, "Width should match the measured cell width.");
+        assert_eq!(spec.alignment, alignment, "Alignment should be preserved.");
+        assert_eq!(spec.wrap, false, "Cell should not wrap.");
+        assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Cell should use end ellipsization.");
+    }
+
+    /// Confirms body rows keep no-result placeholder behavior.
+    #[test]
+    fn query_table_body_rows_keep_no_result_placeholder_behavior() {
+        let result = QueryResult {
+            columns: vec![ResultColumn {
+                name: "first".to_string(),
+            }],
+            rows: vec![],
+            row_count: 0,
+        };
+
+        let table_height = QUERY_TABLE_HEADER_HEIGHT_POINTS
+            + QUERY_TABLE_FOOTER_HEIGHT_POINTS
+            + (QUERY_TABLE_ROW_HEIGHT_POINTS * 2.0);
+        let visible_rows = query_table_visible_rows(Some(&result), table_height);
+
+        assert!(visible_rows.is_empty(), "Empty result should have no visible rows.");
     }
 }
 
