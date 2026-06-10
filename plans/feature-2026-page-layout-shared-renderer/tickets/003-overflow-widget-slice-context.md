@@ -15,12 +15,12 @@ Define the slice context used by widgets that span more than one page target, es
 
 ## Checklist
 
-- [ ] Add the overflow-widget slice context type.
-- [ ] Add helpers for primary and continuation slices.
-- [ ] Add validation for out-of-range slice indexes.
-- [ ] Add doc comments on the new type and helpers.
-- [ ] Add unit tests for slice context behavior.
-- [ ] Commit the changes after verification.
+- [x] Add the overflow-widget slice context type.
+- [x] Add helpers for primary and continuation slices.
+- [x] Add validation for out-of-range slice indexes.
+- [x] Add doc comments on the new type and helpers.
+- [x] Add unit tests for slice context behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 
