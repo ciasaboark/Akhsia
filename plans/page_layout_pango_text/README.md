@@ -8,7 +8,8 @@
 - Tickets 08-09: complete (commit 8682a8b)
 - Ticket 15: complete (measurement callback now returns width instead of height)
 - Ticket 16: complete (vertical centering helper added, applied to editor and renderer paths)
-- Review follow-ups: ticket 17 added after review; the plan remains open until it is completed.
+- Ticket 17: complete (dead-code cleanup finished; focused verification passed)
+- Plan status: complete
 
 ## Goal
 Replace the remaining Cairo text-extents-based text measurement code with a shared Pango-based text layout path.
@@ -63,7 +64,7 @@ The new path must keep the current report-unit model intact:
 - [x] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
 - [x] [15-query-table-preview-measurement-and-alignment-fix.md](./15-query-table-preview-measurement-and-alignment-fix.md)
 - [x] [16-text-layout-vertical-centering.md](./16-text-layout-vertical-centering.md)
-- [ ] [17-dead-code-cleanup.md](./17-dead-code-cleanup.md)
+- [x] [17-dead-code-cleanup.md](./17-dead-code-cleanup.md)
 
 ## Required Order
 

@@ -15,7 +15,10 @@ use crate::state::{
 };
 use crate::state::TextRunV1;
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
-use crate::ui::workspace::page_layout::common::text_layout::{build_pango_text_layout, pango_text_vertical_offset, PangoTextLayoutSpec};
+use crate::ui::workspace::page_layout::common::text_layout::{
+    build_pango_text_layout, pango_text_alignment_offset, pango_text_vertical_offset,
+    PangoTextLayoutSpec,
+};
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
@@ -301,12 +304,12 @@ fn draw_text_frame(
     context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
-    let x = aligned_text_x(
-        length_to_points(rect.x),
-        length_to_points(rect.width),
-        f64::from(layout_width),
-        text_frame.style.alignment,
-    );
+    let x = length_to_points(rect.x)
+        + pango_text_alignment_offset(
+            length_to_points(rect.width),
+            f64::from(layout_width),
+            text_frame.style.alignment,
+        );
     if text_frame.style.underline {
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
@@ -361,12 +364,12 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
     context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
-    let x = aligned_text_x(
-        length_to_points(rect.x),
-        length_to_points(rect.width),
-        f64::from(layout_width),
-        current_date.style.alignment,
-    );
+    let x = length_to_points(rect.x)
+        + pango_text_alignment_offset(
+            length_to_points(rect.width),
+            f64::from(layout_width),
+            current_date.style.alignment,
+        );
     if current_date.style.underline {
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
@@ -607,34 +610,6 @@ fn draw_current_date_border(
     );
     let _ = context.stroke();
     let _ = context.restore();
-}
-
-/// Applies text style values to a Cairo context before drawing text.
-fn apply_text_style(context: &gtk::cairo::Context, style: &TextStyleV1, scale: f64) {
-    let slant = if style.italic {
-        gtk::cairo::FontSlant::Italic
-    } else {
-        gtk::cairo::FontSlant::Normal
-    };
-    let weight = if style.bold {
-        gtk::cairo::FontWeight::Bold
-    } else {
-        gtk::cairo::FontWeight::Normal
-    };
-    context.select_font_face(&style.font_family, slant, weight);
-    context.set_font_size((length_to_points(style.font_size) * scale).max(1.0));
-    let (red, green, blue, alpha) =
-        parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
-    context.set_source_rgba(red, green, blue, alpha);
-}
-
-/// Returns the baseline x position for one aligned line of text.
-fn aligned_text_x(x: f64, width: f64, text_width: f64, alignment: TextAlignmentV1) -> f64 {
-    match alignment {
-        TextAlignmentV1::Left => x + 2.0,
-        TextAlignmentV1::Center => x + ((width - text_width) / 2.0).max(0.0),
-        TextAlignmentV1::Right => x + (width - text_width - 2.0).max(0.0),
-    }
 }
 
 /// Returns the current generated date text used by preview-only page rendering.

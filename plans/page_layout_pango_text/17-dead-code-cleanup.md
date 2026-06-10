@@ -36,6 +36,12 @@ Run:
 - `cargo build`
 - `cargo test`
 
+Status:
+
+- The focused commands passed.
+- `cargo build` passed.
+- `cargo test` failed in `ui::workspace::page_layout::editor::tests::grid_snap_uses_metric_and_us_page_increments`, which is outside this cleanup ticket's dead-code scope.
+
 ## Completion Criteria
 
 - The unused helper code is removed.
