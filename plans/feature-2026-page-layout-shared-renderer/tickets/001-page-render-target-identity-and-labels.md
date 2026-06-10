@@ -15,12 +15,12 @@ Define the concrete page target that the shared renderer uses to identify one re
 
 ## Checklist
 
-- [ ] Add the new page target type.
-- [ ] Add the label helper and the primary/continuation helper methods.
-- [ ] Export the new module from `renderer/mod.rs`.
-- [ ] Add doc comments on the new type and helpers.
-- [ ] Add unit tests for target identity and label derivation.
-- [ ] Commit the changes after verification.
+- [x] Add the new page target type.
+- [x] Add the label helper and the primary/continuation helper methods.
+- [x] Export the new module from `renderer/mod.rs`.
+- [x] Add doc comments on the new type and helpers.
+- [x] Add unit tests for target identity and label derivation.
+- [x] Commit the changes after verification.
 
 ## Tests
 
