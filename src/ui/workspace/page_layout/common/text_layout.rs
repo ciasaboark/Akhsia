@@ -55,6 +55,21 @@ pub(crate) fn pango_text_alignment_offset(
     }
 }
 
+/// Returns the y-offset to vertically center a text layout within a frame.
+///
+/// The result is the distance from the top of the frame to the top of the text.
+/// If the text is taller than the frame, the result is zero (top-aligned).
+pub(crate) fn pango_text_vertical_offset(
+    frame_height_points: f64,
+    text_height_points: f64,
+) -> f64 {
+    if text_height_points >= frame_height_points {
+        0.0
+    } else {
+        (frame_height_points - text_height_points) / 2.0
+    }
+}
+
 /// Builds a PangoLayout from the provided specification.
 pub(crate) fn build_pango_text_layout(
     context: &pango::Context,
@@ -155,6 +170,39 @@ mod tests {
         
         // The function exists and compiles - actual layout building is tested
         // in integration tests with a proper Pango context.
+    }
+
+    /// Confirms the helper centers text vertically when there is spare room.
+    #[test]
+    fn pango_text_vertical_offset_centers_layout_within_taller_frame() {
+        let frame_height = 100.0;
+        let text_height = 40.0;
+        
+        let offset = pango_text_vertical_offset(frame_height, text_height);
+        
+        assert_eq!(offset, 30.0, "Should center the text with 30px margin top and bottom.");
+    }
+
+    /// Confirms the helper clamps to zero when the text is taller than the frame.
+    #[test]
+    fn pango_text_vertical_offset_clamps_when_text_is_taller_than_the_frame() {
+        let frame_height = 50.0;
+        let text_height = 80.0;
+        
+        let offset = pango_text_vertical_offset(frame_height, text_height);
+        
+        assert_eq!(offset, 0.0, "Should be top-aligned when text exceeds frame height.");
+    }
+
+    /// Confirms the helper returns zero when text height equals frame height.
+    #[test]
+    fn pango_text_vertical_offset_returns_zero_when_text_equals_frame_height() {
+        let frame_height = 60.0;
+        let text_height = 60.0;
+        
+        let offset = pango_text_vertical_offset(frame_height, text_height);
+        
+        assert_eq!(offset, 0.0, "Should be top-aligned when text matches frame height.");
     }
 
 }

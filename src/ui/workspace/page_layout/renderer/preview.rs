@@ -15,7 +15,7 @@ use crate::ui::workspace::page_layout::common::layout_adapter::{
     page_size_points, PageSetSummary,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
+    build_pango_text_layout, pango_text_alignment_offset, pango_text_vertical_offset, PangoTextLayoutSpec,
 };
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
@@ -234,7 +234,7 @@ fn draw_page_object(
     }
 }
 
-/// Draws a Pango layout into a Cairo context with clipping.
+/// Draws a Pango layout into a Cairo context with clipping and vertical centering.
 fn draw_pango_text_layout(
     context: &gtk::cairo::Context,
     rect: &ScaledRect,
@@ -246,7 +246,12 @@ fn draw_pango_text_layout(
     context.save().ok();
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
+
+    let (layout_width, layout_height) = layout.pixel_size();
+    let y = rect.y + pango_text_vertical_offset(rect.height, f64::from(layout_height));
+    context.move_to(rect.x, y);
     let _ = pangocairo::show_layout(context, &layout);
+
     context.restore().ok();
 }
 

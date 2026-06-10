@@ -15,7 +15,7 @@ use crate::state::{
 };
 use crate::state::TextRunV1;
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
-use crate::ui::workspace::page_layout::common::text_layout::{build_pango_text_layout, PangoTextLayoutSpec};
+use crate::ui::workspace::page_layout::common::text_layout::{build_pango_text_layout, pango_text_vertical_offset, PangoTextLayoutSpec};
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
@@ -296,9 +296,11 @@ fn draw_text_frame(
     );
     context.clip();
 
+    let (layout_width, layout_height) = layout.pixel_size();
+    let y = length_to_points(rect.y) + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
+    context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
-    let (layout_width, layout_height) = layout.pixel_size();
     let x = aligned_text_x(
         length_to_points(rect.x),
         length_to_points(rect.width),
@@ -308,8 +310,8 @@ fn draw_text_frame(
     if text_frame.style.underline {
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
-        context.move_to(x, length_to_points(rect.y) + f64::from(layout_height) + 2.0);
-        context.line_to(x + f64::from(layout_width), length_to_points(rect.y) + f64::from(layout_height) + 2.0);
+        context.move_to(x, y + f64::from(layout_height) + 2.0);
+        context.line_to(x + f64::from(layout_width), y + f64::from(layout_height) + 2.0);
         let _ = context.stroke();
     }
     let _ = context.restore();
@@ -354,9 +356,11 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
     );
     context.clip();
 
+    let (layout_width, layout_height) = layout.pixel_size();
+    let y = length_to_points(rect.y) + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
+    context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
-    let (layout_width, layout_height) = layout.pixel_size();
     let x = aligned_text_x(
         length_to_points(rect.x),
         length_to_points(rect.width),
@@ -366,8 +370,8 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
     if current_date.style.underline {
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
-        context.move_to(x, length_to_points(rect.y) + f64::from(layout_height) + 2.0);
-        context.line_to(x + f64::from(layout_width), length_to_points(rect.y) + f64::from(layout_height) + 2.0);
+        context.move_to(x, y + f64::from(layout_height) + 2.0);
+        context.line_to(x + f64::from(layout_width), y + f64::from(layout_height) + 2.0);
         let _ = context.stroke();
     }
     let _ = context.restore();

@@ -12,7 +12,7 @@ use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
+    build_pango_text_layout, pango_text_alignment_offset, pango_text_vertical_offset, PangoTextLayoutSpec,
 };
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
@@ -325,13 +325,16 @@ fn build_text_frame_content(
     };
 
     let layout = build_pango_text_layout(pango_context, &layout_spec);
-    let (text_width, _) = {
+    let (text_width, text_height) = {
         let size = layout.pixel_size();
         (size.0 as f64, size.1 as f64)
     };
 
     // Calculate alignment offset
     let x_offset = pango_text_alignment_offset(rect.2, text_width, text_frame.style.alignment);
+    
+    // Calculate vertical centering offset
+    let y_offset = pango_text_vertical_offset(rect.3, text_height);
 
     // Emit PDF text with clipping
     emit_pdf_pango_text(
@@ -339,7 +342,7 @@ fn build_text_frame_content(
         &text,
         &text_frame.style,
         rect.0 + x_offset,
-        rect.1 + rect.3 - 4.0,
+        rect.1 + y_offset,
         rect.0,
         rect.1,
         rect.2,
@@ -392,13 +395,16 @@ fn build_current_date_content(
     };
 
     let layout = build_pango_text_layout(pango_context, &layout_spec);
-    let (text_width, _) = {
+    let (text_width, text_height) = {
         let size = layout.pixel_size();
         (size.0 as f64, size.1 as f64)
     };
 
     // Calculate alignment offset
     let x_offset = pango_text_alignment_offset(rect.2, text_width, current_date.style.alignment);
+    
+    // Calculate vertical centering offset
+    let y_offset = pango_text_vertical_offset(rect.3, text_height);
 
     // Emit PDF text with clipping
     emit_pdf_pango_text(
@@ -406,7 +412,7 @@ fn build_current_date_content(
         &text,
         &current_date.style,
         rect.0 + x_offset,
-        rect.1 + rect.3 - 4.0,
+        rect.1 + y_offset,
         rect.0,
         rect.1,
         rect.2,
