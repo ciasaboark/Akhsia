@@ -6,6 +6,8 @@
 - Feature branch: `features/page-layout`
 - Uncommitted changes: verified none (before starting ticket 08)
 - Tickets 08-09: complete (commit 8682a8b)
+- Ticket 15: complete (measurement callback now returns width instead of height)
+- Review follow-ups: tickets 16-17 added after review; the plan remains open until they are completed.
 
 ## Goal
 Replace the remaining Cairo text-extents-based text measurement code with a shared Pango-based text layout path.
@@ -40,6 +42,7 @@ The new path must keep the current report-unit model intact:
 - Tickets `10` and `11` are the renderer preview milestones.
 - Tickets `12` and `13` are the renderer PDF milestones.
 - Ticket `14` is the final integration and verification milestone.
+- Tickets `15` through `17` are the post-review correction and cleanup milestone.
 
 ## Ticket Queue
 
@@ -57,6 +60,9 @@ The new path must keep the current report-unit model intact:
 - [x] [12-renderer-pdf-text-frame-and-date.md](./12-renderer-pdf-text-frame-and-date.md)
 - [x] [13-renderer-pdf-watermark.md](./13-renderer-pdf-watermark.md)
 - [x] [14-final-integration-and-verification.md](./14-final-integration-and-verification.md)
+- [x] [15-query-table-preview-measurement-and-alignment-fix.md](./15-query-table-preview-measurement-and-alignment-fix.md)
+- [ ] [16-text-layout-vertical-centering.md](./16-text-layout-vertical-centering.md)
+- [ ] [17-dead-code-cleanup.md](./17-dead-code-cleanup.md)
 
 ## Required Order
 
@@ -74,6 +80,9 @@ The new path must keep the current report-unit model intact:
 12. `12-renderer-pdf-text-frame-and-date.md`
 13. `13-renderer-pdf-watermark.md`
 14. `14-final-integration-and-verification.md`
+15. `15-query-table-preview-measurement-and-alignment-fix.md`
+16. `16-text-layout-vertical-centering.md`
+17. `17-dead-code-cleanup.md`
 
 ## Notes
 

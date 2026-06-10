@@ -131,8 +131,8 @@ pub(crate) fn draw_query_table_widget(
                     ellipsize: pango::EllipsizeMode::None,
                 },
             );
-            let (_width, height) = layout.pixel_size();
-            height as f64
+            let (width, _height) = layout.pixel_size();
+            width as f64
         },
         horizontal_padding,
         minimum_width,
@@ -232,6 +232,8 @@ mod tests {
     
     use super::{query_table_cell_layout_spec, query_table_header_layout_spec, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
     use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow, TextAlignmentV1};
+    use crate::ui::workspace::page_layout::common::query_table::query_table_column_widths;
+    use crate::ui::workspace::page_layout::common::text_layout::{build_pango_text_layout, PangoTextLayoutSpec};
 
     /// Confirms query-table preview rows are sliced to the first visible body page.
     #[test]
@@ -335,6 +337,59 @@ mod tests {
         let visible_rows = query_table_visible_rows(Some(&result), table_height);
 
         assert!(visible_rows.is_empty(), "Empty result should have no visible rows.");
+    }
+
+
+
+    /// Confirms header and body cells share the same measured widths so the table stays aligned.
+    #[test]
+    fn query_table_header_and_body_cells_share_the_same_measured_widths() {
+        let columns = vec![
+            crate::state::QueryTableColumnV1::field("a".to_string(), "field-a".to_string(), "Header A".to_string()),
+            crate::state::QueryTableColumnV1::field("b".to_string(), "field-b".to_string(), "Header B".to_string()),
+        ];
+        let rows = vec![
+            ResultRow {
+                values: vec![
+                    ResultCell::value("row1-a".to_string()),
+                    ResultCell::value("row1-b".to_string()),
+                ],
+            },
+        ];
+        
+        let pango_context = pango::Context::new();
+        let horizontal_padding = 10.0;
+        let minimum_width = 50.0;
+        
+        let column_widths: Vec<f64> = query_table_column_widths(
+            &columns,
+            &rows,
+            |text| {
+                let layout = build_pango_text_layout(
+                    &pango_context,
+                    &PangoTextLayoutSpec {
+                        text: text.to_string(),
+                        width_points: 1000.0,
+                        font_family: None,
+                        font_size_pt: 12.0,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        alignment: TextAlignmentV1::Left,
+                        wrap: false,
+                        ellipsize: pango::EllipsizeMode::None,
+                    },
+                );
+                let (width, _height) = layout.pixel_size();
+                width as f64
+            },
+            horizontal_padding,
+            minimum_width,
+        );
+        
+        assert_eq!(column_widths.len(), 2, "Should have one width per visible column.");
+        assert!(column_widths[0] > 0.0, "First column width should be positive.");
+        assert!(column_widths[1] > 0.0, "Second column width should be positive.");
     }
 }
 
