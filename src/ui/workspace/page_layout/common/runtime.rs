@@ -1,0 +1,219 @@
+use std::collections::HashMap;
+
+use crate::state::{
+    ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1,
+    QueryTableFrameObjectV1, QueryResult, reconcile_query_table_columns,
+};
+
+/// Captures the live query-result metadata needed to build page-layout previews.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageLayoutQueryRuntime {
+    /// Live query result column names keyed by report query name.
+    pub(crate) query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    /// Live query result rows keyed by report query name.
+    pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+}
+
+impl PageLayoutQueryRuntime {
+    /// Builds a runtime metadata snapshot from the current ordered query names and results.
+    pub(crate) fn from_query_results(
+        query_names: &[String],
+        query_results: &[Option<&QueryResult>],
+    ) -> Self {
+        let query_result_column_names_by_query_name = query_names
+            .iter()
+            .enumerate()
+            .map(|(index, query_name)| {
+                let query_result_column_names = query_results
+                    .get(index)
+                    .and_then(|result| result.as_ref())
+                    .map(|result| {
+                        result
+                            .columns
+                            .iter()
+                            .map(|column| column.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                (query_name.clone(), query_result_column_names)
+            })
+            .collect::<HashMap<_, _>>();
+        let query_results_by_query_name = query_names
+            .iter()
+            .enumerate()
+            .filter_map(|(index, query_name)| {
+                query_results
+                    .get(index)
+                    .and_then(|result| *result)
+                    .cloned()
+                    .map(|result| (query_name.clone(), result))
+            })
+            .collect::<HashMap<_, _>>();
+
+        Self {
+            query_result_column_names_by_query_name,
+            query_results_by_query_name,
+        }
+    }
+
+    /// Returns the live query result column names for one query table's bound query.
+    pub(crate) fn live_query_result_column_names(
+        &self,
+        query_table_frame: &QueryTableFrameObjectV1,
+        fallback_query_result_column_names: &[String],
+    ) -> Vec<String> {
+        let query_name = query_table_frame.query_name.trim();
+        if !query_name.is_empty() {
+            if let Some(names) = self.query_result_column_names_by_query_name.get(query_name) {
+                return names.clone();
+            }
+        }
+
+        fallback_query_result_column_names.to_vec()
+    }
+
+    /// Converts the live query result names for one query table into runtime metadata.
+    pub(crate) fn live_query_result_columns(
+        &self,
+        query_table_frame: &QueryTableFrameObjectV1,
+        fallback_query_result_column_names: &[String],
+    ) -> Vec<CurrentQueryColumnV1> {
+        self.live_query_result_column_names(query_table_frame, fallback_query_result_column_names)
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                CurrentQueryColumnV1::new(None, name, index, ColumnValueTypeV1::Unknown)
+            })
+            .collect()
+    }
+
+    /// Reconciles query-table widgets in one page set against the live query result columns.
+    pub(crate) fn reconcile_query_table_objects(
+        &self,
+        objects: Vec<PageObjectV1>,
+        fallback_query_result_column_names: &[String],
+    ) -> Vec<PageObjectV1> {
+        objects
+            .into_iter()
+            .map(|mut object| {
+                if let Some(query_table_frame) = query_table_frame_object_mut(&mut object) {
+                    let live_columns = self.live_query_result_columns(
+                        query_table_frame,
+                        fallback_query_result_column_names,
+                    );
+                    query_table_frame.table.columns = reconcile_query_table_columns(
+                        &query_table_frame.table.columns,
+                        &live_columns,
+                    );
+                }
+                object
+            })
+            .collect()
+    }
+}
+
+/// Returns the query-table payload stored inside one page object for mutation.
+fn query_table_frame_object_mut(
+    object: &mut PageObjectV1,
+) -> Option<&mut QueryTableFrameObjectV1> {
+    let PageObjectKindV1::QueryTable(table) = &mut object.kind else {
+        return None;
+    };
+    Some(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageLayoutQueryRuntime;
+    use crate::state::{
+        LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
+        PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1,
+        QueryTableObjectV1, RectV1, ReportAttachmentsV1, ReportAssetsV1, ResultColumn,
+    };
+    use crate::state::{PageDefinitionV1, PageLayoutV1};
+
+    /// Confirms the runtime keeps query results keyed by the saved query name.
+    #[test]
+    fn runtime_maps_results_by_query_name() {
+        let runtime = PageLayoutQueryRuntime::from_query_results(
+            &["Sales".to_string(), "Inventory".to_string()],
+            &[
+                Some(&QueryResult {
+                    columns: vec![ResultColumn {
+                        name: "amount".to_string(),
+                    }],
+                    rows: Vec::new(),
+                    row_count: 0,
+                }),
+                None,
+            ],
+        );
+
+        assert_eq!(
+            runtime
+                .query_result_column_names_by_query_name
+                .get("Sales")
+                .cloned()
+                .unwrap_or_default(),
+            vec!["amount".to_string()]
+        );
+        assert!(
+            runtime
+                .query_result_column_names_by_query_name
+                .get("Inventory")
+                .map(|names| names.is_empty())
+                .unwrap_or(false),
+            "Missing results should still produce an entry for the query name."
+        );
+    }
+
+    /// Confirms query-table reconciliation uses live query names when available.
+    #[test]
+    fn runtime_reconciles_query_tables_against_live_results() {
+        let runtime = PageLayoutQueryRuntime::from_query_results(
+            &["Query 1".to_string()],
+            &[Some(&QueryResult {
+                columns: vec![
+                    ResultColumn {
+                        name: "first".to_string(),
+                    },
+                    ResultColumn {
+                        name: "second".to_string(),
+                    },
+                ],
+                rows: Vec::new(),
+                row_count: 0,
+            })],
+        );
+        let objects = vec![PageObjectV1::new(
+            "query-table".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(200.0),
+                LengthV1::points(120.0),
+            ),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
+                query_name: "Query 1".to_string(),
+                table: {
+                    let mut table = QueryTableObjectV1::new();
+                    table.columns.push(QueryTableColumnV1::field(
+                        "source:stable-1".to_string(),
+                        "first".to_string(),
+                        "First".to_string(),
+                    ));
+                    table
+                },
+            }),
+        )];
+
+        let reconciled = runtime.reconcile_query_table_objects(objects, &[]);
+        let PageObjectKindV1::QueryTable(query_table) = &reconciled[0].kind else {
+            panic!("Expected the test object to remain a query-table widget.");
+        };
+        assert_eq!(query_table.table.columns.len(), 2);
+        assert_eq!(query_table.table.columns[0].label, "First");
+        assert_eq!(query_table.table.columns[1].label, "second");
+    }
+}

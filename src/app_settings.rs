@@ -5,6 +5,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::state::ConnectionProfile;
+use crate::state::TextAlignmentV1;
 
 /// Lowest allowed minimap diff sensitivity value.
 pub(crate) const MINIMAP_DIFF_SENSITIVITY_MIN: f64 = 0.1;
@@ -19,6 +20,8 @@ pub(crate) struct AppSettings {
     pub(crate) reports: ReportsSettings,
     /// Preferences used when rendering report layouts.
     pub(crate) view: ViewSettings,
+    /// State recorded for optional desktop integration.
+    pub(crate) desktop_integration: DesktopIntegrationSettings,
     /// Hidden file picker folder history.
     pub(crate) files: FileSettings,
     /// Stores the saved DSN-less connection definitions.
@@ -30,6 +33,7 @@ impl Default for AppSettings {
         Self {
             reports: ReportsSettings::default(),
             view: ViewSettings::default(),
+            desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             connection_profiles: Vec::new(),
         }
@@ -187,6 +191,8 @@ pub(crate) struct TextStyleConfig {
     pub(crate) text_color: String,
     /// Cell/background color as a CSS hex string.
     pub(crate) background_color: String,
+    /// Text alignment used by table-style cells.
+    pub(crate) alignment: TextAlignmentV1,
 }
 
 impl Default for TextStyleConfig {
@@ -199,6 +205,7 @@ impl Default for TextStyleConfig {
             underline: false,
             text_color: String::from("#111111"),
             background_color: String::from("#ffffff"),
+            alignment: TextAlignmentV1::Left,
         }
     }
 }
@@ -240,6 +247,28 @@ impl Default for FileSettings {
             last_save_report_dir: None,
             last_import_report_dir: None,
             last_export_dir: None,
+        }
+    }
+}
+
+/// Stores the persisted state used by optional AppImage desktop integration.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct DesktopIntegrationSettings {
+    /// UTC timestamp for when the integration was last successfully installed.
+    pub(crate) last_ran_utc: Option<String>,
+    /// Per-user desktop file path written by the integration command.
+    pub(crate) desktop_file_path: Option<String>,
+    /// Per-user MIME XML path written by the integration command.
+    pub(crate) mime_file_path: Option<String>,
+}
+
+impl Default for DesktopIntegrationSettings {
+    fn default() -> Self {
+        Self {
+            last_ran_utc: None,
+            desktop_file_path: None,
+            mime_file_path: None,
         }
     }
 }
@@ -325,6 +354,19 @@ impl PreferenceStore {
         connection_profiles: Vec<ConnectionProfile>,
     ) -> Result<(), String> {
         self.settings.connection_profiles = connection_profiles;
+        self.persist()
+    }
+
+    /// Records the desktop integration state and immediately writes the preferences file.
+    pub(crate) fn set_desktop_integration_state(
+        &mut self,
+        last_ran_utc: Option<String>,
+        desktop_file_path: Option<String>,
+        mime_file_path: Option<String>,
+    ) -> Result<(), String> {
+        self.settings.desktop_integration.last_ran_utc = last_ran_utc;
+        self.settings.desktop_integration.desktop_file_path = desktop_file_path;
+        self.settings.desktop_integration.mime_file_path = mime_file_path;
         self.persist()
     }
 
@@ -589,7 +631,7 @@ fn read_settings_file(path: &Path) -> Result<AppSettings, String> {
 }
 
 /// Reads the legacy settings payload used before preferences were generalized.
-fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
+    fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
     let json = fs::read_to_string(path).map_err(|error| {
         format!(
             "Unable to read legacy application settings from {}: {error}",
@@ -606,6 +648,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
     Ok(AppSettings {
         reports: ReportsSettings::default(),
         view: ViewSettings::default(),
+        desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
@@ -845,6 +888,50 @@ mod tests {
                 "/tmp/imports"
             )))),
             "Hidden file chooser folder history should round-trip through preferences.json."
+        );
+    }
+
+    #[test]
+    fn preference_store_persists_desktop_integration_state() {
+        /*
+         * The desktop integration workflow writes its own per-user metadata
+         * after a successful install. That state needs to survive reloads so
+         * the app can hide the first-run prompt on later launches.
+         */
+        let path = temp_preferences_path("desktop-integration");
+        let _ = std::fs::remove_file(&path);
+
+        let mut store = PreferenceStore::open_at(path.clone())
+            .expect("A new preference store should open with default values.");
+        store
+            .set_desktop_integration_state(
+                Some(String::from("2026-06-02T12:34:56Z")),
+                Some(String::from("/home/user/.local/share/applications/io.phobotic.akhsia.desktop")),
+                Some(String::from("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml")),
+            )
+            .expect("Desktop integration state should persist successfully.");
+
+        let reloaded = PreferenceStore::open_at(path)
+            .expect("The preferences file written by desktop integration should reload.");
+
+        assert_eq!(
+            reloaded.settings().desktop_integration.last_ran_utc.as_deref(),
+            Some("2026-06-02T12:34:56Z"),
+            "The last successful integration timestamp should round-trip."
+        );
+        assert_eq!(
+            reloaded
+                .settings()
+                .desktop_integration
+                .desktop_file_path
+                .as_deref(),
+            Some("/home/user/.local/share/applications/io.phobotic.akhsia.desktop"),
+            "The installed desktop file path should round-trip."
+        );
+        assert_eq!(
+            reloaded.settings().desktop_integration.mime_file_path.as_deref(),
+            Some("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml"),
+            "The installed MIME XML path should round-trip."
         );
     }
 }

@@ -16,8 +16,6 @@ use super::{
 pub(crate) struct MenuBarState {
     /// Indicates whether the main toolbar should appear checked and visible.
     pub(crate) show_main_toolbar: bool,
-    /// Indicates whether the format toolbar should appear checked and visible.
-    pub(crate) show_format_toolbar: bool,
     /// Indicates whether the table minimap should appear checked and visible.
     pub(crate) show_table_minimap: bool,
     /// Indicates whether at least one report is currently loaded.
@@ -55,7 +53,6 @@ impl From<&AppState> for MenuBarState {
     fn from(value: &AppState) -> Self {
         Self {
             show_main_toolbar: value.ui.show_main_toolbar,
-            show_format_toolbar: value.ui.show_format_toolbar,
             show_table_minimap: value.settings.view.table_layout.show_minimap,
             has_loaded_report: !value.loaded_reports.is_empty(),
             active_report_can_export: value
@@ -85,7 +82,6 @@ impl From<&AppState> for MenuBarState {
 pub(crate) struct MenuBarComponent {
     state: MenuBarState,
     show_main_toolbar_action: gio::SimpleAction,
-    show_format_toolbar_action: gio::SimpleAction,
     show_table_minimap_action: gio::SimpleAction,
     close_action: gio::SimpleAction,
     save_action: gio::SimpleAction,
@@ -126,8 +122,6 @@ pub(crate) enum MenuBarInput {
     TriggerCommand(ShellCommand),
     /// Toggles the main toolbar visibility request.
     ToggleMainToolbar,
-    /// Toggles the format toolbar visibility request.
-    ToggleFormatToolbar,
     /// Toggles the table minimap visibility request.
     ToggleTableMinimap,
     /// Switches the active report into one explicit renderer.
@@ -141,8 +135,6 @@ pub(crate) enum MenuBarInput {
 pub(crate) enum MenuBarOutput {
     /// Requests a new main toolbar visibility value.
     SetMainToolbarVisible(bool),
-    /// Requests a new format toolbar visibility value.
-    SetFormatToolbarVisible(bool),
     /// Requests a new table minimap visibility value.
     SetTableMinimapVisible(bool),
     /// Reports a non-toggle shell command.
@@ -382,17 +374,6 @@ impl SimpleComponent for MenuBarComponent {
         });
         action_group.add_action(&show_main_toolbar_action);
 
-        let show_format_input_sender = sender.input_sender().clone();
-        let show_format_toolbar_action = gio::SimpleAction::new_stateful(
-            "show-format-toolbar",
-            None,
-            &state.show_format_toolbar.to_variant(),
-        );
-        show_format_toolbar_action.connect_activate(move |_, _| {
-            show_format_input_sender.emit(MenuBarInput::ToggleFormatToolbar);
-        });
-        action_group.add_action(&show_format_toolbar_action);
-
         let show_minimap_input_sender = sender.input_sender().clone();
         let show_table_minimap_action = gio::SimpleAction::new_stateful(
             "show-table-minimap",
@@ -422,7 +403,6 @@ impl SimpleComponent for MenuBarComponent {
         let model = MenuBarComponent {
             state,
             show_main_toolbar_action,
-            show_format_toolbar_action,
             show_table_minimap_action,
             close_action,
             save_action,
@@ -478,14 +458,6 @@ impl SimpleComponent for MenuBarComponent {
                     ))
                     .expect("shell component should stay alive for menu lifetime");
             }
-            MenuBarInput::ToggleFormatToolbar => {
-                self.state.show_format_toolbar = !self.state.show_format_toolbar;
-                sender
-                    .output(MenuBarOutput::SetFormatToolbarVisible(
-                        self.state.show_format_toolbar,
-                    ))
-                    .expect("shell component should stay alive for menu lifetime");
-            }
             MenuBarInput::ToggleTableMinimap => {
                 self.state.show_table_minimap = !self.state.show_table_minimap;
                 sender
@@ -524,8 +496,6 @@ impl MenuBarComponent {
          */
         self.show_main_toolbar_action
             .set_state(&self.state.show_main_toolbar.to_variant());
-        self.show_format_toolbar_action
-            .set_state(&self.state.show_format_toolbar.to_variant());
         self.show_table_minimap_action
             .set_state(&self.state.show_table_minimap.to_variant());
         self.table_layout_action.set_state(
@@ -544,9 +514,9 @@ impl MenuBarComponent {
         self.print_action
             .set_enabled(self.state.active_view_actions.can_print);
         self.undo_action
-            .set_enabled(self.state.active_view_actions.can_format);
+            .set_enabled(self.state.active_view_actions.can_undo);
         self.redo_action
-            .set_enabled(self.state.active_view_actions.can_format);
+            .set_enabled(self.state.active_view_actions.can_redo);
         self.cut_action
             .set_enabled(self.state.active_view_actions.can_cut);
         self.copy_action
@@ -562,7 +532,8 @@ impl MenuBarComponent {
             .set_enabled(self.state.active_view_capabilities.supports_minimap);
         self.table_layout_action
             .set_enabled(self.state.has_loaded_report);
-        self.page_layout_action.set_enabled(false);
+        self.page_layout_action
+            .set_enabled(self.state.has_loaded_report);
         self.edit_query_action
             .set_enabled(self.state.has_loaded_report);
         self.refresh_data_action
@@ -726,7 +697,7 @@ fn rebuild_edit_menu(edit_menu: &gio::Menu, capabilities: ReportViewCapabilities
     populate_edit_menu(edit_menu, capabilities);
 }
 
-/// Builds the View menu including toolbar visibility toggles.
+/// Builds the View menu including layout visibility toggles.
 fn build_view_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
     let menu = gio::Menu::new();
     populate_view_menu(&menu, capabilities);
@@ -738,7 +709,6 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     append_menu_radio(menu, "_Table Layout", "menu.table-layout");
     append_menu_radio(menu, "_Page Layout", "menu.page-layout");
     menu.append_section(None, &gio::Menu::new());
-    menu.append_submenu(Some("_Toolbars"), &build_toolbars_menu());
     if capabilities.supports_zoom {
         append_menu_action(menu, "_Zoom", "menu.zoom");
     }
@@ -751,14 +721,6 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
 fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     view_menu.remove_all();
     populate_view_menu(view_menu, capabilities);
-}
-
-/// Builds the nested Toolbars submenu using checkmark items.
-fn build_toolbars_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    append_menu_toggle(&menu, "_Main", "menu.show-main-toolbar");
-    append_menu_toggle(&menu, "_Format", "menu.show-format-toolbar");
-    menu
 }
 
 /// Builds the Report menu for report-specific commands.

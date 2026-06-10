@@ -1,15 +1,21 @@
 mod app_state;
+pub(crate) mod conditional_formatting;
 mod connection_profile;
 mod connection_runtime_state;
+pub(crate) mod default_page_report;
+mod edit_history;
 mod execution_state;
 mod open_report_state;
 mod query_result;
+pub(crate) mod query_table_column_matching;
 mod report_definition;
 mod report_layout;
+pub(crate) mod report_layout_validation;
 mod report_preview;
 mod report_prompt;
 mod report_selection;
 mod ui_state;
+pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
 pub(crate) use connection_profile::{
@@ -17,14 +23,33 @@ pub(crate) use connection_profile::{
     ConnectionType,
 };
 pub(crate) use connection_runtime_state::ConnectionRuntimeState;
+pub(crate) use edit_history::{
+    DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, PageLayoutEdit, ReportEdit,
+};
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
 pub(crate) use open_report_state::OpenReportState;
 pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
+pub(crate) use query_table_column_matching::{
+    ColumnValueTypeV1, CurrentQueryColumnV1, QueryColumnMatchV1, match_query_column,
+    reconcile_query_table_columns, refresh_query_table_columns,
+    saved_query_table_column_from_current, stable_query_column_key,
+};
 pub(crate) use report_definition::{
     QueryMoveDirection, QueryPart, ReportDefinition, ReportQuery, can_add_report_query,
     delete_report_query, move_report_query, rename_report_query, unique_report_query_name,
 };
-pub(crate) use report_layout::ReportLayout;
+pub(crate) use report_layout::{
+    InsetsV1,
+    CurrentDateObjectV1, FrameOriginV1, ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1,
+    ImageLinkPathKindV1, ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1,
+    PageDefinitionV1, PageFrameV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
+    PageOrientationV1, PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1,
+    QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentKindV1,
+    ReportAttachmentV1, ReportAttachmentsV1, ReportAssetsV1, ReportLayout, ReportLayoutV5,
+    StrokeV1, TableLayoutV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1,
+    TextRenderContextV1, TextRunV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+    PageUnitSystemV1, length_to_points,
+};
 pub(crate) use report_preview::ReportPreview;
 pub(crate) use report_prompt::{
     PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,

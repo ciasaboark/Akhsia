@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::{ExecutionState, QueryResult, ReportDefinition, ReportPreview, ReportSelection};
+use super::{
+    EditHistory, ExecutionState, QueryResult, ReportAttachmentsV1, ReportDefinition, ReportEdit,
+    ReportPreview, ReportSelection,
+};
 use crate::prompt_validation::PromptValidationStatus;
 
 /// Default runtime zoom applied when an open report has not been adjusted.
@@ -52,6 +55,10 @@ pub(crate) struct OpenReportState {
     pub(crate) file_path: Option<PathBuf>,
     /// Indicates whether the open report has unsaved in-memory changes.
     pub(crate) dirty: bool,
+    /// Tracks unsaved changes made outside the active view's undo/redo history.
+    model_dirty: bool,
+    /// Tracks whether the active view history is away from its saved revision.
+    view_history_dirty: bool,
     /// Active query tab index within the table/page report view.
     pub(crate) active_query_index: usize,
     /// Runtime state for each named query in report order.
@@ -68,6 +75,13 @@ pub(crate) struct OpenReportState {
     pub(crate) prompt_values: HashMap<String, String>,
     /// Stores runtime prompt validation state keyed by variable name.
     pub(crate) prompt_validation: HashMap<String, PromptValidationStatus>,
+    /// Stores in-memory undo/redo entries for edits made during this session.
+    #[allow(dead_code)]
+    pub(crate) edit_history: EditHistory<ReportEdit>,
+    /// Mirrors whether the active report view currently has an undoable edit.
+    pub(crate) can_undo: bool,
+    /// Mirrors whether the active report view currently has a redoable edit.
+    pub(crate) can_redo: bool,
 }
 
 impl OpenReportState {
@@ -90,6 +104,8 @@ impl OpenReportState {
             active_execution_token: None,
             file_path,
             dirty,
+            model_dirty: dirty,
+            view_history_dirty: false,
             active_query_index: 0,
             query_states,
             runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -98,6 +114,9 @@ impl OpenReportState {
             preview: None,
             prompt_values: HashMap::new(),
             prompt_validation,
+            edit_history: EditHistory::default(),
+            can_undo: false,
+            can_redo: false,
         }
     }
 
@@ -132,6 +151,31 @@ impl OpenReportState {
         }
 
         format!("{}.akh", self.report.title)
+    }
+
+    /// Marks the report dirty for a model edit that is not currently undoable.
+    pub(crate) fn mark_model_dirty(&mut self) {
+        self.model_dirty = true;
+        self.refresh_dirty_flag();
+    }
+
+    /// Updates dirty state reported by the active undo/redo history.
+    pub(crate) fn set_view_history_dirty(&mut self, is_dirty: bool) {
+        self.view_history_dirty = is_dirty;
+        self.refresh_dirty_flag();
+    }
+
+    /// Marks all current report state as saved after a successful write.
+    pub(crate) fn mark_saved(&mut self) {
+        self.model_dirty = false;
+        self.view_history_dirty = false;
+        self.edit_history.mark_saved();
+        self.refresh_dirty_flag();
+    }
+
+    /// Recomputes the public dirty flag from its independent sources.
+    fn refresh_dirty_flag(&mut self) {
+        self.dirty = self.model_dirty || self.view_history_dirty || self.edit_history.is_dirty();
     }
 
     /// Returns the current runtime zoom clamped into the supported range.
@@ -212,7 +256,7 @@ impl OpenReportState {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_RUNTIME_ZOOM_PERCENT, OpenReportState};
-    use crate::state::{QueryPart, ReportDefinition, ReportLayout, ReportQuery};
+    use crate::state::{QueryPart, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery};
     use std::collections::HashMap;
 
     /// Builds a report definition with the requested number of named queries.
@@ -239,6 +283,9 @@ mod tests {
             queries,
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: DEFAULT_RUNTIME_ZOOM_PERCENT,
             prompts: Vec::new(),
         }
@@ -328,6 +375,53 @@ mod tests {
         assert_eq!(
             state.active_query_index, 0,
             "Invalid active query indices should be reset to the first query tab."
+        );
+    }
+
+    /// Checks that view-history dirty state follows the saved revision.
+    #[test]
+    fn open_report_state_tracks_view_history_dirty_relative_to_last_save() {
+        let report = report_with_query_count(1);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+
+        /*
+         * This mirrors the user-visible flow: open clean, edit dirty, save
+         * clean, undo back to the opened content dirty again, then save that
+         * reverted state as the new clean baseline.
+         */
+        assert!(!state.dirty);
+
+        state.set_view_history_dirty(true);
+        assert!(state.dirty);
+
+        state.mark_saved();
+        assert!(!state.dirty);
+
+        state.set_view_history_dirty(true);
+        assert!(state.dirty);
+
+        state.mark_saved();
+        assert!(!state.dirty);
+    }
+
+    /// Checks that model dirty state is not cleared by a clean view history update.
+    #[test]
+    fn open_report_state_combines_model_and_view_history_dirty_sources() {
+        let report = report_with_query_count(1);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+
+        /*
+         * Query edits and prompt edits are not currently routed through the
+         * page-editor history. A later clean page-history notification must not
+         * accidentally hide those unsaved model changes from the window title
+         * or close prompt.
+         */
+        state.mark_model_dirty();
+        state.set_view_history_dirty(false);
+
+        assert!(
+            state.dirty,
+            "A clean view history should not clear unrelated unsaved model edits."
         );
     }
 }

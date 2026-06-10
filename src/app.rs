@@ -14,6 +14,9 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
+use crate::appimage_desktop_integration::{
+    install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
+};
 use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::export::{
     CsvExportOptions,
@@ -21,11 +24,11 @@ use crate::export::{
     dialog::{ExportRequest, show_export_options_dialog},
     xlsx::{XlsxWorksheetExport, export_query_results_to_xlsx},
 };
+use crate::i18n::trc;
 use crate::import::{
     ImportWarning, ImportedReportDraft, PendingImport, fallback_title_from_path,
     safely_import_cognos_report_from_path,
 };
-use crate::i18n::trc;
 use crate::prompt_validation::{
     PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,
 };
@@ -39,14 +42,14 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportDefinition, ReportLayout,
-    ReportPreview, ReportPrompt, ReportQuery, ReportSelection, next_select_all_target,
-    selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
     ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    capabilities_for_state, show_about_window, show_edit_connection_window,
+    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
     show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
     show_prompt_runner_window, unsafe_sql_statement_names,
@@ -349,6 +352,10 @@ pub(crate) enum AppInput {
     MouseWheelZoom { delta_y: f64 },
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
+    /// Installs the optional AppImage desktop integration.
+    InstallDesktopIntegration,
+    /// Makes Akhsia the default application for `.akh` files.
+    SetDefaultDesktopApplication,
 }
 
 /// Stores the application-level actions used by keyboard accelerators.
@@ -424,8 +431,8 @@ mod tests {
         report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::state::{
-        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportDefinition,
-        ReportLayout, ReportQuery,
+        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAttachmentsV1,
+        ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -452,6 +459,9 @@ mod tests {
             queries,
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }
@@ -626,6 +636,49 @@ mod tests {
             "Every query should persist the runtime footer connection override."
         );
     }
+
+    /// Checks that saving preserves embedded attachments from the open report state.
+    #[test]
+    fn report_definition_for_save_preserves_attachments() {
+        /*
+         * Embedded images are now stored in attachments, not just the legacy
+         * asset map. Saving must carry those attachments forward so the
+         * validator sees the same image data that the editor rendered.
+         */
+        let mut report_definition = report_with_queries(vec![connected_report_query(
+            "Query 1",
+            "select 1",
+            "Missing Warehouse",
+        )]);
+        report_definition.attachments.attachments.insert(
+            "image-hash".to_string(),
+            crate::state::ReportAttachmentV1 {
+                source_hash: "image-hash".to_string(),
+                kind: crate::state::ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: Some(100),
+                height: Some(80),
+                data_base64: "data".to_string(),
+                original_filename: Some("image.png".to_string()),
+            },
+        );
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        let saved_report = report_definition_for_save(&open_report);
+
+        assert!(
+            saved_report.attachments.attachments.contains_key("image-hash"),
+            "Saving should preserve the embedded attachment map."
+        );
+    }
 }
 
 #[relm4::component(pub(crate))]
@@ -718,6 +771,25 @@ impl SimpleComponent for AppModel {
         install_main_window_keyboard_handler(&root, sender.input_sender().clone());
         install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
 
+        if should_offer_desktop_integration(&model.state.settings) {
+            let prompt_parent = root.clone();
+            let prompt_settings = model.state.settings.clone();
+            let prompt_sender = sender.input_sender().clone();
+            glib::idle_add_local_once(move || {
+                show_desktop_integration_prompt(
+                    &prompt_parent,
+                    &prompt_settings,
+                    {
+                        let prompt_sender = prompt_sender.clone();
+                        move || {
+                            prompt_sender.emit(AppInput::InstallDesktopIntegration);
+                        }
+                    },
+                    || {},
+                );
+            });
+        }
+
         ComponentParts { model, widgets }
     }
 
@@ -727,10 +799,6 @@ impl SimpleComponent for AppModel {
             AppInput::Shell(output) => match output {
                 ShellOutput::SetMainToolbarVisible(is_visible) => {
                     self.state.ui.show_main_toolbar = is_visible;
-                    self.sync_shell_state();
-                }
-                ShellOutput::SetFormatToolbarVisible(is_visible) => {
-                    self.state.ui.show_format_toolbar = is_visible;
                     self.sync_shell_state();
                 }
                 ShellOutput::SetTableMinimapVisible(is_visible) => {
@@ -750,6 +818,53 @@ impl SimpleComponent for AppModel {
                     query_index,
                 } => {
                     self.select_report_query_tab(report_id, query_index);
+                }
+                ShellOutput::PageLayoutChanged {
+                    report_id,
+                    page_layout,
+                } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.report.page_layout = Some(page_layout);
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageAssetsChanged { report_id, assets } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.report.assets = assets;
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageAttachmentsChanged {
+                    report_id,
+                    attachments,
+                } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.report.attachments = attachments;
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageEditHistoryChanged {
+                    report_id,
+                    can_undo,
+                    can_redo,
+                    is_dirty,
+                } => {
+                    self.update_report_edit_history_state(report_id, can_undo, can_redo, is_dirty);
                 }
             },
             AppInput::Command(command) => self.handle_command(command, &sender),
@@ -784,7 +899,7 @@ impl SimpleComponent for AppModel {
                         .retain(|name, _| prompt_names.contains(name));
                     report.report.prompts = prompts;
                     report.prompt_validation = validate_report_prompts(&report.report).prompts;
-                    report.dirty = true;
+                    report.mark_model_dirty();
                     self.sync_shell_state();
                 }
             }
@@ -876,6 +991,37 @@ impl SimpleComponent for AppModel {
                     self.sync_shell_state();
                 }
             }
+            AppInput::InstallDesktopIntegration => {
+                match install_desktop_integration() {
+                    Ok(result) => {
+                        if let Err(error) = self.preference_store.set_desktop_integration_state(
+                            Some(result.last_ran_utc.clone()),
+                            Some(result.desktop_file_path.display().to_string()),
+                            Some(result.mime_file_path.display().to_string()),
+                        ) {
+                            eprintln!("{error}");
+                        } else {
+                            self.state.settings = self.preference_store.settings().clone();
+                            self.sync_shell_state();
+                        }
+
+                        if !result.warnings.is_empty() {
+                            eprintln!(
+                                "Desktop integration completed with warnings:\n{}",
+                                result.warnings.join("\n")
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                    }
+                }
+            }
+            AppInput::SetDefaultDesktopApplication => {
+                if let Err(error) = set_default_for_akh() {
+                    eprintln!("{error}");
+                }
+            }
         }
     }
 }
@@ -938,7 +1084,7 @@ impl AppModel {
                 if matches!(report.execution_state, ExecutionState::Running { .. }) {
                     report.execution_state = ExecutionState::Idle;
                 }
-                report.dirty = true;
+                report.mark_model_dirty();
             }
         }
 
@@ -1044,17 +1190,16 @@ impl AppModel {
                 .and_then(|report| report.active_query_result())
                 .is_some(),
         );
-        let view_capabilities = capabilities_for_state(&self.state);
         let view_action_state = action_state_for_state(&self.state);
         self.accelerators
             .print_action
             .set_enabled(view_action_state.can_print);
         self.accelerators
             .undo_action
-            .set_enabled(has_loaded_report && view_capabilities.supports_formatting);
+            .set_enabled(has_loaded_report && view_action_state.can_undo);
         self.accelerators
             .redo_action
-            .set_enabled(has_loaded_report && view_capabilities.supports_formatting);
+            .set_enabled(has_loaded_report && view_action_state.can_redo);
         self.accelerators
             .cut_action
             .set_enabled(view_action_state.can_cut);
@@ -1272,7 +1417,13 @@ impl AppModel {
 
                     if let Some(active_report) = self.state.active_report_mut() {
                         apply_saved_runtime_fields(active_report, &report_definition);
-                        active_report.dirty = false;
+                        active_report.mark_saved();
+                        self.shell
+                            .sender()
+                            .send(ShellInput::MarkActiveEditSaved {
+                                report_id: active_report.id,
+                            })
+                            .expect("shell component should stay alive for the app lifetime");
                     }
                     self.sync_shell_state();
                 }
@@ -1334,7 +1485,7 @@ impl AppModel {
                     }
                     active_report.active_schema_name = schema_name;
                     active_report.report.selected_schema = active_report.active_schema_name.clone();
-                    active_report.dirty = true;
+                    active_report.mark_model_dirty();
                     changed_report_id = Some(active_report.id);
                 }
                 self.sync_shell_state();
@@ -1344,6 +1495,18 @@ impl AppModel {
             }
             ShellCommand::Copy => {
                 self.copy_active_report_selection_to_clipboard();
+            }
+            ShellCommand::Undo => {
+                self.shell
+                    .sender()
+                    .send(ShellInput::UndoActiveEdit)
+                    .expect("shell component should stay alive for app lifetime");
+            }
+            ShellCommand::Redo => {
+                self.shell
+                    .sender()
+                    .send(ShellInput::RedoActiveEdit)
+                    .expect("shell component should stay alive for app lifetime");
             }
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
@@ -1355,6 +1518,18 @@ impl AppModel {
                     self.preference_store.settings().clone(),
                     move |key, value| {
                         input_sender.emit(AppInput::PreferenceChanged { key, value });
+                    },
+                    {
+                        let input_sender = sender.input_sender().clone();
+                        move || {
+                            input_sender.emit(AppInput::InstallDesktopIntegration);
+                        }
+                    },
+                    {
+                        let input_sender = sender.input_sender().clone();
+                        move || {
+                            input_sender.emit(AppInput::SetDefaultDesktopApplication);
+                        }
                     },
                 );
             }
@@ -1652,6 +1827,9 @@ impl AppModel {
             queries,
             selected_schema: active_schema_name.clone(),
             layout: ReportLayout::Table,
+            page_layout: None,
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: draft.prompts,
         };
@@ -1788,7 +1966,7 @@ impl AppModel {
         report.prompt_values.clear();
         report.prompt_validation = validate_report_prompts(&report.report).prompts;
         report.sync_query_states_to_report();
-        report.dirty = true;
+        report.mark_model_dirty();
         self.sync_shell_state();
         self.sync_accelerators();
         self.start_report_execution(report_id, sender);
@@ -2223,6 +2401,32 @@ impl AppModel {
         self.sync_accelerators();
     }
 
+    /// Stores undo/redo availability reported by the active report view.
+    fn update_report_edit_history_state(
+        &mut self,
+        report_id: u64,
+        can_undo: bool,
+        can_redo: bool,
+        is_dirty: Option<bool>,
+    ) {
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+
+        report.can_undo = can_undo;
+        report.can_redo = can_redo;
+        if let Some(is_dirty) = is_dirty {
+            report.set_view_history_dirty(is_dirty);
+        }
+        self.sync_shell_state();
+        self.sync_accelerators();
+    }
+
     /// Activates the next open report in window order for the Ctrl+Tab shortcut.
     fn cycle_next_report(&mut self) {
         if self.state.loaded_reports.is_empty() {
@@ -2273,7 +2477,11 @@ impl AppModel {
         {
             report.file_path = Some(path);
             apply_saved_runtime_fields(report, &report_definition);
-            report.dirty = false;
+            report.mark_saved();
+            self.shell
+                .sender()
+                .send(ShellInput::MarkActiveEditSaved { report_id })
+                .expect("shell component should stay alive for the app lifetime");
         }
 
         self.remember_file_dialog_parent("files.last_save_report_dir", &remembered_path);
@@ -2921,6 +3129,9 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.connection_name = saved_definition.connection_name.clone();
     report.report.selected_schema = saved_definition.selected_schema.clone();
     report.report.queries = saved_definition.queries.clone();
+    report.report.page_layout = saved_definition.page_layout.clone();
+    report.report.assets = saved_definition.assets.clone();
+    report.report.attachments = saved_definition.attachments.clone();
     report.report.sync_legacy_query_fields_from_first_query();
 }
 
@@ -3117,7 +3328,10 @@ fn show_import_confirmation_dialog(
                 .and_then(|value| value.to_str())
                 .unwrap_or("Imported Report")
         });
-    let title_template = trc("import.confirm.report_title_prefix", "Report title: {title}");
+    let title_template = trc(
+        "import.confirm.report_title_prefix",
+        "Report title: {title}",
+    );
     let title_label = gtk::Label::new(Some(&title_template.replace("{title}", title)));
     title_label.add_css_class("title-3");
     title_label.set_xalign(0.0);
@@ -3368,10 +3582,8 @@ fn show_missing_connection_warning_dialog(
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label(&trc(
-        "report_open.missing_connection.cancel",
-        "Cancel",
-    ));
+    let cancel_button =
+        gtk::Button::with_label(&trc("report_open.missing_connection.cancel", "Cancel"));
     let continue_button = gtk::Button::with_label(&trc(
         "report_open.missing_connection.load_report",
         "Load Report",

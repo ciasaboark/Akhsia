@@ -126,7 +126,7 @@ impl SimpleComponent for MainToolbarComponent {
                 #[watch]
                 set_visible: capabilities_for_state(&model.state).supports_formatting,
                 #[watch]
-                set_sensitive: action_state_for_state(&model.state).can_format,
+                set_sensitive: action_state_for_state(&model.state).can_undo,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Undo));
                 },
@@ -138,7 +138,7 @@ impl SimpleComponent for MainToolbarComponent {
                 #[watch]
                 set_visible: capabilities_for_state(&model.state).supports_formatting,
                 #[watch]
-                set_sensitive: action_state_for_state(&model.state).can_format,
+                set_sensitive: action_state_for_state(&model.state).can_redo,
                 connect_clicked[sender] => move |_| {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Redo));
                 },

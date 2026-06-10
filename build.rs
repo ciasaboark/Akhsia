@@ -4,6 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "src/build_support.rs"]
+mod build_support;
+
 /// Translation catalogs that must be present and compile successfully.
 ///
 /// The first value is the source `.po` file stem under `po/`. The second value
@@ -23,14 +26,28 @@ const DEV_BUILD_VALUE: &str = "dev";
 
 /// Compiles and verifies gettext catalogs as part of the Rust build.
 fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"));
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"));
+    let target_dir = target_dir(&manifest_dir);
     let locale_dir = generated_locale_dir(&manifest_dir);
+    let font_output_dir = target_dir.join("fonts");
+    let generated_dir = target_dir.join("generated");
+    let font_credits_path = generated_dir.join("font_credits.rs");
 
     println!("cargo:rerun-if-env-changed=AKHSIA_BUILD_TIMESTAMP_UTC");
     println!("cargo:rerun-if-env-changed=AKHSIA_RELEASE_TARGET");
+    println!("cargo:rerun-if-changed=assets/fonts");
     println!("cargo:rerun-if-changed=po");
     println!("cargo:rustc-env=AKHSIA_GETTEXT_DOMAIN={TEXT_DOMAIN}");
     println!("cargo:rustc-env=AKHSIA_LOCALE_DIR={}", locale_dir.display());
+    println!(
+        "cargo:rustc-env=AKHSIA_BUNDLED_FONT_DIR={}",
+        font_output_dir.display()
+    );
+    println!(
+        "cargo:rustc-env=AKHSIA_FONT_CREDITS_RS={}",
+        font_credits_path.display()
+    );
     println!(
         "cargo:rustc-env=AKHSIA_BUILD_TIMESTAMP_UTC={}",
         release_env_value("AKHSIA_BUILD_TIMESTAMP_UTC")
@@ -40,7 +57,22 @@ fn main() {
         release_env_value("AKHSIA_RELEASE_TARGET")
     );
 
+    build_support::stage_bundled_fonts(&manifest_dir, &font_output_dir, &font_credits_path)
+        .unwrap_or_else(|error| panic!("{error}"));
+    build_support::generate_about_credits_json().unwrap_or_else(|error| panic!("{error}"));
     compile_expected_translations(&manifest_dir, &locale_dir);
+}
+
+/// Returns the stable generated target path used by both dev runs and packaging.
+fn target_dir(manifest_dir: &Path) -> PathBuf {
+    /*
+     * OUT_DIR is not stable enough for packagers to collect as a resource.
+     * Writing under target keeps generated binary data out of source control
+     * while giving packaging steps a predictable directory to include.
+     */
+    env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("target"))
 }
 
 /// Reads release metadata supplied by target build scripts.
@@ -50,16 +82,7 @@ fn release_env_value(name: &str) -> String {
 
 /// Returns the stable generated locale path used by both dev runs and packaging.
 fn generated_locale_dir(manifest_dir: &Path) -> PathBuf {
-    /*
-     * OUT_DIR is not stable enough for packagers to collect as a resource.
-     * Writing under target keeps generated binary data out of source control
-     * while giving packaging steps a predictable directory to include.
-     */
-    let target_dir = env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("target"));
-
-    target_dir.join("locale")
+    target_dir(manifest_dir).join("locale")
 }
 
 /// Compiles every expected PO file into the runtime gettext directory.
@@ -69,7 +92,10 @@ fn compile_expected_translations(manifest_dir: &Path, locale_dir: &Path) {
         println!("cargo:rerun-if-changed={}", po_path.display());
 
         if !po_path.is_file() {
-            panic!("missing expected translation catalog: {}", po_path.display());
+            panic!(
+                "missing expected translation catalog: {}",
+                po_path.display()
+            );
         }
 
         let output_dir = locale_dir.join(locale_name).join("LC_MESSAGES");
@@ -119,14 +145,21 @@ fn compile_po_file(po_path: &Path, mo_path: &Path) {
 
 /// Verifies that msgfmt produced a non-empty MO file.
 fn verify_compiled_catalog(mo_path: &Path) {
-    let metadata = fs::metadata(mo_path)
-        .unwrap_or_else(|error| panic!("compiled translation was not created at {}: {error}", mo_path.display()));
+    let metadata = fs::metadata(mo_path).unwrap_or_else(|error| {
+        panic!(
+            "compiled translation was not created at {}: {error}",
+            mo_path.display()
+        )
+    });
 
     if metadata.len() == 0 {
         panic!("compiled translation is empty: {}", mo_path.display());
     }
 
     if mo_path.extension() != Some(OsStr::new("mo")) {
-        panic!("compiled translation has unexpected extension: {}", mo_path.display());
+        panic!(
+            "compiled translation has unexpected extension: {}",
+            mo_path.display()
+        );
     }
 }

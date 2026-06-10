@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -8,7 +9,7 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 mod common;
-mod page;
+pub(crate) mod page_layout;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -17,15 +18,15 @@ use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
-    AppState, ExecutionErrorAction, ExecutionState, QueryResult, ReportLayout, ReportPreview,
-    ReportSelection,
+    AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
+    ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
 
 /// Returns the shell action capabilities for one report layout.
 pub(crate) fn capabilities_for_layout(layout: ReportLayout) -> ReportViewCapabilities {
     match layout {
         ReportLayout::Table => table::CAPABILITIES,
-        ReportLayout::Page => page::CAPABILITIES,
+        ReportLayout::Page => page_layout::CAPABILITIES,
     }
 }
 
@@ -57,6 +58,14 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
         can_paste: capabilities.supports_paste && state.has_active_report(),
         can_find: capabilities.supports_find && state.has_active_report(),
         can_print: capabilities.supports_print && state.has_active_report(),
+        can_undo: state
+            .active_report()
+            .map(|report| report.can_undo)
+            .unwrap_or(false),
+        can_redo: state
+            .active_report()
+            .map(|report| report.can_redo)
+            .unwrap_or(false),
         can_select_all: capabilities.supports_select_all && has_loaded_result,
         can_format: capabilities.supports_formatting && state.has_report_selection(),
     }
@@ -146,6 +155,34 @@ pub(crate) enum WorkspaceInput {
     SelectReportElements(Vec<ReportSelection>),
     /// Selects the active query tab in the current report view.
     SelectQueryTab { report_id: u64, query_index: usize },
+    /// Stores a changed concrete page layout for one report.
+    PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Stores changed embedded assets for one page-layout report.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
+    },
+    /// Stores changed embedded attachments for one page-layout report.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
+    },
+    /// Requests undo from the active rendered report view.
+    UndoActiveEdit,
+    /// Requests redo from the active rendered report view.
+    RedoActiveEdit,
+    /// Updates app-level undo/redo availability for the active rendered report view.
+    PageEditHistoryChanged {
+        report_id: u64,
+        can_undo: bool,
+        can_redo: bool,
+        is_dirty: Option<bool>,
+    },
+    /// Marks the active rendered report view history as saved.
+    MarkActiveEditSaved { report_id: u64 },
 }
 
 /// Reports workspace-level events back to the shell.
@@ -172,6 +209,28 @@ pub(crate) enum WorkspaceOutput {
     ReportSelectionChanged(Vec<ReportSelection>),
     /// Reports that a table-layout query tab was selected.
     QueryTabSelected { report_id: u64, query_index: usize },
+    /// Reports that a page layout changed in the page editor.
+    PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Reports that a page-layout report's embedded assets changed.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
+    },
+    /// Reports that a page-layout report's embedded attachments changed.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
+    },
+    /// Updates app-level undo/redo availability for one rendered report.
+    PageEditHistoryChanged {
+        report_id: u64,
+        can_undo: bool,
+        can_redo: bool,
+        is_dirty: Option<bool>,
+    },
 }
 
 #[relm4::component(pub(crate))]
@@ -433,6 +492,90 @@ impl SimpleComponent for WorkspaceHostComponent {
                     })
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::PageLayoutChanged {
+                report_id,
+                page_layout,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageLayoutChanged {
+                        report_id,
+                        page_layout,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::PageAssetsChanged { report_id, assets } => {
+                sender
+                    .output(WorkspaceOutput::PageAssetsChanged { report_id, assets })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::PageAttachmentsChanged {
+                report_id,
+                attachments,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageAttachmentsChanged {
+                        report_id,
+                        attachments,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::UndoActiveEdit => {
+                if let Some((report_id, can_undo, can_redo, is_dirty)) =
+                    page_layout::undo_active_page_editor()
+                {
+                    sender
+                        .output(WorkspaceOutput::PageEditHistoryChanged {
+                            report_id,
+                            can_undo,
+                            can_redo,
+                            is_dirty: Some(is_dirty),
+                        })
+                        .expect("shell component should stay alive for workspace lifetime");
+                }
+            }
+            WorkspaceInput::RedoActiveEdit => {
+                if let Some((report_id, can_undo, can_redo, is_dirty)) =
+                    page_layout::redo_active_page_editor()
+                {
+                    sender
+                        .output(WorkspaceOutput::PageEditHistoryChanged {
+                            report_id,
+                            can_undo,
+                            can_redo,
+                            is_dirty: Some(is_dirty),
+                        })
+                        .expect("shell component should stay alive for workspace lifetime");
+                }
+            }
+            WorkspaceInput::PageEditHistoryChanged {
+                report_id,
+                can_undo,
+                can_redo,
+                is_dirty,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageEditHistoryChanged {
+                        report_id,
+                        can_undo,
+                        can_redo,
+                        is_dirty,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::MarkActiveEditSaved { report_id } => {
+                if let Some((report_id, can_undo, can_redo, is_dirty)) =
+                    page_layout::mark_active_page_editor_saved(report_id)
+                {
+                    sender
+                        .output(WorkspaceOutput::PageEditHistoryChanged {
+                            report_id,
+                            can_undo,
+                            can_redo,
+                            is_dirty: Some(is_dirty),
+                        })
+                        .expect("shell component should stay alive for workspace lifetime");
+                }
+            }
         }
     }
 }
@@ -540,12 +683,17 @@ impl WorkspaceHostComponent {
             &self.state.view_table_header_style(),
             &self.state.view_table_body_style(),
             active_report.id,
+            active_report.report.page_layout.as_ref(),
+            &active_report.report.assets,
+            &active_report.report.attachments,
+            active_report.file_path(),
             &active_report
                 .report
                 .queries_for_storage()
                 .into_iter()
                 .map(|query| query.name)
                 .collect::<Vec<_>>(),
+            active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
             self.input_sender.clone(),
@@ -898,12 +1046,8 @@ fn active_report_title_visible(state: &AppState) -> bool {
     };
 
     match active_report.report.layout {
-        /*
-         * The table layout owns this preference because the page renderer will
-         * eventually have its own print-oriented title/header behavior.
-         */
         ReportLayout::Table => state.view_table_show_report_title(),
-        ReportLayout::Page => true,
+        ReportLayout::Page => false,
     }
 }
 
@@ -1015,7 +1159,12 @@ fn build_active_report_widget(
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     report_id: u64,
+    page_layout: Option<&PageLayoutV1>,
+    report_assets: &ReportAssetsV1,
+    report_attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
     query_names: &[String],
+    report_title: &str,
     active_query_index: usize,
     query_views: &[TableQueryView<'_>],
     input_sender: relm4::Sender<WorkspaceInput>,
@@ -1049,7 +1198,21 @@ fn build_active_report_widget(
          * persist the preference before the print-oriented renderer lands.
          */
         ReportLayout::Page => BuiltActiveReportWidget {
-            widget: build_placeholder_label("Page layout is not implemented yet.").upcast(),
+            widget: page_layout::build_page_layout_widget(
+                report_id,
+                page_layout,
+                report_assets,
+                report_attachments,
+                report_file_path,
+                report_title,
+                query_names,
+                &query_views
+                    .iter()
+                    .map(|query_view| query_view.result)
+                    .collect::<Vec<_>>(),
+                zoom_percent,
+                input_sender,
+            ),
             query_stack: None,
             query_tab_bar: None,
         },
@@ -1380,6 +1543,156 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-image: none;
             background-color: alpha(@accent_color, 0.20);
             box-shadow: inset 0 -2px @accent_color;
+        }
+
+        box.page-layout-root,
+        box.page-layout-workspace {
+            background-image: none;
+            background-color: alpha(@theme_fg_color, 0.035);
+        }
+
+        box.page-layout-sidebar {
+            border-right: 1px solid alpha(@theme_fg_color, 0.12);
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        box.page-layout-header {
+            padding: 8px 12px;
+            border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        button.page-layout-breadcrumb {
+            font-weight: 700;
+        }
+
+        box.page-set-card {
+            padding: 0;
+            min-width: 210px;
+            border-radius: 8px;
+            border: none;
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        box.page-set-card.page-set-card-selected {
+            background-color: alpha(@accent_color, 0.10);
+            box-shadow: inset 0 0 0 2px alpha(@accent_color, 0.9);
+        }
+
+        button.page-set-corner-action {
+            min-width: 28px;
+            min-height: 28px;
+            padding: 0;
+            border-radius: 999px;
+            background-image: none;
+            background-color: @theme_bg_color;
+            box-shadow: 0 2px 8px alpha(black, 0.24);
+        }
+
+        button.page-set-corner-action.destructive-action {
+            color: @error_color;
+        }
+
+        drawingarea.page-layout-thumbnail {
+            background-image: none;
+            background-color: transparent;
+        }
+
+        drawingarea.page-layout-editor-page {
+            background-image: none;
+            background-color: transparent;
+        }
+
+        box.page-layout-editor-sidebar {
+            border-left: 1px solid alpha(@theme_fg_color, 0.12);
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        box.page-layout-widget-tree {
+            background-image: none;
+            background-color: @theme_bg_color;
+        }
+
+        button.page-layout-tree-icon,
+        menubutton.page-layout-tree-icon {
+            min-width: 28px;
+            min-height: 28px;
+            padding: 0;
+            border: none;
+            border-radius: 6px;
+            background-image: none;
+            background-color: transparent;
+            box-shadow: none;
+        }
+
+        button.page-layout-tree-icon:hover,
+        menubutton.page-layout-tree-icon:hover {
+            background-color: alpha(@accent_color, 0.10);
+        }
+
+        button.page-layout-tree-row {
+            min-height: 28px;
+            padding: 0;
+            border-radius: 6px;
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+        }
+
+        button.page-layout-tree-row:hover {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-hover {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected {
+            background-color: alpha(@accent_color, 0.18);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected.page-layout-tree-row-hover {
+            background-color: alpha(@accent_color, 0.22);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
+            color: @theme_fg_color;
+        }
+
+        label.page-layout-tree-row-label {
+            padding: 4px 8px;
+            border-radius: 4px;
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-hover label.page-layout-tree-row-label {
+            background-color: alpha(@accent_color, 0.08);
+        }
+
+        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
+            background-color: alpha(@accent_color, 0.18);
+        }
+
+        label.page-layout-tree-branch {
+            padding: 0;
+            color: alpha(@theme_fg_color, 0.35);
+            font-family: monospace;
+        }
+
+        label.page-layout-validation-error {
+            color: @error_color;
+        }
+
+        box.page-layout-details {
+            padding: 14px;
+            border-radius: 8px;
+            border: 1px solid alpha(@theme_fg_color, 0.14);
+            background-image: none;
+            background-color: @theme_bg_color;
         }
         ",
     );

@@ -2,15 +2,23 @@
 
 ## Overview
 
-Akhsia report files use the `.akh` extension and are stored as JSON.
+Akhsia report files use the `.akh` extension.
 
-The format is versioned. Newer releases of Akhsia may add fields or change
-internal structure, but they must continue to support importing older report
-files through explicit version-specific import functions.
+Modern `.akh` files are stored as a binary wrapper that contains the JSON
+report payload. The wrapper format is documented in
+[akh-wrapper-file-format.md](akh-wrapper-file-format.md).
+
+The logical report payload is still JSON and remains versioned. Newer releases
+of Akhsia may add fields or change internal structure, but they must continue
+to support importing older report payloads through explicit version-specific
+import functions.
+
+Legacy unwrapped JSON `.akh` files are still accepted on import for
+compatibility.
 
 ## Goals
 
-- Keep report files self-contained and easy to inspect.
+- Keep report payloads self-contained and easy to inspect.
 - Store enough metadata to reopen and understand a report later.
 - Avoid leaking credentials or environment-specific connection details.
 - Support forward development through explicit format version upgrades.
@@ -318,6 +326,62 @@ When loading a file, the importer should validate:
 
 Importers should reject files that are structurally invalid for their declared
 version.
+
+## V5 Report Layout Data
+
+Version 5 stores `report.layout` as a tagged object. Table reports use
+`{ "kind": "table", ... }`; page reports use `{ "kind": "page", ... }`.
+
+### Page layout defaults
+
+Newly saved page reports use deterministic page layout defaults until the page
+editor stores full object edits in the in-memory report model:
+
+- default paper size is US Letter
+- default orientation is portrait
+- default margins are `0.25in` on every side
+- default page definition dimensions are `612 x 792` PDF points
+- default generated page layout contains one title frame, one generated date
+  frame, one divider line, and one query table
+
+### Page object references
+
+Page objects can reference other report data by stable IDs or names:
+
+- image frame objects reference `assets.images` by `asset_id`
+- query table objects reference `queries` by `query_name`
+- object IDs must be unique within a page layout
+
+### Page object geometry
+
+Page objects store their geometry in a `frame` object:
+
+- `origin` identifies which frame point `x` and `y` describe
+- `x` and `y` store the selected origin point coordinate
+- `width` and `height` store the object size
+
+Supported frame origins are:
+
+- `top_left`
+- `top_center`
+- `top_right`
+- `center_left`
+- `center`
+- `center_right`
+- `bottom_left`
+- `bottom_center`
+- `bottom_right`
+
+All frame lengths are stored as `{ "value": number, "unit": string }`.
+Supported length units are:
+
+- `in` for inches
+- `mm` for millimeters
+- `pt` for typographic points
+
+Fresh v5 saves write `frame`. Imports may still accept the earlier draft
+`bounds` object as a compatibility fallback and convert it to a `top_left`
+frame.
 
 ## Recommended Rust Model Layout
 

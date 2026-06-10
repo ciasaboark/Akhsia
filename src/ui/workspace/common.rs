@@ -52,6 +52,10 @@ pub(crate) struct ReportViewActionState {
     pub(crate) can_find: bool,
     /// Whether the view can currently print rendered content.
     pub(crate) can_print: bool,
+    /// Whether the active report view can currently undo the latest edit.
+    pub(crate) can_undo: bool,
+    /// Whether the active report view can currently redo the latest undone edit.
+    pub(crate) can_redo: bool,
     /// Whether the view can currently select all rendered content.
     pub(crate) can_select_all: bool,
     /// Whether the view can currently format the active selection.

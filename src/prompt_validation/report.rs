@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::state::{QueryPart, ReportDefinition};
+use crate::state::{QueryPart, ReportAttachmentsV1, ReportDefinition};
 
 use super::{PromptValidationReport, PromptValidationStatus, validate_prompt};
 
@@ -146,8 +146,8 @@ fn collect_prompt_names_for_query(
 mod tests {
     use crate::prompt_validation::{PromptValidationStatus, validate_prompt_references};
     use crate::state::{
-        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportDefinition, ReportLayout,
-        ReportPrompt, ReportQuery,
+        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportAttachmentsV1,
+        ReportAssetsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
 
     use super::validate_report_prompts;
@@ -267,6 +267,9 @@ mod tests {
             queries: Vec::new(),
             selected_schema: None,
             layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             prompts: Vec::new(),
         }

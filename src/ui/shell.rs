@@ -2,12 +2,12 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::state::{AppState, ReportPreview, ReportSelection};
+use crate::state::{AppState, PageLayoutV1, ReportPreview, ReportSelection};
 
 use super::{
-    FormatToolbarComponent, FormatToolbarInput, MainToolbarComponent, MainToolbarInput,
-    MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState, ShellCommand, StatusBarComponent,
-    StatusBarInput, StatusBarOutput, WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput,
+    MainToolbarComponent, MainToolbarInput, MenuBarComponent, MenuBarInput, MenuBarOutput,
+    MenuBarState, ShellCommand, StatusBarComponent, StatusBarInput, StatusBarOutput,
+    WorkspaceHostComponent, WorkspaceInput, WorkspaceOutput,
 };
 
 /// Renders the main desktop shell and coordinates its nested UI components.
@@ -15,7 +15,6 @@ pub(crate) struct ShellComponent {
     state: AppState,
     menu_bar: Controller<MenuBarComponent>,
     main_toolbar: Controller<MainToolbarComponent>,
-    format_toolbar: Controller<FormatToolbarComponent>,
     workspace: Controller<WorkspaceHostComponent>,
     status_bar: Controller<StatusBarComponent>,
 }
@@ -29,12 +28,16 @@ pub(crate) enum ShellInput {
     Menu(MenuBarOutput),
     /// Handles commands triggered from the main toolbar.
     MainToolbarCommand(ShellCommand),
-    /// Handles commands triggered from the format toolbar.
-    FormatToolbarCommand(ShellCommand),
     /// Handles output originating from the status bar.
     StatusBar(StatusBarOutput),
     /// Handles output originating from the workspace host.
     Workspace(WorkspaceOutput),
+    /// Requests undo from the active workspace view.
+    UndoActiveEdit,
+    /// Requests redo from the active workspace view.
+    RedoActiveEdit,
+    /// Marks the active workspace edit history as saved.
+    MarkActiveEditSaved { report_id: u64 },
 }
 
 /// Reports shell events to the top-level application component.
@@ -42,8 +45,6 @@ pub(crate) enum ShellInput {
 pub(crate) enum ShellOutput {
     /// Requests a change in main toolbar visibility.
     SetMainToolbarVisible(bool),
-    /// Requests a change in format toolbar visibility.
-    SetFormatToolbarVisible(bool),
     /// Requests a change in table minimap visibility.
     SetTableMinimapVisible(bool),
     /// Reports a shell command invocation.
@@ -57,6 +58,28 @@ pub(crate) enum ShellOutput {
     ReportSelectionChanged(Vec<ReportSelection>),
     /// Reports that a table-layout query tab was selected.
     QueryTabSelected { report_id: u64, query_index: usize },
+    /// Reports that a page layout changed in the page editor.
+    PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Reports that a page-layout report's embedded assets changed.
+    PageAssetsChanged {
+        report_id: u64,
+        assets: crate::state::ReportAssetsV1,
+    },
+    /// Reports that a page-layout report's embedded attachments changed.
+    PageAttachmentsChanged {
+        report_id: u64,
+        attachments: crate::state::ReportAttachmentsV1,
+    },
+    /// Reports updated undo/redo availability for one report view.
+    PageEditHistoryChanged {
+        report_id: u64,
+        can_undo: bool,
+        can_redo: bool,
+        is_dirty: Option<bool>,
+    },
 }
 
 #[relm4::component(pub(crate))]
@@ -81,13 +104,6 @@ impl SimpleComponent for ShellComponent {
                 set_orientation: gtk::Orientation::Vertical,
                 #[watch]
                 set_visible: model.state.ui.show_main_toolbar,
-            },
-
-            #[name(format_toolbar_host)]
-            gtk::Box {
-                set_orientation: gtk::Orientation::Vertical,
-                #[watch]
-                set_visible: model.state.ui.show_format_toolbar,
             },
 
             gtk::Separator {
@@ -124,9 +140,6 @@ impl SimpleComponent for ShellComponent {
         let main_toolbar = MainToolbarComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), ShellInput::MainToolbarCommand);
-        let format_toolbar = FormatToolbarComponent::builder()
-            .launch(state.clone())
-            .forward(sender.input_sender(), ShellInput::FormatToolbarCommand);
         let workspace = WorkspaceHostComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), ShellInput::Workspace);
@@ -138,7 +151,6 @@ impl SimpleComponent for ShellComponent {
             state,
             menu_bar,
             main_toolbar,
-            format_toolbar,
             workspace,
             status_bar,
         };
@@ -149,9 +161,6 @@ impl SimpleComponent for ShellComponent {
         widgets
             .main_toolbar_host
             .append(model.main_toolbar.widget());
-        widgets
-            .format_toolbar_host
-            .append(model.format_toolbar.widget());
         widgets.workspace_host.append(model.workspace.widget());
         widgets.status_host.append(model.status_bar.widget());
 
@@ -173,13 +182,6 @@ impl SimpleComponent for ShellComponent {
                         .expect("app component should stay alive for shell lifetime");
                     self.push_child_state();
                 }
-                MenuBarOutput::SetFormatToolbarVisible(is_visible) => {
-                    self.state.ui.show_format_toolbar = is_visible;
-                    sender
-                        .output(ShellOutput::SetFormatToolbarVisible(is_visible))
-                        .expect("app component should stay alive for shell lifetime");
-                    self.push_child_state();
-                }
                 MenuBarOutput::SetTableMinimapVisible(is_visible) => {
                     self.state.settings.view.table_layout.show_minimap = is_visible;
                     sender
@@ -193,7 +195,7 @@ impl SimpleComponent for ShellComponent {
                         .expect("app component should stay alive for shell lifetime");
                 }
             },
-            ShellInput::MainToolbarCommand(command) | ShellInput::FormatToolbarCommand(command) => {
+            ShellInput::MainToolbarCommand(command) => {
                 sender
                     .output(ShellOutput::Command(command))
                     .expect("app component should stay alive for shell lifetime");
@@ -270,12 +272,72 @@ impl SimpleComponent for ShellComponent {
                         })
                         .expect("app component should stay alive for shell lifetime");
                 }
+                WorkspaceOutput::PageLayoutChanged {
+                    report_id,
+                    page_layout,
+                } => {
+                    sender
+                        .output(ShellOutput::PageLayoutChanged {
+                            report_id,
+                            page_layout,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageEditHistoryChanged {
+                    report_id,
+                    can_undo,
+                    can_redo,
+                    is_dirty,
+                } => {
+                    sender
+                        .output(ShellOutput::PageEditHistoryChanged {
+                            report_id,
+                            can_undo,
+                            can_redo,
+                            is_dirty,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageAssetsChanged { report_id, assets } => {
+                    sender
+                        .output(ShellOutput::PageAssetsChanged { report_id, assets })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageAttachmentsChanged {
+                    report_id,
+                    attachments,
+                } => {
+                    sender
+                        .output(ShellOutput::PageAttachmentsChanged {
+                            report_id,
+                            attachments,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
                 WorkspaceOutput::Command(command) => {
                     sender
                         .output(ShellOutput::Command(command))
                         .expect("app component should stay alive for shell lifetime");
                 }
             },
+            ShellInput::UndoActiveEdit => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::UndoActiveEdit)
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
+            ShellInput::RedoActiveEdit => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::RedoActiveEdit)
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
+            ShellInput::MarkActiveEditSaved { report_id } => {
+                self.workspace
+                    .sender()
+                    .send(WorkspaceInput::MarkActiveEditSaved { report_id })
+                    .expect("workspace component should stay alive for shell lifetime");
+            }
         }
     }
 }
@@ -295,10 +357,6 @@ impl ShellComponent {
             .sender()
             .send(MainToolbarInput::SyncState(self.state.clone()))
             .expect("main toolbar component should stay alive for shell lifetime");
-        self.format_toolbar
-            .sender()
-            .send(FormatToolbarInput::SyncState(self.state.clone()))
-            .expect("format toolbar component should stay alive for shell lifetime");
         self.workspace
             .sender()
             .send(WorkspaceInput::SyncState(self.state.clone()))
