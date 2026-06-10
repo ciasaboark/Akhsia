@@ -56,8 +56,8 @@ use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKi
 use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, QueryResult,
-    PageLayoutEdit, PageObjectKindV1, PageObjectV1, PageSetupV1,
+    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageUnitSystemV1,
+    QueryResult, PageLayoutEdit, PageObjectKindV1, PageObjectV1, PageSetupV1,
     QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentsV1, ReportAssetsV1,
     StrokeV1, TextAlignmentV1, WatermarkObjectV1, WatermarkPresetV1,
     TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
@@ -1412,6 +1412,7 @@ mod tests {
                 width: LengthV1::millimeters(210.0),
                 height: LengthV1::millimeters(297.0),
             },
+            unit_system: PageUnitSystemV1::Metric,
             ..PageSetupV1::default()
         };
         let us_setup = PageSetupV1::default();

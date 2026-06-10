@@ -10,8 +10,8 @@
 - Ticket 16: complete (vertical centering helper added, applied to editor and renderer paths)
 - Ticket 17: complete (dead-code cleanup finished; focused verification passed)
 - Ticket 18: complete (query-table preview now preserves saved styles and measured widths)
-- Ticket 19: pending verification fix
-- Plan status: open
+- Ticket 19: complete (grid-snap test fixture now sets metric units explicitly)
+- Plan status: complete
 
 ## Goal
 Replace the remaining Cairo text-extents-based text measurement code with a shared Pango-based text layout path.
@@ -69,7 +69,7 @@ The new path must keep the current report-unit model intact:
 - [x] [16-text-layout-vertical-centering.md](./16-text-layout-vertical-centering.md)
 - [x] [17-dead-code-cleanup.md](./17-dead-code-cleanup.md)
 - [x] [18-query-table-editor-preview-style-preservation-and-width-alignment.md](./18-query-table-editor-preview-style-preservation-and-width-alignment.md)
-- [ ] [19-grid-snap-test-fixture-fix.md](./19-grid-snap-test-fixture-fix.md)
+- [x] [19-grid-snap-test-fixture-fix.md](./19-grid-snap-test-fixture-fix.md)
 
 ## Required Order
 
