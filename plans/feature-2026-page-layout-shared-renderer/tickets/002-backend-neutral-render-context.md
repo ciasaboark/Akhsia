@@ -14,12 +14,12 @@ Define the shared page-render context that every widget renderer receives withou
 
 ## Checklist
 
-- [ ] Add the shared render context type.
-- [ ] Add the constructor from the render plan and derived page data.
-- [ ] Add the page-label helper.
-- [ ] Add doc comments on the new type and helpers.
-- [ ] Add unit tests for context data and backend-neutrality.
-- [ ] Commit the changes after verification.
+- [x] Add the shared render context type.
+- [x] Add the constructor from the render plan and derived page data.
+- [x] Add the page-label helper.
+- [x] Add doc comments on the new type and helpers.
+- [x] Add unit tests for context data and backend-neutrality.
+- [x] Commit the changes after verification.
 
 ## Tests
 

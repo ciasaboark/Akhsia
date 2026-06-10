@@ -12,4 +12,5 @@ pub(crate) mod viewer_zoom;
 pub(crate) mod preview;
 pub(crate) mod render_plan;
 pub(crate) mod render_target;
+pub(crate) mod render_context;
 pub(crate) mod query_table;
