@@ -9,7 +9,9 @@
 - Ticket 15: complete (measurement callback now returns width instead of height)
 - Ticket 16: complete (vertical centering helper added, applied to editor and renderer paths)
 - Ticket 17: complete (dead-code cleanup finished; focused verification passed)
-- Plan status: complete
+- Ticket 18: complete (query-table preview now preserves saved styles and measured widths)
+- Ticket 19: pending verification fix
+- Plan status: open
 
 ## Goal
 Replace the remaining Cairo text-extents-based text measurement code with a shared Pango-based text layout path.
@@ -45,6 +47,7 @@ The new path must keep the current report-unit model intact:
 - Tickets `12` and `13` are the renderer PDF milestones.
 - Ticket `14` is the final integration and verification milestone.
 - Tickets `15` through `17` are the post-review correction and cleanup milestone.
+- Tickets `18` and `19` are the post-review bugfix and verification follow-up milestone.
 
 ## Ticket Queue
 
@@ -65,6 +68,8 @@ The new path must keep the current report-unit model intact:
 - [x] [15-query-table-preview-measurement-and-alignment-fix.md](./15-query-table-preview-measurement-and-alignment-fix.md)
 - [x] [16-text-layout-vertical-centering.md](./16-text-layout-vertical-centering.md)
 - [x] [17-dead-code-cleanup.md](./17-dead-code-cleanup.md)
+- [x] [18-query-table-editor-preview-style-preservation-and-width-alignment.md](./18-query-table-editor-preview-style-preservation-and-width-alignment.md)
+- [ ] [19-grid-snap-test-fixture-fix.md](./19-grid-snap-test-fixture-fix.md)
 
 ## Required Order
 
@@ -85,6 +90,8 @@ The new path must keep the current report-unit model intact:
 15. `15-query-table-preview-measurement-and-alignment-fix.md`
 16. `16-text-layout-vertical-centering.md`
 17. `17-dead-code-cleanup.md`
+18. `18-query-table-editor-preview-style-preservation-and-width-alignment.md`
+19. `19-grid-snap-test-fixture-fix.md`
 
 ## Notes
 
@@ -96,3 +103,4 @@ The new path must keep the current report-unit model intact:
 - The renderer preview and PDF paths should share the same measurement and alignment rules so preview and export stay visually consistent.
 - The plan should avoid adding third-party dependencies unless a human explicitly approves one.
 - The watermark, query-table, and renderer work are intentionally split so each ticket stays small and deterministic for a zero-temperature local agent.
+- Follow-up tickets should prefer the smallest fix that restores correctness and verification without reworking unrelated code.

@@ -7,13 +7,14 @@ use relm4::gtk;
 use relm4::gtk::pango;
 use pangocairo::functions as pangocairo;
 
+use crate::app_settings::TableTextStylePreference;
 use crate::ui::workspace::page_layout::common::query_table::{
     paginate_query_table_columns, query_table_column_widths, query_table_page_count,
     query_table_rows_for_page_slice, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
     QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_alignment_offset, PangoTextLayoutSpec,
+    build_pango_text_layout, PangoTextLayoutSpec,
 };
 use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryResult, QueryTableFrameObjectV1, RectV1, ResultRow,
@@ -31,35 +32,70 @@ fn query_table_visible_rows<'a>(
 }
 
 /// Returns a Pango layout specification for query-table header cells.
-fn query_table_header_layout_spec(label: &str, width: f64) -> PangoTextLayoutSpec {
+fn query_table_header_layout_spec(
+    label: &str,
+    width: f64,
+    style: &TableTextStylePreference,
+) -> PangoTextLayoutSpec {
+    let style = &style.style;
     PangoTextLayoutSpec {
         text: label.to_string(),
         width_points: width,
-        font_family: None,
-        font_size_pt: 12.0,
-        bold: true,
-        italic: false,
-        underline: false,
-        alignment: TextAlignmentV1::Left,
+        font_family: style.font_family.clone(),
+        font_size_pt: style.size_pt.filter(|value| value.is_finite()).unwrap_or(12.0),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        alignment: style.alignment,
         wrap: false,
         ellipsize: pango::EllipsizeMode::End,
     }
 }
 
 /// Returns a Pango layout specification for query-table body cells.
-fn query_table_cell_layout_spec(text: &str, width: f64, alignment: TextAlignmentV1) -> PangoTextLayoutSpec {
+fn query_table_cell_layout_spec(
+    text: &str,
+    width: f64,
+    style: &TableTextStylePreference,
+) -> PangoTextLayoutSpec {
+    let style = &style.style;
     PangoTextLayoutSpec {
         text: text.to_string(),
         width_points: width,
-        font_family: None,
-        font_size_pt: 12.0,
-        bold: false,
-        italic: false,
-        underline: false,
-        alignment,
+        font_family: style.font_family.clone(),
+        font_size_pt: style.size_pt.filter(|value| value.is_finite()).unwrap_or(12.0),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        alignment: style.alignment,
         wrap: false,
         ellipsize: pango::EllipsizeMode::End,
     }
+}
+
+/// Returns the measured widths that correspond to one visible page slice.
+fn query_table_page_widths<'a>(
+    all_columns: &'a [crate::state::QueryTableColumnV1],
+    page_columns: &[&'a crate::state::QueryTableColumnV1],
+    all_widths: &'a [f64],
+) -> &'a [f64] {
+    let Some(first_column) = page_columns.first() else {
+        return &all_widths[0..0];
+    };
+
+    let visible_columns: Vec<&crate::state::QueryTableColumnV1> = all_columns
+        .iter()
+        .filter(|column| column.visible)
+        .collect();
+    let Some(start_index) = visible_columns
+        .iter()
+        .position(|candidate| std::ptr::eq(*candidate, *first_column))
+    else {
+        return &all_widths[0..0];
+    };
+
+    let end_index = start_index.saturating_add(page_columns.len()).min(all_widths.len());
+    &all_widths[start_index..end_index]
 }
 
 /// Converts a stored page-object rectangle into point coordinates for rendering.
@@ -138,7 +174,9 @@ pub(crate) fn draw_query_table_widget(
         minimum_width,
     );
 
-    for (column, &width) in columns.iter().zip(column_widths.iter()) {
+    let page_column_widths = query_table_page_widths(&query_table.table.columns, columns, &column_widths);
+
+    for (column, &width) in columns.iter().zip(page_column_widths.iter()) {
         let width = width.max(1.0);
         context.set_source_rgba(0.94, 0.96, 0.99, if page_index > 0 { 0.84 } else { 1.0 });
         context.rectangle(cursor_x, rect.y, width, header_height);
@@ -148,7 +186,7 @@ pub(crate) fn draw_query_table_widget(
 
         let layout = build_pango_text_layout(
             pango_context,
-            &query_table_header_layout_spec(&column.label, width),
+            &query_table_header_layout_spec(&column.label, width, &column.header_style),
         );
 
         context.save().ok();
@@ -167,8 +205,8 @@ pub(crate) fn draw_query_table_widget(
         }
 
         let mut cell_x = rect.x;
-        for (column_offset, column) in columns.iter().enumerate() {
-            let width = column.width.max(1.0);
+        for (column_offset, (column, &width)) in columns.iter().zip(page_column_widths.iter()).enumerate() {
+            let width = width.max(1.0);
             context.set_source_rgba(1.0, 1.0, 1.0, if page_index > 0 { 0.82 } else { 1.0 });
             context.rectangle(cell_x, row_top, width, row_height);
             let _ = context.fill_preserve();
@@ -184,7 +222,7 @@ pub(crate) fn draw_query_table_widget(
 
             let layout = build_pango_text_layout(
                 pango_context,
-                &query_table_cell_layout_spec(&cell_text, width, column.header_style.style.alignment),
+                &query_table_cell_layout_spec(&cell_text, width, &column.body_style),
             );
 
             context.save().ok();
@@ -229,11 +267,16 @@ pub(crate) fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64
 #[cfg(test)]
 mod tests {
     use relm4::gtk::pango;
-    
-    use super::{query_table_cell_layout_spec, query_table_header_layout_spec, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS};
-    use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow, TextAlignmentV1};
-    use crate::ui::workspace::page_layout::common::query_table::query_table_column_widths;
-    use crate::ui::workspace::page_layout::common::text_layout::{build_pango_text_layout, PangoTextLayoutSpec};
+
+    use super::{
+        query_table_cell_layout_spec, query_table_header_layout_spec,
+        query_table_page_widths, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
+        QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS,
+    };
+    use crate::app_settings::{TableTextStylePreference, TextStyleConfig};
+    use crate::state::{
+        QueryResult, QueryTableColumnV1, ResultCell, ResultColumn, ResultRow, TextAlignmentV1,
+    };
 
     /// Confirms query-table preview rows are sliced to the first visible body page.
     #[test]
@@ -284,8 +327,9 @@ mod tests {
     fn query_table_header_layout_spec_uses_the_measured_column_width() {
         let label = "Column Header";
         let width = 150.0;
+        let style = TableTextStylePreference::default();
 
-        let spec = query_table_header_layout_spec(label, width);
+        let spec = query_table_header_layout_spec(label, width, &style);
 
         assert_eq!(spec.text, label, "Text should match the label.");
         assert_eq!(spec.width_points, width, "Width should match the measured column width.");
@@ -293,15 +337,54 @@ mod tests {
 
     /// Confirms the header layout spec preserves alignment and style flags.
     #[test]
-    fn query_table_header_layout_spec_preserves_alignment_and_style_flags() {
-        let spec = query_table_header_layout_spec("Test", 100.0);
+    fn query_table_layout_specs_preserve_saved_header_and_body_styles() {
+        let header_style = TableTextStylePreference {
+            enabled: true,
+            style: TextStyleConfig {
+                font_family: Some("Serif".to_string()),
+                size_pt: Some(14.0),
+                bold: true,
+                italic: true,
+                underline: true,
+                text_color: "#111111".to_string(),
+                background_color: "#eeeeee".to_string(),
+                alignment: TextAlignmentV1::Right,
+            },
+        };
+        let body_style = TableTextStylePreference {
+            enabled: true,
+            style: TextStyleConfig {
+                font_family: Some("Sans".to_string()),
+                size_pt: Some(10.0),
+                bold: false,
+                italic: true,
+                underline: false,
+                text_color: "#222222".to_string(),
+                background_color: "#ffffff".to_string(),
+                alignment: TextAlignmentV1::Center,
+            },
+        };
 
-        assert_eq!(spec.bold, true, "Header should be bold.");
-        assert_eq!(spec.italic, false, "Header should not be italic.");
-        assert_eq!(spec.underline, false, "Header should not be underlined.");
-        assert_eq!(spec.alignment, TextAlignmentV1::Left, "Header should use left alignment.");
-        assert_eq!(spec.wrap, false, "Header should not wrap.");
-        assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Header should use end ellipsization.");
+        let header_spec = query_table_header_layout_spec("Header", 120.0, &header_style);
+        let body_spec = query_table_cell_layout_spec("Body", 90.0, &body_style);
+
+        assert_eq!(header_spec.font_family.as_deref(), Some("Serif"));
+        assert_eq!(header_spec.font_size_pt, 14.0);
+        assert!(header_spec.bold, "Header bold should be preserved.");
+        assert!(header_spec.italic, "Header italic should be preserved.");
+        assert!(header_spec.underline, "Header underline should be preserved.");
+        assert_eq!(header_spec.alignment, TextAlignmentV1::Right);
+        assert_eq!(header_spec.wrap, false, "Header should not wrap.");
+        assert_eq!(header_spec.ellipsize, pango::EllipsizeMode::End);
+
+        assert_eq!(body_spec.font_family.as_deref(), Some("Sans"));
+        assert_eq!(body_spec.font_size_pt, 10.0);
+        assert!(!body_spec.bold, "Body bold should be preserved.");
+        assert!(body_spec.italic, "Body italic should be preserved.");
+        assert!(!body_spec.underline, "Body underline should be preserved.");
+        assert_eq!(body_spec.alignment, TextAlignmentV1::Center);
+        assert_eq!(body_spec.wrap, false, "Body should not wrap.");
+        assert_eq!(body_spec.ellipsize, pango::EllipsizeMode::End);
     }
 
     /// Confirms the cell layout spec uses the measured column width.
@@ -309,13 +392,27 @@ mod tests {
     fn query_table_cell_layout_spec_clips_to_the_cell_bounds() {
         let text = "Very long text that should be clipped";
         let width = 100.0;
-        let alignment = TextAlignmentV1::Center;
+        let style = TableTextStylePreference {
+            enabled: true,
+            style: TextStyleConfig {
+                font_family: Some("Sans".to_string()),
+                size_pt: Some(12.0),
+                bold: false,
+                italic: false,
+                underline: false,
+                text_color: "#222222".to_string(),
+                background_color: "#ffffff".to_string(),
+                alignment: TextAlignmentV1::Center,
+            },
+        };
 
-        let spec = query_table_cell_layout_spec(text, width, alignment);
+        let spec = query_table_cell_layout_spec(text, width, &style);
 
         assert_eq!(spec.text, text, "Text should match the cell content.");
         assert_eq!(spec.width_points, width, "Width should match the measured cell width.");
-        assert_eq!(spec.alignment, alignment, "Alignment should be preserved.");
+        assert_eq!(spec.font_family.as_deref(), Some("Sans"));
+        assert_eq!(spec.font_size_pt, 12.0);
+        assert_eq!(spec.alignment, TextAlignmentV1::Center, "Alignment should be preserved.");
         assert_eq!(spec.wrap, false, "Cell should not wrap.");
         assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Cell should use end ellipsization.");
     }
@@ -338,58 +435,19 @@ mod tests {
 
         assert!(visible_rows.is_empty(), "Empty result should have no visible rows.");
     }
-
-
-
-    /// Confirms header and body cells share the same measured widths so the table stays aligned.
     #[test]
-    fn query_table_header_and_body_cells_share_the_same_measured_widths() {
+    fn query_table_body_cells_use_the_measured_column_widths() {
         let columns = vec![
-            crate::state::QueryTableColumnV1::field("a".to_string(), "field-a".to_string(), "Header A".to_string()),
-            crate::state::QueryTableColumnV1::field("b".to_string(), "field-b".to_string(), "Header B".to_string()),
+            QueryTableColumnV1::field("a".to_string(), "field-a".to_string(), "Header A".to_string()),
+            QueryTableColumnV1::field("b".to_string(), "field-b".to_string(), "Header B".to_string()),
+            QueryTableColumnV1::field("c".to_string(), "field-c".to_string(), "Header C".to_string()),
         ];
-        let rows = vec![
-            ResultRow {
-                values: vec![
-                    ResultCell::value("row1-a".to_string()),
-                    ResultCell::value("row1-b".to_string()),
-                ],
-            },
-        ];
-        
-        let pango_context = pango::Context::new();
-        let horizontal_padding = 10.0;
-        let minimum_width = 50.0;
-        
-        let column_widths: Vec<f64> = query_table_column_widths(
-            &columns,
-            &rows,
-            |text| {
-                let layout = build_pango_text_layout(
-                    &pango_context,
-                    &PangoTextLayoutSpec {
-                        text: text.to_string(),
-                        width_points: 1000.0,
-                        font_family: None,
-                        font_size_pt: 12.0,
-                        bold: false,
-                        italic: false,
-                        underline: false,
-                        alignment: TextAlignmentV1::Left,
-                        wrap: false,
-                        ellipsize: pango::EllipsizeMode::None,
-                    },
-                );
-                let (width, _height) = layout.pixel_size();
-                width as f64
-            },
-            horizontal_padding,
-            minimum_width,
-        );
-        
-        assert_eq!(column_widths.len(), 2, "Should have one width per visible column.");
-        assert!(column_widths[0] > 0.0, "First column width should be positive.");
-        assert!(column_widths[1] > 0.0, "Second column width should be positive.");
+        let all_widths = vec![101.0, 202.0, 303.0];
+        let page_columns = vec![&columns[1], &columns[2]];
+
+        let page_widths = query_table_page_widths(&columns, &page_columns, &all_widths);
+
+        assert_eq!(page_widths, &[202.0, 303.0]);
     }
 }
 
