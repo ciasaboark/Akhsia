@@ -272,6 +272,53 @@ pub fn page_render_targets_for_plan(plan: &PageRenderPlanV1) -> Vec<PageRenderTa
     targets
 }
 
+/// Returns the continuation count for a page with the given page_id.
+///
+/// This helper returns how many derived pages share the same `page_id` as the
+/// requested target, which indicates how many continuation slices exist for that page.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan to search.
+/// * `page_id` - The page ID to count continuations for.
+pub fn page_render_continuation_count(plan: &PageRenderPlanV1, page_id: &str) -> usize {
+    plan.pages.iter().filter(|p| p.page_id == page_id).count()
+}
+
+/// Returns whether a page render target exists in the plan.
+///
+/// This helper checks if the requested target matches exactly one derived page
+/// in the render plan. It verifies that:
+/// - The page_id exists in the plan
+/// - The continuation_index is within the range of available continuations
+/// - The page_index matches the page at that continuation position
+///
+/// # Arguments
+///
+/// * `plan` - The render plan to search.
+/// * `target` - The page render target to check.
+pub fn page_render_target_exists(plan: &PageRenderPlanV1, target: &PageRenderTargetV1) -> bool {
+    // Find all pages with matching page_id
+    let pages: Vec<&PageRenderPageV1> = plan
+        .pages
+        .iter()
+        .filter(|p| p.page_id == target.page_id)
+        .collect();
+
+    if pages.is_empty() {
+        return false;
+    }
+
+    // Check continuation index is valid
+    if target.continuation_index >= pages.len() {
+        return false;
+    }
+
+    // Check page_index matches
+    let expected_page_index = pages[target.continuation_index].page_index;
+    target.page_index == expected_page_index
+}
+
 /// Validates that a page render target exists in the plan.
 ///
 /// Returns `PageRenderError` if the page ID is not found or if the continuation
@@ -680,5 +727,155 @@ mod tests {
         let target = PageRenderTargetV1::new("page-1", 0, 2);
         assert!(validate_page_render_target(&plan, &target).is_err());
         assert!(page_render_page_for_target(&plan, &target).is_err());
+    }
+
+    #[test]
+    fn page_render_target_exists_returns_true_for_valid_targets() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Valid primary target
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        assert!(page_render_target_exists(&plan, &target));
+
+        // Valid continuation target
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+        assert!(page_render_target_exists(&plan, &target));
+    }
+
+    #[test]
+    fn page_render_target_exists_returns_false_for_missing_pages_and_invalid_continuations() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Missing page ID
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        assert!(!page_render_target_exists(&plan, &target));
+
+        // Out of range continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 1);
+        assert!(!page_render_target_exists(&plan, &target));
+
+        // Mismatched page_index
+        let target = PageRenderTargetV1::new("page-1", 5, 0);
+        assert!(!page_render_target_exists(&plan, &target));
+    }
+
+    #[test]
+    fn page_render_continuation_count_returns_the_number_of_derived_pages_for_a_page_id() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-2".to_string(),
+                    page_index: 2,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 2".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        assert_eq!(page_render_continuation_count(&plan, "page-1"), 2);
+        assert_eq!(page_render_continuation_count(&plan, "page-2"), 1);
+        assert_eq!(page_render_continuation_count(&plan, "page-999"), 0);
+    }
+
+    #[test]
+    fn validate_page_render_target_rejects_out_of_range_continuations() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Valid target
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        assert!(validate_page_render_target(&plan, &target).is_ok());
+
+        // Out of range continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 2);
+        let result = validate_page_render_target(&plan, &target);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message.contains("continuation index"));
     }
 }
