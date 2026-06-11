@@ -14,12 +14,12 @@ Add the helpers that resolve which derived page belongs to a requested render ta
 
 ## Checklist
 
-- [ ] Add the plan lookup helper that resolves one valid page target to one derived page.
-- [ ] Add the plan enumeration helper that lists every valid page target in render order.
-- [ ] Add the validation helper that rejects invalid page IDs and continuation indexes.
-- [ ] Add doc comments on the helpers and errors.
-- [ ] Add unit tests for valid lookups, ordered enumeration, and rejection cases.
-- [ ] Commit the changes after verification.
+- [x] Add the plan lookup helper that resolves one valid page target to one derived page.
+- [x] Add the plan enumeration helper that lists every valid page target in render order.
+- [x] Add the validation helper that rejects invalid page IDs and continuation indexes.
+- [x] Add doc comments on the helpers and errors.
+- [x] Add unit tests for valid lookups, ordered enumeration, and rejection cases.
+- [x] Commit the changes after verification.
 
 ## Tests
 
