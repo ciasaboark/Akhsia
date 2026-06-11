@@ -1900,6 +1900,17 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         fn migration_safety_integration_keeps_legacy_preview_and_pdf_paths_available() {
             // Create a plan with widgets that will use legacy fallback
             // (no registry renderers registered, so fallback bridge handles them)
+            let legacy_text = "Legacy fallback text".to_string();
+            let legacy_text_frame = TextFrameObjectV1::literal(legacy_text.clone());
+            let expected_image = ImageFrameObjectV1 {
+                asset_id: None,
+                source: crate::state::ImageSourceV1::Embedded {
+                    attachment_hash: "logo".to_string(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            };
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
@@ -1947,7 +1958,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                                 LengthV1::points(50.0),
                             ),
                             editable: true,
-                            source: PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                            source: PageObjectKindV1::TextFrame(legacy_text_frame.clone()),
                             page_count: 1,
                             page_index: 0,
                         },
@@ -1967,6 +1978,14 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
             assert_eq!(sink.operations().len(), 2);
+            assert!(matches!(
+                sink.operations()[0],
+                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+            ));
+            assert!(matches!(
+                sink.operations()[1],
+                PageRenderDrawOperationV1::Text { ref text, .. } if text == &legacy_text
+            ));
         }
 
         /// Confirms shared and legacy paths can coexist in the same plan
@@ -1977,6 +1996,15 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         #[test]
         fn migration_safety_integration_allows_shared_and_legacy_paths_to_coexist() {
             // Create a plan with both migrated (shared) and unmigrated (legacy) widgets
+            let expected_image = ImageFrameObjectV1 {
+                asset_id: None,
+                source: crate::state::ImageSourceV1::Embedded {
+                    attachment_hash: "logo".to_string(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
@@ -2087,6 +2115,24 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
             assert_eq!(sink.operations().len(), 2);
+            assert!(matches!(
+                sink.operations()[0],
+                PageRenderDrawOperationV1::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    line_width,
+                } if x1 == LengthV1::points(0.0)
+                    && y1 == LengthV1::points(0.0)
+                    && x2 == LengthV1::points(100.0)
+                    && y2 == LengthV1::points(50.0)
+                    && line_width == LengthV1::points(1.0)
+            ));
+            assert!(matches!(
+                sink.operations()[1],
+                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+            ));
         }
 
         /// Confirms the plan does not force all-at-once migration
@@ -2097,6 +2143,15 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         #[test]
         fn migration_safety_integration_does_not_force_an_all_at_once_widget_migration() {
             // Create a plan with only one migrated widget - the rest use legacy
+            let expected_image = ImageFrameObjectV1 {
+                asset_id: None,
+                source: crate::state::ImageSourceV1::Embedded {
+                    attachment_hash: "logo".to_string(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
@@ -2231,6 +2286,28 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
             assert_eq!(sink.operations().len(), 3);
+            assert!(matches!(
+                sink.operations()[0],
+                PageRenderDrawOperationV1::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    line_width,
+                } if x1 == LengthV1::points(0.0)
+                    && y1 == LengthV1::points(0.0)
+                    && x2 == LengthV1::points(100.0)
+                    && y2 == LengthV1::points(50.0)
+                    && line_width == LengthV1::points(1.0)
+            ));
+            assert!(matches!(
+                sink.operations()[1],
+                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+            ));
+            assert!(matches!(
+                sink.operations()[2],
+                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+            ));
         }
     }
 }
