@@ -8,9 +8,9 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10
-- Completed: tickets 001-016
-- Next ticket: 017
-- Updated: plan README with completion status for tickets 010-016
+- Completed: tickets 001-017
+- Next ticket: 018
+- Updated: plan README with completion status for tickets 010-017
 
 ## Goal
 
@@ -61,7 +61,7 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/014-slice-context-integration-tests.md`
 - [x] `tickets/015-widget-render-contract-types.md`
 - [x] `tickets/016-widget-render-dispatch-and-legacy-bridge.md`
-- [ ] `tickets/017-widget-render-contract-integration-tests.md`
+- [x] `tickets/017-widget-render-contract-integration-tests.md`
 - [ ] `tickets/018-shared-page-render-orchestration-entry-point.md`
 - [ ] `tickets/019-orchestration-target-selection-and-ordering.md`
 - [ ] `tickets/020-orchestration-integration-tests.md`
