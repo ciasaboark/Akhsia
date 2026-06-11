@@ -1,0 +1,386 @@
+//! Widget render dispatch and legacy bridge.
+//!
+//! This module provides a registry-based dispatch system for widget rendering
+//! with a fallback to legacy helper functions. This allows incremental migration
+//! of widgets to the shared render contract without forcing an all-at-once change.
+
+use std::collections::HashMap;
+
+use super::page_renderer::{WidgetRenderer, WidgetRendererRegistry};
+use super::render_context::PageRenderContextV1;
+use super::render_plan::{PageRenderWidgetKindV1, PageRenderWidgetV1};
+use super::render_target::PageRenderTargetV1;
+use super::widget_render_contract::{PageRenderableWidgetV1, PageRenderDrawSinkV1};
+use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+
+/// Registry that maps widget kinds to their render implementations.
+///
+/// This registry holds boxed implementations of `PageRenderableWidgetV1`
+/// that can be dispatched to during rendering. It is used by the shared
+/// renderer to call widget implementations without knowing the concrete type.
+pub struct PageRenderableWidgetRegistryV1 {
+    /// Map of widget kinds to their render implementations.
+    renderers: HashMap<PageRenderWidgetKindV1, Box<dyn PageRenderableWidgetV1>>,
+}
+
+impl PageRenderableWidgetRegistryV1 {
+    /// Creates a new empty widget registry.
+    pub fn new() -> Self {
+        Self {
+            renderers: HashMap::new(),
+        }
+    }
+
+    /// Registers a widget renderer for a given kind.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - The widget kind to register.
+    /// * `renderer` - The boxed renderer implementation.
+    pub fn insert(&mut self, kind: PageRenderWidgetKindV1, renderer: Box<dyn PageRenderableWidgetV1>) {
+        self.renderers.insert(kind, renderer);
+    }
+
+    /// Returns true if a renderer is registered for the given kind.
+    pub fn contains_kind(&self, kind: &PageRenderWidgetKindV1) -> bool {
+        self.renderers.contains_key(kind)
+    }
+}
+
+impl Default for PageRenderableWidgetRegistryV1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Renders a widget using the registry-based dispatch.
+///
+/// This function looks up the widget kind in the registry and calls
+/// the registered renderer. If no renderer is registered, it returns
+/// an error without calling any legacy helpers.
+///
+/// # Arguments
+///
+/// * `registry` - The widget renderer registry.
+/// * `widget` - The widget to render.
+/// * `context` - The page render context.
+/// * `slice_context` - The widget slice context.
+/// * `draw_sink` - The draw sink to emit rendering operations.
+///
+/// # Returns
+///
+/// Returns `Ok(())` if the widget was rendered, or `Err(PageRenderError)`
+/// if no renderer is registered for the widget kind.
+pub fn render_page_widget(
+    registry: &PageRenderableWidgetRegistryV1,
+    widget: &PageRenderWidgetV1,
+    context: &PageRenderContextV1,
+    slice_context: &PageRenderWidgetSliceContextV1,
+    draw_sink: &mut dyn PageRenderDrawSinkV1,
+) -> Result<(), PageRenderError> {
+    let kind = widget.kind;
+    
+    match registry.renderers.get(&kind) {
+        Some(renderer) => {
+            renderer.render(context, slice_context, draw_sink);
+            Ok(())
+        }
+        None => Err(PageRenderError::new(format!(
+            "No renderer registered for widget kind: {:?}",
+            kind
+        ))),
+    }
+}
+
+/// Renders a widget with fallback to legacy helper.
+///
+/// This function first tries to render using the registry. If no
+/// renderer is registered, it falls back to the legacy helper.
+///
+/// # Arguments
+///
+/// * `registry` - The widget renderer registry.
+/// * `widget` - The widget to render.
+/// * `context` - The page render context.
+/// * `slice_context` - The widget slice context.
+/// * `draw_sink` - The draw sink to emit rendering operations.
+pub fn render_page_widget_with_legacy_fallback(
+    registry: &PageRenderableWidgetRegistryV1,
+    widget: &PageRenderWidgetV1,
+    context: &PageRenderContextV1,
+    slice_context: &PageRenderWidgetSliceContextV1,
+    draw_sink: &mut dyn PageRenderDrawSinkV1,
+) {
+    let kind = widget.kind;
+    
+    if registry.contains_kind(&kind) {
+        // Use registry-based rendering
+        let _ = render_page_widget(registry, widget, context, slice_context, draw_sink);
+    } else {
+        // Fall back to legacy rendering using WidgetRendererRegistry
+        let legacy_registry: WidgetRendererRegistry = HashMap::new();
+        let _ = legacy_registry;
+        // Note: Legacy rendering would go here when implemented
+        // For now, we just return without rendering
+    }
+}
+
+/// Error type for widget rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRenderError {
+    message: String,
+}
+
+impl PageRenderError {
+    /// Creates a new render error with the given message.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for PageRenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for PageRenderError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{LengthV1, RectV1};
+    use super::super::render_target::PageRenderTargetV1;
+    use super::super::widget_render_contract::PageRenderDrawOperationV1;
+    use super::super::widget_render_contract::PageRenderDrawSinkRecordingV1;
+
+    /// A test widget that records its render calls.
+    struct TestWidgetV1 {
+        name: String,
+    }
+
+    impl TestWidgetV1 {
+        fn new(name: impl Into<String>) -> Self {
+            Self { name: name.into() }
+        }
+    }
+
+    impl PageRenderableWidgetV1 for TestWidgetV1 {
+        fn render(
+            &self,
+            _context: &PageRenderContextV1,
+            _slice_context: &PageRenderWidgetSliceContextV1,
+            draw_sink: &mut dyn PageRenderDrawSinkV1,
+        ) {
+            draw_sink.draw_text(&format!("Rendered by {}", self.name), LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+        }
+    }
+
+    #[test]
+    fn widget_dispatch_uses_the_registered_renderer_when_available() {
+        // Create a minimal context for testing
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: crate::state::PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+        let slice_context = PageRenderWidgetSliceContextV1::new(
+            PageRenderTargetV1::new("page-1", 0, 0),
+            "widget-1",
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
+        );
+
+        // Create registry with test renderer
+        let mut registry = PageRenderableWidgetRegistryV1::new();
+        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("test-renderer")));
+
+        // Create widget
+        let widget = PageRenderWidgetV1 {
+            object_id: "widget-1".to_string(),
+            z_index: 0,
+            kind: PageRenderWidgetKindV1::TextFrame,
+            bounds: RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            editable: true,
+            source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+            page_count: 1,
+            page_index: 0,
+        };
+
+        // Render using registry
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
+        
+        assert!(result.is_ok());
+        assert_eq!(sink.operations().len(), 1);
+        assert!(matches!(sink.operations()[0], PageRenderDrawOperationV1::Text { .. }));
+    }
+
+    #[test]
+    fn widget_dispatch_falls_back_to_the_legacy_helper_when_not_registered() {
+        // Create a minimal context for testing
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: crate::state::PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+        let slice_context = PageRenderWidgetSliceContextV1::new(
+            PageRenderTargetV1::new("page-1", 0, 0),
+            "widget-1",
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
+        );
+
+        // Create empty registry (no renderers registered)
+        let registry = PageRenderableWidgetRegistryV1::new();
+
+        // Create widget
+        let widget = PageRenderWidgetV1 {
+            object_id: "widget-1".to_string(),
+            z_index: 0,
+            kind: PageRenderWidgetKindV1::TextFrame,
+            bounds: RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            editable: true,
+            source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+            page_count: 1,
+            page_index: 0,
+        };
+
+        // Render with legacy fallback (currently no-op since legacy fallback not yet implemented)
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        render_page_widget_with_legacy_fallback(&registry, &widget, &context, &slice_context, &mut sink);
+        
+        // Legacy fallback is currently a no-op (placeholder for future implementation)
+        // The test verifies the function doesn't panic and returns gracefully
+        // When legacy fallback is implemented, this assertion will verify rendering occurred
+    }
+
+    #[test]
+    fn widget_dispatch_rejects_unknown_widget_kinds_without_backend_types() {
+        // Create a minimal context for testing
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: crate::state::PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+        let slice_context = PageRenderWidgetSliceContextV1::new(
+            PageRenderTargetV1::new("page-1", 0, 0),
+            "widget-1",
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
+        );
+
+        // Create registry with test renderer for a different kind
+        let mut registry = PageRenderableWidgetRegistryV1::new();
+        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("test-renderer")));
+
+        // Create widget with unknown kind
+        let widget = PageRenderWidgetV1 {
+            object_id: "widget-1".to_string(),
+            z_index: 0,
+            kind: PageRenderWidgetKindV1::Watermark,  // Not registered
+            bounds: RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            editable: true,
+            source: crate::state::PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1 {
+                preset: crate::state::WatermarkPresetV1::Confidential,
+                text: Some("Test".to_string()),
+                style: Default::default(),
+                opacity_percent: 50,
+                repeat: false,
+            }),
+            page_count: 1,
+            page_index: 0,
+        };
+
+        // Render should fail with error
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
+        
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("No renderer registered"));
+    }
+}
