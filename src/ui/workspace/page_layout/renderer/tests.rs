@@ -4,6 +4,7 @@ use super::page_renderer::{PageRenderResultV1, render_page_layout_target};
 use super::pdf::render_page_result_to_pdf_bytes;
 use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
+use super::render_result::PageRenderResultV1 as SharedRenderResultV1;
 use super::render_target::{
     PageRenderTargetV1, page_render_page_for_target, validate_page_render_target,
 };
@@ -1413,6 +1414,198 @@ mod tests {
 
             // Continuation count should return 0 for non-existent page
             assert_eq!(page_render_continuation_count(&plan, "page-999"), 0);
+        }
+    }
+
+    /// Integration tests for the shared render-result type.
+    #[cfg(test)]
+    mod shared_render_result_tests {
+        use super::*;
+        use crate::state::{LengthV1, PageSetupV1, RectV1};
+        use crate::ui::workspace::page_layout::renderer::render_plan::{
+            PageRenderPageRoleV1, PageRenderPlanV1, PageRenderPageV1,
+        };
+        use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
+        use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
+        use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
+        use crate::ui::workspace::page_layout::renderer::render_result::{PageRenderResultV1, page_render_results_for_plan};
+
+        /// Creates a sample render context for testing.
+        fn sample_context() -> PageRenderContextV1 {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![],
+                }],
+            };
+
+            PageRenderContextV1::from_plan_page_target(
+                &plan,
+                &plan.pages[0],
+                PageRenderTargetV1::new("page-1", 0, 0),
+            )
+        }
+
+        /// Creates a continuation sample render context for testing.
+        fn sample_continuation_context() -> PageRenderContextV1 {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![],
+                }],
+            };
+
+            PageRenderContextV1::from_plan_page_target(
+                &plan,
+                &plan.pages[0],
+                PageRenderTargetV1::new("page-1", 1, 1),
+            )
+        }
+
+        /// Confirms a single primary page result contains the correct metadata
+        #[test]
+        fn render_result_integration_represents_a_single_primary_page() {
+            let context = sample_context();
+
+            let operations = vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                )),
+                PageRenderDrawOperationV1::Text {
+                    text: "Hello".to_string(),
+                    x: LengthV1::points(10.0),
+                    y: LengthV1::points(20.0),
+                    font_size: LengthV1::points(12.0),
+                },
+            ];
+
+            let result = PageRenderResultV1::from_context_and_draw_operations(
+                &context,
+                1,
+                operations.clone(),
+            );
+
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert_eq!(result.page_role, PageRenderPageRoleV1::Primary);
+            assert_eq!(result.display_label, "Page 1");
+            assert_eq!(result.widget_count, 1);
+            assert_eq!(result.draw_operations.len(), 2);
+            assert_eq!(result.draw_operations, operations);
+        }
+
+        /// Confirms a single continuation page result contains the correct metadata
+        #[test]
+        fn render_result_integration_represents_a_single_continuation_page() {
+            let context = sample_continuation_context();
+
+            let operations = vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                )),
+                PageRenderDrawOperationV1::Text {
+                    text: "Continuation".to_string(),
+                    x: LengthV1::points(10.0),
+                    y: LengthV1::points(20.0),
+                    font_size: LengthV1::points(12.0),
+                },
+            ];
+
+            let result = PageRenderResultV1::from_context_and_draw_operations(
+                &context,
+                2,
+                operations.clone(),
+            );
+
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 1);
+            assert_eq!(result.page_role, PageRenderPageRoleV1::Continuation);
+            assert_eq!(result.display_label, "Page 1 - Continuation 1");
+            assert_eq!(result.widget_count, 2);
+            assert_eq!(result.draw_operations.len(), 2);
+            assert_eq!(result.draw_operations, operations);
+        }
+
+        /// Confirms multiple results are preserved in the same order they were produced
+        #[test]
+        fn render_result_integration_preserves_the_order_of_multiple_results() {
+            let primary_context = sample_context();
+            let continuation_context = sample_continuation_context();
+
+            let primary_operations = vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                )),
+                PageRenderDrawOperationV1::Text {
+                    text: "Primary".to_string(),
+                    x: LengthV1::points(10.0),
+                    y: LengthV1::points(20.0),
+                    font_size: LengthV1::points(12.0),
+                },
+            ];
+
+            let continuation_operations = vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                )),
+                PageRenderDrawOperationV1::Text {
+                    text: "Continuation".to_string(),
+                    x: LengthV1::points(10.0),
+                    y: LengthV1::points(20.0),
+                    font_size: LengthV1::points(12.0),
+                },
+            ];
+
+            let primary_result = PageRenderResultV1::from_context_and_draw_operations(
+                &primary_context,
+                1,
+                primary_operations.clone(),
+            );
+
+            let continuation_result = PageRenderResultV1::from_context_and_draw_operations(
+                &continuation_context,
+                1,
+                continuation_operations.clone(),
+            );
+
+            let results = vec![primary_result, continuation_result];
+            let aggregated = page_render_results_for_plan(results);
+
+            assert_eq!(aggregated.len(), 2);
+            assert_eq!(aggregated[0].page_index, 0);
+            assert_eq!(aggregated[1].page_index, 1);
+            assert_eq!(aggregated[0].draw_operations, primary_operations);
+            assert_eq!(aggregated[1].draw_operations, continuation_operations);
         }
     }
 }

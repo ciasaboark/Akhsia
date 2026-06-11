@@ -8,9 +8,9 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10 plus milestone 5 touch-up tickets
-- Completed: tickets 1a-6c, 7a-7c, 8a
-- Next ticket: 8b
-- Updated: plan README with completion status for tickets 2c-6c, 7a-7c, 8a
+- Completed: tickets 1a-6c, 7a-7c, 8a, 8b, 8c
+- Next ticket: 9a
+- Updated: plan README with completion status for tickets 2c-6c, 7a-7c, 8a, 8b, 8c
 
 ## Goal
 
@@ -81,8 +81,8 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/7b-render-plan-object-and-label-lookups.md`
 - [x] `tickets/7c-lookup-helper-tests.md`
 - [x] `tickets/8a-shared-render-result-type.md`
-- [ ] `tickets/8b-render-result-helpers-and-aggregation.md`
-- [ ] `tickets/8c-render-result-tests.md`
+- [x] `tickets/8b-render-result-helpers-and-aggregation.md`
+- [x] `tickets/8c-render-result-tests.md`
 - [ ] `tickets/9a-contract-level-regression-suite.md`
 - [ ] `tickets/10a-preserve-existing-preview-and-pdf-split.md`
 - [ ] `tickets/10b-migration-safety-tests.md`

@@ -18,12 +18,12 @@ Add the integration-style tests that prove the shared render-result type preserv
 
 ## Checklist
 
-- [ ] Create the render-result integration-test module.
-- [ ] Add the module hook from `renderer/mod.rs`.
-- [ ] Add fixtures for primary pages, continuation pages, and multi-page aggregation.
-- [ ] Add the render-result integration tests.
-- [ ] Add doc comments on the test helpers where they are not obvious.
-- [ ] Commit the changes after verification.
+- [x] Create the render-result integration-test module.
+- [x] Add the module hook from `renderer/mod.rs`.
+- [x] Add fixtures for primary pages, continuation pages, and multi-page aggregation.
+- [x] Add the render-result integration tests.
+- [x] Add doc comments on the test helpers where they are not obvious.
+- [x] Commit the changes after verification.
 
 ## Tests
 

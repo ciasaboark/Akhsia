@@ -18,12 +18,12 @@ Add the helpers that build render results from orchestration output and aggregat
 
 ## Checklist
 
-- [ ] Add the render-result constructor.
-- [ ] Add the result accessors.
-- [ ] Add the aggregation helper.
-- [ ] Add doc comments on the helpers.
-- [ ] Add unit tests for construction, accessors, and aggregation.
-- [ ] Commit the changes after verification.
+- [x] Add the render-result constructor.
+- [x] Add the result accessors.
+- [x] Add the aggregation helper.
+- [x] Add doc comments on the helpers.
+- [x] Add unit tests for construction, accessors, and aggregation.
+- [x] Commit the changes after verification.
 
 ## Tests
 
