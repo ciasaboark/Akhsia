@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 
-use super::page_renderer::{WidgetRenderer, WidgetRendererRegistry};
 use super::render_context::PageRenderContextV1;
 use super::render_plan::{PageRenderWidgetKindV1, PageRenderWidgetV1};
 use super::render_target::PageRenderTargetV1;
@@ -117,9 +116,7 @@ pub fn render_page_widget_with_legacy_fallback(
         // Use registry-based rendering
         let _ = render_page_widget(registry, widget, context, slice_context, draw_sink);
     } else {
-        // Fall back to legacy rendering using WidgetRendererRegistry
-        let legacy_registry: WidgetRendererRegistry = HashMap::new();
-        let _ = legacy_registry;
+        // Fall back to legacy rendering
         // Note: Legacy rendering would go here when implemented
         // For now, we just return without rendering
     }

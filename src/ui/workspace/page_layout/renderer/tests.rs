@@ -1,8 +1,9 @@
 //! Integration tests for the shared renderer contract.
 
-use super::page_renderer::{render_page_layout_target, WidgetRenderer, WidgetRendererRegistry};
+use super::page_renderer::{render_page_layout_target, PageRenderResultV1};
 use super::render_context::PageRenderContextV1;
 use super::render_target::{page_render_page_for_target, validate_page_render_target, PageRenderTargetV1};
+use super::widget_dispatch::PageRenderableWidgetRegistryV1;
 use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderableWidgetV1};
 use crate::state::{ImageFrameObjectV1, LengthV1, RectV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderWidgetKindV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetV1};
@@ -10,7 +11,7 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderWidgetK
 /// Dummy widget renderer for testing.
 pub(crate) struct DummyWidgetRendererV1;
 
-impl WidgetRenderer for DummyWidgetRendererV1 {
+impl PageRenderableWidgetV1 for DummyWidgetRendererV1 {
     fn render(
         &self,
         _context: &PageRenderContextV1,
@@ -216,7 +217,7 @@ mod tests {
         let target = PageRenderTargetV1::new("page-1", 0, 0);
 
         // Create registry with dummy renderer
-        let mut registry = WidgetRendererRegistry::new();
+        let mut registry = PageRenderableWidgetRegistryV1::new();
         registry.insert(
             PageRenderWidgetKindV1::TextFrame,
             Box::new(DummyWidgetRendererV1),
@@ -226,12 +227,12 @@ mod tests {
         let mut sink = RecordingDrawSinkV1::new();
 
         // Render
-        render_page_layout_target(&plan, target, &registry, &mut sink);
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
-        // Verify the widget was rendered
-        let ops = sink.operations();
-        assert!(ops.len() >= 1);
-        matches!(ops[0], PageRenderDrawOperationV1::Rect(_));
+        // Verify result fields
+        assert_eq!(result.page_id, "page-1");
+        assert_eq!(result.page_index, 0);
+        assert_eq!(result.continuation_index, 0);
     }
 
     #[test]

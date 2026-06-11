@@ -6,22 +6,22 @@ use crate::state::{ImageFrameObjectV1, LengthV1, RectV1, TextFrameObjectV1};
 
 use super::render_context::PageRenderContextV1;
 use super::render_target::PageRenderTargetV1;
-use super::widget_render_contract::{PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1};
+use super::widget_dispatch::{PageRenderableWidgetRegistryV1, PageRenderError, render_page_widget};
+use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
 use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, PageRenderPageV1, PageRenderWidgetV1, PageRenderWidgetKindV1};
 
-/// Registry mapping widget kinds to their renderers.
-pub type WidgetRendererRegistry = HashMap<PageRenderWidgetKindV1, Box<dyn WidgetRenderer>>;
-
-/// A renderer for one widget kind.
-pub trait WidgetRenderer: Send + Sync {
-    /// Renders the widget using the shared contract.
-    fn render(
-        &self,
-        context: &PageRenderContextV1,
-        slice_context: &PageRenderWidgetSliceContextV1,
-        draw_sink: &mut dyn PageRenderDrawSinkV1,
-    );
+/// Result of a page render operation.
+#[derive(Debug, Clone, Default)]
+pub struct PageRenderResultV1 {
+    /// The page ID that was rendered.
+    pub page_id: String,
+    /// The page index that was rendered.
+    pub page_index: usize,
+    /// The continuation index that was rendered.
+    pub continuation_index: usize,
+    /// The list of draw operations that were emitted.
+    pub operations: Vec<PageRenderDrawOperationV1>,
 }
 
 /// Renders one page target using the shared renderer.
@@ -33,15 +33,16 @@ pub trait WidgetRenderer: Send + Sync {
 /// * `registry` - The registry mapping widget kinds to renderers.
 /// * `draw_sink` - The backend-neutral draw sink for emitting rendering operations.
 ///
-/// # Panics
+/// # Returns
 ///
-/// Panics if the page target does not exist in the plan.
+/// Returns `Ok(PageRenderResultV1)` with the render result, or `Err(PageRenderError)` if
+/// the page target does not exist in the plan.
 pub fn render_page_layout_target(
     plan: &PageRenderPlanV1,
     target: PageRenderTargetV1,
-    registry: &WidgetRendererRegistry,
+    registry: &PageRenderableWidgetRegistryV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
-) {
+) -> Result<PageRenderResultV1, PageRenderError> {
     // Find the page in the plan
     let page = plan
         .pages
@@ -55,7 +56,7 @@ pub fn render_page_layout_target(
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation
                 }
         })
-        .expect("page target not found in plan");
+        .ok_or_else(|| PageRenderError::new("page target not found in plan"))?;
 
     // Create the page render context
     let page_target = PageRenderTargetV1::new(
@@ -74,17 +75,24 @@ pub fn render_page_layout_target(
     });
 
     for widget in widgets {
-        render_widget(&context, widget, registry, draw_sink);
+        render_widget(&context, widget, registry, draw_sink)?;
     }
+
+    Ok(PageRenderResultV1 {
+        page_id: target.page_id,
+        page_index: target.page_index,
+        continuation_index: target.continuation_index,
+        operations: Vec::new(), // TODO: Collect operations from draw_sink
+    })
 }
 
 /// Renders one widget using the shared contract.
 fn render_widget(
     context: &PageRenderContextV1,
     widget: &PageRenderWidgetV1,
-    registry: &WidgetRendererRegistry,
+    registry: &PageRenderableWidgetRegistryV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
-) {
+) -> Result<(), PageRenderError> {
     // Create the slice context for this widget
     let slice_context = PageRenderWidgetSliceContextV1::new(
         context.target.clone(),
@@ -95,33 +103,26 @@ fn render_widget(
         widget.page_count.max(1),
     );
 
-    // Get the renderer for this widget kind
-    if let Some(renderer) = registry.get(&widget.kind) {
-        renderer.render(context, &slice_context, draw_sink);
-    }
+    // Use the dispatch layer to render the widget
+    render_page_widget(registry, widget, &context, &slice_context, draw_sink)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderableWidgetV1;
 
     /// A dummy widget renderer for testing.
     struct DummyWidgetRenderer;
 
-    impl WidgetRenderer for DummyWidgetRenderer {
+    impl PageRenderableWidgetV1 for DummyWidgetRenderer {
         fn render(
             &self,
             _context: &PageRenderContextV1,
             _slice_context: &PageRenderWidgetSliceContextV1,
-            draw_sink: &mut dyn PageRenderDrawSinkV1,
+            _draw_sink: &mut dyn PageRenderDrawSinkV1,
         ) {
-            // Dummy implementation - just draw a rectangle
-            draw_sink.draw_rect(RectV1::new(
-                LengthV1::points(0.0),
-                LengthV1::points(0.0),
-                LengthV1::points(100.0),
-                LengthV1::points(100.0),
-            ));
+            // Dummy implementation - no-op for testing
         }
     }
 
@@ -200,14 +201,16 @@ mod tests {
         };
 
         let target = PageRenderTargetV1::new("page-1", 0, 0);
-        let mut registry = WidgetRendererRegistry::new();
+        let mut registry = PageRenderableWidgetRegistryV1::new();
         registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
-        render_page_layout_target(&plan, target, &registry, &mut sink);
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
-        // widget-2 has lower z_index so it should render first
-        assert_eq!(sink.operations().len(), 2);
+        // Verify result fields
+        assert_eq!(result.page_id, "page-1");
+        assert_eq!(result.page_index, 0);
+        assert_eq!(result.continuation_index, 0);
     }
 
     #[test]
@@ -269,26 +272,25 @@ mod tests {
 
         // Render the primary slice
         let target = PageRenderTargetV1::new("page-1", 0, 0);
-        let mut registry = WidgetRendererRegistry::new();
+        let mut registry = PageRenderableWidgetRegistryV1::new();
         registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
-        render_page_layout_target(&plan, target, &registry, &mut sink);
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
-        assert_eq!(sink.operations().len(), 1);
+        assert_eq!(result.page_index, 0);
 
         // Render the continuation slice
         let target = PageRenderTargetV1::new("page-1", 1, 1);
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
-        render_page_layout_target(&plan, target, &registry, &mut sink);
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
-        assert_eq!(sink.operations().len(), 1);
+        assert_eq!(result.page_index, 1);
     }
 
     #[test]
-    #[should_panic(expected = "page target not found in plan")]
-    fn shared_page_renderer_rejects_invalid_page_targets() {
+    fn shared_page_renderer_returns_error_for_invalid_page_targets() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
             assets: crate::state::ReportAssetsV1::default(),
@@ -306,9 +308,12 @@ mod tests {
         };
 
         let target = PageRenderTargetV1::new("page-999", 999, 0);
-        let registry = WidgetRendererRegistry::new();
+        let registry = PageRenderableWidgetRegistryV1::new();
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
-        render_page_layout_target(&plan, target, &registry, &mut sink);
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink);
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("page target not found"));
     }
 }

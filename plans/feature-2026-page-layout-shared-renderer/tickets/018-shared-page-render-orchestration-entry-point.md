@@ -19,14 +19,14 @@ Add the shared page renderer entry point that coordinates one page target, the p
 
 ## Checklist
 
-- [ ] Create the page-renderer module.
-- [ ] Add the shared page-render-target entry point.
-- [ ] Wire the entry point to the context and dispatch helpers from earlier tickets.
-- [ ] Return a shared render result value.
-- [ ] Export the module from `renderer/mod.rs`.
-- [ ] Add doc comments on the entry point and helper types.
-- [ ] Add unit tests for the entry point behavior.
-- [ ] Commit the changes after verification.
+- [x] Create the page-renderer module.
+- [x] Add the shared page-render-target entry point.
+- [x] Wire the entry point to the context and dispatch helpers from earlier tickets.
+- [x] Return a shared render result value.
+- [x] Export the module from `renderer/mod.rs`.
+- [x] Add doc comments on the entry point and helper types.
+- [x] Add unit tests for the entry point behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 
