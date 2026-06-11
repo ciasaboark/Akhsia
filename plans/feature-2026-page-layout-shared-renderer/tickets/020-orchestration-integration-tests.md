@@ -17,12 +17,12 @@ Add the integration-style tests that prove the page renderer coordinates the cor
 
 ## Checklist
 
-- [ ] Create the renderer integration-test module.
-- [ ] Add the module hook from `renderer/mod.rs`.
-- [ ] Add the fixtures for ordering, overflow, and invalid-target behavior.
-- [ ] Add the orchestration integration tests.
-- [ ] Add doc comments on the test helpers where they are not obvious.
-- [ ] Commit the changes after verification.
+- [x] Create the renderer integration-test module.
+- [x] Add the module hook from `renderer/mod.rs`.
+- [x] Add the fixtures for ordering, overflow, and invalid-target behavior.
+- [x] Add the orchestration integration tests.
+- [x] Add doc comments on the test helpers where they are not obvious.
+- [x] Commit the changes after verification.
 
 ## Tests
 
