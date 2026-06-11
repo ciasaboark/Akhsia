@@ -106,6 +106,14 @@ impl PageRenderError {
     }
 }
 
+impl std::fmt::Display for PageRenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for PageRenderError {}
+
 /// Derives the shared page render plan from the persisted page layout.
 pub(crate) fn derive_page_render_plan(
     report_title: &str,
@@ -246,10 +254,12 @@ pub fn render_plan_context_for_target(
 ///
 /// # Returns
 ///
-/// Returns all derived render contexts in the same order as the pages in the plan.
+/// Returns `Ok(Vec<PageRenderContextV1>)` with all derived render contexts
+/// in the same order as the pages in the plan, or `Err(PageRenderError)` if
+/// any context resolution fails.
 pub fn render_plan_contexts_in_render_order(
     plan: &PageRenderPlanV1,
-) -> Vec<super::render_context::PageRenderContextV1> {
+) -> Result<Vec<super::render_context::PageRenderContextV1>, PageRenderError> {
     use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
     use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 
@@ -257,13 +267,11 @@ pub fn render_plan_contexts_in_render_order(
     let mut contexts = Vec::with_capacity(targets.len());
 
     for target in targets {
-        match render_plan_context_for_target(plan, &target) {
-            Ok(context) => contexts.push(context),
-            Err(_) => {} // Silently skip errors for this function
-        }
+        let context = render_plan_context_for_target(plan, &target)?;
+        contexts.push(context);
     }
 
-    contexts
+    Ok(contexts)
 }
 
 /// Returns the widget slice context for a widget on a derived page.
@@ -748,7 +756,8 @@ mod tests {
             ],
         };
 
-        let contexts = render_plan_contexts_in_render_order(&plan);
+        let contexts = render_plan_contexts_in_render_order(&plan)
+            .expect("render_plan_contexts_in_render_order should succeed");
 
         assert_eq!(contexts.len(), 2);
         assert_eq!(contexts[0].display_label(), "Page 1");

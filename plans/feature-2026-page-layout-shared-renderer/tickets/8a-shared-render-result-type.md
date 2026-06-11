@@ -2,7 +2,7 @@
 
 ## Goal
 
-Define the backend-neutral render-result type that represents one completed render target.
+Define the backend-neutral render-result type that represents one completed render target and stores the ordered draw operations that adapters will consume later.
 
 ## Scope
 
@@ -17,6 +17,7 @@ Define the backend-neutral render-result type that represents one completed rend
   - `page_setup: PageSetupV1`
   - `page_bounds: RectV1`
   - `widget_count: usize`
+  - `draw_operations: Vec<PageRenderDrawOperationV1>`
 - Keep backend-specific output objects out of the base result type.
 - Export the new module from `src/ui/workspace/page_layout/renderer/mod.rs`.
 
@@ -34,11 +35,11 @@ Define the backend-neutral render-result type that represents one completed rend
 - File: `src/ui/workspace/page_layout/renderer/render_result.rs`
 - Add these tests:
   - `page_render_result_carries_target_identity_and_label`
-  - `page_render_result_carries_page_metadata_without_backend_objects`
+  - `page_render_result_carries_page_metadata_and_draw_operations_without_backend_objects`
   - `page_render_result_can_represent_a_single_page_target`
 - Expected behavior:
   - the result identifies the exact page target that was rendered
-  - the result keeps page metadata but not backend-specific output types
+  - the result keeps page metadata and ordered draw operations but not backend-specific output types
   - the result type is suitable for a single page target
 
 ## Verification

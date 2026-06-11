@@ -2,13 +2,13 @@
 
 ## Goal
 
-Add the helpers that return the derived page objects for a valid target and the user-facing label for that target.
+Add the helpers that return the derived page for a valid target and the user-facing label for that target.
 
 ## Scope
 
 - Extend `src/ui/workspace/page_layout/renderer/render_plan.rs`.
-- Add a helper named `page_render_objects_for_target` that returns the derived widgets or page objects for one valid `PageRenderTargetV1`.
-- Add a helper named `page_render_target_label` that returns the display label for one valid target.
+- Add a helper named `page_render_page_for_target` that returns the matching derived `&PageRenderPageV1` for one valid `PageRenderTargetV1`.
+- Add a helper named `page_render_target_label` that returns the display label for one valid target as a `String`.
 - Make the helpers reuse the target-validation logic from ticket 024.
 - Keep the lookup results backend-neutral and derived from the render plan, not from raw persisted objects.
 
@@ -25,11 +25,11 @@ Add the helpers that return the derived page objects for a valid target and the 
 
 - File: `src/ui/workspace/page_layout/renderer/render_plan.rs`
 - Add these tests:
-  - `page_render_objects_for_target_returns_the_matching_derived_widgets`
+  - `page_render_page_for_target_returns_the_matching_derived_page`
   - `page_render_target_label_matches_the_display_label_for_primary_and_continuation_pages`
-  - `page_render_objects_for_target_rejects_invalid_targets`
+  - `page_render_page_for_target_rejects_invalid_targets`
 - Expected behavior:
-  - the helper returns the widgets for the requested derived page
+  - the helper returns the derived page for the requested target
   - the label helper returns `1`, `1A`, `1B`, and so on as appropriate
   - invalid targets return an error before any widget rendering occurs
 

@@ -2,14 +2,14 @@
 
 ## Goal
 
-Keep the existing preview and PDF widget paths intact while the shared renderer contract is being introduced and verified.
+Keep the existing preview and PDF widget paths intact for widgets that have not yet been migrated while the shared renderer contract is being introduced and verified.
 
 ## Scope
 
 - Update `src/ui/workspace/page_layout/renderer/preview.rs` and `src/ui/workspace/page_layout/renderer/pdf.rs` only as needed to preserve the current legacy paths while the shared seam lands.
-- Keep the old preview widget drawing path available for widgets that are not yet migrated.
-- Keep the old PDF widget drawing path available for widgets that are not yet migrated.
-- Add explicit fallback wiring so the plan does not silently break existing output.
+- Keep the old preview widget drawing path available only for widgets that are not yet migrated.
+- Keep the old PDF widget drawing path available only for widgets that are not yet migrated.
+- Add explicit fallback wiring so the plan does not silently break existing output or hide failures in widgets that are already migrated.
 - Avoid deleting or rewriting the old paths until the corresponding widget groups have been verified on the shared path.
 
 ## Checklist
@@ -31,6 +31,7 @@ Keep the existing preview and PDF widget paths intact while the shared renderer 
   - `legacy_preview_and_pdf_paths_remain_usable_for_unmigrated_widgets`
 - Expected behavior:
   - widgets that have not been migrated can still render through the existing path
+  - widgets that have already migrated do not fall back to the legacy path
   - the fallback behavior is explicit and does not silently alter output
   - the shared seam does not require a full widget rewrite before it can coexist with the old path
 

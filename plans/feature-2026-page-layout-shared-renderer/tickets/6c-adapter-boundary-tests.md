@@ -2,15 +2,16 @@
 
 ## Goal
 
-Add the integration-style tests that prove the PDF and preview adapters both consume the shared render output without re-deciding layout.
+Add the integration-style tests that prove the PDF and preview adapters both consume the same shared render result and its recorded draw operations without re-deciding layout.
 
 ## Scope
 
-- Create `src/ui/workspace/page_layout/renderer/tests.rs`.
+- Extend `src/ui/workspace/page_layout/renderer/tests.rs`.
 - Add the module hook from `src/ui/workspace/page_layout/renderer/mod.rs`.
 - Add shared render-result fixtures and a dummy draw sink or recording helper that can be reused by both adapters.
 - Exercise the PDF and preview adapter entry points from tickets 021 and 022.
 - Verify that adapter failures are distinct from shared render-plan validation failures.
+- Verify that the same recorded draw operations are passed to both adapters in the same order.
 
 ## Checklist
 
@@ -25,7 +26,7 @@ Add the integration-style tests that prove the PDF and preview adapters both con
 
 - File: `src/ui/workspace/page_layout/renderer/tests.rs`
 - Add these tests:
-  - `adapter_boundary_integration_shares_the_same_render_decisions_for_pdf_and_preview`
+  - `adapter_boundary_integration_shares_the_same_render_result_for_pdf_and_preview`
   - `adapter_boundary_integration_isolates_backend_emission_failures_from_validation_failures`
   - `adapter_boundary_integration_supports_single_page_thumbnail_jobs`
 - Expected behavior:

@@ -44,6 +44,8 @@ impl PageRenderTargetV1 {
 ///
 /// When the page has no continuation slices, the label is the plain page number.
 /// When continuation slices exist, the label uses letter suffixes: `1A`, `1B`, etc.
+/// For continuation indices beyond `Z`, the suffix expands to multi-letter labels:
+/// `AA`, `AB`, `AC`, etc.
 ///
 /// # Arguments
 ///
@@ -66,6 +68,10 @@ impl PageRenderTargetV1 {
 /// // Continuation page
 /// let target = PageRenderTargetV1::new("page-1", 1, 1);
 /// assert_eq!(page_render_target_display_label(&target, true), "1B");
+///
+/// // Multi-letter continuation
+/// let target = PageRenderTargetV1::new("page-1", 26, 26);
+/// assert_eq!(page_render_target_display_label(&target, true), "1AA");
 /// ```
 pub fn page_render_target_display_label(target: &PageRenderTargetV1, has_continuations: bool) -> String {
     if !has_continuations {
@@ -73,9 +79,34 @@ pub fn page_render_target_display_label(target: &PageRenderTargetV1, has_continu
     }
 
     let base_page_number = target.page_index - target.continuation_index + 1;
-    let letter = char::from_u32('A' as u32 + (target.continuation_index as u32))
-        .expect("continuation index must be within A-Z range");
-    format!("{}{}", base_page_number, letter)
+    let suffix = continuation_index_to_label(target.continuation_index);
+    format!("{}{}", base_page_number, suffix)
+}
+
+/// Converts a continuation index to a label suffix.
+///
+/// Single-letter suffixes: A, B, C, ..., Z
+/// Multi-letter suffixes: AA, AB, AC, ..., AZ, BA, BB, ..., ZZ, AAA, ...
+fn continuation_index_to_label(index: usize) -> String {
+    if index < 26 {
+        let letter = char::from_u32('A' as u32 + (index as u32)).expect("index must be within A-Z range");
+        return letter.to_string();
+    }
+
+    // Convert to base-26 representation using letters A-Z (0-indexed)
+    // This is like converting to a base-26 number where A=0, B=1, ..., Z=25
+    let mut result = String::new();
+    let mut value = index;
+    while value >= 26 {
+        let remainder = value % 26;
+        let letter = char::from_u32('A' as u32 + (remainder as u32)).expect("remainder must be within A-Z range");
+        result.insert(0, letter);
+        value /= 26;
+    }
+    // Handle the remaining value (0-indexed, so A=0 gives 'A')
+    let letter = char::from_u32('A' as u32 + ((value - 1) as u32)).expect("value must be within A-Z range");
+    result.insert(0, letter);
+    result
 }
 
 /// Returns the derived page that matches the given render target.
@@ -236,68 +267,47 @@ pub fn page_render_targets_for_plan(plan: &PageRenderPlanV1) -> Vec<PageRenderTa
 /// index is out of range. This helper is useful for rejecting invalid targets
 /// before any rendering occurs.
 ///
+/// The validation rules match the lookup rules in `page_render_page_for_target`:
+/// - The page_id must exist in the plan
+/// - The continuation_index must be within the range of pages with that page_id
+/// - The page_index must match the page at that continuation position
+///
 /// # Arguments
 ///
 /// * `plan` - The render plan to validate against.
 /// * `target` - The page render target to validate.
-///
-/// # Examples
-///
-/// ```
-/// use crate::ui::workspace::page_layout::renderer::render_target::{validate_page_render_target, PageRenderTargetV1};
-/// use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, PageRenderPageV1, PageRenderPageRoleV1};
-///
-/// let plan = PageRenderPlanV1 {
-///     report_title: "Test".to_string(),
-///     assets: Default::default(),
-///     attachments: Default::default(),
-///     report_file_path: None,
-///     query_results_by_query_name: Default::default(),
-///     pages: vec![
-///         PageRenderPageV1 {
-///             page_id: "page-1".to_string(),
-///             page_index: 0,
-///             role: PageRenderPageRoleV1::Primary,
-///             label: "Page 1".to_string(),
-///             page_setup: Default::default(),
-///             widgets: vec![],
-///         },
-///     ],
-/// };
-///
-/// let target = PageRenderTargetV1::new("page-1", 0, 0);
-/// assert!(validate_page_render_target(&plan, &target).is_ok());
-///
-/// let invalid_target = PageRenderTargetV1::new("page-999", 0, 0);
-/// assert!(validate_page_render_target(&plan, &invalid_target).is_err());
-/// ```
 pub fn validate_page_render_target(
     plan: &PageRenderPlanV1,
     target: &PageRenderTargetV1,
 ) -> Result<(), PageRenderError> {
-    // Find the page with matching page_id
-    let page = plan
-        .pages
-        .iter()
-        .find(|p| p.page_id == target.page_id)
-        .ok_or_else(|| {
-            PageRenderError::new(format!(
-                "page with id '{}' not found in render plan",
-                target.page_id
-            ))
-        })?;
-
-    // Validate continuation index
-    let continuation_count = plan
+    // Find all pages with matching page_id
+    let pages: Vec<&PageRenderPageV1> = plan
         .pages
         .iter()
         .filter(|p| p.page_id == target.page_id)
-        .count();
+        .collect();
 
-    if target.continuation_index >= continuation_count {
+    if pages.is_empty() {
+        return Err(PageRenderError::new(format!(
+            "page with id '{}' not found in render plan",
+            target.page_id
+        )));
+    }
+
+    // Validate continuation index
+    if target.continuation_index >= pages.len() {
         return Err(PageRenderError::new(format!(
             "continuation index {} is out of range for page '{}'. Found {} continuation(s)",
-            target.continuation_index, target.page_id, continuation_count
+            target.continuation_index, target.page_id, pages.len()
+        )));
+    }
+
+    // Validate page_index matches the page at this continuation position
+    let expected_page_index = pages[target.continuation_index].page_index;
+    if target.page_index != expected_page_index {
+        return Err(PageRenderError::new(format!(
+            "page_index {} does not match expected page_index {} for page '{}' continuation {}",
+            target.page_index, expected_page_index, target.page_id, target.continuation_index
         )));
     }
 
@@ -530,5 +540,127 @@ mod tests {
         // Out of range continuation index
         let target = PageRenderTargetV1::new("page-1", 0, 2);
         assert!(validate_page_render_target(&plan, &target).is_err());
+    }
+
+    #[test]
+    fn page_render_target_display_label_generates_single_and_multi_letter_suffixes() {
+        // Single letter suffixes A-Z
+        for i in 0..26 {
+            let target = PageRenderTargetV1::new("page-1", i, i);
+            let label = page_render_target_display_label(&target, true);
+            let expected_letter = char::from_u32('A' as u32 + (i as u32)).expect("valid letter");
+            assert_eq!(label, format!("1{}", expected_letter), "continuation index {}", i);
+        }
+
+        // Multi-letter suffixes starting at AA (index 26)
+        let target = PageRenderTargetV1::new("page-1", 26, 26);
+        assert_eq!(page_render_target_display_label(&target, true), "1AA");
+
+        let target = PageRenderTargetV1::new("page-1", 27, 27);
+        assert_eq!(page_render_target_display_label(&target, true), "1AB");
+
+        let target = PageRenderTargetV1::new("page-1", 51, 51);
+        assert_eq!(page_render_target_display_label(&target, true), "1AZ");
+
+        let target = PageRenderTargetV1::new("page-1", 52, 52);
+        assert_eq!(page_render_target_display_label(&target, true), "1BA");
+    }
+
+    #[test]
+    fn validate_page_render_target_rejects_missing_pages_page_indexes_and_continuation_indexes() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Valid target
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        assert!(validate_page_render_target(&plan, &target).is_ok());
+
+        // Invalid page ID
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        let result = validate_page_render_target(&plan, &target);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message.contains("not found"));
+
+        // Out of range continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 2);
+        let result = validate_page_render_target(&plan, &target);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message.contains("continuation index"));
+
+        // Mismatched page_index
+        let target = PageRenderTargetV1::new("page-1", 5, 0);
+        let result = validate_page_render_target(&plan, &target);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message.contains("page_index"));
+    }
+
+    #[test]
+    fn page_render_page_for_target_matches_the_same_target_checks_as_validation() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Valid targets should pass both validation and lookup
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        assert!(validate_page_render_target(&plan, &target).is_ok());
+        assert!(page_render_page_for_target(&plan, &target).is_ok());
+
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+        assert!(validate_page_render_target(&plan, &target).is_ok());
+        assert!(page_render_page_for_target(&plan, &target).is_ok());
+
+        // Invalid targets should fail both
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        assert!(validate_page_render_target(&plan, &target).is_err());
+        assert!(page_render_page_for_target(&plan, &target).is_err());
+
+        let target = PageRenderTargetV1::new("page-1", 0, 2);
+        assert!(validate_page_render_target(&plan, &target).is_err());
+        assert!(page_render_page_for_target(&plan, &target).is_err());
     }
 }

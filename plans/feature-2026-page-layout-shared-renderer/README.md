@@ -7,10 +7,10 @@
 - Feature branch: feature/2026-page-layout-shared-renderer
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
-- Tickets: written for milestones 1 through 10
-- Completed: tickets 001-020
-- Next ticket: (none - milestone 1-10 complete)
-- Updated: plan README with completion status for tickets 010-020
+- Tickets: written for milestones 1 through 10 plus milestone 5 touch-up tickets
+- Completed: tickets 1a-5h
+- Next ticket: 5i
+- Updated: plan README with completion status for tickets 2c-5h
 
 ## Goal
 
@@ -45,40 +45,51 @@ The milestone docs are the scope reference. The ticket queue below is the implem
 
 This ticket queue covers milestones 1 through 10 in implementation order. Each ticket is intentionally small and self-contained so the local implementation agent can work one ticket at a time and resume safely after context loss.
 
-- [x] `tickets/001-page-render-target-identity-and-labels.md`
-- [x] `tickets/002-backend-neutral-render-context.md`
-- [x] `tickets/003-overflow-widget-slice-context.md`
-- [x] `tickets/004-widget-render-contract.md`
-- [x] `tickets/005-shared-page-render-orchestration.md`
-- [x] `tickets/006-render-plan-lookup-and-validation-helpers.md`
-- [x] `tickets/007-contract-level-tests.md`
-- [x] `tickets/008-render-context-base-type-and-constructor.md`
-- [x] `tickets/009-render-context-accessors.md`
-- [x] `tickets/010-render-plan-context-helper.md`
-- [x] `tickets/011-widget-slice-context-type.md`
-- [x] `tickets/012-query-table-slice-resolution-helpers.md`
-- [x] `tickets/013-render-plan-widget-slice-context-helper.md`
-- [x] `tickets/014-slice-context-integration-tests.md`
-- [x] `tickets/015-widget-render-contract-types.md`
-- [x] `tickets/016-widget-render-dispatch-and-legacy-bridge.md`
-- [x] `tickets/017-widget-render-contract-integration-tests.md`
-- [x] `tickets/018-shared-page-render-orchestration-entry-point.md`
-- [x] `tickets/019-orchestration-target-selection-and-ordering.md`
-- [x] `tickets/020-orchestration-integration-tests.md`
-- [ ] `tickets/021-pdf-adapter-boundary.md`
-- [ ] `tickets/022-preview-adapter-boundary.md`
-- [ ] `tickets/023-adapter-boundary-tests.md`
-- [ ] `tickets/024-render-target-lookup-and-continuation-validation.md`
-- [ ] `tickets/025-render-plan-object-and-label-lookups.md`
-- [ ] `tickets/026-lookup-helper-tests.md`
-- [ ] `tickets/027-shared-render-result-type.md`
-- [ ] `tickets/028-render-result-helpers-and-aggregation.md`
-- [ ] `tickets/029-render-result-tests.md`
-- [ ] `tickets/030-contract-level-regression-suite.md`
-- [ ] `tickets/031-preserve-existing-preview-and-pdf-split.md`
-- [ ] `tickets/032-migration-safety-tests.md`
+- [x] `tickets/1a-page-render-target-identity-and-labels.md`
+- [x] `tickets/1b-backend-neutral-render-context.md`
+- [x] `tickets/1c-overflow-widget-slice-context.md`
+- [x] `tickets/1d-widget-render-contract.md`
+- [x] `tickets/1e-shared-page-render-orchestration.md`
+- [x] `tickets/1f-render-plan-lookup-and-validation-helpers.md`
+- [x] `tickets/1g-contract-level-tests.md`
+- [x] `tickets/2a-render-context-base-type-and-constructor.md`
+- [x] `tickets/2b-render-context-accessors.md`
+- [x] `tickets/2c-render-plan-context-helper.md`
+- [x] `tickets/3a-widget-slice-context-type.md`
+- [x] `tickets/3b-query-table-slice-resolution-helpers.md`
+- [x] `tickets/3c-render-plan-widget-slice-context-helper.md`
+- [x] `tickets/3d-slice-context-integration-tests.md`
+- [x] `tickets/4a-widget-render-contract-types.md`
+- [x] `tickets/4b-widget-render-dispatch-and-legacy-bridge.md`
+- [x] `tickets/4c-widget-render-contract-integration-tests.md`
+- [x] `tickets/5a-shared-page-render-orchestration-entry-point.md`
+- [x] `tickets/5b-orchestration-target-selection-and-ordering.md`
+- [x] `tickets/5c-orchestration-integration-tests.md`
+- [x] `tickets/5d-legacy-widget-dispatch-fallback.md`
+- [x] `tickets/5e-shared-render-result-draw-operation-aggregation.md`
+- [x] `tickets/5f-shared-page-render-uses-widget-slice-helper.md`
+- [x] `tickets/5g-render-plan-context-error-propagation.md`
+- [x] `tickets/5h-render-target-validation-and-label-hardening.md`
+- [ ] `tickets/5i-legacy-widget-fallback-implementation.md`
+- [ ] `tickets/5j-legacy-fallback-test-correction.md`
+- [ ] `tickets/5k-draw-operation-ordering-assertions.md`
+- [ ] `tickets/5l-render-target-label-defensive-guard.md`
+- [ ] `tickets/6a-pdf-adapter-boundary.md`
+- [ ] `tickets/6b-preview-adapter-boundary.md`
+- [ ] `tickets/6c-adapter-boundary-tests.md`
+- [ ] `tickets/7a-render-target-lookup-and-continuation-validation.md`
+- [ ] `tickets/7b-render-plan-object-and-label-lookups.md`
+- [ ] `tickets/7c-lookup-helper-tests.md`
+- [ ] `tickets/8a-shared-render-result-type.md`
+- [ ] `tickets/8b-render-result-helpers-and-aggregation.md`
+- [ ] `tickets/8c-render-result-tests.md`
+- [ ] `tickets/9a-contract-level-regression-suite.md`
+- [ ] `tickets/10a-preserve-existing-preview-and-pdf-split.md`
+- [ ] `tickets/10b-migration-safety-tests.md`
 
 ## Notes
 
 - This plan is intended to replace duplicated widget drawing logic in the preview and PDF paths with a shared renderer structure.
 - Preview and PDF should continue to match visually for page-layout widgets once the shared seam is in place.
+- The 5d-5h tickets are touch-up work for the contract and orchestration layers before the adapter milestones begin.
+- The 5i-5l tickets are the next touch-up batch for the remaining legacy-fallback and validation rough edges.

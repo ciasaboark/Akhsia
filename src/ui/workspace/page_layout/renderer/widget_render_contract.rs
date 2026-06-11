@@ -84,6 +84,12 @@ pub trait PageRenderDrawSinkV1 {
     /// * `image` - The image frame object containing the image reference.
     /// * `rect` - The rectangle to draw the image in page coordinates.
     fn draw_image(&mut self, image: &ImageFrameObjectV1, rect: RectV1);
+
+    /// Returns the number of operations recorded.
+    ///
+    /// This is used by the shared renderer to collect operations into
+    /// the render result without exposing backend-specific types.
+    fn operation_count(&self) -> usize;
 }
 
 /// A recording draw sink that captures abstract draw calls for testing.
@@ -152,6 +158,10 @@ impl PageRenderDrawSinkV1 for PageRenderDrawSinkRecordingV1 {
             image: image.clone(),
             rect,
         });
+    }
+
+    fn operation_count(&self) -> usize {
+        self.operations.len()
     }
 }
 

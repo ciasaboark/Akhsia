@@ -2,14 +2,14 @@
 
 ## Goal
 
-Add the thin PDF adapter that converts shared render results into PDF output without making layout decisions.
+Add the thin PDF adapter that converts one shared page render result, including its recorded draw operations, into PDF output without making layout decisions.
 
 ## Scope
 
 - Extend `src/ui/workspace/page_layout/renderer/pdf.rs`.
-- Add a PDF adapter type or helper named `PdfRenderAdapterV1` or `render_page_result_to_pdf_bytes`.
-- Make the adapter accept the shared render result from the orchestration layer.
-- Make the adapter turn abstract draw operations into PDF content streams and resources.
+- Add one PDF adapter entry point named `render_page_result_to_pdf_bytes`.
+- Make the adapter accept `&PageRenderResultV1` from the orchestration layer.
+- Make the adapter turn `PageRenderResultV1.draw_operations` into PDF content streams and resources in the order they were recorded.
 - Keep widget ordering, continuation selection, and page labeling out of the adapter.
 - Keep PDF-specific primitives isolated to this file and any PDF-only helper types it needs.
 
@@ -27,7 +27,7 @@ Add the thin PDF adapter that converts shared render results into PDF output wit
 
 - File: `src/ui/workspace/page_layout/renderer/pdf.rs`
 - Add these tests:
-  - `pdf_adapter_consumes_shared_render_results_without_redeciding_layout`
+  - `pdf_adapter_consumes_shared_render_result_draw_operations_in_order`
   - `pdf_adapter_emits_pdf_content_for_abstract_draw_operations`
   - `pdf_adapter_keeps_backend_specific_primitives_out_of_the_shared_layer`
 - Expected behavior:

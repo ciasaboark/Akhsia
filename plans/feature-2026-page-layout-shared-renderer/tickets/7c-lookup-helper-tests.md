@@ -2,16 +2,17 @@
 
 ## Goal
 
-Add the integration-style tests that prove the render-target lookup helpers, page-object lookup helpers, and continuation discovery helpers all agree on the same valid targets.
+Add the integration-style tests that prove the render-target lookup helpers, derived-page lookup helpers, and continuation discovery helpers all agree on the same valid targets.
 
 ## Scope
 
-- Create `src/ui/workspace/page_layout/renderer/tests.rs`.
+- Extend `src/ui/workspace/page_layout/renderer/tests.rs`.
 - Add the module hook from `src/ui/workspace/page_layout/renderer/mod.rs`.
 - Add fixtures that include:
   - a primary page
   - a continuation page
   - an invalid continuation request
+- Include at least one target whose continuation label is not the primary page label, so the tests prove the helper path works for both primary and continuation targets.
 - Exercise the helpers from tickets 024 and 025 together.
 - Keep the tests focused on lookup and validation, not backend emission.
 

@@ -6,7 +6,7 @@ Add the broad regression tests that prove the shared renderer foundation still b
 
 ## Scope
 
-- Create `src/ui/workspace/page_layout/renderer/tests.rs`.
+- Extend `src/ui/workspace/page_layout/renderer/tests.rs`.
 - Add the module hook from `src/ui/workspace/page_layout/renderer/mod.rs`.
 - Build a single regression fixture that covers:
   - a primary page target

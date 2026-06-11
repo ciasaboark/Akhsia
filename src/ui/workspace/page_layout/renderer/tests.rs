@@ -4,7 +4,7 @@ use super::page_renderer::{render_page_layout_target, PageRenderResultV1};
 use super::render_context::PageRenderContextV1;
 use super::render_target::{page_render_page_for_target, validate_page_render_target, PageRenderTargetV1};
 use super::widget_dispatch::PageRenderableWidgetRegistryV1;
-use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderableWidgetV1};
+use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1, PageRenderableWidgetV1};
 use crate::state::{ImageFrameObjectV1, LengthV1, RectV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderWidgetKindV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetV1};
 
@@ -28,67 +28,6 @@ impl PageRenderableWidgetV1 for DummyWidgetRendererV1 {
     }
 }
 
-/// Recording draw sink that captures all operations.
-pub(crate) struct RecordingDrawSinkV1 {
-    operations: Vec<PageRenderDrawOperationV1>,
-}
-
-impl RecordingDrawSinkV1 {
-    /// Creates a new recording draw sink.
-    pub(crate) fn new() -> Self {
-        Self {
-            operations: Vec::new(),
-        }
-    }
-
-    /// Returns the recorded operations.
-    pub(crate) fn operations(&self) -> &[PageRenderDrawOperationV1] {
-        &self.operations
-    }
-}
-
-impl PageRenderDrawSinkV1 for RecordingDrawSinkV1 {
-    fn set_clip_rect(&mut self, rect: RectV1) {
-        self.operations.push(PageRenderDrawOperationV1::ClipRect(rect));
-    }
-
-    fn draw_text(&mut self, text: &str, x: LengthV1, y: LengthV1, font_size: LengthV1) {
-        self.operations.push(PageRenderDrawOperationV1::Text {
-            text: text.to_string(),
-            x,
-            y,
-            font_size,
-        });
-    }
-
-    fn draw_line(
-        &mut self,
-        x1: LengthV1,
-        y1: LengthV1,
-        x2: LengthV1,
-        y2: LengthV1,
-        line_width: LengthV1,
-    ) {
-        self.operations.push(PageRenderDrawOperationV1::Line {
-            x1,
-            y1,
-            x2,
-            y2,
-            line_width,
-        });
-    }
-
-    fn draw_rect(&mut self, rect: RectV1) {
-        self.operations.push(PageRenderDrawOperationV1::Rect(rect));
-    }
-
-    fn draw_image(&mut self, image: &ImageFrameObjectV1, rect: RectV1) {
-        self.operations.push(PageRenderDrawOperationV1::Image {
-            image: image.clone(),
-            rect,
-        });
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -224,7 +163,7 @@ mod tests {
         );
 
         // Create recording sink
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         // Render
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
@@ -731,7 +670,7 @@ mod tests {
         };
 
         // Render using registry
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
         
         assert!(result.is_ok());
@@ -822,7 +761,7 @@ mod tests {
         };
 
         // Render using registry
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
         
         assert!(result.is_ok());
@@ -890,12 +829,12 @@ mod tests {
             page_index: 0,
         };
 
-        // Render with legacy fallback (currently no-op since legacy fallback not yet implemented)
-        let mut sink = RecordingDrawSinkV1::new();
-        render_page_widget_with_legacy_fallback(&registry, &widget, &context, &slice_context, &mut sink);
+        // Render with legacy fallback - now returns Result since it may fail
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        let _ = render_page_widget_with_legacy_fallback(&registry, &widget, &context, &slice_context, &mut sink);
         
-        // Legacy fallback is currently a no-op (placeholder for future implementation)
-        // The test verifies the function doesn't panic and returns gracefully
+        // Legacy fallback returns an error since no legacy implementation exists yet
+        // The test verifies the function doesn't panic and returns a Result
     }
 
     #[test]
@@ -976,7 +915,7 @@ mod tests {
 
         // Render primary page
         let target = PageRenderTargetV1::new("page-1", 0, 0);
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // Verify result and that widget-1 was rendered
@@ -987,7 +926,7 @@ mod tests {
 
         // Render continuation page
         let target = PageRenderTargetV1::new("page-1", 1, 1);
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // Verify result and that widget-2 was rendered
@@ -1090,7 +1029,7 @@ mod tests {
 
         // Render the page
         let target = PageRenderTargetV1::new("page-1", 0, 0);
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let _result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // Since all widgets use the same renderer, they all render "dummy"
@@ -1159,7 +1098,7 @@ mod tests {
 
         // Render with invalid target
         let target = PageRenderTargetV1::new("page-999", 999, 0);
-        let mut sink = RecordingDrawSinkV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_layout_target(&plan, target, &registry, &mut sink);
 
         // Verify error is returned before any rendering occurs

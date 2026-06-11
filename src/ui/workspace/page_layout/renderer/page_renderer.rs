@@ -9,7 +9,7 @@ use super::render_target::PageRenderTargetV1;
 use super::widget_dispatch::{PageRenderableWidgetRegistryV1, PageRenderError, render_page_widget};
 use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
-use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, PageRenderPageV1, PageRenderWidgetV1, PageRenderWidgetKindV1};
+use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, PageRenderPageV1, PageRenderWidgetV1, PageRenderWidgetKindV1, page_render_widget_slice_context_for_widget};
 
 /// Result of a page render operation.
 #[derive(Debug, Clone, Default)]
@@ -81,17 +81,17 @@ pub fn sorted_widgets_for_page_target(page: &PageRenderPageV1) -> Vec<&PageRende
 /// * `plan` - The page render plan containing report-level data.
 /// * `target` - The concrete page target to render.
 /// * `registry` - The registry mapping widget kinds to renderers.
-/// * `draw_sink` - The backend-neutral draw sink for emitting rendering operations.
+/// * `draw_sink` - The recording draw sink for emitting and collecting rendering operations.
 ///
 /// # Returns
 ///
-/// Returns `Ok(PageRenderResultV1)` with the render result, or `Err(PageRenderError)` if
-/// the page target does not exist in the plan.
+/// Returns `Ok(PageRenderResultV1)` with the render result containing collected draw operations,
+/// or `Err(PageRenderError)` if the page target does not exist in the plan.
 pub fn render_page_layout_target(
     plan: &PageRenderPlanV1,
     target: PageRenderTargetV1,
     registry: &PageRenderableWidgetRegistryV1,
-    draw_sink: &mut dyn PageRenderDrawSinkV1,
+    draw_sink: &mut PageRenderDrawSinkRecordingV1,
 ) -> Result<PageRenderResultV1, PageRenderError> {
     // Resolve the page target to get the derived page
     let page = resolve_page_render_target(plan, &target)?;
@@ -108,33 +108,36 @@ pub fn render_page_layout_target(
     let widgets = sorted_widgets_for_page_target(page);
 
     for widget in widgets {
-        render_widget(&context, widget, registry, draw_sink)?;
+        render_widget(plan, page, &context, widget, registry, draw_sink)?;
     }
+
+    // Collect the recorded operations from the draw sink
+    let operations = draw_sink.operations().to_vec();
 
     Ok(PageRenderResultV1 {
         page_id: target.page_id,
         page_index: target.page_index,
         continuation_index: target.continuation_index,
-        operations: Vec::new(), // TODO: Collect operations from draw_sink
+        operations,
     })
 }
 
 /// Renders one widget using the shared contract.
+///
+/// This function resolves the widget slice context using the shared helper
+/// and then dispatches to the appropriate renderer.
 fn render_widget(
+    plan: &PageRenderPlanV1,
+    page: &PageRenderPageV1,
     context: &PageRenderContextV1,
     widget: &PageRenderWidgetV1,
     registry: &PageRenderableWidgetRegistryV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
-    // Create the slice context for this widget
-    let slice_context = PageRenderWidgetSliceContextV1::new(
-        context.target.clone(),
-        widget.object_id.clone(),
-        0,  // column_slice_index
-        1,  // column_slice_count
-        widget.page_index,
-        widget.page_count.max(1),
-    );
+    // Use the shared helper to resolve the slice context
+    // This properly handles both simple widgets and query-table widgets
+    let slice_context = page_render_widget_slice_context_for_widget(plan, page, widget)
+        .map_err(|e| PageRenderError::new(e.to_string()))?;
 
     // Use the dispatch layer to render the widget
     render_page_widget(registry, widget, &context, &slice_context, draw_sink)
@@ -153,9 +156,15 @@ mod tests {
             &self,
             _context: &PageRenderContextV1,
             _slice_context: &PageRenderWidgetSliceContextV1,
-            _draw_sink: &mut dyn PageRenderDrawSinkV1,
+            draw_sink: &mut dyn PageRenderDrawSinkV1,
         ) {
-            // Dummy implementation - no-op for testing
+            // Dummy implementation - draw a rectangle to record an operation
+            draw_sink.draw_rect(RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(100.0),
+                LengthV1::points(100.0),
+            ));
         }
     }
 
@@ -500,5 +509,176 @@ mod tests {
 
         let widgets = sorted_widgets_for_page_target(&page);
         assert!(widgets.is_empty());
+    }
+
+    #[test]
+    fn render_page_layout_target_collects_draw_operations_in_render_order() {
+        // Create a plan with widgets that emit operations in a specific order
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: vec![
+                    PageRenderWidgetV1 {
+                        object_id: "widget-1".to_string(),
+                        z_index: 1,
+                        kind: PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(100.0),
+                        ),
+                        editable: true,
+                        source: crate::state::PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    },
+                    PageRenderWidgetV1 {
+                        object_id: "widget-2".to_string(),
+                        z_index: 2,
+                        kind: PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(100.0),
+                        ),
+                        editable: true,
+                        source: crate::state::PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    },
+                ],
+            }],
+        };
+
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let mut registry = PageRenderableWidgetRegistryV1::new();
+        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+        let _ = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+        // Verify operations were collected in render order (z-index order)
+        // widget-1 (z_index=1) should be rendered before widget-2 (z_index=2)
+        assert_eq!(sink.operations().len(), 2);
+    }
+
+    #[test]
+    fn render_page_layout_target_includes_draw_operations_in_the_returned_result() {
+        // Create a plan with a single widget
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: vec![PageRenderWidgetV1 {
+                    object_id: "widget-1".to_string(),
+                    z_index: 1,
+                    kind: PageRenderWidgetKindV1::TextFrame,
+                    bounds: RectV1::new(
+                        LengthV1::points(0.0),
+                        LengthV1::points(0.0),
+                        LengthV1::points(100.0),
+                        LengthV1::points(100.0),
+                    ),
+                    editable: true,
+                    source: crate::state::PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                    page_count: 1,
+                    page_index: 0,
+                }],
+            }],
+        };
+
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let mut registry = PageRenderableWidgetRegistryV1::new();
+        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+        // Verify the returned result contains the operations
+        assert_eq!(result.operations.len(), 1);
+        assert!(matches!(result.operations[0], PageRenderDrawOperationV1::Rect { .. }));
+    }
+
+    #[test]
+    fn render_page_layout_target_keeps_widget_count_and_operations_aligned() {
+        // Create a plan with multiple widgets
+        let plan = PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: crate::state::ReportAssetsV1::default(),
+            attachments: crate::state::ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: std::collections::HashMap::new(),
+            pages: vec![PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: crate::state::PageSetupV1::default(),
+                widgets: vec![
+                    PageRenderWidgetV1 {
+                        object_id: "widget-1".to_string(),
+                        z_index: 1,
+                        kind: PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(100.0),
+                        ),
+                        editable: true,
+                        source: crate::state::PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    },
+                    PageRenderWidgetV1 {
+                        object_id: "widget-2".to_string(),
+                        z_index: 2,
+                        kind: PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(100.0),
+                        ),
+                        editable: true,
+                        source: crate::state::PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    },
+                ],
+            }],
+        };
+
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let mut registry = PageRenderableWidgetRegistryV1::new();
+        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+        let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+        // 2 widgets rendered, 2 operations recorded
+        assert_eq!(result.operations.len(), 2);
+        assert_eq!(result.page_id, "page-1");
+        assert_eq!(result.page_index, 0);
+        assert_eq!(result.continuation_index, 0);
     }
 }

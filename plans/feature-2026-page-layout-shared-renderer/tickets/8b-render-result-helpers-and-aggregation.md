@@ -2,12 +2,12 @@
 
 ## Goal
 
-Add the helpers that build render results from orchestration output and aggregate single-page results into a full-plan sequence.
+Add the helpers that build render results from orchestration output and aggregate single-page results into a full-plan sequence without losing the recorded draw operations.
 
 ## Scope
 
 - Extend `src/ui/workspace/page_layout/renderer/render_result.rs`.
-- Add a constructor named `PageRenderResultV1::from_context_and_widget_count`.
+- Add a constructor named `PageRenderResultV1::from_context_and_draw_operations`.
 - Add helper methods on `PageRenderResultV1` for:
   - `page_target()`
   - `display_label()`
@@ -29,11 +29,12 @@ Add the helpers that build render results from orchestration output and aggregat
 
 - File: `src/ui/workspace/page_layout/renderer/render_result.rs`
 - Add these tests:
-  - `page_render_result_from_context_and_widget_count_copies_metadata`
+  - `page_render_result_from_context_and_draw_operations_copies_metadata`
   - `page_render_result_accessors_return_the_expected_target_and_bounds`
   - `page_render_results_for_plan_preserves_render_order`
 - Expected behavior:
   - the constructor copies the metadata from the supplied context
+  - the constructor preserves the recorded draw operations in order
   - the accessors return the stored target, label, setup, and bounds
   - the aggregation helper preserves the render order of single-page results
 

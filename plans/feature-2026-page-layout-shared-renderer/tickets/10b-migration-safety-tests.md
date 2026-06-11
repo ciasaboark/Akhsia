@@ -2,16 +2,17 @@
 
 ## Goal
 
-Add the safety tests that prove the plan can keep main usable while widget groups are migrated onto the shared seam one at a time.
+Add the safety tests that prove the plan can keep main usable while widget groups are migrated onto the shared seam one at a time without using the legacy path to mask failures in already-migrated widgets.
 
 ## Scope
 
-- Create `src/ui/workspace/page_layout/renderer/tests.rs`.
+- Extend `src/ui/workspace/page_layout/renderer/tests.rs`.
 - Add the module hook from `src/ui/workspace/page_layout/renderer/mod.rs`.
 - Add fixtures that cover:
   - widgets still using the legacy preview path
   - widgets still using the legacy PDF path
   - widgets using the new shared contract
+- Include at least one fixture with a migrated widget and one fixture with an unmigrated widget in the same plan so coexistence is tested directly.
 - Exercise the fallback behavior from ticket 031.
 - Confirm that the shared seam does not force a backend rewrite before the remaining widget tickets are complete.
 
@@ -34,6 +35,7 @@ Add the safety tests that prove the plan can keep main usable while widget group
 - Expected behavior:
   - the legacy preview and PDF paths remain available while the shared seam is introduced
   - shared and legacy rendering paths can coexist in the same branch
+  - already-migrated widgets do not continue to rely on the legacy path
   - the plan does not require every widget to migrate before the branch remains usable
 
 ## Verification

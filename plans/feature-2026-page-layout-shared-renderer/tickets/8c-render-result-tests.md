@@ -2,16 +2,17 @@
 
 ## Goal
 
-Add the integration-style tests that prove the shared render-result type works for single-page rendering and full-plan aggregation.
+Add the integration-style tests that prove the shared render-result type preserves page metadata, draw operations, and full-plan aggregation order.
 
 ## Scope
 
-- Create `src/ui/workspace/page_layout/renderer/tests.rs`.
+- Extend `src/ui/workspace/page_layout/renderer/tests.rs`.
 - Add the module hook from `src/ui/workspace/page_layout/renderer/mod.rs`.
 - Add fixtures that cover:
   - one primary page result
   - one continuation page result
   - a multi-page aggregated result sequence
+- Ensure at least one fixture includes more than one draw operation so the tests prove the recorded operations are preserved in order.
 - Exercise the result helpers from tickets 027 and 028.
 - Keep the tests focused on the shared result shape.
 
@@ -34,6 +35,7 @@ Add the integration-style tests that prove the shared render-result type works f
 - Expected behavior:
   - a single primary page result contains the correct metadata
   - a single continuation page result contains the correct metadata
+  - each result preserves the recorded draw-operation order
   - multiple results are preserved in the same order they were produced
 
 ## Verification
