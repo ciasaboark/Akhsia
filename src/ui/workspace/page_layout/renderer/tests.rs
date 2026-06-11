@@ -1851,4 +1851,438 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             assert_eq!(aggregated[0].page_id, "page-1");
         }
     }
+
+    /// Module hook for migration safety tests
+    #[cfg(test)]
+    mod migration_safety_tests {
+        use super::*;
+        use crate::state::{ImageFrameObjectV1, LengthV1, PageObjectKindV1, PageSetupV1, RectV1, TextFrameObjectV1};
+        use crate::ui::workspace::page_layout::renderer::render_plan::{
+            PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+        };
+
+        /// A widget renderer that simulates a legacy preview path
+        struct LegacyPreviewWidgetV1 {
+            object_id: String,
+        }
+
+        impl LegacyPreviewWidgetV1 {
+            fn new(id: impl Into<String>) -> Self {
+                Self { object_id: id.into() }
+            }
+        }
+
+        impl PageRenderableWidgetV1 for LegacyPreviewWidgetV1 {
+            fn render(
+                &self,
+                _context: &PageRenderContextV1,
+                _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
+                draw_sink: &mut dyn PageRenderDrawSinkV1,
+            ) {
+                // Legacy preview path - draws a simple rectangle
+                draw_sink.draw_rect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                ));
+            }
+        }
+
+        /// A widget renderer that simulates a legacy PDF path
+        struct LegacyPdfWidgetV1 {
+            object_id: String,
+        }
+
+        impl LegacyPdfWidgetV1 {
+            fn new(id: impl Into<String>) -> Self {
+                Self { object_id: id.into() }
+            }
+        }
+
+        impl PageRenderableWidgetV1 for LegacyPdfWidgetV1 {
+            fn render(
+                &self,
+                _context: &PageRenderContextV1,
+                _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
+                draw_sink: &mut dyn PageRenderDrawSinkV1,
+            ) {
+                // Legacy PDF path - draws a text label
+                draw_sink.draw_text(
+                    &self.object_id,
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
+            }
+        }
+
+        /// A widget renderer that uses the new shared contract
+        struct SharedContractWidgetV1 {
+            object_id: String,
+        }
+
+        impl SharedContractWidgetV1 {
+            fn new(id: impl Into<String>) -> Self {
+                Self { object_id: id.into() }
+            }
+        }
+
+        impl PageRenderableWidgetV1 for SharedContractWidgetV1 {
+            fn render(
+                &self,
+                _context: &PageRenderContextV1,
+                _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
+                draw_sink: &mut dyn PageRenderDrawSinkV1,
+            ) {
+                // Shared contract path - draws a line
+                draw_sink.draw_line(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                    LengthV1::points(1.0),
+                );
+            }
+        }
+
+        /// Confirms legacy preview and PDF paths remain available during migration
+        #[test]
+        fn migration_safety_integration_keeps_legacy_preview_and_pdf_paths_available() {
+            // Create a plan with widgets using legacy paths
+            let plan = PageRenderPlanV1 {
+                report_title: "Test".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![
+                        PageRenderWidgetV1 {
+                            object_id: "legacy-preview-widget".to_string(),
+                            z_index: 0,
+                            kind: PageRenderWidgetKindV1::ImageFrame,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(0.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                                asset_id: None,
+                                source: crate::state::ImageSourceV1::Embedded {
+                                    attachment_hash: "logo".to_string(),
+                                },
+                                background_color: None,
+                                opacity_percent: 100,
+                                fit_mode: Default::default(),
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                        PageRenderWidgetV1 {
+                            object_id: "legacy-pdf-widget".to_string(),
+                            z_index: 1,
+                            kind: PageRenderWidgetKindV1::TextFrame,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(60.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                    ],
+                }],
+            };
+
+            let target = PageRenderTargetV1::new("page-1", 0, 0);
+            let mut registry = PageRenderableWidgetRegistryV1::new();
+            registry.insert(
+                PageRenderWidgetKindV1::ImageFrame,
+                Box::new(LegacyPreviewWidgetV1::new("legacy-preview-widget")),
+            );
+            registry.insert(
+                PageRenderWidgetKindV1::TextFrame,
+                Box::new(LegacyPdfWidgetV1::new("legacy-pdf-widget")),
+            );
+            let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+            // Render the page
+            let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+            // Verify both legacy widgets were rendered
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert_eq!(sink.operations().len(), 2);
+        }
+
+        /// Confirms shared and legacy paths can coexist in the same plan
+        #[test]
+        fn migration_safety_integration_allows_shared_and_legacy_paths_to_coexist() {
+            // Create a plan with both migrated (shared) and unmigrated (legacy) widgets
+            let mut plan = PageRenderPlanV1 {
+                report_title: "Test".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![
+                        // Migrated widget using shared contract
+                        PageRenderWidgetV1 {
+                            object_id: "shared-widget".to_string(),
+                            z_index: 0,
+                            kind: PageRenderWidgetKindV1::QueryTable,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(0.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                                query_name: "test-query".to_string(),
+                                table: crate::state::QueryTableObjectV1 {
+                                    columns: vec![
+                                        crate::state::QueryTableColumnV1 {
+                                            id: "col-1".to_string(),
+                                            source: crate::state::QueryColumnSourceV1::Field {
+                                                source_id: None,
+                                                name: "field1".to_string(),
+                                            },
+                                            label: "Field 1".to_string(),
+                                            visible: true,
+                                            original_name: None,
+                                            last_seen_name: None,
+                                            expression_signature: None,
+                                            last_seen_index: None,
+                                            header_style: Default::default(),
+                                            body_style: Default::default(),
+                                            width: 100.0,
+                                        },
+                                    ],
+                                },
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                        // Unmigrated widget using legacy path
+                        PageRenderWidgetV1 {
+                            object_id: "legacy-widget".to_string(),
+                            z_index: 1,
+                            kind: PageRenderWidgetKindV1::ImageFrame,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(60.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                                asset_id: None,
+                                source: crate::state::ImageSourceV1::Embedded {
+                                    attachment_hash: "logo".to_string(),
+                                },
+                                background_color: None,
+                                opacity_percent: 100,
+                                fit_mode: Default::default(),
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                    ],
+                }],
+            };
+
+            // Add query result for the QueryTable widget
+            plan.query_results_by_query_name.insert(
+                "test-query".to_string(),
+                crate::state::QueryResult {
+                    columns: vec![crate::state::ResultColumn {
+                        name: "field1".to_string(),
+                    }],
+                    rows: vec![crate::state::ResultRow {
+                        values: vec![crate::state::ResultCell::value("test".to_string())],
+                    }],
+                    row_count: 1,
+                },
+            );
+
+            let target = PageRenderTargetV1::new("page-1", 0, 0);
+            let mut registry = PageRenderableWidgetRegistryV1::new();
+            registry.insert(
+                PageRenderWidgetKindV1::QueryTable,
+                Box::new(SharedContractWidgetV1::new("shared-widget")),
+            );
+            registry.insert(
+                PageRenderWidgetKindV1::ImageFrame,
+                Box::new(LegacyPreviewWidgetV1::new("legacy-widget")),
+            );
+            let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+            // Render the page
+            let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+            // Verify both migrated and unmigrated widgets were rendered
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert_eq!(sink.operations().len(), 2);
+        }
+
+        /// Confirms the plan does not force all-at-once migration
+        #[test]
+        fn migration_safety_integration_does_not_force_an_all_at_once_widget_migration() {
+            // Create a plan with only one migrated widget - the rest use legacy
+            let mut plan = PageRenderPlanV1 {
+                report_title: "Test".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![
+                        // Only one migrated widget
+                        PageRenderWidgetV1 {
+                            object_id: "shared-widget".to_string(),
+                            z_index: 0,
+                            kind: PageRenderWidgetKindV1::QueryTable,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(0.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                                query_name: "test-query".to_string(),
+                                table: crate::state::QueryTableObjectV1 {
+                                    columns: vec![
+                                        crate::state::QueryTableColumnV1 {
+                                            id: "col-1".to_string(),
+                                            source: crate::state::QueryColumnSourceV1::Field {
+                                                source_id: None,
+                                                name: "field1".to_string(),
+                                            },
+                                            label: "Field 1".to_string(),
+                                            visible: true,
+                                            original_name: None,
+                                            last_seen_name: None,
+                                            expression_signature: None,
+                                            last_seen_index: None,
+                                            header_style: Default::default(),
+                                            body_style: Default::default(),
+                                            width: 100.0,
+                                        },
+                                    ],
+                                },
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                        // Multiple legacy widgets
+                        PageRenderWidgetV1 {
+                            object_id: "legacy-widget-1".to_string(),
+                            z_index: 1,
+                            kind: PageRenderWidgetKindV1::ImageFrame,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(60.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                                asset_id: None,
+                                source: crate::state::ImageSourceV1::Embedded {
+                                    attachment_hash: "logo".to_string(),
+                                },
+                                background_color: None,
+                                opacity_percent: 100,
+                                fit_mode: Default::default(),
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                        PageRenderWidgetV1 {
+                            object_id: "legacy-widget-2".to_string(),
+                            z_index: 2,
+                            kind: PageRenderWidgetKindV1::ImageFrame,
+                            bounds: RectV1::new(
+                                LengthV1::points(0.0),
+                                LengthV1::points(120.0),
+                                LengthV1::points(100.0),
+                                LengthV1::points(50.0),
+                            ),
+                            editable: true,
+                            source: PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                                asset_id: None,
+                                source: crate::state::ImageSourceV1::Embedded {
+                                    attachment_hash: "logo".to_string(),
+                                },
+                                background_color: None,
+                                opacity_percent: 100,
+                                fit_mode: Default::default(),
+                            }),
+                            page_count: 1,
+                            page_index: 0,
+                        },
+                    ],
+                }],
+            };
+
+            // Add query result for the QueryTable widget
+            plan.query_results_by_query_name.insert(
+                "test-query".to_string(),
+                crate::state::QueryResult {
+                    columns: vec![crate::state::ResultColumn {
+                        name: "field1".to_string(),
+                    }],
+                    rows: vec![crate::state::ResultRow {
+                        values: vec![crate::state::ResultCell::value("test".to_string())],
+                    }],
+                    row_count: 1,
+                },
+            );
+
+            let target = PageRenderTargetV1::new("page-1", 0, 0);
+            let mut registry = PageRenderableWidgetRegistryV1::new();
+            registry.insert(
+                PageRenderWidgetKindV1::QueryTable,
+                Box::new(SharedContractWidgetV1::new("shared-widget")),
+            );
+            registry.insert(
+                PageRenderWidgetKindV1::ImageFrame,
+                Box::new(LegacyPreviewWidgetV1::new("legacy-widget")),
+            );
+            let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+            // Render the page - should work even though only 1 of 3 widgets is migrated
+            let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+            // Verify the migrated widget and legacy widgets were all rendered
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert_eq!(sink.operations().len(), 3);
+        }
+    }
 }

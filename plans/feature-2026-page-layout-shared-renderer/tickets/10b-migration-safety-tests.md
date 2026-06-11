@@ -18,12 +18,12 @@ Add the safety tests that prove the plan can keep main usable while widget group
 
 ## Checklist
 
-- [ ] Create the migration-safety test module.
-- [ ] Add the module hook from `renderer/mod.rs`.
-- [ ] Add the migration-safety fixtures.
-- [ ] Add the migration-safety tests.
-- [ ] Add doc comments on the test helpers where they are not obvious.
-- [ ] Commit the changes after verification.
+- [x] Create the migration-safety test module.
+- [x] Add the module hook from `renderer/mod.rs`.
+- [x] Add the migration-safety fixtures.
+- [x] Add the migration-safety tests.
+- [x] Add doc comments on the test helpers where they are not obvious.
+- [x] Commit the changes after verification.
 
 ## Tests
 
