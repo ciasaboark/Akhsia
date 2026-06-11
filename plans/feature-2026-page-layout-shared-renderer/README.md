@@ -8,10 +8,8 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10
-- Completed: tickets 001-008
-- Next ticket: 009
-- Updated: plan README with completion status
-- Updated: plan README with completion status
+- Completed: tickets 001-009
+- Next ticket: 010
 - Updated: plan README with completion status
 
 ## Goal
@@ -55,7 +53,7 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/006-render-plan-lookup-and-validation-helpers.md`
 - [x] `tickets/007-contract-level-tests.md`
 - [x] `tickets/008-render-context-base-type-and-constructor.md`
-- [ ] `tickets/009-render-context-accessors.md`
+- [x] `tickets/009-render-context-accessors.md`
 - [ ] `tickets/010-render-plan-context-helper.md`
 - [ ] `tickets/011-widget-slice-context-type.md`
 - [ ] `tickets/012-query-table-slice-resolution-helpers.md`
