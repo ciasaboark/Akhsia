@@ -15,4 +15,5 @@ pub(crate) mod render_target;
 pub(crate) mod render_context;
 pub(crate) mod widget_slice_context;
 pub(crate) mod widget_render_contract;
+pub(crate) mod page_renderer;
 pub(crate) mod query_table;

@@ -72,7 +72,7 @@ pub(crate) struct PageRenderWidgetV1 {
 }
 
 /// Identifies the kind of widget that should be rendered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PageRenderWidgetKindV1 {
     /// Text frame object.
     TextFrame,

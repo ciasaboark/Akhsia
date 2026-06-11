@@ -1068,7 +1068,7 @@ impl TextRunV1 {
 }
 
 /// Text frame payload composed from literal and generated text runs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub(crate) struct TextFrameObjectV1 {
     /// Ordered runs that make up the frame contents.
     pub(crate) runs: Vec<TextRunV1>,

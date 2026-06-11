@@ -15,15 +15,15 @@ Add the top-level shared page renderer entry point that chooses the correct widg
 
 ## Checklist
 
-- [ ] Add the shared page renderer entry point.
-- [ ] Wire the renderer to the page target and slice contexts from earlier tickets.
-- [ ] Add a registry or dispatch layer for widget renderers.
-- [ ] Pass the backend-neutral draw sink through to each widget renderer.
-- [ ] Keep widget ordering deterministic.
-- [ ] Reject invalid page targets before rendering begins.
-- [ ] Add doc comments on the orchestration helpers.
-- [ ] Add unit tests for ordering, slice selection, and validation.
-- [ ] Commit the changes after verification.
+- [x] Add the shared page renderer entry point.
+- [x] Wire the renderer to the page target and slice contexts from earlier tickets.
+- [x] Add a registry or dispatch layer for widget renderers.
+- [x] Pass the backend-neutral draw sink through to each widget renderer.
+- [x] Keep widget ordering deterministic.
+- [x] Reject invalid page targets before rendering begins.
+- [x] Add doc comments on the orchestration helpers.
+- [x] Add unit tests for ordering, slice selection, and validation.
+- [x] Commit the changes after verification.
 
 ## Tests
 
