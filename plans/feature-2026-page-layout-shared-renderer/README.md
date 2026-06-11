@@ -8,9 +8,9 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10 plus milestone 5 touch-up tickets
-- Completed: tickets 1a-6c
-- Next ticket: 7a
-- Updated: plan README with completion status for tickets 2c-6c
+- Completed: tickets 1a-6c, 7a-7c
+- Next ticket: 8a
+- Updated: plan README with completion status for tickets 2c-6c, 7a-7c
 
 ## Goal
 
@@ -78,8 +78,8 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/6b-preview-adapter-boundary.md`
 - [x] `tickets/6c-adapter-boundary-tests.md`
 - [x] `tickets/7a-render-target-lookup-and-continuation-validation.md`
-- [ ] `tickets/7b-render-plan-object-and-label-lookups.md`
-- [ ] `tickets/7c-lookup-helper-tests.md`
+- [x] `tickets/7b-render-plan-object-and-label-lookups.md`
+- [x] `tickets/7c-lookup-helper-tests.md`
 - [ ] `tickets/8a-shared-render-result-type.md`
 - [ ] `tickets/8b-render-result-helpers-and-aggregation.md`
 - [ ] `tickets/8c-render-result-tests.md`

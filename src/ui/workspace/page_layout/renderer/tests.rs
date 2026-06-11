@@ -1286,4 +1286,133 @@ mod tests {
             .expect("preview test cairo context should be creatable");
         render_page_result_to_preview_cairo(&context, &result);
     }
+
+    /// Integration tests for ticket 7c: lookup helper tests
+    #[cfg(test)]
+    mod lookup_helper_tests {
+        use super::*;
+        use crate::ui::workspace::page_layout::renderer::render_plan::page_render_page_for_target;
+        use crate::ui::workspace::page_layout::renderer::render_plan::page_render_target_label;
+        use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1;
+        use crate::ui::workspace::page_layout::renderer::render_target::{
+            page_render_continuation_count, page_render_target_exists, validate_page_render_target,
+        };
+
+        /// Fixture with primary page, continuation page, and invalid continuation request
+        fn sample_plan_with_continuation() -> PageRenderPlanV1 {
+            PageRenderPlanV1 {
+                report_title: "Test Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![
+                    PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                    PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 1,
+                        role: PageRenderPageRoleV1::Continuation,
+                        label: "Page 1 - Continuation 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                    PageRenderPageV1 {
+                        page_id: "page-2".to_string(),
+                        page_index: 2,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 2".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
+            }
+        }
+
+        /// Confirms lookup helpers agree on valid primary targets
+        #[test]
+        fn lookup_helper_integration_returns_matching_derived_pages_and_labels_for_primary_targets(
+        ) {
+            let plan = sample_plan_with_continuation();
+
+            // Valid primary target (page-1, continuation 0)
+            let target = PageRenderTargetV1::new("page-1", 0, 0);
+
+            // All helpers should agree this target is valid
+            assert!(page_render_target_exists(&plan, &target));
+            assert!(validate_page_render_target(&plan, &target).is_ok());
+            assert_eq!(page_render_continuation_count(&plan, "page-1"), 2);
+
+            // page_render_page_for_target should return the correct page
+            let page = page_render_page_for_target(&plan, &target).unwrap();
+            assert_eq!(page.page_id, "page-1");
+            assert_eq!(page.page_index, 0);
+            assert_eq!(page.role, PageRenderPageRoleV1::Primary);
+
+            // page_render_target_label should return the correct label
+            let label = page_render_target_label(&plan, &target).unwrap();
+            assert_eq!(label, "1A");
+        }
+
+        /// Confirms lookup helpers agree on valid continuation targets
+        #[test]
+        fn lookup_helper_integration_returns_matching_derived_pages_and_labels_for_continuation_targets(
+        ) {
+            let plan = sample_plan_with_continuation();
+
+            // Valid continuation target (page-1, continuation 1)
+            let target = PageRenderTargetV1::new("page-1", 1, 1);
+
+            // All helpers should agree this target is valid
+            assert!(page_render_target_exists(&plan, &target));
+            assert!(validate_page_render_target(&plan, &target).is_ok());
+            assert_eq!(page_render_continuation_count(&plan, "page-1"), 2);
+
+            // page_render_page_for_target should return the correct page
+            let page = page_render_page_for_target(&plan, &target).unwrap();
+            assert_eq!(page.page_id, "page-1");
+            assert_eq!(page.page_index, 1);
+            assert_eq!(page.role, PageRenderPageRoleV1::Continuation);
+
+            // page_render_target_label should return the correct label
+            let label = page_render_target_label(&plan, &target).unwrap();
+            assert_eq!(label, "1B");
+        }
+
+        /// Confirms lookup helpers reject invalid continuation requests
+        #[test]
+        fn lookup_helper_integration_rejects_invalid_continuation_requests() {
+            let plan = sample_plan_with_continuation();
+
+            // Invalid page ID
+            let target = PageRenderTargetV1::new("page-999", 0, 0);
+            assert!(!page_render_target_exists(&plan, &target));
+            assert!(validate_page_render_target(&plan, &target).is_err());
+            assert!(page_render_page_for_target(&plan, &target).is_err());
+            assert!(page_render_target_label(&plan, &target).is_err());
+
+            // Out of range continuation index
+            let target = PageRenderTargetV1::new("page-1", 0, 5);
+            assert!(!page_render_target_exists(&plan, &target));
+            assert!(validate_page_render_target(&plan, &target).is_err());
+            assert!(page_render_page_for_target(&plan, &target).is_err());
+            assert!(page_render_target_label(&plan, &target).is_err());
+
+            // Mismatched page_index
+            let target = PageRenderTargetV1::new("page-1", 5, 0);
+            assert!(!page_render_target_exists(&plan, &target));
+            assert!(validate_page_render_target(&plan, &target).is_err());
+            assert!(page_render_page_for_target(&plan, &target).is_err());
+            assert!(page_render_target_label(&plan, &target).is_err());
+
+            // Continuation count should return 0 for non-existent page
+            assert_eq!(page_render_continuation_count(&plan, "page-999"), 0);
+        }
+    }
 }

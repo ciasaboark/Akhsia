@@ -224,6 +224,74 @@ pub(crate) fn render_plan_pages(plan: &PageRenderPlanV1) -> &[PageRenderPageV1] 
     &plan.pages
 }
 
+/// Returns the derived render-plan page that matches the given render target.
+///
+/// This helper validates the target first using `validate_page_render_target`
+/// from ticket 024, then returns the matching derived page. It is useful when
+/// you need both validation and the page object in a single call.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan containing the derived pages.
+/// * `target` - The page target identifying which page slice to return.
+///
+/// # Returns
+///
+/// Returns `Ok(&PageRenderPageV1)` with the matching derived page, or
+/// `Err(PageRenderError)` if the target is invalid.
+pub fn page_render_page_for_target<'a>(
+    plan: &'a PageRenderPlanV1,
+    target: &super::render_target::PageRenderTargetV1,
+) -> Result<&'a PageRenderPageV1, PageRenderError> {
+    use crate::ui::workspace::page_layout::renderer::render_target::validate_page_render_target;
+
+    // Reuse the validation logic from ticket 024
+    validate_page_render_target(plan, target)?;
+
+    // Now that we know the target is valid, find the matching page
+    // (This reuses the lookup logic from render_target.rs)
+    Ok(super::render_target::page_render_page_for_target(plan, target)?)
+}
+
+/// Returns the display label for a valid page render target.
+///
+/// This helper validates the target first using `validate_page_render_target`
+/// from ticket 024, then returns the display label using the canonical label
+/// formatting helper from `render_target.rs`.
+///
+/// The label format depends on whether the page has continuation slices:
+/// - Primary pages with no continuations: "1", "2", "3", etc.
+/// - Primary pages with continuations: "1A", "2A", etc.
+/// - Continuation pages: "1B", "1C", etc.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan containing the derived pages.
+/// * `target` - The page target identifying which page to label.
+///
+/// # Returns
+///
+/// Returns `Ok(String)` with the display label, or `Err(PageRenderError)` if
+/// the target is invalid.
+pub fn page_render_target_label(
+    plan: &PageRenderPlanV1,
+    target: &super::render_target::PageRenderTargetV1,
+) -> Result<String, PageRenderError> {
+    use crate::ui::workspace::page_layout::renderer::render_target::{
+        page_render_continuation_count, page_render_target_display_label, validate_page_render_target,
+    };
+
+    // Reuse the validation logic from ticket 024
+    validate_page_render_target(plan, target)?;
+
+    // Determine if this page has continuation slices
+    let continuation_count = page_render_continuation_count(plan, &target.page_id);
+    let has_continuations = continuation_count > 1;
+
+    // Use the canonical label formatting helper from render_target.rs
+    Ok(page_render_target_display_label(target, has_continuations))
+}
+
 /// Returns a render context for the requested page target.
 ///
 /// # Arguments
@@ -445,6 +513,7 @@ impl PageRenderWidgetV1 {
 mod tests {
     use super::{
         PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan,
+        page_render_page_for_target, page_render_target_label,
         page_render_widget_slice_context_for_widget, render_plan_context_for_target,
         render_plan_contexts_in_render_order, render_plan_pages,
     };
@@ -965,6 +1034,146 @@ mod tests {
         let widget = &plan.pages[0].widgets[0];
 
         let result = page_render_widget_slice_context_for_widget(&plan, page, widget);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn page_render_page_for_target_returns_the_matching_derived_page() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: super::PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Valid primary target
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let page = page_render_page_for_target(&plan, &target).unwrap();
+        assert_eq!(page.page_id, "page-1");
+        assert_eq!(page.page_index, 0);
+        assert_eq!(page.role, super::PageRenderPageRoleV1::Primary);
+
+        // Valid continuation target
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+        let page = page_render_page_for_target(&plan, &target).unwrap();
+        assert_eq!(page.page_id, "page-1");
+        assert_eq!(page.page_index, 1);
+        assert_eq!(page.role, super::PageRenderPageRoleV1::Continuation);
+    }
+
+    #[test]
+    fn page_render_page_for_target_rejects_invalid_targets() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![super::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: super::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                widgets: vec![],
+            }],
+        };
+
+        // Invalid page ID
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        let result = page_render_page_for_target(&plan, &target);
+        assert!(result.is_err());
+
+        // Invalid continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 5);
+        let result = page_render_page_for_target(&plan, &target);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn page_render_target_label_matches_the_display_label_for_primary_and_continuation_pages() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: super::PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Primary target with continuations should get "1A"
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let label = page_render_target_label(&plan, &target).unwrap();
+        assert_eq!(label, "1A");
+
+        // Continuation target should get "1B"
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+        let label = page_render_target_label(&plan, &target).unwrap();
+        assert_eq!(label, "1B");
+    }
+
+    #[test]
+    fn page_render_target_label_rejects_invalid_targets() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![super::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: super::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                widgets: vec![],
+            }],
+        };
+
+        // Invalid page ID
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        let result = page_render_target_label(&plan, &target);
+        assert!(result.is_err());
+
+        // Invalid continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 5);
+        let result = page_render_target_label(&plan, &target);
         assert!(result.is_err());
     }
 }
