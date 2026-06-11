@@ -8,9 +8,9 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10 plus milestone 5 touch-up tickets and milestone 8 follow-up tickets
-- Completed: tickets 1a-6c, 7a-7c, 8a, 8b, 8c, 8d, 8e, 9a, 10a, 10b, 10c
-- Next ticket: 10d
-- Updated: plan README with completion status for tickets 2c-6c, 7a-7c, 8a, 8b, 8c, 8d, 8e, 9a, 10a, 10b, 10c and added milestone 10 follow-up tickets 10c-10d
+- Completed: tickets 1a-6c, 7a-7c, 8a, 8b, 8c, 8d, 8e, 9a, 10a, 10b, 10c, 10d
+- Next ticket: 10e
+- Updated: plan README with completion status for tickets 2c-6c, 7a-7c, 8a, 8b, 8c, 8d, 8e, 9a, 10a, 10b, 10c, 10d and added milestone 10 follow-up tickets 10c-10f
 
 ## Goal
 
@@ -89,7 +89,9 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/10a-preserve-existing-preview-and-pdf-split.md`
 - [x] `tickets/10b-migration-safety-tests.md`
 - [x] `tickets/10c-legacy-widget-fallback-bridge.md`
-- [ ] `tickets/10d-migration-safety-test-correction.md`
+- [x] `tickets/10d-migration-safety-test-correction.md`
+- [ ] `tickets/10e-legacy-fallback-real-output.md`
+- [ ] `tickets/10f-migration-safety-content-assertions.md`
 
 ## Notes
 
