@@ -88,7 +88,9 @@ fn render_widget(
     // Create the slice context for this widget
     let slice_context = PageRenderWidgetSliceContextV1::new(
         context.target.clone(),
-        &widget.object_id,
+        widget.object_id.clone(),
+        0,  // column_slice_index
+        1,  // column_slice_count
         widget.page_index,
         widget.page_count.max(1),
     );

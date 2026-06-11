@@ -256,8 +256,10 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,
-            1,
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
         );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
@@ -296,8 +298,10 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,
-            1,
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
         );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 

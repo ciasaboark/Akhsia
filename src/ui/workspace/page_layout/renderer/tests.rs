@@ -165,11 +165,15 @@ mod tests {
         let slice_context = crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1::new(
             target,
             "widget-1",
-            0,
-            1,
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
         );
-        assert_eq!(slice_context.slice_index(), 0);
-        assert_eq!(slice_context.total_slices(), 1);
+        assert_eq!(slice_context.column_slice_index(), 0);
+        assert_eq!(slice_context.row_slice_index(), 0);
+        assert_eq!(slice_context.column_slice_count(), 1);
+        assert_eq!(slice_context.row_slice_count(), 1);
     }
 
     #[test]

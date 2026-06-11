@@ -6,6 +6,8 @@ use crate::state::{
     RectV1, ReportAttachmentsV1, ReportAssetsV1,
 };
 use crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count;
+use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
+use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
 
 /// Shared print-oriented page composition used by preview and PDF export.
 #[derive(Debug, Clone, PartialEq)]
@@ -264,6 +266,116 @@ pub fn render_plan_contexts_in_render_order(
     contexts
 }
 
+/// Returns the widget slice context for a widget on a derived page.
+///
+/// This helper resolves the column and row slice indexes for a widget
+/// based on its page index within the widget's horizontal sequence.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan containing the derived pages.
+/// * `page` - The derived page containing the widget.
+/// * `widget` - The widget to resolve slice context for.
+///
+/// # Returns
+///
+/// Returns `Ok(PageRenderWidgetSliceContextV1)` with the resolved slice context,
+/// or `Err(PageRenderError)` if the widget page index is out of range.
+pub fn page_render_widget_slice_context_for_widget(
+    plan: &PageRenderPlanV1,
+    page: &PageRenderPageV1,
+    widget: &PageRenderWidgetV1,
+) -> Result<PageRenderWidgetSliceContextV1, PageRenderError> {
+    // For simple widgets, always return a single-slice context
+    if !matches!(widget.kind, PageRenderWidgetKindV1::QueryTable) {
+        let target = PageRenderTargetV1::new(page.page_id.clone(), page.page_index, 0);
+        return Ok(PageRenderWidgetSliceContextV1::new(
+            target,
+            widget.object_id.clone(),
+            0,  // column_slice_index
+            1,  // column_slice_count
+            0,  // row_slice_index
+            1,  // row_slice_count
+        ));
+    }
+
+    // For query-table widgets, resolve column and row slice indexes
+    // Find the query result for this widget
+    let query_name = match &widget.source {
+        PageObjectKindV1::QueryTable(qt) => qt.query_name.clone(),
+        _ => return Err(PageRenderError::new("Widget is not a query table")),
+    };
+
+    let query_result = plan
+        .query_results_by_query_name
+        .get(&query_name)
+        .ok_or_else(|| {
+            PageRenderError::new(format!("Query result not found for '{}'", query_name))
+        })?;
+
+    // Get the table columns from the widget's source
+    let table_columns = match &widget.source {
+        PageObjectKindV1::QueryTable(qt) => &qt.table.columns,
+        _ => return Err(PageRenderError::new("Widget is not a query table")),
+    };
+
+    // Get the table dimensions from the widget
+    let table_width = widget.bounds.width.value;
+    let table_height = widget.bounds.height.value;
+
+    // Calculate total page count using the query table helper
+    let total_pages = query_table_total_page_count(
+        table_columns,
+        &query_result.rows,
+        table_width,
+        table_height,
+    );
+
+    // Validate widget page index
+    if widget.page_index >= total_pages {
+        return Err(PageRenderError::new(format!(
+            "Widget page index {} is out of range for total pages {}",
+            widget.page_index, total_pages
+        )));
+    }
+
+    // Calculate column and row slice indexes from the widget page index
+    // First, get the column slice count
+    let column_slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns(
+        table_columns,
+        table_width,
+    );
+    let column_slice_count = column_slices.len();
+
+    if column_slice_count == 0 {
+        return Err(PageRenderError::new("No column slices found for query table"));
+    }
+
+    let column_slice_index = widget.page_index % column_slice_count;
+    let row_slice_index = widget.page_index / column_slice_count;
+
+    // Get the rows for this row slice
+    let row_slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_rows(
+        &query_result.rows,
+        table_height,
+    );
+    let row_slice_count = row_slices.len();
+
+    if row_slice_count == 0 {
+        return Err(PageRenderError::new("No row slices found for query table"));
+    }
+
+    let target = PageRenderTargetV1::new(page.page_id.clone(), page.page_index, 0);
+    Ok(PageRenderWidgetSliceContextV1::new(
+        target,
+        widget.object_id.clone(),
+        column_slice_index,
+        column_slice_count,
+        row_slice_index,
+        row_slice_count,
+    ))
+}
+
 /// Returns a display label for a page when the saved page name is blank.
 fn fallback_page_label(report_title: &str, page_index: usize) -> String {
     if report_title.trim().is_empty() {
@@ -323,13 +435,14 @@ impl PageRenderWidgetV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_page_render_plan, render_plan_pages, render_plan_context_for_target, render_plan_contexts_in_render_order, PageRenderPageRoleV1, PageRenderWidgetKindV1};
+    use super::{derive_page_render_plan, render_plan_pages, render_plan_context_for_target, render_plan_contexts_in_render_order, PageRenderPageRoleV1, PageRenderWidgetKindV1, page_render_widget_slice_context_for_widget};
     use crate::state::{
         LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
         ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1, TextRunV1,
     };
     use relm4::gtk::{pango, pango::Context};
     use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
+    use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
 
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]
@@ -670,6 +783,181 @@ mod tests {
         // Invalid continuation index
         let target = PageRenderTargetV1::new("page-1", 0, 5);
         let result = render_plan_context_for_target(&plan, &target);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn page_render_widget_slice_context_for_widget_uses_single_slices_for_simple_widgets() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![super::PageRenderWidgetV1 {
+                        object_id: "widget-1".to_string(),
+                        z_index: 0,
+                        kind: super::PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        editable: true,
+                        source: PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    }],
+                },
+            ],
+        };
+
+        let page = &plan.pages[0];
+        let widget = &plan.pages[0].widgets[0];
+
+        let context = page_render_widget_slice_context_for_widget(&plan, page, widget).unwrap();
+
+        assert_eq!(context.column_slice_index(), 0);
+        assert_eq!(context.column_slice_count(), 1);
+        assert_eq!(context.row_slice_index(), 0);
+        assert_eq!(context.row_slice_count(), 1);
+        assert!(context.is_primary_slice());
+    }
+
+    #[test]
+    fn page_render_widget_slice_context_for_widget_resolves_query_table_column_and_row_slices() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        )];
+
+        let columns = vec![
+            crate::state::QueryTableColumnV1::field(
+                "col-a".to_string(),
+                "field-a".to_string(),
+                "Column A".to_string(),
+            ),
+            crate::state::QueryTableColumnV1::field(
+                "col-b".to_string(),
+                "field-b".to_string(),
+                "Column B".to_string(),
+            ),
+        ];
+
+        let mut table = crate::state::QueryTableObjectV1::new();
+        table.columns = columns.clone();
+        layout.objects.push(PageObjectV1::new(
+            "table".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(200.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                query_name: "Query 1".to_string(),
+                table,
+            }),
+        ));
+
+        let assets = ReportAssetsV1::default();
+        let query_result = crate::state::QueryResult {
+            columns: vec![
+                crate::state::ResultColumn {
+                    name: "field-a".to_string(),
+                },
+                crate::state::ResultColumn {
+                    name: "field-b".to_string(),
+                },
+            ],
+            rows: (0..4)
+                .map(|index| crate::state::ResultRow {
+                    values: vec![
+                        crate::state::ResultCell::value(format!("row-{index}-a")),
+                        crate::state::ResultCell::value(format!("row-{index}-b")),
+                    ],
+                })
+                .collect(),
+            row_count: 4,
+        };
+        let query_names = vec![String::from("Query 1")];
+        let query_results = [Some(&query_result)];
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let plan = derive_page_render_plan(
+            "Sample Report",
+            &query_names,
+            &layout,
+            &assets,
+            &attachments,
+            None,
+            &query_results,
+        )
+        .unwrap();
+
+        let page = &plan.pages[0];
+        let widget = &plan.pages[0].widgets[0];
+
+        let context = page_render_widget_slice_context_for_widget(&plan, page, widget).unwrap();
+
+        // 1 column slice per page (100+100=200 exactly fits, but pagination logic may split)
+        // 2 row slices (4 rows / 2 per page with 100pt height)
+        assert_eq!(context.column_slice_count(), 1);
+        assert_eq!(context.row_slice_count(), 2);
+        assert_eq!(context.column_slice_index(), 0);
+        assert_eq!(context.row_slice_index(), 0);
+    }
+
+    #[test]
+    fn page_render_widget_slice_context_for_widget_rejects_out_of_range_widget_page_indexes() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![super::PageRenderWidgetV1 {
+                        object_id: "widget-1".to_string(),
+                        z_index: 0,
+                        kind: super::PageRenderWidgetKindV1::QueryTable,
+                        bounds: RectV1::new(
+                            LengthV1::points(0.0),
+                            LengthV1::points(0.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(50.0),
+                        ),
+                        editable: true,
+                        source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                            query_name: "Query 1".to_string(),
+                            table: crate::state::QueryTableObjectV1::new(),
+                        }),
+                        page_count: 2,
+                        page_index: 5,  // Out of range
+                    }],
+                },
+            ],
+        };
+
+        let page = &plan.pages[0];
+        let widget = &plan.pages[0].widgets[0];
+
+        let result = page_render_widget_slice_context_for_widget(&plan, page, widget);
         assert!(result.is_err());
     }
 }
