@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::state::{PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, ReportAssetsV1};
 
 use super::render_target::PageRenderTargetV1;
-use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1;
+use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPageV1, PageRenderPageRoleV1};
 
 /// Shared page-render context that every widget renderer receives.
 ///
@@ -32,6 +32,12 @@ pub struct PageRenderContextV1 {
     pub(crate) attachments: ReportAttachmentsV1,
     /// Live query results keyed by query name for query-table body rendering.
     pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    /// Stable page definition ID.
+    pub(crate) page_id: String,
+    /// Zero-based page index in the derived plan.
+    pub(crate) page_index: usize,
+    /// Role of this page within a horizontal continuation sequence.
+    pub(crate) page_role: PageRenderPageRoleV1,
 }
 
 impl PageRenderContextV1 {
@@ -59,6 +65,9 @@ impl PageRenderContextV1 {
             assets: plan.assets.clone(),
             attachments: plan.attachments.clone(),
             query_results_by_query_name: plan.query_results_by_query_name.clone(),
+            page_id: page.page_id.clone(),
+            page_index: page.page_index,
+            page_role: page.role,
         }
     }
 

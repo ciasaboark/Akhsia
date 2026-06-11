@@ -32,13 +32,13 @@ Create the backend-neutral render-context type that carries the stable page and 
 
 ## Checklist
 
-- [ ] Create the new render-context module.
-- [ ] Define `PageRenderContextV1` with the listed fields.
-- [ ] Add `PageRenderContextV1::from_plan_page_target`.
-- [ ] Export the new module from `renderer/mod.rs`.
-- [ ] Add doc comments on the type and constructor.
-- [ ] Add unit tests for the type and constructor.
-- [ ] Commit the changes after verification.
+- [x] Create the new render-context module.
+- [x] Define `PageRenderContextV1` with the listed fields.
+- [x] Add `PageRenderContextV1::from_plan_page_target`.
+- [x] Export the new module from `renderer/mod.rs`.
+- [x] Add doc comments on the type and constructor.
+- [x] Add unit tests for the type and constructor.
+- [x] Commit the changes after verification.
 
 ## Tests
 
