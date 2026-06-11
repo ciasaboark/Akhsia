@@ -27,15 +27,15 @@ Define the shared widget render contract types and backend-neutral draw operatio
 
 ## Checklist
 
-- [ ] Create the new widget-render-contract module.
-- [ ] Define the abstract draw operation enum.
-- [ ] Define the draw sink trait.
-- [ ] Define the widget render trait.
-- [ ] Add the test-only recording sink helper.
-- [ ] Export the module from `renderer/mod.rs`.
-- [ ] Add doc comments on the types and trait methods.
-- [ ] Add unit tests for the draw sink and trait surface.
-- [ ] Commit the changes after verification.
+- [x] Create the new widget-render-contract module.
+- [x] Define the abstract draw operation enum.
+- [x] Define the draw sink trait.
+- [x] Define the widget render trait.
+- [x] Add the test-only recording sink helper.
+- [x] Export the module from `renderer/mod.rs`.
+- [x] Add doc comments on the types and trait methods.
+- [x] Add unit tests for the draw sink and trait surface.
+- [x] Commit the changes after verification.
 
 ## Tests
 
