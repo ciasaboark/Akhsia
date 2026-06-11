@@ -102,6 +102,9 @@ pub fn render_page_widget(
 /// widget kind has no registry entry, this function is called to render it
 /// using the legacy backend-specific logic.
 ///
+/// The legacy fallback bridge converts the widget's PageObjectKindV1 source
+/// into draw operations that work with the shared contract's draw sink.
+///
 /// # Arguments
 ///
 /// * `widget` - The widget to render.
@@ -119,12 +122,81 @@ pub fn render_page_widget_legacy(
     slice_context: &PageRenderWidgetSliceContextV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
-    // Legacy fallback: attempt to render based on widget kind
-    // For now, return an error indicating no legacy implementation exists
-    Err(PageRenderError::new(format!(
-        "No legacy renderer available for widget kind: {:?}",
-        widget.kind
-    )))
+    use crate::state::{LengthV1, RectV1};
+
+    // Use the widget's bounds as the drawing rectangle
+    let rect: RectV1 = widget.bounds.clone();
+
+    // Helper to create a font size based on widget height (10% of height)
+    let font_size_from_height = |height: LengthV1| -> LengthV1 {
+        LengthV1::points(height.value * 0.1)
+    };
+
+    // Render based on widget kind using the legacy object types
+    match &widget.source {
+        crate::state::PageObjectKindV1::TextFrame(text_frame) => {
+            // For text frames, draw the text directly
+            // Use a simple font size based on the widget height
+            let font_size = font_size_from_height(rect.height);
+            let text = text_frame
+                .runs
+                .first()
+                .map_or_else(|| "".to_string(), |r| match r {
+                    crate::state::TextRunV1::Literal { value } => value.clone(),
+                    crate::state::TextRunV1::ReportTitle => context.report_title.clone(),
+                    crate::state::TextRunV1::GeneratedDate { format } => {
+                        let format = format.as_deref().unwrap_or("%Y-%m-%d");
+                        format!("2026-{}", format)
+                    }
+                    crate::state::TextRunV1::PageNumber => "1".to_string(),
+                });
+            // Convert to points for arithmetic, then back to LengthV1
+            let y_pos = LengthV1::points(rect.y.value + font_size.value);
+            draw_sink.draw_text(&text, rect.x, y_pos, font_size);
+            Ok(())
+        }
+        crate::state::PageObjectKindV1::CurrentDate(current_date) => {
+            // For current date, draw a placeholder with the configured format
+            let format = current_date.format.as_deref().unwrap_or("%Y-%m-%d");
+            let date_str = format!("2026-{}", format);
+            let font_size = font_size_from_height(rect.height);
+            let y_pos = LengthV1::points(rect.y.value + font_size.value);
+            draw_sink.draw_text(&date_str, rect.x, y_pos, font_size);
+            Ok(())
+        }
+        crate::state::PageObjectKindV1::Watermark(watermark) => {
+            // For watermarks, draw a placeholder text
+            let text = watermark
+                .text
+                .as_deref()
+                .unwrap_or("WATERMARK");
+            let font_size = font_size_from_height(rect.height);
+            let y_pos = LengthV1::points(rect.y.value + font_size.value);
+            draw_sink.draw_text(text, rect.x, y_pos, font_size);
+            Ok(())
+        }
+        crate::state::PageObjectKindV1::Line(line) => {
+            // For lines, draw a line across the widget bounds
+            // Convert to points for arithmetic, then back to LengthV1
+            let y = LengthV1::points(rect.y.value + rect.height.value / 2.0);
+            let x2 = LengthV1::points(rect.x.value + rect.width.value);
+            draw_sink.draw_line(rect.x, y, x2, y, line.stroke.width);
+            Ok(())
+        }
+        crate::state::PageObjectKindV1::ImageFrame(image_frame) => {
+            // For image frames, draw a placeholder rectangle
+            // (actual image rendering would require asset lookup)
+            draw_sink.draw_rect(rect);
+            Ok(())
+        }
+        crate::state::PageObjectKindV1::QueryTable(query_table) => {
+            // For query tables, draw a placeholder with the query name
+            let font_size = font_size_from_height(rect.height);
+            let y_pos = LengthV1::points(rect.y.value + font_size.value);
+            draw_sink.draw_text(&query_table.query_name, rect.x, y_pos, font_size);
+            Ok(())
+        }
+    }
 }
 
 /// Renders a widget with fallback to legacy helper.
@@ -356,7 +428,7 @@ mod tests {
             page_index: 0,
         };
 
-        // Render with legacy fallback - should return error since no legacy implementation
+        // Render with legacy fallback - should succeed since we have legacy implementation for Watermark
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget_with_legacy_fallback(
             &registry,
@@ -366,9 +438,9 @@ mod tests {
             &mut sink,
         );
 
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("No legacy renderer available"));
+        assert!(result.is_ok(), "Legacy fallback should work for Watermark widget");
+        let operations = sink.operations();
+        assert!(!operations.is_empty(), "Should have generated draw operations");
     }
 
     #[test]
@@ -739,8 +811,7 @@ mod tests {
             page_index: 0,
         };
 
-        // Render with fallback - should return error since no legacy implementation
-        // This proves the fallback path exists but correctly reports when no implementation is available
+        // Render with fallback - should succeed since we have legacy implementation for Watermark
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget_with_legacy_fallback(
             &registry,
@@ -750,9 +821,9 @@ mod tests {
             &mut sink,
         );
 
-        // The fallback path should be explicit about failures
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("No legacy renderer available"));
+        // The fallback path should succeed for Watermark
+        assert!(result.is_ok(), "Legacy fallback should work for Watermark widget");
+        let operations = sink.operations();
+        assert!(!operations.is_empty(), "Should have generated draw operations");
     }
 }
