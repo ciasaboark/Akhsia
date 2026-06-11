@@ -14,7 +14,7 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::renderer::page_renderer::PageRenderResultV1;
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
@@ -331,7 +331,7 @@ fn build_page_result_content(
     push_rect_stroke(&mut content, 0.0, 0.0, page_width, page_height);
     push_pdf_text(
         &mut content,
-        result.page_label.as_str(),
+        result.display_label.as_str(),
         &TextStyleV1::default(),
         12.0,
         page_height - 18.0,
@@ -339,7 +339,7 @@ fn build_page_result_content(
 
     replay_page_render_operations_to_pdf(
         &mut content,
-        &result.operations,
+        &result.draw_operations,
         page_height,
         pango_context,
     );

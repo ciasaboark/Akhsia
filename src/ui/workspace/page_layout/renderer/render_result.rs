@@ -1,6 +1,6 @@
 //! Shared render-result type and helpers.
 
-use crate::state::{PageSetupV1, RectV1};
+use crate::state::{PageSetupV1, PaperSizeV1, RectV1};
 
 use super::render_context::PageRenderContextV1;
 use super::render_plan::PageRenderPageRoleV1;
@@ -96,10 +96,16 @@ impl PageRenderResultV1 {
 ///
 /// # Returns
 ///
-/// Returns a vector of results in render order.
+/// Returns a vector of results sorted into render order by `page_index` first,
+/// then by `continuation_index` within each page.
 pub fn page_render_results_for_plan(
-    results: Vec<PageRenderResultV1>,
+    mut results: Vec<PageRenderResultV1>,
 ) -> Vec<PageRenderResultV1> {
+    results.sort_by(|a, b| {
+        a.page_index
+            .cmp(&b.page_index)
+            .then_with(|| a.page_target.continuation_index.cmp(&b.page_target.continuation_index))
+    });
     results
 }
 
@@ -365,5 +371,116 @@ mod tests {
         assert_eq!(aggregated.len(), 2);
         assert_eq!(aggregated[0].page_index, 0);
         assert_eq!(aggregated[1].page_index, 1);
+    }
+
+    #[test]
+    fn page_render_results_for_plan_normalizes_out_of_order_results_into_render_order() {
+        // Create results in reverse order (page 1 first, then page 0)
+        let results = vec![
+            PageRenderResultV1 {
+                page_target: PageRenderTargetV1::new("page-2", 1, 0),
+                page_id: "page-2".to_string(),
+                page_index: 1,
+                page_role: PageRenderPageRoleV1::Primary,
+                display_label: "Page 2".to_string(),
+                page_setup: Default::default(),
+                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                widget_count: 1,
+                draw_operations: vec![],
+            },
+            PageRenderResultV1 {
+                page_target: PageRenderTargetV1::new("page-1", 0, 0),
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                page_role: PageRenderPageRoleV1::Primary,
+                display_label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                widget_count: 1,
+                draw_operations: vec![],
+            },
+        ];
+
+        let aggregated = page_render_results_for_plan(results);
+
+        // Results should be sorted by page_index
+        assert_eq!(aggregated.len(), 2);
+        assert_eq!(aggregated[0].page_index, 0);
+        assert_eq!(aggregated[1].page_index, 1);
+    }
+
+    #[test]
+    fn page_render_results_for_plan_preserves_each_result_payload_after_normalization() {
+        // Create results with specific metadata and operations
+        let results = vec![
+            PageRenderResultV1 {
+                page_target: PageRenderTargetV1::new("page-1", 1, 1),
+                page_id: "page-1".to_string(),
+                page_index: 1,
+                page_role: PageRenderPageRoleV1::Continuation,
+                display_label: "Page 1 - Continuation 1".to_string(),
+                page_setup: PageSetupV1 {
+                    paper_size: PaperSizeV1::Letter,
+                    ..Default::default()
+                },
+                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                widget_count: 2,
+                draw_operations: vec![
+                    PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                        LengthV1::points(0.0),
+                        LengthV1::points(0.0),
+                        LengthV1::points(100.0),
+                        LengthV1::points(100.0),
+                    )),
+                ],
+            },
+            PageRenderResultV1 {
+                page_target: PageRenderTargetV1::new("page-1", 0, 0),
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                page_role: PageRenderPageRoleV1::Primary,
+                display_label: "Page 1".to_string(),
+                page_setup: PageSetupV1 {
+                    paper_size: PaperSizeV1::A4,
+                    ..Default::default()
+                },
+                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                widget_count: 1,
+                draw_operations: vec![
+                    PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                        LengthV1::points(0.0),
+                        LengthV1::points(0.0),
+                        LengthV1::points(100.0),
+                        LengthV1::points(100.0),
+                    )),
+                    PageRenderDrawOperationV1::Text {
+                        text: "Hello".to_string(),
+                        x: LengthV1::points(10.0),
+                        y: LengthV1::points(20.0),
+                        font_size: LengthV1::points(12.0),
+                    },
+                ],
+            },
+        ];
+
+        let aggregated = page_render_results_for_plan(results);
+
+        // Results should be sorted by page_index
+        assert_eq!(aggregated.len(), 2);
+        assert_eq!(aggregated[0].page_index, 0);
+        assert_eq!(aggregated[1].page_index, 1);
+
+        // Verify each result's payload is preserved
+        assert_eq!(aggregated[0].page_id, "page-1");
+        assert_eq!(aggregated[0].page_role, PageRenderPageRoleV1::Primary);
+        assert_eq!(aggregated[0].display_label, "Page 1");
+        assert_eq!(aggregated[0].widget_count, 1);
+        assert_eq!(aggregated[0].draw_operations.len(), 2);
+
+        assert_eq!(aggregated[1].page_id, "page-1");
+        assert_eq!(aggregated[1].page_role, PageRenderPageRoleV1::Continuation);
+        assert_eq!(aggregated[1].display_label, "Page 1 - Continuation 1");
+        assert_eq!(aggregated[1].widget_count, 2);
+        assert_eq!(aggregated[1].draw_operations.len(), 1);
     }
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1, TextFrameObjectV1};
 
 use super::render_context::PageRenderContextV1;
+use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
 use super::render_target::PageRenderTargetV1;
 use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget};
 use super::widget_render_contract::{
@@ -15,25 +16,6 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
     page_render_widget_slice_context_for_widget,
 };
-
-/// Result of a page render operation.
-#[derive(Debug, Clone)]
-pub struct PageRenderResultV1 {
-    /// The page ID that was rendered.
-    pub page_id: String,
-    /// The page index that was rendered.
-    pub page_index: usize,
-    /// The continuation index that was rendered.
-    pub continuation_index: usize,
-    /// The display label for the rendered page.
-    pub page_label: String,
-    /// The page setup used to render this page.
-    pub page_setup: PageSetupV1,
-    /// The page bounds used to render this page.
-    pub page_bounds: RectV1,
-    /// The list of draw operations that were emitted.
-    pub operations: Vec<PageRenderDrawOperationV1>,
-}
 
 /// Resolves a page target to the matching derived page in the render plan.
 ///
@@ -125,15 +107,15 @@ pub fn render_page_layout_target(
     // Collect the recorded operations from the draw sink
     let operations = draw_sink.operations().to_vec();
 
-    Ok(PageRenderResultV1 {
-        page_id: target.page_id,
-        page_index: target.page_index,
-        continuation_index: target.continuation_index,
-        page_label: context.display_label.clone(),
-        page_setup: context.page_setup().clone(),
-        page_bounds: context.page_bounds().clone(),
+    // Use the shared constructor to create the result
+    // Count widgets from the page (all widgets in the page were rendered)
+    let widget_count = page.widgets.len();
+
+    Ok(PageRenderResultV1::from_context_and_draw_operations(
+        &context,
+        widget_count,
         operations,
-    })
+    ))
 }
 
 /// Renders one widget using the shared contract.
@@ -269,7 +251,7 @@ mod tests {
         // Verify result fields
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 0);
-        assert_eq!(result.continuation_index, 0);
+        assert_eq!(result.page_target.continuation_index, 0);
     }
 
     #[test]
@@ -653,9 +635,9 @@ mod tests {
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // Verify the returned result contains the operations
-        assert_eq!(result.operations.len(), 1);
+        assert_eq!(result.draw_operations.len(), 1);
         assert!(matches!(
-            result.operations[0],
+            result.draw_operations[0],
             PageRenderDrawOperationV1::Rect { .. }
         ));
     }
@@ -721,9 +703,9 @@ mod tests {
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // 2 widgets rendered, 2 operations recorded
-        assert_eq!(result.operations.len(), 2);
+        assert_eq!(result.draw_operations.len(), 2);
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 0);
-        assert_eq!(result.continuation_index, 0);
+        assert_eq!(result.page_target.continuation_index, 0);
     }
 }

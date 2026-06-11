@@ -1,10 +1,10 @@
 //! Integration tests for the shared renderer contract.
 
-use super::page_renderer::{PageRenderResultV1, render_page_layout_target};
+use super::page_renderer::render_page_layout_target;
 use super::pdf::render_page_result_to_pdf_bytes;
 use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
-use super::render_result::PageRenderResultV1 as SharedRenderResultV1;
+use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
 use super::render_target::{
     PageRenderTargetV1, page_render_page_for_target, validate_page_render_target,
 };
@@ -45,10 +45,11 @@ mod tests {
 
     fn sample_shared_render_result() -> PageRenderResultV1 {
         PageRenderResultV1 {
+            page_target: PageRenderTargetV1::new("page-1", 0, 0),
             page_id: "page-1".to_string(),
             page_index: 0,
-            continuation_index: 0,
-            page_label: "Page 1".to_string(),
+            page_role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            display_label: "Page 1".to_string(),
             page_setup: PageSetupV1::default(),
             page_bounds: RectV1::new(
                 LengthV1::points(18.0),
@@ -56,7 +57,8 @@ mod tests {
                 LengthV1::points(576.0),
                 LengthV1::points(756.0),
             ),
-            operations: vec![
+            widget_count: 1,
+            draw_operations: vec![
                 PageRenderDrawOperationV1::ClipRect(RectV1::new(
                     LengthV1::points(18.0),
                     LengthV1::points(18.0),
@@ -224,7 +226,7 @@ mod tests {
         // Verify result fields
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 0);
-        assert_eq!(result.continuation_index, 0);
+        assert_eq!(result.page_target.continuation_index, 0);
     }
 
     #[test]
@@ -1020,7 +1022,7 @@ mod tests {
         // Verify result and that widget-1 was rendered
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 0);
-        assert_eq!(result.continuation_index, 0);
+        assert_eq!(result.page_target.continuation_index, 0);
         assert_eq!(sink.operations().len(), 1);
 
         // Render continuation page
@@ -1031,7 +1033,7 @@ mod tests {
         // Verify result and that widget-2 was rendered
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 1);
-        assert_eq!(result.continuation_index, 1);
+        assert_eq!(result.page_target.continuation_index, 1);
         assert_eq!(sink.operations().len(), 1);
     }
 

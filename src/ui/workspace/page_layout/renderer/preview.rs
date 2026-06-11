@@ -20,7 +20,7 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::renderer::page_renderer::PageRenderResultV1;
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 use pangocairo::functions as pangocairo;
@@ -181,8 +181,8 @@ pub(crate) fn render_page_result_to_preview_cairo(
     );
     draw_page_result_background(context, &result.page_setup, page_width, page_height);
     draw_page_result_border(context, page_width, page_height);
-    draw_page_result_label(context, &result.page_label, page_height);
-    replay_page_render_operations(context, &result.operations, page_height);
+    draw_page_result_label(context, &result.display_label, page_height);
+    replay_page_render_operations(context, &result.draw_operations, page_height);
 }
 
 /// Applies the result page background color, or white if none is configured.
