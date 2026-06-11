@@ -214,6 +214,56 @@ pub(crate) fn render_plan_pages(plan: &PageRenderPlanV1) -> &[PageRenderPageV1] 
     &plan.pages
 }
 
+/// Returns a render context for the requested page target.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan containing the derived pages.
+/// * `target` - The page target identifying which page slice to render.
+///
+/// # Returns
+///
+/// Returns `PageRenderError` if the page target does not exist in the plan.
+pub fn render_plan_context_for_target(
+    plan: &PageRenderPlanV1,
+    target: &super::render_target::PageRenderTargetV1,
+) -> Result<super::render_context::PageRenderContextV1, PageRenderError> {
+    use crate::ui::workspace::page_layout::renderer::render_target::page_render_page_for_target;
+    use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
+
+    let page = page_render_page_for_target(plan, target)?;
+    let context = PageRenderContextV1::from_plan_page_target(plan, page, target.clone());
+    Ok(context)
+}
+
+/// Returns all render contexts in render order.
+///
+/// # Arguments
+///
+/// * `plan` - The render plan containing the derived pages.
+///
+/// # Returns
+///
+/// Returns all derived render contexts in the same order as the pages in the plan.
+pub fn render_plan_contexts_in_render_order(
+    plan: &PageRenderPlanV1,
+) -> Vec<super::render_context::PageRenderContextV1> {
+    use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
+    use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
+
+    let targets = page_render_targets_for_plan(plan);
+    let mut contexts = Vec::with_capacity(targets.len());
+
+    for target in targets {
+        match render_plan_context_for_target(plan, &target) {
+            Ok(context) => contexts.push(context),
+            Err(_) => {} // Silently skip errors for this function
+        }
+    }
+
+    contexts
+}
+
 /// Returns a display label for a page when the saved page name is blank.
 fn fallback_page_label(report_title: &str, page_index: usize) -> String {
     if report_title.trim().is_empty() {
@@ -273,12 +323,13 @@ impl PageRenderWidgetV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_page_render_plan, render_plan_pages, PageRenderPageRoleV1, PageRenderWidgetKindV1};
+    use super::{derive_page_render_plan, render_plan_pages, render_plan_context_for_target, render_plan_contexts_in_render_order, PageRenderPageRoleV1, PageRenderWidgetKindV1};
     use crate::state::{
         LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
-        ReportAssetsV1, TextFrameObjectV1, TextRunV1,
+        ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1, TextRunV1,
     };
     use relm4::gtk::{pango, pango::Context};
+    use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
 
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]
@@ -491,5 +542,134 @@ mod tests {
         assert!(first_label_index < second_label_index);
         assert_eq!(plan.pages[0].page_id, "page-1");
         assert_eq!(plan.pages[1].page_id, "page-2");
+    }
+
+    #[test]
+    fn render_plan_context_for_target_builds_context_for_primary_pages() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let context = render_plan_context_for_target(&plan, &target).unwrap();
+
+        assert_eq!(context.display_label(), "Page 1");
+        assert_eq!(context.page_role(), PageRenderPageRoleV1::Primary);
+        assert_eq!(context.report_title(), "Test");
+    }
+
+    #[test]
+    fn render_plan_context_for_target_builds_context_for_continuation_pages() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: super::PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+        let context = render_plan_context_for_target(&plan, &target).unwrap();
+
+        assert_eq!(context.display_label(), "Page 1 - Continuation 1");
+        assert_eq!(context.page_role(), PageRenderPageRoleV1::Continuation);
+    }
+
+    #[test]
+    fn render_plan_contexts_in_render_order_match_the_derived_page_order() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+                super::PageRenderPageV1 {
+                    page_id: "page-2".to_string(),
+                    page_index: 1,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 2".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        let contexts = render_plan_contexts_in_render_order(&plan);
+
+        assert_eq!(contexts.len(), 2);
+        assert_eq!(contexts[0].display_label(), "Page 1");
+        assert_eq!(contexts[1].display_label(), "Page 2");
+    }
+
+    #[test]
+    fn render_plan_context_for_target_rejects_invalid_page_targets() {
+        let plan = super::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![
+                super::PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: super::PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: Default::default(),
+                    widgets: vec![],
+                },
+            ],
+        };
+
+        // Invalid page ID
+        let target = PageRenderTargetV1::new("page-999", 0, 0);
+        let result = render_plan_context_for_target(&plan, &target);
+        assert!(result.is_err());
+
+        // Invalid continuation index
+        let target = PageRenderTargetV1::new("page-1", 0, 5);
+        let result = render_plan_context_for_target(&plan, &target);
+        assert!(result.is_err());
     }
 }

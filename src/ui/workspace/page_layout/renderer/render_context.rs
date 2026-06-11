@@ -98,6 +98,46 @@ impl PageRenderContextV1 {
 
         RectV1::new(x, y, crate::state::LengthV1::points(width_points), crate::state::LengthV1::points(height_points))
     }
+
+    /// Returns the page role for the current page.
+    pub fn page_role(&self) -> PageRenderPageRoleV1 {
+        self.page_role
+    }
+
+    /// Returns the page setup for the current page.
+    pub fn page_setup(&self) -> &PageSetupV1 {
+        &self.page_setup
+    }
+
+    /// Returns the page bounds for the current page.
+    pub fn page_bounds(&self) -> &RectV1 {
+        &self.page_bounds
+    }
+
+    /// Returns the report title.
+    pub fn report_title(&self) -> &str {
+        &self.report_title
+    }
+
+    /// Returns the report file path.
+    pub fn report_file_path(&self) -> Option<&std::path::Path> {
+        self.report_file_path.as_deref()
+    }
+
+    /// Returns the embedded image assets.
+    pub fn assets(&self) -> &ReportAssetsV1 {
+        &self.assets
+    }
+
+    /// Returns the embedded attachments.
+    pub fn attachments(&self) -> &ReportAttachmentsV1 {
+        &self.attachments
+    }
+
+    /// Returns the query result for the given query name, if it exists.
+    pub fn query_result(&self, query_name: &str) -> Option<&QueryResult> {
+        self.query_results_by_query_name.get(query_name)
+    }
 }
 
 #[cfg(test)]
@@ -206,5 +246,151 @@ mod tests {
 
         // Verify context was created successfully
         assert_eq!(context.display_label, "Page 1");
+    }
+
+    #[test]
+    fn page_render_context_display_label_and_role_accessors_return_the_requested_page_data() {
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation,
+                label: "Page 1 - Continuation 1".to_string(),
+                page_setup: PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 1,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation,
+            label: "Page 1 - Continuation 1".to_string(),
+            page_setup: PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 1, 1);
+
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+
+        assert_eq!(context.display_label(), "Page 1 - Continuation 1");
+        assert_eq!(context.page_role(), PageRenderPageRoleV1::Continuation);
+    }
+
+    #[test]
+    fn page_render_context_exposes_page_setup_bounds_title_and_report_file_path() {
+        let mut page_setup = PageSetupV1::default();
+        page_setup.paper_size = PaperSizeV1::Letter;
+        page_setup.orientation = PageOrientationV1::Portrait;
+
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test Report".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: Some(std::path::PathBuf::from("/test/report.pdf")),
+            query_results_by_query_name: HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup,
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+
+        assert_eq!(context.report_title(), "Test Report");
+        assert_eq!(context.report_file_path(), Some(std::path::Path::new("/test/report.pdf")));
+        assert!(context.page_bounds().width.value > 0.0);
+        assert!(context.page_bounds().height.value > 0.0);
+    }
+
+    #[test]
+    fn page_render_context_returns_query_results_by_query_name() {
+        let mut query_results = HashMap::new();
+        let result = QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            row_count: 0,
+        };
+        query_results.insert("users".to_string(), result);
+
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: query_results,
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+
+        assert!(context.query_result("users").is_some());
+        assert!(context.query_result("nonexistent").is_none());
+    }
+
+    #[test]
+    fn page_render_context_exposes_assets_and_attachments() {
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            report_file_path: None,
+            query_results_by_query_name: HashMap::new(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: PageSetupV1::default(),
+                widgets: Vec::new(),
+            }],
+        };
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: PageSetupV1::default(),
+            widgets: Vec::new(),
+        };
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+
+        let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
+
+        assert!(context.assets().is_empty());
+        assert!(context.attachments().is_empty());
     }
 }

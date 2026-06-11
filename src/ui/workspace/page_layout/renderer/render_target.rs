@@ -120,31 +120,31 @@ pub fn page_render_page_for_target<'a>(
     plan: &'a PageRenderPlanV1,
     target: &PageRenderTargetV1,
 ) -> Result<&'a PageRenderPageV1, PageRenderError> {
-    // Find the page with matching page_id
-    let page = plan
-        .pages
-        .iter()
-        .find(|p| p.page_id == target.page_id)
-        .ok_or_else(|| {
-            PageRenderError::new(format!(
-                "page with id '{}' not found in render plan",
-                target.page_id
-            ))
-        })?;
-
-    // Validate continuation index
-    let continuation_count = plan
+    // Find all pages with matching page_id
+    let pages: Vec<&PageRenderPageV1> = plan
         .pages
         .iter()
         .filter(|p| p.page_id == target.page_id)
-        .count();
+        .collect();
 
-    if target.continuation_index >= continuation_count {
+    // Check if the continuation_index is valid
+    if target.continuation_index >= pages.len() {
         return Err(PageRenderError::new(format!(
             "continuation index {} is out of range for page '{}'. Found {} continuation(s)",
-            target.continuation_index, target.page_id, continuation_count
+            target.continuation_index, target.page_id, pages.len()
         )));
     }
+
+    // Find the page with matching page_index
+    let page = pages
+        .iter()
+        .find(|p| p.page_index == target.page_index)
+        .ok_or_else(|| {
+            PageRenderError::new(format!(
+                "page with id '{}' and page_index {} not found in render plan",
+                target.page_id, target.page_index
+            ))
+        })?;
 
     Ok(page)
 }
@@ -215,8 +215,7 @@ pub fn page_render_targets_for_plan(plan: &PageRenderPlanV1) -> Vec<PageRenderTa
             .get(&page.page_id)
             .expect("page_id should exist in map");
 
-        let continuation_count = pages.len();
-
+        // Generate targets with continuation_index based on position within the page sequence
         for (continuation_index, p) in pages.iter().enumerate() {
             targets.push(PageRenderTargetV1 {
                 page_id: p.page_id.clone(),
