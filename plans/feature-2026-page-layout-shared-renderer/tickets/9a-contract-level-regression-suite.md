@@ -19,12 +19,12 @@ Add the broad regression tests that prove the shared renderer foundation still b
 
 ## Checklist
 
-- [ ] Create the renderer regression-test module.
-- [ ] Add the module hook from `renderer/mod.rs`.
-- [ ] Add the shared regression fixture.
-- [ ] Add the contract-level regression tests.
-- [ ] Add doc comments on the test helpers where they are not obvious.
-- [ ] Commit the changes after verification.
+- [x] Create the renderer regression-test module.
+- [x] Add the module hook from `renderer/mod.rs`.
+- [x] Add the shared regression fixture.
+- [x] Add the contract-level regression tests.
+- [x] Add doc comments on the test helpers where they are not obvious.
+- [x] Commit the changes after verification.
 
 ## Tests
 

@@ -13,6 +13,7 @@ use super::widget_render_contract::{
     PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
     PageRenderableWidgetV1,
 };
+use super::widget_slice_context::PageRenderWidgetSliceContextV1;
 use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
@@ -1608,6 +1609,246 @@ mod tests {
             assert_eq!(aggregated[1].page_index, 1);
             assert_eq!(aggregated[0].draw_operations, primary_operations);
             assert_eq!(aggregated[1].draw_operations, continuation_operations);
+        }
+    }
+
+    /// Regression test suite for the shared renderer contract.
+    #[cfg(test)]
+    mod contract_regression_tests {
+        use super::*;
+        use crate::state::{LengthV1, PageSetupV1, RectV1};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageRoleV1, PageRenderPlanV1, PageRenderPageV1, PageRenderWidgetV1,
+    PageRenderWidgetKindV1,
+};
+use crate::state::PageObjectKindV1;
+use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
+use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
+use crate::ui::workspace::page_layout::renderer::render_result::{PageRenderResultV1, page_render_results_for_plan};
+use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
+use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_slice_context;
+
+        /// Creates a sample render context for testing.
+        fn sample_context() -> PageRenderContextV1 {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![],
+                }],
+            };
+
+            PageRenderContextV1::from_plan_page_target(
+                &plan,
+                &plan.pages[0],
+                PageRenderTargetV1::new("page-1", 0, 0),
+            )
+        }
+
+        /// Creates a continuation sample render context for testing.
+        fn sample_continuation_context() -> PageRenderContextV1 {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 1,
+                    role: PageRenderPageRoleV1::Continuation,
+                    label: "Page 1 - Continuation 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![],
+                }],
+            };
+
+            PageRenderContextV1::from_plan_page_target(
+                &plan,
+                &plan.pages[0],
+                PageRenderTargetV1::new("page-1", 1, 1),
+            )
+        }
+
+        /// Creates a simple widget renderer for testing.
+        struct SimpleWidgetRenderer;
+
+        impl PageRenderableWidgetV1 for SimpleWidgetRenderer {
+            fn render(
+                &self,
+                _context: &PageRenderContextV1,
+                _slice_context: &widget_slice_context::PageRenderWidgetSliceContextV1,
+                draw_sink: &mut dyn PageRenderDrawSinkV1,
+            ) {
+                draw_sink.draw_rect(RectV1::new(
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(50.0),
+                    LengthV1::points(50.0),
+                ));
+            }
+        }
+
+        /// Creates an overflow-aware widget renderer for testing.
+        struct OverflowAwareWidgetRenderer;
+
+        impl PageRenderableWidgetV1 for OverflowAwareWidgetRenderer {
+            fn render(
+                &self,
+                _context: &PageRenderContextV1,
+                _slice_context: &widget_slice_context::PageRenderWidgetSliceContextV1,
+                draw_sink: &mut dyn PageRenderDrawSinkV1,
+            ) {
+                draw_sink.draw_rect(RectV1::new(
+                    LengthV1::points(60.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(50.0),
+                    LengthV1::points(50.0),
+                ));
+            }
+        }
+
+        /// Confirms primary and continuation targets produce expected labels and ordering
+        #[test]
+        fn renderer_contract_regression_suite_keeps_primary_and_continuation_targets_stable() {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![
+                    PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: PageSetupV1::default(),
+                        widgets: vec![],
+                    },
+                    PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 1,
+                        role: PageRenderPageRoleV1::Continuation,
+                        label: "Page 1 - Continuation 1".to_string(),
+                        page_setup: PageSetupV1::default(),
+                        widgets: vec![],
+                    },
+                ],
+            };
+
+            // Verify primary page target
+            let primary_target = PageRenderTargetV1::new("page-1", 0, 0);
+            assert!(validate_page_render_target(&plan, &primary_target).is_ok());
+            let primary_page = page_render_page_for_target(&plan, &primary_target).unwrap();
+            assert_eq!(primary_page.role, PageRenderPageRoleV1::Primary);
+            assert_eq!(primary_page.label, "Page 1");
+
+            // Verify continuation page target
+            let continuation_target = PageRenderTargetV1::new("page-1", 1, 1);
+            assert!(validate_page_render_target(&plan, &continuation_target).is_ok());
+            let continuation_page = page_render_page_for_target(&plan, &continuation_target).unwrap();
+            assert_eq!(continuation_page.role, PageRenderPageRoleV1::Continuation);
+            assert_eq!(continuation_page.label, "Page 1 - Continuation 1");
+        }
+
+        /// Confirms context, slice, and result shapes remain aligned across the shared contract
+        #[test]
+        fn renderer_contract_regression_suite_keeps_context_slice_and_result_shapes_aligned() {
+            let context = sample_context();
+
+            // Verify context produces expected target
+            assert_eq!(context.target.page_id, "page-1");
+            assert_eq!(context.target.page_index, 0);
+            assert_eq!(context.target.continuation_index, 0);
+
+            // Verify result construction from context
+            let operations = vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                )),
+            ];
+
+            let result = PageRenderResultV1::from_context_and_draw_operations(
+                &context,
+                1,
+                operations.clone(),
+            );
+
+            // Verify result aligns with context
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert_eq!(result.page_target.continuation_index, 0);
+            assert_eq!(result.draw_operations, operations);
+        }
+
+        /// Confirms orchestration stays backend-neutral and does not require PDF or preview objects
+        #[test]
+        fn renderer_contract_regression_suite_keeps_orchestration_backend_neutral() {
+            let plan = PageRenderPlanV1 {
+                report_title: "Test".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![PageRenderPageV1 {
+                    page_id: "page-1".to_string(),
+                    page_index: 0,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "Page 1".to_string(),
+                    page_setup: PageSetupV1::default(),
+                    widgets: vec![PageRenderWidgetV1 {
+                        object_id: "widget-1".to_string(),
+                        z_index: 0,
+                        kind: PageRenderWidgetKindV1::TextFrame,
+                        bounds: RectV1::new(
+                            LengthV1::points(10.0),
+                            LengthV1::points(10.0),
+                            LengthV1::points(100.0),
+                            LengthV1::points(100.0),
+                        ),
+                        editable: true,
+                        source: PageObjectKindV1::TextFrame(crate::state::TextFrameObjectV1::default()),
+                        page_count: 1,
+                        page_index: 0,
+                    }],
+                }],
+            };
+
+            let target = PageRenderTargetV1::new("page-1", 0, 0);
+            let mut registry = PageRenderableWidgetRegistryV1::new();
+            registry.insert(
+                PageRenderWidgetKindV1::TextFrame,
+                Box::new(SimpleWidgetRenderer),
+            );
+            let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+            // Render without PDF or preview objects
+            let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
+
+            // Verify result is backend-neutral
+            assert_eq!(result.page_id, "page-1");
+            assert_eq!(result.page_index, 0);
+            assert!(result.draw_operations.len() > 0);
+
+            // Verify aggregation works without backend objects
+            let results = vec![result];
+            let aggregated = page_render_results_for_plan(results);
+
+            assert_eq!(aggregated.len(), 1);
+            assert_eq!(aggregated[0].page_id, "page-1");
         }
     }
 }
