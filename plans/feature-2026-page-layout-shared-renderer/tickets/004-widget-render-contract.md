@@ -20,12 +20,12 @@ Define the shared widget render contract and the backend-neutral draw sink that 
 
 ## Checklist
 
-- [ ] Add the widget render trait.
-- [ ] Add the backend-neutral draw sink trait.
-- [ ] Add a dummy widget and recording sink for tests.
-- [ ] Add doc comments on the contract types and methods.
-- [ ] Add unit tests for the contract surface.
-- [ ] Commit the changes after verification.
+- [x] Add the widget render trait.
+- [x] Add the backend-neutral draw sink trait.
+- [x] Add a dummy widget and recording sink for tests.
+- [x] Add doc comments on the contract types and methods.
+- [x] Add unit tests for the contract surface.
+- [x] Commit the changes after verification.
 
 ## Tests
 

@@ -45,7 +45,7 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/001-page-render-target-identity-and-labels.md`
 - [x] `tickets/002-backend-neutral-render-context.md`
 - [x] `tickets/003-overflow-widget-slice-context.md`
-- [ ] `tickets/004-widget-render-contract.md`
+- [x] `tickets/004-widget-render-contract.md`
 - [ ] `tickets/005-shared-page-render-orchestration.md`
 - [ ] `tickets/006-render-plan-lookup-and-validation-helpers.md`
 - [ ] `tickets/007-contract-level-tests.md`
