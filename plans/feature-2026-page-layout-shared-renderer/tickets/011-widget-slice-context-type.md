@@ -24,14 +24,14 @@ Create the backend-neutral widget slice context that describes which horizontal 
 
 ## Checklist
 
-- [ ] Create the new widget-slice-context module.
-- [ ] Define `PageRenderWidgetSliceContextV1` with the listed fields.
-- [ ] Add `PageRenderWidgetSliceContextV1::new`.
-- [ ] Add the primary/continuation helper methods.
-- [ ] Export the new module from `renderer/mod.rs`.
-- [ ] Add doc comments on the type, constructor, and methods.
-- [ ] Add unit tests for construction and helper behavior.
-- [ ] Commit the changes after verification.
+- [x] Create the new widget-slice-context module.
+- [x] Define `PageRenderWidgetSliceContextV1` with the listed fields.
+- [x] Add `PageRenderWidgetSliceContextV1::new`.
+- [x] Add the primary/continuation helper methods.
+- [x] Export the new module from `renderer/mod.rs`.
+- [x] Add doc comments on the type, constructor, and methods.
+- [x] Add unit tests for construction and helper behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 
