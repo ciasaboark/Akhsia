@@ -7,7 +7,7 @@ use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1, TextFrameO
 use super::render_context::PageRenderContextV1;
 use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
 use super::render_target::PageRenderTargetV1;
-use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget};
+use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget, render_page_widget_with_legacy_fallback};
 use super::widget_render_contract::{
     PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
 };
@@ -121,7 +121,23 @@ pub fn render_page_layout_target(
 /// Renders one widget using the shared contract.
 ///
 /// This function resolves the widget slice context using the shared helper
-/// and then dispatches to the appropriate renderer.
+/// and then dispatches to the appropriate renderer. It first attempts to use
+/// the registry-based rendering, and falls back to the legacy path if no
+/// registered renderer exists for the widget kind.
+///
+/// # Arguments
+///
+/// * `plan` - The page render plan.
+/// * `page` - The derived page containing the widget.
+/// * `context` - The page render context.
+/// * `widget` - The widget to render.
+/// * `registry` - The widget renderer registry.
+/// * `draw_sink` - The draw sink to emit rendering operations.
+///
+/// # Returns
+///
+/// Returns `Ok(())` if the widget was rendered (via registry or legacy),
+/// or `Err(PageRenderError)` if neither path can render the widget kind.
 fn render_widget(
     plan: &PageRenderPlanV1,
     page: &PageRenderPageV1,
@@ -135,8 +151,8 @@ fn render_widget(
     let slice_context = page_render_widget_slice_context_for_widget(plan, page, widget)
         .map_err(|e| PageRenderError::new(e.to_string()))?;
 
-    // Use the dispatch layer to render the widget
-    render_page_widget(registry, widget, &context, &slice_context, draw_sink)
+    // Use the dispatch layer with fallback to legacy rendering
+    render_page_widget_with_legacy_fallback(registry, widget, &context, &slice_context, draw_sink)
 }
 
 #[cfg(test)]

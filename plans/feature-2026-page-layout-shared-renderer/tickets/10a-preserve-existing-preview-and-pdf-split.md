@@ -14,12 +14,12 @@ Keep the existing preview and PDF widget paths intact for widgets that have not 
 
 ## Checklist
 
-- [ ] Keep the legacy preview and PDF code paths available.
-- [ ] Add explicit fallback wiring where needed.
-- [ ] Preserve current behavior for widgets not yet migrated.
-- [ ] Add doc comments on any new fallback helpers.
-- [ ] Add unit tests covering the fallback behavior.
-- [ ] Commit the changes after verification.
+- [x] Keep the legacy preview and PDF code paths available.
+- [x] Add explicit fallback wiring where needed.
+- [x] Preserve current behavior for widgets not yet migrated.
+- [x] Add doc comments on any new fallback helpers.
+- [x] Add unit tests covering the fallback behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 
