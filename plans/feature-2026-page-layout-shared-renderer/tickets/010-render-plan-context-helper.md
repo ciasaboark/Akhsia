@@ -17,13 +17,13 @@ Add the render-plan helper that returns a fully built `PageRenderContextV1` for 
 
 ## Checklist
 
-- [ ] Add the helper that resolves one requested target to one render context.
-- [ ] Add the helper that returns all render contexts in render order.
-- [ ] Reuse the constructor from ticket 008.
-- [ ] Return a render-plan error when the requested target is invalid.
-- [ ] Add doc comments on the helpers.
-- [ ] Add unit tests for the helper behavior.
-- [ ] Commit the changes after verification.
+- [x] Add the helper that resolves one requested target to one render context.
+- [x] Add the helper that returns all render contexts in render order.
+- [x] Reuse the constructor from ticket 008.
+- [x] Return a render-plan error when the requested target is invalid.
+- [x] Add doc comments on the helpers.
+- [x] Add unit tests for the helper behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 
