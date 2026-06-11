@@ -14,10 +14,10 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
+use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
-use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::export::{
     CsvExportOptions,
     csv::export_query_result_to_csv,
@@ -42,8 +42,8 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1,
-    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1, ReportDefinition,
+    ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
     next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::{
@@ -431,8 +431,8 @@ mod tests {
         report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::state::{
-        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAttachmentsV1,
-        ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery,
+        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
+        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
     use std::collections::HashMap;
 
@@ -675,7 +675,10 @@ mod tests {
         let saved_report = report_definition_for_save(&open_report);
 
         assert!(
-            saved_report.attachments.attachments.contains_key("image-hash"),
+            saved_report
+                .attachments
+                .attachments
+                .contains_key("image-hash"),
             "Saving should preserve the embedded attachment map."
         );
     }
@@ -991,32 +994,30 @@ impl SimpleComponent for AppModel {
                     self.sync_shell_state();
                 }
             }
-            AppInput::InstallDesktopIntegration => {
-                match install_desktop_integration() {
-                    Ok(result) => {
-                        if let Err(error) = self.preference_store.set_desktop_integration_state(
-                            Some(result.last_ran_utc.clone()),
-                            Some(result.desktop_file_path.display().to_string()),
-                            Some(result.mime_file_path.display().to_string()),
-                        ) {
-                            eprintln!("{error}");
-                        } else {
-                            self.state.settings = self.preference_store.settings().clone();
-                            self.sync_shell_state();
-                        }
-
-                        if !result.warnings.is_empty() {
-                            eprintln!(
-                                "Desktop integration completed with warnings:\n{}",
-                                result.warnings.join("\n")
-                            );
-                        }
-                    }
-                    Err(error) => {
+            AppInput::InstallDesktopIntegration => match install_desktop_integration() {
+                Ok(result) => {
+                    if let Err(error) = self.preference_store.set_desktop_integration_state(
+                        Some(result.last_ran_utc.clone()),
+                        Some(result.desktop_file_path.display().to_string()),
+                        Some(result.mime_file_path.display().to_string()),
+                    ) {
                         eprintln!("{error}");
+                    } else {
+                        self.state.settings = self.preference_store.settings().clone();
+                        self.sync_shell_state();
+                    }
+
+                    if !result.warnings.is_empty() {
+                        eprintln!(
+                            "Desktop integration completed with warnings:\n{}",
+                            result.warnings.join("\n")
+                        );
                     }
                 }
-            }
+                Err(error) => {
+                    eprintln!("{error}");
+                }
+            },
             AppInput::SetDefaultDesktopApplication => {
                 if let Err(error) = set_default_for_akh() {
                     eprintln!("{error}");

@@ -45,7 +45,9 @@ pub fn shard_checksum(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Decode a ShardChecksumEntryV1 from exactly 64 bytes.
-pub fn decode_checksum_entry_v1(bytes: &[u8; 64]) -> Result<crate::akh_wrapper::ShardChecksumEntryV1, crate::akh_wrapper::WrapperError> {
+pub fn decode_checksum_entry_v1(
+    bytes: &[u8; 64],
+) -> Result<crate::akh_wrapper::ShardChecksumEntryV1, crate::akh_wrapper::WrapperError> {
     if bytes.len() != 64 {
         return Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable);
     }
@@ -54,8 +56,14 @@ pub fn decode_checksum_entry_v1(bytes: &[u8; 64]) -> Result<crate::akh_wrapper::
 
     // group_index: u64 (LE)
     let group_index = u64::from_le_bytes([
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
     ]);
     offset += 8;
 
@@ -76,32 +84,73 @@ pub fn decode_checksum_entry_v1(bytes: &[u8; 64]) -> Result<crate::akh_wrapper::
 
     // shard_offset: u64 (LE)
     let shard_offset = u64::from_le_bytes([
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
     ]);
     offset += 8;
 
     // shard_length: u32 (LE)
-    let shard_length = u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
+    let shard_length = u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ]);
     offset += 4;
 
     // checksum: [u8; 32]
     let checksum = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // reserved1: [u8; 8] (must be zero)
     let reserved1 = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
     ];
     if reserved1 != [0, 0, 0, 0, 0, 0, 0, 0] {
         return Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable);
@@ -196,22 +245,70 @@ pub fn decode_checksum_table(
 
     for _ in 0..expected_entry_count {
         let entry_bytes: [u8; 64] = [
-            bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-            bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-            bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-            bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-            bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-            bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-            bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-            bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
-            bytes[offset + 32], bytes[offset + 33], bytes[offset + 34], bytes[offset + 35],
-            bytes[offset + 36], bytes[offset + 37], bytes[offset + 38], bytes[offset + 39],
-            bytes[offset + 40], bytes[offset + 41], bytes[offset + 42], bytes[offset + 43],
-            bytes[offset + 44], bytes[offset + 45], bytes[offset + 46], bytes[offset + 47],
-            bytes[offset + 48], bytes[offset + 49], bytes[offset + 50], bytes[offset + 51],
-            bytes[offset + 52], bytes[offset + 53], bytes[offset + 54], bytes[offset + 55],
-            bytes[offset + 56], bytes[offset + 57], bytes[offset + 58], bytes[offset + 59],
-            bytes[offset + 60], bytes[offset + 61], bytes[offset + 62], bytes[offset + 63],
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+            bytes[offset + 8],
+            bytes[offset + 9],
+            bytes[offset + 10],
+            bytes[offset + 11],
+            bytes[offset + 12],
+            bytes[offset + 13],
+            bytes[offset + 14],
+            bytes[offset + 15],
+            bytes[offset + 16],
+            bytes[offset + 17],
+            bytes[offset + 18],
+            bytes[offset + 19],
+            bytes[offset + 20],
+            bytes[offset + 21],
+            bytes[offset + 22],
+            bytes[offset + 23],
+            bytes[offset + 24],
+            bytes[offset + 25],
+            bytes[offset + 26],
+            bytes[offset + 27],
+            bytes[offset + 28],
+            bytes[offset + 29],
+            bytes[offset + 30],
+            bytes[offset + 31],
+            bytes[offset + 32],
+            bytes[offset + 33],
+            bytes[offset + 34],
+            bytes[offset + 35],
+            bytes[offset + 36],
+            bytes[offset + 37],
+            bytes[offset + 38],
+            bytes[offset + 39],
+            bytes[offset + 40],
+            bytes[offset + 41],
+            bytes[offset + 42],
+            bytes[offset + 43],
+            bytes[offset + 44],
+            bytes[offset + 45],
+            bytes[offset + 46],
+            bytes[offset + 47],
+            bytes[offset + 48],
+            bytes[offset + 49],
+            bytes[offset + 50],
+            bytes[offset + 51],
+            bytes[offset + 52],
+            bytes[offset + 53],
+            bytes[offset + 54],
+            bytes[offset + 55],
+            bytes[offset + 56],
+            bytes[offset + 57],
+            bytes[offset + 58],
+            bytes[offset + 59],
+            bytes[offset + 60],
+            bytes[offset + 61],
+            bytes[offset + 62],
+            bytes[offset + 63],
         ];
         entries.push(decode_checksum_entry_v1(&entry_bytes)?);
         offset += 64;
@@ -304,11 +401,7 @@ pub fn align_up(value: u64, alignment: u64) -> u64 {
 }
 
 /// Returns the number of recovery groups needed to store the payload.
-pub fn compute_recovery_group_count(
-    data_shards: u16,
-    shard_size: u32,
-    payload_length: u64,
-) -> u64 {
+pub fn compute_recovery_group_count(data_shards: u16, shard_size: u32, payload_length: u64) -> u64 {
     if data_shards == 0 || shard_size == 0 || payload_length == 0 {
         return 0;
     }
@@ -374,7 +467,8 @@ pub fn calculate_v1_file_layout(
     shard_size: u32,
     payload_length: u64,
 ) -> V1FileLayout {
-    let recovery_group_count = compute_recovery_group_count(data_shards, shard_size, payload_length);
+    let recovery_group_count =
+        compute_recovery_group_count(data_shards, shard_size, payload_length);
 
     // 256-byte header starts at offset 0
     // Header recovery block immediately follows (256 bytes)
@@ -387,9 +481,12 @@ pub fn calculate_v1_file_layout(
     let payload_offset = ((header_recovery_end + 4095) / 4096) * 4096;
 
     // Calculate region lengths from the padded data-shard layout.
-    let payload_region_length = compute_payload_region_length(data_shards, shard_size, recovery_group_count);
-    let checksum_table_size = compute_checksum_table_length(data_shards, parity_shards, recovery_group_count);
-    let parity_length = compute_parity_region_length(parity_shards, shard_size, recovery_group_count);
+    let payload_region_length =
+        compute_payload_region_length(data_shards, shard_size, recovery_group_count);
+    let checksum_table_size =
+        compute_checksum_table_length(data_shards, parity_shards, recovery_group_count);
+    let parity_length =
+        compute_parity_region_length(parity_shards, shard_size, recovery_group_count);
 
     // Primary checksum table follows the padded data region.
     let checksum_table_primary_offset = align_up(
@@ -451,7 +548,11 @@ mod checksum_tests {
         };
 
         let bytes = encode_checksum_entry_v1(&entry);
-        assert_eq!(bytes.len(), 64, "Entry should serialize to exactly 64 bytes");
+        assert_eq!(
+            bytes.len(),
+            64,
+            "Entry should serialize to exactly 64 bytes"
+        );
 
         // Verify the magic layout positions
         assert_eq!(&bytes[8..10], &5u16.to_le_bytes()); // shard_index
@@ -514,7 +615,10 @@ mod checksum_tests {
         let bad_bytes = vec![0u8; 100];
 
         let result = decode_checksum_table(&bad_bytes, 2);
-        assert_eq!(result, Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable));
+        assert_eq!(
+            result,
+            Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable)
+        );
     }
 
     #[test]
@@ -537,7 +641,10 @@ mod checksum_tests {
 
         // Request wrong entry count
         let result = decode_checksum_table(&bytes, 5);
-        assert_eq!(result, Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable));
+        assert_eq!(
+            result,
+            Err(crate::akh_wrapper::WrapperError::InvalidChecksumTable)
+        );
     }
 
     #[test]
@@ -559,7 +666,10 @@ mod checksum_tests {
         let primary = encode_checksum_table(&entries);
         let backup = encode_checksum_table(&entries);
 
-        assert_eq!(primary, backup, "Primary and backup tables should be identical");
+        assert_eq!(
+            primary, backup,
+            "Primary and backup tables should be identical"
+        );
     }
 
     #[test]
@@ -589,7 +699,10 @@ mod checksum_tests {
             backup_range.start > primary_range.start,
             "The backup checksum table should be placed after the primary copy."
         );
-        assert_eq!(layout.checksum_table_primary_length, layout.checksum_table_backup_length);
+        assert_eq!(
+            layout.checksum_table_primary_length,
+            layout.checksum_table_backup_length
+        );
 
         // The parity region should be sized to one full recovery group.
         assert_eq!(layout.parity_range().len(), 2 * 4096);

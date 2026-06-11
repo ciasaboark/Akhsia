@@ -8,61 +8,63 @@ use relm4::gtk::prelude::*;
 
 pub(crate) mod canvas;
 pub(crate) mod geometry_controls;
-pub(crate) mod inspector;
 pub(crate) mod input;
+pub(crate) mod inspector;
 pub(crate) mod interaction;
-pub(crate) mod page_sets;
 pub(crate) mod page_set_card;
+pub(crate) mod page_sets;
 pub(crate) mod selection;
 pub(crate) mod widget_tree;
 pub(crate) mod widgets;
 pub(crate) mod windows;
 
+use crate::image_support::{
+    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
+};
+use crate::state::FrameOriginV1;
+use crate::state::{
+    CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
+    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, PageUnitSystemV1, QueryResult,
+    QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentsV1,
+    StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
+    TextRunV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+};
 use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
-use crate::ui::workspace::page_layout::editor::widgets::image::{
-    build_image_frame_inspector, set_image_frame_snapshot,
-};
-use crate::ui::workspace::page_layout::common::layout_adapter::{
-    length_to_points, page_size_points, PageSetSummary,
-};
-use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 use crate::ui::workspace::page_layout::common::color::{
     hex_from_rgba, parse_hex_color, rgba_from_hex,
 };
-use crate::ui::workspace::page_layout::editor::input::{
-    install_editor_input_handlers, EditorInputProfile,
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    PageSetSummary, length_to_points, page_size_points,
 };
-use crate::ui::workspace::page_layout::editor::interaction::{
-    clear_box_children, cursor_names_for_drag_mode, drag_snap_point_for_rect, handle_size_points,
-    hit_test_objects, nearby_object_edges, page_height_points, page_width_points,
-    rect_contains_point, rect_from_points, rect_to_points, resize_handle_centers, resized_rect,
-    select_object_at, selected_object_drag_mode, selected_object_interaction,
-    selected_resize_handle, set_cursor_from_names, set_pan_cursor, snap_drag_rect,
-    snap_margin_axis, snap_moving_rect, snap_position_to_object_edges, snap_resizing_rect,
-    snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
-    update_object_frame_from_inspector, PointRect,
-};
-use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
-use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark_snapshot;
 use crate::ui::workspace::page_layout::editor::canvas::{
     draw_editor_view, draw_page, ordered_page_objects_for_draw,
     update_editor_canvas_extent as canvas_update_editor_canvas_extent,
+};
+use crate::ui::workspace::page_layout::editor::input::{
+    EditorInputProfile, install_editor_input_handlers,
+};
+use crate::ui::workspace::page_layout::editor::interaction::{
+    PointRect, clear_box_children, cursor_names_for_drag_mode, drag_snap_point_for_rect,
+    handle_size_points, hit_test_objects, nearby_object_edges, page_height_points,
+    page_width_points, rect_contains_point, rect_from_points, rect_to_points,
+    resize_handle_centers, resized_rect, select_object_at, selected_object_drag_mode,
+    selected_object_interaction, selected_resize_handle, set_cursor_from_names, set_pan_cursor,
+    snap_drag_rect, snap_margin_axis, snap_moving_rect, snap_position_to_object_edges,
+    snap_resizing_rect, snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
+    update_object_frame_from_inspector,
 };
 use crate::ui::workspace::page_layout::editor::selection::{
     SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
 };
 use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKindV1;
-use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
-use crate::state::{
-    CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageUnitSystemV1,
-    QueryResult, PageLayoutEdit, PageObjectKindV1, PageObjectV1, PageSetupV1,
-    QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentsV1, ReportAssetsV1,
-    StrokeV1, TextAlignmentV1, WatermarkObjectV1, WatermarkPresetV1,
-    TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
+use crate::ui::workspace::page_layout::editor::widgets::image::{
+    build_image_frame_inspector, set_image_frame_snapshot,
 };
-use crate::state::FrameOriginV1;
+use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
+use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
+use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
+use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark_snapshot;
 
 const FIT_MARGIN_PX: f64 = 32.0;
 const HANDLE_SIZE_PX: f64 = 8.0;
@@ -203,8 +205,7 @@ fn build_editor_page(
     let attachments = page_set.attachments.clone();
     let report_file_path = page_set.report_file_path.clone();
     let query_result_column_names = page_set.query_result_column_names.clone();
-    let query_result_column_names_by_query_name =
-        query_result_column_names_by_query_name.clone();
+    let query_result_column_names_by_query_name = query_result_column_names_by_query_name.clone();
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let state = Rc::new(RefCell::new(EditorViewportState::new(
         page_set.setup.clone(),
@@ -245,21 +246,26 @@ fn build_editor_page(
     let page_id_for_objects_changed = page_id.clone();
     let objects_changed: Rc<dyn Fn()> = Rc::new({
         let objects = objects.clone();
-        move || on_objects_changed(page_id_for_objects_changed.clone(), objects.borrow().clone())
+        move || {
+            on_objects_changed(
+                page_id_for_objects_changed.clone(),
+                objects.borrow().clone(),
+            )
+        }
     });
     let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
         Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
-        input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
-            report_id,
-            can_undo,
-            can_redo,
-            is_dirty: Some(is_dirty),
+            input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
+                report_id,
+                can_undo,
+                can_redo,
+                is_dirty: Some(is_dirty),
+            });
         });
-    });
 
     let area = gtk::DrawingArea::new();
-        canvas_update_editor_canvas_extent(&area, page_width, page_height, &objects.borrow());
+    canvas_update_editor_canvas_extent(&area, page_width, page_height, &objects.borrow());
     area.set_focusable(true);
     area.set_hexpand(true);
     area.set_vexpand(true);
@@ -583,11 +589,11 @@ impl EditorViewportState {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-        fit_initialized: false,
-        selected_object_id: None,
-        drag_snap_point: None,
+            fit_initialized: false,
+            selected_object_id: None,
+            drag_snap_point: None,
+        }
     }
-}
 
     /// Initializes the viewport so the whole page is visible and centered.
     fn fit_page_if_needed(&mut self, viewport_width: f64, viewport_height: f64) {
@@ -1082,9 +1088,11 @@ fn add_widget_to_page(
         kind,
     );
     objects.borrow_mut().push(object.clone());
-    selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
-        widget_id: object.id.clone(),
-    });
+    selection_state
+        .borrow_mut()
+        .replace(SelectionTargetV1::Widget {
+            widget_id: object.id.clone(),
+        });
     objects_changed();
     area.queue_draw();
     true
@@ -1101,7 +1109,10 @@ fn move_selected_widget_z_index(
     if !selection_state.borrow().is_single_selection() {
         return false;
     }
-    let Some(widget_id) = selection_state.borrow().primary_widget_id().map(ToString::to_string)
+    let Some(widget_id) = selection_state
+        .borrow()
+        .primary_widget_id()
+        .map(ToString::to_string)
     else {
         return false;
     };
@@ -1144,7 +1155,12 @@ fn create_new_page_widget(
 ) -> PageObjectV1 {
     let next_index = existing_objects
         .iter()
-        .filter_map(|object| object.id.rsplit_once('-').and_then(|(_, suffix)| suffix.parse::<u64>().ok()))
+        .filter_map(|object| {
+            object
+                .id
+                .rsplit_once('-')
+                .and_then(|(_, suffix)| suffix.parse::<u64>().ok())
+        })
         .max()
         .map(|value| value + 1)
         .unwrap_or(1);
@@ -1174,7 +1190,9 @@ fn create_new_page_widget(
             LengthV1::points(120.0),
             LengthV1::points(120.0),
         ),
-        PageWidgetCreationKindV1::Watermark => watermark_bounds(page_setup, page_width, page_height),
+        PageWidgetCreationKindV1::Watermark => {
+            watermark_bounds(page_setup, page_width, page_height)
+        }
         PageWidgetCreationKindV1::QueryTable => RectV1::new(
             LengthV1::points(36.0),
             LengthV1::points(96.0),
@@ -1195,26 +1213,24 @@ fn create_new_page_widget(
             LengthV1::points(bounds.x.value + bounds.width.value),
             StrokeV1::default(),
         )),
-        PageWidgetCreationKindV1::Image => {
-            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-                asset_id: None,
-                source: ImageSourceV1::Embedded {
-                    attachment_hash: String::new(),
-                },
-                background_color: None,
-                opacity_percent: 100,
-                fit_mode: Default::default(),
-            })
-        }
+        PageWidgetCreationKindV1::Image => PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+            asset_id: None,
+            source: ImageSourceV1::Embedded {
+                attachment_hash: String::new(),
+            },
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
+        }),
         PageWidgetCreationKindV1::Watermark => {
             PageObjectKindV1::Watermark(WatermarkObjectV1::new())
         }
-        PageWidgetCreationKindV1::QueryTable => PageObjectKindV1::QueryTable(
-            QueryTableFrameObjectV1 {
+        PageWidgetCreationKindV1::QueryTable => {
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: String::new(),
                 table: QueryTableObjectV1::new(),
-            },
-        ),
+            })
+        }
     };
     let mut object = PageObjectV1::new(object_id, page_id.to_string(), bounds, widget_kind);
     object.z_index = match kind {
@@ -1226,7 +1242,14 @@ fn create_new_page_widget(
                 .unwrap_or(0)
                 - 1
         }
-        _ => existing_objects.iter().map(|object| object.z_index).max().unwrap_or(0) + 1,
+        _ => {
+            existing_objects
+                .iter()
+                .map(|object| object.z_index)
+                .max()
+                .unwrap_or(0)
+                + 1
+        }
     };
     object
 }
@@ -1290,18 +1313,16 @@ fn set_current_date_snapshot(
 
 #[cfg(test)]
 mod tests {
+    use super::PageWidgetCreationKindV1;
     use super::*;
+    use crate::state::{LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1};
+    use crate::ui::workspace::page_layout::editor::canvas::{
+        editor_grid_step_points, frame_origin_point,
+    };
     use crate::ui::workspace::page_layout::editor::windows::image_source_wizard::{
         clamp_dimensions_to_source, estimate_embedded_png_bytes_from_dimensions,
         linked_image_selection_path, relative_path_from,
     };
-    use crate::state::{
-        LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1,
-    };
-    use crate::ui::workspace::page_layout::editor::canvas::{
-        editor_grid_step_points, frame_origin_point,
-    };
-    use super::PageWidgetCreationKindV1;
 
     /// Builds a minimal visible page object for editor hit-testing tests.
     fn test_object(id: &str, z_index: i32, bounds: RectV1) -> PageObjectV1 {
@@ -1488,7 +1509,10 @@ mod tests {
             &behavior,
             10.0,
         );
-        let frame = PageFrameV1::from_top_left_rect_with_origin(rect_from_points(&snapped), FrameOriginV1::Center);
+        let frame = PageFrameV1::from_top_left_rect_with_origin(
+            rect_from_points(&snapped),
+            FrameOriginV1::Center,
+        );
 
         assert_eq!(
             frame_origin_point(&frame),
@@ -1517,7 +1541,10 @@ mod tests {
         let ordered = ordered_page_objects_for_draw(&objects, Some("selected"), 0);
 
         assert_eq!(
-            ordered.iter().map(|object| object.id.as_str()).collect::<Vec<_>>(),
+            ordered
+                .iter()
+                .map(|object| object.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["bottom", "top", "selected"],
             "The editor should paint the selected widget last so it appears above other objects while editing.",
         );
@@ -1583,8 +1610,7 @@ mod tests {
             "Watermark widgets should start with the larger overlay font size."
         );
         assert_eq!(
-            watermark.opacity_percent,
-            5,
+            watermark.opacity_percent, 5,
             "Watermark widgets should start with a faint overlay opacity."
         );
         let left = length_to_points(setup.margins.left);
@@ -1593,8 +1619,14 @@ mod tests {
         let bottom = length_to_points(setup.margins.bottom);
         assert_eq!(length_to_points(rect.x), left);
         assert_eq!(length_to_points(rect.y), top);
-        assert_eq!(length_to_points(rect.width), (612.0 - left - right).max(1.0));
-        assert_eq!(length_to_points(rect.height), (792.0 - top - bottom).max(1.0));
+        assert_eq!(
+            length_to_points(rect.width),
+            (612.0 - left - right).max(1.0)
+        );
+        assert_eq!(
+            length_to_points(rect.height),
+            (792.0 - top - bottom).max(1.0)
+        );
     }
 
     /// Confirms the PNG size heuristic stays on a small floor for tiny images.
@@ -1730,5 +1762,4 @@ mod tests {
             "Without a saved report path, the helper should keep the absolute path."
         );
     }
-
 }

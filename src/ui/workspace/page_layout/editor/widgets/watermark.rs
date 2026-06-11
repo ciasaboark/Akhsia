@@ -17,10 +17,10 @@ use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit,
-};
 use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
+};
 
 /// Builds the inspector controls for a watermark page object.
 pub(crate) fn build_watermark_inspector(

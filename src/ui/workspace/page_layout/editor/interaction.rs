@@ -4,12 +4,14 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::state::{EditHistory, FrameOriginV1, LengthV1, PageFrameV1, PageObjectV1, PageSetupV1, RectV1};
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorBehaviorState, EditorViewportState, MIN_OBJECT_SIZE_PT,
-    ObjectDragMode, PageEditorEdit, ResizeHandle,
+use crate::state::{
+    EditHistory, FrameOriginV1, LengthV1, PageFrameV1, PageObjectV1, PageSetupV1, RectV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+use crate::ui::workspace::page_layout::editor::{
+    EditorBehaviorState, EditorViewportState, MIN_OBJECT_SIZE_PT, ObjectDragMode, PageEditorEdit,
+    ResizeHandle, record_page_editor_edit,
+};
 
 /// Stores a page rectangle in point coordinates for editor hit-testing and drag math.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +61,11 @@ pub(crate) fn select_object_at(
 }
 
 /// Returns visible objects under a page coordinate, top-most object first.
-pub(crate) fn hit_test_objects(objects: &[PageObjectV1], page_x: f64, page_y: f64) -> Vec<&PageObjectV1> {
+pub(crate) fn hit_test_objects(
+    objects: &[PageObjectV1],
+    page_x: f64,
+    page_y: f64,
+) -> Vec<&PageObjectV1> {
     let mut hits: Vec<&PageObjectV1> = objects
         .iter()
         .filter(|object| {
@@ -272,31 +278,58 @@ pub(crate) fn snap_resizing_rect(
     let outside_tolerance = length_to_points(LengthV1::millimeters(5.0));
 
     if behavior.snap_to_grid {
-        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
+        if matches!(
+            handle,
+            ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest
+        ) {
             left = snap_value_to_step(left, step);
         }
-        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
+        if matches!(
+            handle,
+            ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast
+        ) {
             right = snap_value_to_step(right, step);
         }
-        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+        if matches!(
+            handle,
+            ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast
+        ) {
             top = snap_value_to_step(top, step);
         }
-        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
+        if matches!(
+            handle,
+            ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast
+        ) {
             bottom = snap_value_to_step(bottom, step);
         }
     }
     if behavior.snap_to_objects {
-        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
-            left = snap_position_to_object_edges(left, &edges.horizontal, tolerance).unwrap_or(left);
+        if matches!(
+            handle,
+            ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest
+        ) {
+            left =
+                snap_position_to_object_edges(left, &edges.horizontal, tolerance).unwrap_or(left);
         }
-        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
-            right = snap_position_to_object_edges(right, &edges.horizontal, tolerance).unwrap_or(right);
+        if matches!(
+            handle,
+            ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast
+        ) {
+            right =
+                snap_position_to_object_edges(right, &edges.horizontal, tolerance).unwrap_or(right);
         }
-        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+        if matches!(
+            handle,
+            ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast
+        ) {
             top = snap_position_to_object_edges(top, &edges.vertical, tolerance).unwrap_or(top);
         }
-        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
-            bottom = snap_position_to_object_edges(bottom, &edges.vertical, tolerance).unwrap_or(bottom);
+        if matches!(
+            handle,
+            ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast
+        ) {
+            bottom =
+                snap_position_to_object_edges(bottom, &edges.vertical, tolerance).unwrap_or(bottom);
         }
     }
     if behavior.snap_to_margins {
@@ -306,17 +339,41 @@ pub(crate) fn snap_resizing_rect(
             (page_width_points(page_setup) - length_to_points(page_setup.margins.right)).max(0.0);
         let page_bottom =
             (page_height_points(page_setup) - length_to_points(page_setup.margins.bottom)).max(0.0);
-        if matches!(handle, ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest) {
+        if matches!(
+            handle,
+            ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest
+        ) {
             left = snap_margin_axis(left, page_left, inside_tolerance, outside_tolerance, true);
         }
-        if matches!(handle, ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast) {
+        if matches!(
+            handle,
+            ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast
+        ) {
             top = snap_margin_axis(top, page_top, inside_tolerance, outside_tolerance, true);
         }
-        if matches!(handle, ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast) {
-            right = snap_margin_axis(right, page_right, inside_tolerance, outside_tolerance, false);
+        if matches!(
+            handle,
+            ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast
+        ) {
+            right = snap_margin_axis(
+                right,
+                page_right,
+                inside_tolerance,
+                outside_tolerance,
+                false,
+            );
         }
-        if matches!(handle, ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast) {
-            bottom = snap_margin_axis(bottom, page_bottom, inside_tolerance, outside_tolerance, false);
+        if matches!(
+            handle,
+            ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast
+        ) {
+            bottom = snap_margin_axis(
+                bottom,
+                page_bottom,
+                inside_tolerance,
+                outside_tolerance,
+                false,
+            );
         }
     }
     match handle {
@@ -379,7 +436,8 @@ pub(crate) fn snap_margin_axis(
 ) -> f64 {
     let distance = value - target;
     if is_min_edge {
-        if (0.0..=inside_tolerance).contains(&distance) || (-outside_tolerance..0.0).contains(&distance)
+        if (0.0..=inside_tolerance).contains(&distance)
+            || (-outside_tolerance..0.0).contains(&distance)
         {
             return target;
         }
@@ -446,9 +504,15 @@ pub(crate) fn drag_snap_point_for_rect(
 }
 
 /// Collects nearby horizontal and vertical object edges for snapping.
-pub(crate) fn nearby_object_edges(objects: &[PageObjectV1], selected_object_id: &str) -> NearbyObjectEdges {
+pub(crate) fn nearby_object_edges(
+    objects: &[PageObjectV1],
+    selected_object_id: &str,
+) -> NearbyObjectEdges {
     let mut edges = NearbyObjectEdges::default();
-    for object in objects.iter().filter(|object| object.id != selected_object_id && object.visible) {
+    for object in objects
+        .iter()
+        .filter(|object| object.id != selected_object_id && object.visible)
+    {
         let rect = rect_to_points(&object.top_left_rect());
         edges.horizontal.extend([rect.x, rect.x + rect.width]);
         edges.vertical.extend([rect.y, rect.y + rect.height]);
@@ -466,7 +530,12 @@ pub(crate) struct NearbyObjectEdges {
 }
 
 /// Resizes a rectangle from one of its resize handles while preserving minimum dimensions.
-pub(crate) fn resized_rect(handle: ResizeHandle, original: &PointRect, dx: f64, dy: f64) -> PointRect {
+pub(crate) fn resized_rect(
+    handle: ResizeHandle,
+    original: &PointRect,
+    dx: f64,
+    dy: f64,
+) -> PointRect {
     let mut left = original.x;
     let mut top = original.y;
     let mut right = original.x + original.width;
@@ -664,7 +733,11 @@ fn editor_grid_step_points(setup: &PageSetupV1) -> f64 {
 
 /// Writes one object's new frame into the object list.
 fn set_object_frame(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, frame: PageFrameV1) {
-    if let Some(object) = objects.borrow_mut().iter_mut().find(|object| object.id == object_id) {
+    if let Some(object) = objects
+        .borrow_mut()
+        .iter_mut()
+        .find(|object| object.id == object_id)
+    {
         object.frame = frame;
     }
 }

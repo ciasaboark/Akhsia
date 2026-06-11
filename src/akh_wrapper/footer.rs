@@ -42,13 +42,19 @@ pub fn encode_footer_v1(footer: &crate::akh_wrapper::AkhFooterV1) -> [u8; 192] {
     // reserved: [u8; 12] (must be zero)
     bytes[offset..offset + 12].copy_from_slice(&footer.reserved);
 
-    debug_assert_eq!(offset + 12, 192, "Footer encoding should produce exactly 192 bytes");
+    debug_assert_eq!(
+        offset + 12,
+        192,
+        "Footer encoding should produce exactly 192 bytes"
+    );
 
     bytes
 }
 
 /// Deserialize an AkhFooterV1 from exactly 192 bytes.
-pub fn decode_footer_v1(bytes: &[u8; 192]) -> Result<crate::akh_wrapper::AkhFooterV1, crate::akh_wrapper::WrapperError> {
+pub fn decode_footer_v1(
+    bytes: &[u8; 192],
+) -> Result<crate::akh_wrapper::AkhFooterV1, crate::akh_wrapper::WrapperError> {
     if bytes.len() != 192 {
         return Err(crate::akh_wrapper::WrapperError::InvalidFooter);
     }
@@ -56,8 +62,16 @@ pub fn decode_footer_v1(bytes: &[u8; 192]) -> Result<crate::akh_wrapper::AkhFoot
     let mut offset = 0;
 
     // magic: [u8; 8]
-    let magic = [bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-                 bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]];
+    let magic = [
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ];
     if magic != crate::akh_wrapper::AKH_V1_FOOTER_MAGIC {
         return Err(crate::akh_wrapper::WrapperError::NotWrapped);
     }
@@ -66,7 +80,9 @@ pub fn decode_footer_v1(bytes: &[u8; 192]) -> Result<crate::akh_wrapper::AkhFoot
     // wrapper_version: u16 (LE)
     let wrapper_version = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
     if wrapper_version != crate::akh_wrapper::AKH_V1_WRAPPER_VERSION {
-        return Err(crate::akh_wrapper::WrapperError::UnsupportedVersion(wrapper_version));
+        return Err(crate::akh_wrapper::WrapperError::UnsupportedVersion(
+            wrapper_version,
+        ));
     }
     offset += 2;
 
@@ -79,81 +95,216 @@ pub fn decode_footer_v1(bytes: &[u8; 192]) -> Result<crate::akh_wrapper::AkhFoot
 
     // file_length: u64 (LE)
     let file_length = u64::from_le_bytes([
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
     ]);
     offset += 8;
 
     // payload_hash: [u8; 32]
     let payload_hash = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // checksum_table_hash: [u8; 32]
     let checksum_table_hash = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // header_hash: [u8; 32]
     let header_hash = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // header_recovery_hash: [u8; 32]
     let header_recovery_hash = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // footer_hash: [u8; 32]
     let footer_hash = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
-        bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15],
-        bytes[offset + 16], bytes[offset + 17], bytes[offset + 18], bytes[offset + 19],
-        bytes[offset + 20], bytes[offset + 21], bytes[offset + 22], bytes[offset + 23],
-        bytes[offset + 24], bytes[offset + 25], bytes[offset + 26], bytes[offset + 27],
-        bytes[offset + 28], bytes[offset + 29], bytes[offset + 30], bytes[offset + 31],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+        bytes[offset + 20],
+        bytes[offset + 21],
+        bytes[offset + 22],
+        bytes[offset + 23],
+        bytes[offset + 24],
+        bytes[offset + 25],
+        bytes[offset + 26],
+        bytes[offset + 27],
+        bytes[offset + 28],
+        bytes[offset + 29],
+        bytes[offset + 30],
+        bytes[offset + 31],
     ];
     offset += 32;
 
     // reserved: [u8; 12] - must be zero in v1
     let reserved = [
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-        bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
-        bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
     ];
     if reserved != [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
         return Err(crate::akh_wrapper::WrapperError::InvalidFooter);
@@ -193,16 +344,26 @@ mod footer_tests {
         };
 
         let bytes = encode_footer_v1(&footer);
-        assert_eq!(bytes.len(), 192, "Footer should serialize to exactly 192 bytes");
+        assert_eq!(
+            bytes.len(),
+            192,
+            "Footer should serialize to exactly 192 bytes"
+        );
 
         // Verify magic bytes at offset 0
         assert_eq!(&bytes[0..8], &crate::akh_wrapper::AKH_V1_FOOTER_MAGIC);
 
         // Verify wrapper_version at offset 8
-        assert_eq!(&bytes[8..10], &crate::akh_wrapper::AKH_V1_WRAPPER_VERSION.to_le_bytes());
+        assert_eq!(
+            &bytes[8..10],
+            &crate::akh_wrapper::AKH_V1_WRAPPER_VERSION.to_le_bytes()
+        );
 
         // Verify footer_size at offset 10
-        assert_eq!(&bytes[10..12], &crate::akh_wrapper::AKH_V1_FOOTER_SIZE.to_le_bytes());
+        assert_eq!(
+            &bytes[10..12],
+            &crate::akh_wrapper::AKH_V1_FOOTER_SIZE.to_le_bytes()
+        );
 
         // Verify reserved bytes at offset 0xB4 are zero
         assert_eq!(&bytes[0xB4..0xC0], &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);

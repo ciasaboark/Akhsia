@@ -1530,7 +1530,7 @@
       }
     ],
     "name": "imgref",
-    "version": "1.12.1"
+    "version": "1.12.2"
   },
   {
     "license": "Apache-2.0 OR MIT",
@@ -1721,7 +1721,7 @@
       }
     ],
     "name": "libfuzzer-sys",
-    "version": "0.4.12"
+    "version": "0.4.13"
   },
   {
     "license": "ISC",
@@ -2282,6 +2282,28 @@
       }
     ],
     "name": "pango-sys",
+    "version": "0.21.5"
+  },
+  {
+    "license": "MIT",
+    "license_texts": [
+      {
+        "name": "MIT License",
+        "text": "Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n\n"
+      }
+    ],
+    "name": "pangocairo",
+    "version": "0.21.5"
+  },
+  {
+    "license": "MIT",
+    "license_texts": [
+      {
+        "name": "MIT License",
+        "text": "Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n\n"
+      }
+    ],
+    "name": "pangocairo-sys",
     "version": "0.21.5"
   },
   {
@@ -4134,7 +4156,7 @@
       }
     ],
     "name": "zerocopy",
-    "version": "0.8.50"
+    "version": "0.8.52"
   },
   {
     "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
@@ -4145,7 +4167,7 @@
       }
     ],
     "name": "zerocopy-derive",
-    "version": "0.8.50"
+    "version": "0.8.52"
   },
   {
     "license": "MIT",

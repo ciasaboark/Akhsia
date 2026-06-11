@@ -1,9 +1,9 @@
-use crate::state::{QueryResult, QueryTableColumnV1, TextStyleV1, length_to_points};
 use super::render_plan::{PageRenderPageV1, PageRenderWidgetV1};
+use crate::state::{QueryResult, QueryTableColumnV1, TextStyleV1, length_to_points};
 use crate::ui::workspace::page_layout::common::query_table::{
-    paginate_query_table_columns, paginate_query_table_rows, query_table_rows_for_page_slice,
     QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
-    QUERY_TABLE_ROW_HEIGHT_POINTS,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns, paginate_query_table_rows,
+    query_table_rows_for_page_slice,
 };
 
 /// Draws one query table widget slice into a PDF content stream.
@@ -48,9 +48,20 @@ pub(crate) fn build_query_table_content(
     let mut column_x = rect.0;
     for column in page_columns {
         let column_width = column.width.max(1.0);
-        let header_rect = (column_x, rect.1 + rect.3 - header_height, column_width, header_height);
+        let header_rect = (
+            column_x,
+            rect.1 + rect.3 - header_height,
+            column_width,
+            header_height,
+        );
         push_line(content, "0.94 0.96 0.99 rg");
-        push_rect_fill(content, header_rect.0, header_rect.1, header_rect.2, header_rect.3);
+        push_rect_fill(
+            content,
+            header_rect.0,
+            header_rect.1,
+            header_rect.2,
+            header_rect.3,
+        );
         push_line(content, "0.2 0.34 0.48 RG");
         push_line(content, "0.8 w");
         push_rect_stroke(
@@ -144,7 +155,10 @@ fn push_pdf_text(content: &mut String, text: &str, style: &TextStyleV1, x: f64, 
     let (red, green, blue) = parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14));
     push_line(content, "BT");
     push_line(content, "/F1 1 Tf");
-    push_line(content, &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"));
+    push_line(
+        content,
+        &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"),
+    );
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
     push_line(content, &format!("({escaped}) Tj"));
     push_line(content, "ET");

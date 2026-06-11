@@ -5,11 +5,11 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 use crate::state::{
-    PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1,
-    QueryTableObjectV1, TextFrameObjectV1, TextRunV1,
+    PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
+    TextFrameObjectV1, TextRunV1,
 };
+use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 
 /// Identifies a new widget the page-tree popup can create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,11 +322,9 @@ fn query_table_child_nodes(
         live_column_names
             .iter()
             .enumerate()
-            .map(|(index, name)| QueryTableColumnV1::field(
-                format!("live-{index}"),
-                name.clone(),
-                name.clone(),
-            ))
+            .map(|(index, name)| {
+                QueryTableColumnV1::field(format!("live-{index}"), name.clone(), name.clone())
+            })
             .collect::<Vec<_>>()
     } else {
         query_table.columns.clone()
@@ -367,7 +365,9 @@ fn query_table_child_nodes(
 }
 
 /// Returns the query-table payload stored inside one page object.
-fn query_table_frame_object(object: &PageObjectV1) -> Option<&crate::state::QueryTableFrameObjectV1> {
+fn query_table_frame_object(
+    object: &PageObjectV1,
+) -> Option<&crate::state::QueryTableFrameObjectV1> {
     let PageObjectKindV1::QueryTable(table) = &object.kind else {
         return None;
     };
@@ -429,7 +429,11 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
 }
 
 /// Returns one deterministic label for a query-table child row.
-pub(crate) fn query_table_child_label(prefix: &str, column: &QueryTableColumnV1, index: usize) -> String {
+pub(crate) fn query_table_child_label(
+    prefix: &str,
+    column: &QueryTableColumnV1,
+    index: usize,
+) -> String {
     let visible_label = query_table_display_label(column, index);
     let query_result_name = query_table_query_result_name(column, index);
     if visible_label == query_result_name {
@@ -637,15 +641,14 @@ fn toggle_widget_tree_expanded(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_widget_tree_nodes, query_table_child_label, PageWidgetCreationKindV1,
-        TreeRowKindV1,
+        PageWidgetCreationKindV1, TreeRowKindV1, build_widget_tree_nodes, query_table_child_label,
     };
-    use std::collections::HashMap;
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1,
         QueryTableObjectV1, RectV1, TextFrameObjectV1,
     };
     use std::collections::BTreeSet;
+    use std::collections::HashMap;
 
     /// Builds a point-space rectangle for widget tree fixtures.
     fn rect(x: f64, y: f64, width: f64, height: f64) -> RectV1 {
@@ -659,7 +662,12 @@ mod tests {
 
     /// Builds a widget tree fixture with the requested z-index and kind.
     fn widget(id: &str, z_index: i32, kind: PageObjectKindV1) -> PageObjectV1 {
-        let mut object = PageObjectV1::new(id.to_string(), "page-1".to_string(), rect(0.0, 0.0, 10.0, 10.0), kind);
+        let mut object = PageObjectV1::new(
+            id.to_string(),
+            "page-1".to_string(),
+            rect(0.0, 0.0, 10.0, 10.0),
+            kind,
+        );
         object.z_index = z_index;
         object
     }
@@ -769,11 +777,7 @@ mod tests {
     fn widget_tree_uses_placeholder_text_when_a_query_result_name_is_missing() {
         let label = query_table_child_label(
             "Header",
-            &QueryTableColumnV1::field(
-                "column-1".to_string(),
-                "".to_string(),
-                String::new(),
-            ),
+            &QueryTableColumnV1::field("column-1".to_string(), "".to_string(), String::new()),
             0,
         );
 
@@ -796,12 +800,7 @@ mod tests {
         let live_columns = vec!["alpha".to_string(), "beta".to_string()];
         let query_results_by_name = HashMap::from([("Query 1".to_string(), live_columns.clone())]);
 
-        let nodes = build_widget_tree_nodes(
-            &objects,
-            &[],
-            &query_results_by_name,
-            &expanded,
-        );
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
 
         assert_eq!(
             nodes[0]

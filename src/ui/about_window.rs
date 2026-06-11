@@ -447,7 +447,10 @@ fn build_credit_card(
 }
 
 /// Builds one expandable bundled-font credit card.
-fn build_font_card(font: FontCredit, open_expander: Rc<RefCell<Option<gtk::Expander>>>) -> gtk::Box {
+fn build_font_card(
+    font: FontCredit,
+    open_expander: Rc<RefCell<Option<gtk::Expander>>>,
+) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("about-card");
     card.add_css_class("about-credit-card");

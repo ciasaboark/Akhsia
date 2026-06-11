@@ -8,10 +8,8 @@ use crate::app_settings::TableTextStylePreference;
 use crate::state::{
     EditHistory, PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1,
 };
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, PageEditorEdit,
-};
 use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::{PageEditorEdit, record_page_editor_edit};
 
 /// Identifies which nested query-table child type is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,10 +337,7 @@ mod tests {
             query_table_child_kind_label(&[header_target]),
             "Header Cell"
         );
-        assert_eq!(
-            query_table_child_kind_label(&[column_target]),
-            "Column"
-        );
+        assert_eq!(query_table_child_kind_label(&[column_target]), "Column");
     }
 
     /// Confirms the hidden column restore helper moves the column to the far right.
@@ -404,11 +399,7 @@ mod tests {
                         "a".to_string(),
                         "Alpha".to_string(),
                     ),
-                    QueryTableColumnV1::field(
-                        "B".to_string(),
-                        "b".to_string(),
-                        "Beta".to_string(),
-                    ),
+                    QueryTableColumnV1::field("B".to_string(), "b".to_string(), "Beta".to_string()),
                 ],
             },
         };

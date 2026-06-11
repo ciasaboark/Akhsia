@@ -193,16 +193,15 @@ fn build_warning_window(parent: &gtk::Window, title: &str) -> gtk::Window {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        page_size_conversion_warning_text, unit_system_conversion_warning_text,
-    };
+    use super::{page_size_conversion_warning_text, unit_system_conversion_warning_text};
 
     /// Verifies the page-size warning text keeps the requested calm wording intact.
     #[test]
     fn page_size_conversion_warning_text_includes_units_and_primary_convert_copy() {
         let message = page_size_conversion_warning_text("US Customary System", "A4", "Metric");
         assert!(
-            message.contains("This page is currently using US Customary System as the unit system."),
+            message
+                .contains("This page is currently using US Customary System as the unit system."),
             "The warning must describe the current unit system in plain language."
         );
         assert!(
@@ -222,13 +221,16 @@ mod tests {
     /// Verifies the unit-system warning text keeps the requested calm wording intact.
     #[test]
     fn unit_system_conversion_warning_text_includes_page_size_and_keep_current_copy() {
-        let message = unit_system_conversion_warning_text("US Letter", "US Customary System", "Metric");
+        let message =
+            unit_system_conversion_warning_text("US Letter", "US Customary System", "Metric");
         assert!(
             message.contains("This page is currently using the US Letter page size."),
             "The warning must name the current page size in plain language."
         );
         assert!(
-            message.contains("This page size is typically used with the US Customary System unit system."),
+            message.contains(
+                "This page size is typically used with the US Customary System unit system."
+            ),
             "The warning must explain why the current page size normally matches the existing unit system."
         );
         assert!(

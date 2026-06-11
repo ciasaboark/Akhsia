@@ -11,12 +11,7 @@ impl ResultColumn {
     /// Converts one raw result column into the richer metadata shape used by
     /// the query-table reconciliation helpers.
     pub(crate) fn to_current_query_column(&self, index: usize) -> CurrentQueryColumnV1 {
-        CurrentQueryColumnV1::new(
-            None,
-            self.name.clone(),
-            index,
-            ColumnValueTypeV1::Unknown,
-        )
+        CurrentQueryColumnV1::new(None, self.name.clone(), index, ColumnValueTypeV1::Unknown)
     }
 }
 

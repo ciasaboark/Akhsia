@@ -3,7 +3,9 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use std::path::{Path, PathBuf};
 
-use crate::state::{ImageAssetV1, ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1};
+use crate::state::{
+    ImageAssetV1, ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1,
+};
 
 /// Maximum size for image imports in bytes (100 MB).
 pub(crate) const MAX_IMAGE_SIZE_BYTES: usize = 100 * 1024 * 1024;
@@ -105,7 +107,8 @@ pub(crate) fn guess_image_mime_type(
 
 /// Returns the filename component for one chosen file path.
 pub(crate) fn file_name_for_path(path: &Path) -> Option<String> {
-    path.file_name().map(|name| name.to_string_lossy().to_string())
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
 }
 
 /// Decodes raw image bytes into RGBA pixels.
@@ -132,10 +135,16 @@ pub(crate) fn decode_image_bytes(
 }
 
 /// Decodes one image attachment into RGBA pixels.
-pub(crate) fn decode_image_attachment(attachment: &crate::state::ReportAttachmentV1) -> Result<DecodedImageV1, String> {
+pub(crate) fn decode_image_attachment(
+    attachment: &crate::state::ReportAttachmentV1,
+) -> Result<DecodedImageV1, String> {
     let bytes = glib::base64_decode(&attachment.data_base64);
 
-    decode_image_bytes(&bytes, &attachment.mime_type, attachment.original_filename.as_deref())
+    decode_image_bytes(
+        &bytes,
+        &attachment.mime_type,
+        attachment.original_filename.as_deref(),
+    )
 }
 
 /// Returns a Cairo image surface for one decoded RGBA image.
@@ -338,7 +347,11 @@ pub(crate) fn get_image_display_path(
 }
 
 /// Returns the default resize preset for an image based on its file size.
-pub(crate) fn get_default_resize_preset(file_size: usize, original_width: u32, original_height: u32) -> Option<&'static str> {
+pub(crate) fn get_default_resize_preset(
+    file_size: usize,
+    original_width: u32,
+    original_height: u32,
+) -> Option<&'static str> {
     if file_size < IMAGE_SMALL_SIZE_BYTES {
         return Some("Use original size");
     }
@@ -379,7 +392,10 @@ pub(crate) fn get_default_resize_preset(file_size: usize, original_width: u32, o
 }
 
 /// Returns available standard sizes that don't exceed original dimensions.
-pub(crate) fn get_available_standard_sizes(original_width: u32, original_height: u32) -> Vec<&'static str> {
+pub(crate) fn get_available_standard_sizes(
+    original_width: u32,
+    original_height: u32,
+) -> Vec<&'static str> {
     let mut sizes = Vec::new();
     let max_width = (original_width as f64).max(1.0);
     let max_height = (original_height as f64).max(1.0);
@@ -405,7 +421,11 @@ pub(crate) fn get_available_standard_sizes(original_width: u32, original_height:
 }
 
 /// Returns resized dimensions for a standard preset.
-pub(crate) fn get_preset_dimensions(preset: &str, original_width: u32, original_height: u32) -> Option<(u32, u32)> {
+pub(crate) fn get_preset_dimensions(
+    preset: &str,
+    original_width: u32,
+    original_height: u32,
+) -> Option<(u32, u32)> {
     let max_width = (original_width as f64).max(1.0);
     let max_height = (original_height as f64).max(1.0);
     let aspect_ratio = max_height / max_width;
@@ -452,8 +472,8 @@ pub(crate) fn get_image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     }
 
     // Use the generic image crate API which automatically detects format
-    let img = image::load_from_memory(bytes)
-        .map_err(|_| String::from("Unable to decode image."))?;
+    let img =
+        image::load_from_memory(bytes).map_err(|_| String::from("Unable to decode image."))?;
 
     Ok((img.width(), img.height()))
 }
@@ -467,10 +487,12 @@ pub(crate) fn sanitize_image_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let decoded = decode_image_bytes(bytes, "", None)?;
 
     let mut cursor = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
-        .ok_or_else(|| String::from("Failed to create RGBA image"))?)
-        .write_to(&mut cursor, ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode image as PNG: {error}"))?;
+    DynamicImage::ImageRgba8(
+        RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or_else(|| String::from("Failed to create RGBA image"))?,
+    )
+    .write_to(&mut cursor, ImageFormat::Png)
+    .map_err(|error| format!("Unable to encode image as PNG: {error}"))?;
 
     Ok(cursor.into_inner())
 }
@@ -483,8 +505,7 @@ pub(crate) fn svg_has_external_references(bytes: &[u8]) -> Result<bool, String> 
 
     // Check for external href references in SVG
     // This is a conservative check that looks for href="..." patterns
-    let svg_str = std::str::from_utf8(bytes)
-        .map_err(|_| String::from("SVG is not valid UTF-8"))?;
+    let svg_str = std::str::from_utf8(bytes).map_err(|_| String::from("SVG is not valid UTF-8"))?;
 
     // Look for href attributes that point to external resources
     // (excluding data: URIs which are inline)
@@ -558,8 +579,8 @@ mod tests {
             <image href="external.png" x="0" y="0" width="100" height="100"/>
         </svg>"#;
 
-        let has_external = svg_has_external_references(svg_with_external.as_bytes())
-            .expect("Should parse SVG");
+        let has_external =
+            svg_has_external_references(svg_with_external.as_bytes()).expect("Should parse SVG");
 
         assert!(has_external);
     }
@@ -571,8 +592,8 @@ mod tests {
             <rect x="0" y="0" width="100" height="100" fill="red"/>
         </svg>"#;
 
-        let has_external = svg_has_external_references(inline_svg.as_bytes())
-            .expect("Should parse SVG");
+        let has_external =
+            svg_has_external_references(inline_svg.as_bytes()).expect("Should parse SVG");
 
         assert!(!has_external);
     }
@@ -580,7 +601,8 @@ mod tests {
     /// Confirms image link mode defaults to absolute paths.
     #[test]
     fn image_link_mode_defaults_to_absolute_paths() {
-        let display_path = get_image_display_path("/path/to/image.png", ImageLinkPathKindV1::Absolute, None);
+        let display_path =
+            get_image_display_path("/path/to/image.png", ImageLinkPathKindV1::Absolute, None);
         assert_eq!(display_path, "/path/to/image.png");
     }
 
@@ -589,7 +611,11 @@ mod tests {
     fn image_link_mode_can_generate_relative_display_path() {
         let report_path = Path::new("/home/user/report.akh");
         let source_path = "/home/user/images/photo.png";
-        let display_path = get_image_display_path(source_path, ImageLinkPathKindV1::Relative, Some(report_path));
+        let display_path = get_image_display_path(
+            source_path,
+            ImageLinkPathKindV1::Relative,
+            Some(report_path),
+        );
         assert_eq!(display_path, "./images/photo.png");
     }
 
@@ -618,7 +644,10 @@ mod tests {
          * no built-in downscale presets, while larger images should only list
          * presets that stay within the original width and height.
          */
-        assert_eq!(get_available_standard_sizes(50, 50), Vec::<&'static str>::new());
+        assert_eq!(
+            get_available_standard_sizes(50, 50),
+            Vec::<&'static str>::new()
+        );
         assert_eq!(get_available_standard_sizes(100, 20), vec!["Small"]);
         assert_eq!(
             get_available_standard_sizes(900, 700),
@@ -653,7 +682,10 @@ pub(crate) fn resolve_image_source(
             if let Some(attachment) = attachments.attachments.get(attachment_hash) {
                 decode_image_attachment(attachment)
             } else {
-                Err(format!("Embedded image attachment not found: {}", attachment_hash))
+                Err(format!(
+                    "Embedded image attachment not found: {}",
+                    attachment_hash
+                ))
             }
         }
         ImageSourceV1::Linked { path, path_kind } => {
@@ -664,16 +696,23 @@ pub(crate) fn resolve_image_source(
                         if let Some(base_dir) = base.parent() {
                             base_dir.join(path)
                         } else {
-                            return Err(String::from("Cannot resolve relative path without base directory"));
+                            return Err(String::from(
+                                "Cannot resolve relative path without base directory",
+                            ));
                         }
                     } else {
-                        return Err(String::from("Cannot resolve relative path without report file path"));
+                        return Err(String::from(
+                            "Cannot resolve relative path without report file path",
+                        ));
                     }
                 }
             };
 
             if !resolved_path.exists() {
-                return Err(format!("Linked image file not found: {}", resolved_path.display()));
+                return Err(format!(
+                    "Linked image file not found: {}",
+                    resolved_path.display()
+                ));
             }
 
             let bytes = std::fs::read(&resolved_path)

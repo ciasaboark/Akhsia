@@ -3,22 +3,22 @@ pub(crate) mod controls;
 pub(crate) mod inspector;
 pub(crate) mod selection;
 
+use pangocairo::functions as pangocairo;
 use relm4::gtk;
 use relm4::gtk::pango;
-use pangocairo::functions as pangocairo;
 
 use crate::app_settings::TableTextStylePreference;
-use crate::ui::workspace::page_layout::common::query_table::{
-    paginate_query_table_columns, query_table_column_widths, query_table_page_count,
-    query_table_rows_for_page_slice, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
-    QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS,
-};
-use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, PangoTextLayoutSpec,
-};
 use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryResult, QueryTableFrameObjectV1, RectV1, ResultRow,
     TextAlignmentV1, length_to_points,
+};
+use crate::ui::workspace::page_layout::common::query_table::{
+    QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns, query_table_column_widths,
+    query_table_page_count, query_table_rows_for_page_slice,
+};
+use crate::ui::workspace::page_layout::common::text_layout::{
+    PangoTextLayoutSpec, build_pango_text_layout,
 };
 
 /// Returns the query-table rows that fit in the body area of the first page slice.
@@ -42,7 +42,10 @@ fn query_table_header_layout_spec(
         text: label.to_string(),
         width_points: width,
         font_family: style.font_family.clone(),
-        font_size_pt: style.size_pt.filter(|value| value.is_finite()).unwrap_or(12.0),
+        font_size_pt: style
+            .size_pt
+            .filter(|value| value.is_finite())
+            .unwrap_or(12.0),
         bold: style.bold,
         italic: style.italic,
         underline: style.underline,
@@ -63,7 +66,10 @@ fn query_table_cell_layout_spec(
         text: text.to_string(),
         width_points: width,
         font_family: style.font_family.clone(),
-        font_size_pt: style.size_pt.filter(|value| value.is_finite()).unwrap_or(12.0),
+        font_size_pt: style
+            .size_pt
+            .filter(|value| value.is_finite())
+            .unwrap_or(12.0),
         bold: style.bold,
         italic: style.italic,
         underline: style.underline,
@@ -83,10 +89,8 @@ fn query_table_page_widths<'a>(
         return &all_widths[0..0];
     };
 
-    let visible_columns: Vec<&crate::state::QueryTableColumnV1> = all_columns
-        .iter()
-        .filter(|column| column.visible)
-        .collect();
+    let visible_columns: Vec<&crate::state::QueryTableColumnV1> =
+        all_columns.iter().filter(|column| column.visible).collect();
     let Some(start_index) = visible_columns
         .iter()
         .position(|candidate| std::ptr::eq(*candidate, *first_column))
@@ -94,7 +98,9 @@ fn query_table_page_widths<'a>(
         return &all_widths[0..0];
     };
 
-    let end_index = start_index.saturating_add(page_columns.len()).min(all_widths.len());
+    let end_index = start_index
+        .saturating_add(page_columns.len())
+        .min(all_widths.len());
     &all_widths[start_index..end_index]
 }
 
@@ -174,7 +180,8 @@ pub(crate) fn draw_query_table_widget(
         minimum_width,
     );
 
-    let page_column_widths = query_table_page_widths(&query_table.table.columns, columns, &column_widths);
+    let page_column_widths =
+        query_table_page_widths(&query_table.table.columns, columns, &column_widths);
 
     for (column, &width) in columns.iter().zip(page_column_widths.iter()) {
         let width = width.max(1.0);
@@ -205,7 +212,9 @@ pub(crate) fn draw_query_table_widget(
         }
 
         let mut cell_x = rect.x;
-        for (column_offset, (column, &width)) in columns.iter().zip(page_column_widths.iter()).enumerate() {
+        for (column_offset, (column, &width)) in
+            columns.iter().zip(page_column_widths.iter()).enumerate()
+        {
             let width = width.max(1.0);
             context.set_source_rgba(1.0, 1.0, 1.0, if page_index > 0 { 0.82 } else { 1.0 });
             context.rectangle(cell_x, row_top, width, row_height);
@@ -269,9 +278,9 @@ mod tests {
     use relm4::gtk::pango;
 
     use super::{
-        query_table_cell_layout_spec, query_table_header_layout_spec,
-        query_table_page_widths, query_table_visible_rows, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
-        QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS,
+        QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
+        QUERY_TABLE_ROW_HEIGHT_POINTS, query_table_cell_layout_spec,
+        query_table_header_layout_spec, query_table_page_widths, query_table_visible_rows,
     };
     use crate::app_settings::{TableTextStylePreference, TextStyleConfig};
     use crate::state::{
@@ -332,7 +341,10 @@ mod tests {
         let spec = query_table_header_layout_spec(label, width, &style);
 
         assert_eq!(spec.text, label, "Text should match the label.");
-        assert_eq!(spec.width_points, width, "Width should match the measured column width.");
+        assert_eq!(
+            spec.width_points, width,
+            "Width should match the measured column width."
+        );
     }
 
     /// Confirms the header layout spec preserves alignment and style flags.
@@ -372,7 +384,10 @@ mod tests {
         assert_eq!(header_spec.font_size_pt, 14.0);
         assert!(header_spec.bold, "Header bold should be preserved.");
         assert!(header_spec.italic, "Header italic should be preserved.");
-        assert!(header_spec.underline, "Header underline should be preserved.");
+        assert!(
+            header_spec.underline,
+            "Header underline should be preserved."
+        );
         assert_eq!(header_spec.alignment, TextAlignmentV1::Right);
         assert_eq!(header_spec.wrap, false, "Header should not wrap.");
         assert_eq!(header_spec.ellipsize, pango::EllipsizeMode::End);
@@ -409,12 +424,23 @@ mod tests {
         let spec = query_table_cell_layout_spec(text, width, &style);
 
         assert_eq!(spec.text, text, "Text should match the cell content.");
-        assert_eq!(spec.width_points, width, "Width should match the measured cell width.");
+        assert_eq!(
+            spec.width_points, width,
+            "Width should match the measured cell width."
+        );
         assert_eq!(spec.font_family.as_deref(), Some("Sans"));
         assert_eq!(spec.font_size_pt, 12.0);
-        assert_eq!(spec.alignment, TextAlignmentV1::Center, "Alignment should be preserved.");
+        assert_eq!(
+            spec.alignment,
+            TextAlignmentV1::Center,
+            "Alignment should be preserved."
+        );
         assert_eq!(spec.wrap, false, "Cell should not wrap.");
-        assert_eq!(spec.ellipsize, pango::EllipsizeMode::End, "Cell should use end ellipsization.");
+        assert_eq!(
+            spec.ellipsize,
+            pango::EllipsizeMode::End,
+            "Cell should use end ellipsization."
+        );
     }
 
     /// Confirms body rows keep no-result placeholder behavior.
@@ -433,14 +459,29 @@ mod tests {
             + (QUERY_TABLE_ROW_HEIGHT_POINTS * 2.0);
         let visible_rows = query_table_visible_rows(Some(&result), table_height);
 
-        assert!(visible_rows.is_empty(), "Empty result should have no visible rows.");
+        assert!(
+            visible_rows.is_empty(),
+            "Empty result should have no visible rows."
+        );
     }
     #[test]
     fn query_table_body_cells_use_the_measured_column_widths() {
         let columns = vec![
-            QueryTableColumnV1::field("a".to_string(), "field-a".to_string(), "Header A".to_string()),
-            QueryTableColumnV1::field("b".to_string(), "field-b".to_string(), "Header B".to_string()),
-            QueryTableColumnV1::field("c".to_string(), "field-c".to_string(), "Header C".to_string()),
+            QueryTableColumnV1::field(
+                "a".to_string(),
+                "field-a".to_string(),
+                "Header A".to_string(),
+            ),
+            QueryTableColumnV1::field(
+                "b".to_string(),
+                "field-b".to_string(),
+                "Header B".to_string(),
+            ),
+            QueryTableColumnV1::field(
+                "c".to_string(),
+                "field-c".to_string(),
+                "Header C".to_string(),
+            ),
         ];
         let all_widths = vec![101.0, 202.0, 303.0];
         let page_columns = vec![&columns[1], &columns[2]];

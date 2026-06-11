@@ -7,15 +7,22 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::viewer_card::{build_placeholder_page_tile, install_page_click_handler};
-use crate::ui::workspace::page_layout::renderer::viewer_navigation::{build_rendered_page_order, install_preview_key_controller, move_focus_by_direction, PreviewNavigationDirectionV1};
-use crate::ui::workspace::page_layout::renderer::viewer_state::{PreviewCanvasStateV1, PreviewPageRefV1, PreviewZoomPresetV1};
-use crate::ui::workspace::page_layout::renderer::viewer_viewport::ensure_focused_page_visible;
-use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
-use crate::ui::workspace::page_layout::renderer::viewer_zoom::resolve_zoom_percent;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     derive_page_render_plan, render_plan_pages,
 };
+use crate::ui::workspace::page_layout::renderer::viewer_card::{
+    build_placeholder_page_tile, install_page_click_handler,
+};
+use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
+use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
+    PreviewNavigationDirectionV1, build_rendered_page_order, install_preview_key_controller,
+    move_focus_by_direction,
+};
+use crate::ui::workspace::page_layout::renderer::viewer_state::{
+    PreviewCanvasStateV1, PreviewPageRefV1, PreviewZoomPresetV1,
+};
+use crate::ui::workspace::page_layout::renderer::viewer_viewport::ensure_focused_page_visible;
+use crate::ui::workspace::page_layout::renderer::viewer_zoom::resolve_zoom_percent;
 
 const DEFAULT_VISIBLE_ROWS: usize = 3;
 const PAGE_TILES_PER_ROW: usize = 5;
@@ -260,7 +267,8 @@ fn build_zoom_popover(
 
             {
                 let mut state = canvas_state.borrow_mut();
-                state.viewport.custom_zoom_percent = scale.value().clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
+                state.viewport.custom_zoom_percent =
+                    scale.value().clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
                 state.viewport.zoom_preset = PreviewZoomPresetV1::Custom;
             }
             apply_zoom_ui();
@@ -280,7 +288,8 @@ fn build_zoom_popover(
 
             {
                 let mut state = canvas_state.borrow_mut();
-                state.viewport.custom_zoom_percent = entry.value().clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
+                state.viewport.custom_zoom_percent =
+                    entry.value().clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
                 state.viewport.zoom_preset = PreviewZoomPresetV1::Custom;
             }
             apply_zoom_ui();
@@ -379,7 +388,10 @@ fn rebuild_viewer_sections(
     }
 }
 
-fn collect_ordered_pages(page_sets: &[PageSetSummary], report_title: &str) -> Vec<PreviewPageRefV1> {
+fn collect_ordered_pages(
+    page_sets: &[PageSetSummary],
+    report_title: &str,
+) -> Vec<PreviewPageRefV1> {
     build_rendered_page_order(page_sets, report_title)
 }
 
@@ -415,7 +427,11 @@ fn build_page_set_section(
     section.append(&header);
 
     let page_labels = page_labels_for_page_set(page_set, report_title);
-    let (page_width_px, tile_height_px) = crate::ui::workspace::page_layout::renderer::viewer_zoom::page_card_size_px(page_set, zoom_percent);
+    let (page_width_px, tile_height_px) =
+        crate::ui::workspace::page_layout::renderer::viewer_zoom::page_card_size_px(
+            page_set,
+            zoom_percent,
+        );
     let visible_page_limit = visible_rows.max(1).saturating_mul(PAGE_TILES_PER_ROW);
     let page_labels_to_show = page_labels
         .iter()
@@ -481,8 +497,13 @@ fn build_page_grid(
                 let page_index = global_index;
                 let page_ref = PreviewPageRefV1::new(page_set_id, page_index);
 
-                let is_focused = canvas_state.borrow().selection.focused_page.as_ref() == Some(&page_ref);
-                let is_selected = canvas_state.borrow().selection.selected_pages.contains(&page_ref);
+                let is_focused =
+                    canvas_state.borrow().selection.focused_page.as_ref() == Some(&page_ref);
+                let is_selected = canvas_state
+                    .borrow()
+                    .selection
+                    .selected_pages
+                    .contains(&page_ref);
 
                 let tile = build_placeholder_page_tile(
                     label,
@@ -506,7 +527,10 @@ fn build_page_grid(
                     refresh_clone,
                 );
 
-                page_widgets_clone.borrow_mut().insert(PreviewPageRefV1::new(page_set_id, page_index), tile.clone().upcast());
+                page_widgets_clone.borrow_mut().insert(
+                    PreviewPageRefV1::new(page_set_id, page_index),
+                    tile.clone().upcast(),
+                );
 
                 row_box.append(&tile);
             }
@@ -625,7 +649,10 @@ mod tests {
                 page_id: "page-1".to_string(),
                 name: "Page Set 1".to_string(),
                 query_name: "query1".to_string(),
-                page: crate::state::PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()),
+                page: crate::state::PageDefinitionV1::new_default(
+                    "page-1".to_string(),
+                    "Page 1".to_string(),
+                ),
                 setup: crate::state::PageSetupV1::default_letter_portrait(),
                 objects: Vec::new(),
                 assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
@@ -641,7 +668,10 @@ mod tests {
                 page_id: "page-2".to_string(),
                 name: "Page Set 2".to_string(),
                 query_name: "query2".to_string(),
-                page: crate::state::PageDefinitionV1::new_default("page-2".to_string(), "Page 2".to_string()),
+                page: crate::state::PageDefinitionV1::new_default(
+                    "page-2".to_string(),
+                    "Page 2".to_string(),
+                ),
                 setup: crate::state::PageSetupV1::default_letter_portrait(),
                 objects: Vec::new(),
                 assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),

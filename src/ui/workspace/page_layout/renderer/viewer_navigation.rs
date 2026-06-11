@@ -5,7 +5,9 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::viewer_state::{PreviewCanvasStateV1, PreviewPageRefV1};
+use crate::ui::workspace::page_layout::renderer::viewer_state::{
+    PreviewCanvasStateV1, PreviewPageRefV1,
+};
 
 const PAGE_TILES_PER_ROW: usize = 5;
 
@@ -18,7 +20,10 @@ pub(crate) enum PreviewNavigationDirectionV1 {
     PageDown,
 }
 
-pub(crate) fn build_rendered_page_order(page_sets: &[PageSetSummary], _report_title: &str) -> Vec<PreviewPageRefV1> {
+pub(crate) fn build_rendered_page_order(
+    page_sets: &[PageSetSummary],
+    _report_title: &str,
+) -> Vec<PreviewPageRefV1> {
     let mut pages = Vec::new();
     for page_set in page_sets {
         for page_index in 0..page_set.page_count {
@@ -75,7 +80,8 @@ pub(crate) fn move_focus_by_direction(
             if pages_in_sets_before == 0 {
                 return None;
             }
-            pages_in_sets_before - ordered_pages_for_page_set(current_page_set - 1, ordered_pages).len()
+            pages_in_sets_before
+                - ordered_pages_for_page_set(current_page_set - 1, ordered_pages).len()
         }
         PreviewNavigationDirectionV1::PageDown => {
             let current_page_set = find_page_set_index(&current_focus, ordered_pages)?;
@@ -102,7 +108,10 @@ fn find_row_width(_index: usize, _ordered_pages: &[PreviewPageRefV1]) -> usize {
     PAGE_TILES_PER_ROW
 }
 
-fn find_page_set_index(page: &PreviewPageRefV1, ordered_pages: &[PreviewPageRefV1]) -> Option<usize> {
+fn find_page_set_index(
+    page: &PreviewPageRefV1,
+    ordered_pages: &[PreviewPageRefV1],
+) -> Option<usize> {
     let page_set_id = &page.page_set_id;
     let mut last_id: Option<&str> = None;
     let mut set_index = 0;
@@ -120,7 +129,10 @@ fn find_page_set_index(page: &PreviewPageRefV1, ordered_pages: &[PreviewPageRefV
     None
 }
 
-fn ordered_pages_for_page_set(set_index: usize, ordered_pages: &[PreviewPageRefV1]) -> Vec<PreviewPageRefV1> {
+fn ordered_pages_for_page_set(
+    set_index: usize,
+    ordered_pages: &[PreviewPageRefV1],
+) -> Vec<PreviewPageRefV1> {
     let mut pages = Vec::new();
     let mut current_set = 0;
     let mut last_id: Option<&str> = None;
@@ -202,7 +214,10 @@ mod tests {
                 page_id: "page-1".to_string(),
                 name: "Page Set 1".to_string(),
                 query_name: "query1".to_string(),
-                page: crate::state::PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()),
+                page: crate::state::PageDefinitionV1::new_default(
+                    "page-1".to_string(),
+                    "Page 1".to_string(),
+                ),
                 setup: crate::state::PageSetupV1::default_letter_portrait(),
                 objects: Vec::new(),
                 assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
@@ -218,7 +233,10 @@ mod tests {
                 page_id: "page-2".to_string(),
                 name: "Page Set 2".to_string(),
                 query_name: "query2".to_string(),
-                page: crate::state::PageDefinitionV1::new_default("page-2".to_string(), "Page 2".to_string()),
+                page: crate::state::PageDefinitionV1::new_default(
+                    "page-2".to_string(),
+                    "Page 2".to_string(),
+                ),
                 setup: crate::state::PageSetupV1::default_letter_portrait(),
                 objects: Vec::new(),
                 assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
@@ -248,7 +266,8 @@ mod tests {
         ];
         state.selection.focused_page = Some(pages[2].clone());
 
-        let result = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Left, &pages);
+        let result =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Left, &pages);
 
         assert_eq!(result, Some(pages[1].clone()));
         assert_eq!(state.selection.focused_page, Some(pages[1].clone()));
@@ -264,7 +283,8 @@ mod tests {
         ];
         state.selection.focused_page = Some(pages[0].clone());
 
-        let result = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Right, &pages);
+        let result =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Right, &pages);
 
         assert_eq!(result, Some(pages[1].clone()));
         assert_eq!(state.selection.focused_page, Some(pages[1].clone()));
@@ -288,7 +308,8 @@ mod tests {
         let pages = (0..10).map(|i| make_page("set_a", i)).collect::<Vec<_>>();
         state.selection.focused_page = Some(pages[2].clone());
 
-        let result = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
+        let result =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
 
         assert_eq!(result, Some(pages[7].clone()));
         assert_eq!(state.selection.focused_page, Some(pages[7].clone()));
@@ -299,8 +320,10 @@ mod tests {
         let mut state = PreviewCanvasStateV1::default();
         let pages = (0..5).map(|i| make_page("set_a", i)).collect::<Vec<_>>();
 
-        let result_up = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Up, &pages);
-        let result_down = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
+        let result_up =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Up, &pages);
+        let result_down =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
 
         assert!(result_up.is_none());
         assert!(result_down.is_none());
@@ -310,13 +333,11 @@ mod tests {
     #[test]
     fn move_focus_by_direction_page_up_moves_to_previous_page_set() {
         let mut state = PreviewCanvasStateV1::default();
-        let pages = vec![
-            make_page("set_a", 0),
-            make_page("set_b", 0),
-        ];
+        let pages = vec![make_page("set_a", 0), make_page("set_b", 0)];
         state.selection.focused_page = Some(pages[1].clone());
 
-        let result = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::PageUp, &pages);
+        let result =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::PageUp, &pages);
 
         assert_eq!(result, Some(pages[0].clone()));
         assert_eq!(state.selection.focused_page, Some(pages[0].clone()));
@@ -325,13 +346,11 @@ mod tests {
     #[test]
     fn move_focus_by_direction_page_down_moves_to_next_page_set() {
         let mut state = PreviewCanvasStateV1::default();
-        let pages = vec![
-            make_page("set_a", 0),
-            make_page("set_b", 0),
-        ];
+        let pages = vec![make_page("set_a", 0), make_page("set_b", 0)];
         state.selection.focused_page = Some(pages[0].clone());
 
-        let result = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::PageDown, &pages);
+        let result =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::PageDown, &pages);
 
         assert_eq!(result, Some(pages[1].clone()));
         assert_eq!(state.selection.focused_page, Some(pages[1].clone()));
@@ -342,10 +361,14 @@ mod tests {
         let mut state = PreviewCanvasStateV1::default();
         let pages = vec![make_page("set_a", 0)];
 
-        let result_left = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Left, &pages);
-        let result_right = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Right, &pages);
-        let result_up = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Up, &pages);
-        let result_down = move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
+        let result_left =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Left, &pages);
+        let result_right =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Right, &pages);
+        let result_up =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Up, &pages);
+        let result_down =
+            move_focus_by_direction(&mut state, PreviewNavigationDirectionV1::Down, &pages);
 
         assert!(result_left.is_none());
         assert!(result_right.is_none());

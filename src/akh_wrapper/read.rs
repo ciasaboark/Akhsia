@@ -1,8 +1,8 @@
 use crate::akh_wrapper::{
-    blake3_hash, calculate_v1_file_layout, decode_checksum_table, decode_footer_v1,
-    decode_header_v1, hash_footer_v1, hash_header_v1, reconstruct_shards, reassemble_payload,
-    ReadStatus, RecoveryConfigV1, WrappedReadResult, WrapperError, AKH_V1_FOOTER_MAGIC,
-    AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC, AKH_V1_HEADER_RECOVERY_BLOCK_SIZE,
+    AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
+    AKH_V1_HEADER_RECOVERY_BLOCK_SIZE, ReadStatus, RecoveryConfigV1, WrappedReadResult,
+    WrapperError, blake3_hash, calculate_v1_file_layout, decode_checksum_table, decode_footer_v1,
+    decode_header_v1, hash_footer_v1, hash_header_v1, reassemble_payload, reconstruct_shards,
 };
 
 /// Try to parse legacy JSON and only accept the unwrapped report shape.
@@ -22,8 +22,10 @@ fn is_valid_legacy_report_json(bytes: &[u8]) -> bool {
         return false;
     };
 
-    matches!(report.get("format_version"), Some(serde_json::Value::Number(_)))
-        && matches!(report.get("report"), Some(serde_json::Value::Object(_)))
+    matches!(
+        report.get("format_version"),
+        Some(serde_json::Value::Number(_))
+    ) && matches!(report.get("report"), Some(serde_json::Value::Object(_)))
 }
 
 /// Return true when the bytes look like a v1 wrapper by either boundary.
@@ -100,10 +102,7 @@ fn recover_header(
         return Err(WrapperError::InvalidHeaderRecoveryBlock);
     }
 
-    let mut shards = vec![
-        None,
-        Some(header_recovery_block.to_vec()),
-    ];
+    let mut shards = vec![None, Some(header_recovery_block.to_vec())];
 
     let recovered_shards = reconstruct_shards(&mut shards, 1, 1)?;
     let recovered_header_bytes: [u8; 256] = recovered_shards[0]
@@ -212,13 +211,13 @@ pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperE
 
     let mut repaired_groups = Vec::new();
     let mut repaired_shards = Vec::new();
-    let mut recovered_data_shards = Vec::with_capacity(
-        header.recovery_group_count as usize * header.data_shards as usize,
-    );
+    let mut recovered_data_shards =
+        Vec::with_capacity(header.recovery_group_count as usize * header.data_shards as usize);
     let mut any_repaired = false;
 
     for group_index in 0..header.recovery_group_count as usize {
-        let group_start = group_index * (header.data_shards as usize + header.parity_shards as usize);
+        let group_start =
+            group_index * (header.data_shards as usize + header.parity_shards as usize);
         let group_end = group_start + header.data_shards as usize + header.parity_shards as usize;
         let group_entries = &checksum_table[group_start..group_end];
 
@@ -263,7 +262,11 @@ pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperE
                 .collect::<Result<Vec<_>, _>>()?
         };
 
-        recovered_data_shards.extend(recovered_group.into_iter().take(header.data_shards as usize));
+        recovered_data_shards.extend(
+            recovered_group
+                .into_iter()
+                .take(header.data_shards as usize),
+        );
     }
 
     let _payload_start = header.payload_offset as usize;
@@ -327,8 +330,15 @@ mod read_tests {
 
         let read_back = super::read_unversioned_akh(&path).expect("wrapper read should succeed");
 
-        assert_eq!(read_back.status, ReadStatus::Clean, "A fresh write should read back as clean.");
-        assert_eq!(read_back.payload, payload, "The payload must survive a clean round trip unchanged.");
+        assert_eq!(
+            read_back.status,
+            ReadStatus::Clean,
+            "A fresh write should read back as clean."
+        );
+        assert_eq!(
+            read_back.payload, payload,
+            "The payload must survive a clean round trip unchanged."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -348,15 +358,23 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config)
             .expect("wrapper write should succeed");
 
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
         bytes[0x68] = 0xFF;
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let recovered = super::read_unversioned_akh(&path)
             .expect("wrapper read should recover the damaged header");
 
-        assert_eq!(recovered.status, ReadStatus::Recovered, "A repaired header should be reported as recovered.");
-        assert_eq!(recovered.payload, payload, "Recovered payload bytes must match the original data exactly.");
+        assert_eq!(
+            recovered.status,
+            ReadStatus::Recovered,
+            "A repaired header should be reported as recovered."
+        );
+        assert_eq!(
+            recovered.payload, payload,
+            "Recovered payload bytes must match the original data exactly."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -376,15 +394,23 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config)
             .expect("wrapper write should succeed");
 
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
         bytes[256 + 17] ^= 0xFF;
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let read_back = super::read_unversioned_akh(&path)
             .expect("wrapper read should still succeed when only the header parity is damaged");
 
-        assert_eq!(read_back.status, ReadStatus::Clean, "A damaged header parity block should not force recovery when the header is still valid.");
-        assert_eq!(read_back.payload, payload, "The payload should still be readable without using the header recovery block.");
+        assert_eq!(
+            read_back.status,
+            ReadStatus::Clean,
+            "A damaged header parity block should not force recovery when the header is still valid."
+        );
+        assert_eq!(
+            read_back.payload, payload,
+            "The payload should still be readable without using the header recovery block."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -404,13 +430,17 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config)
             .expect("wrapper write should succeed");
 
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
         bytes[0x68] = 0xFF;
         bytes[256 + 17] ^= 0xFF;
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let result = super::read_unversioned_akh(&path);
-        assert!(result.is_err(), "Damaging both the header and its parity block should make the file unrecoverable.");
+        assert!(
+            result.is_err(),
+            "Damaging both the header and its parity block should make the file unrecoverable."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -429,21 +459,41 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config.clone())
             .expect("wrapper write should succeed");
 
-        let layout = calculate_v1_file_layout(config.data_shards, config.parity_shards, config.shard_size, payload.len() as u64);
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let layout = calculate_v1_file_layout(
+            config.data_shards,
+            config.parity_shards,
+            config.shard_size,
+            payload.len() as u64,
+        );
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
 
         let corruption_offset = layout.payload_offset as usize + 16;
         let corruption_end = corruption_offset + 8;
-        bytes[corruption_offset..corruption_end].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0xBA, 0xAD, 0xF0, 0x0D]);
+        bytes[corruption_offset..corruption_end]
+            .copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0xBA, 0xAD, 0xF0, 0x0D]);
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let recovered = super::read_unversioned_akh(&path)
             .expect("wrapper read should recover from one corrupted shard");
 
-        assert_eq!(recovered.status, ReadStatus::Recovered, "One damaged shard group should be reported as recovered.");
-        assert_eq!(recovered.payload, payload, "Recovered payload bytes must match the original data exactly.");
-        assert!(!recovered.repaired_groups.is_empty(), "The reader should report at least one repaired group.");
-        assert!(!recovered.repaired_shards.is_empty(), "The reader should report at least one repaired shard.");
+        assert_eq!(
+            recovered.status,
+            ReadStatus::Recovered,
+            "One damaged shard group should be reported as recovered."
+        );
+        assert_eq!(
+            recovered.payload, payload,
+            "Recovered payload bytes must match the original data exactly."
+        );
+        assert!(
+            !recovered.repaired_groups.is_empty(),
+            "The reader should report at least one repaired group."
+        );
+        assert!(
+            !recovered.repaired_shards.is_empty(),
+            "The reader should report at least one repaired shard."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -463,8 +513,14 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config.clone())
             .expect("wrapper write should succeed");
 
-        let layout = calculate_v1_file_layout(config.data_shards, config.parity_shards, config.shard_size, payload.len() as u64);
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let layout = calculate_v1_file_layout(
+            config.data_shards,
+            config.parity_shards,
+            config.shard_size,
+            payload.len() as u64,
+        );
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
 
         let corruption_offset = layout.parity_offset as usize + 32;
         bytes[corruption_offset] ^= 0xFF;
@@ -473,8 +529,15 @@ mod read_tests {
         let recovered = super::read_unversioned_akh(&path)
             .expect("wrapper read should recover from one corrupted parity shard");
 
-        assert_eq!(recovered.status, ReadStatus::Recovered, "A damaged parity shard should be reported as recovered.");
-        assert_eq!(recovered.payload, payload, "Recovered payload bytes must match the original data exactly.");
+        assert_eq!(
+            recovered.status,
+            ReadStatus::Recovered,
+            "A damaged parity shard should be reported as recovered."
+        );
+        assert_eq!(
+            recovered.payload, payload,
+            "Recovered payload bytes must match the original data exactly."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -493,8 +556,14 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config.clone())
             .expect("wrapper write should succeed");
 
-        let layout = calculate_v1_file_layout(config.data_shards, config.parity_shards, config.shard_size, payload.len() as u64);
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let layout = calculate_v1_file_layout(
+            config.data_shards,
+            config.parity_shards,
+            config.shard_size,
+            payload.len() as u64,
+        );
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
 
         let corruption_offset = layout.checksum_table_primary_offset as usize + 11;
         bytes[corruption_offset] ^= 0xFF;
@@ -503,8 +572,15 @@ mod read_tests {
         let read_back = super::read_unversioned_akh(&path)
             .expect("wrapper read should fall back to the backup checksum table");
 
-        assert_eq!(read_back.status, ReadStatus::Clean, "A checksum table copy repaired by duplication should not require payload recovery.");
-        assert_eq!(read_back.payload, payload, "The payload should remain intact when only the primary checksum table is damaged.");
+        assert_eq!(
+            read_back.status,
+            ReadStatus::Clean,
+            "A checksum table copy repaired by duplication should not require payload recovery."
+        );
+        assert_eq!(
+            read_back.payload, payload,
+            "The payload should remain intact when only the primary checksum table is damaged."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -523,8 +599,14 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config.clone())
             .expect("wrapper write should succeed");
 
-        let layout = calculate_v1_file_layout(config.data_shards, config.parity_shards, config.shard_size, payload.len() as u64);
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let layout = calculate_v1_file_layout(
+            config.data_shards,
+            config.parity_shards,
+            config.shard_size,
+            payload.len() as u64,
+        );
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
 
         let corruption_offset = layout.checksum_table_backup_offset as usize + 11;
         bytes[corruption_offset] ^= 0xFF;
@@ -533,8 +615,15 @@ mod read_tests {
         let read_back = super::read_unversioned_akh(&path)
             .expect("wrapper read should fall back to the primary checksum table");
 
-        assert_eq!(read_back.status, ReadStatus::Clean, "A checksum table copy repaired by duplication should not require payload recovery.");
-        assert_eq!(read_back.payload, payload, "The payload should remain intact when only the backup checksum table is damaged.");
+        assert_eq!(
+            read_back.status,
+            ReadStatus::Clean,
+            "A checksum table copy repaired by duplication should not require payload recovery."
+        );
+        assert_eq!(
+            read_back.payload, payload,
+            "The payload should remain intact when only the backup checksum table is damaged."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -554,8 +643,14 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config.clone())
             .expect("wrapper write should succeed");
 
-        let layout = calculate_v1_file_layout(config.data_shards, config.parity_shards, config.shard_size, payload.len() as u64);
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let layout = calculate_v1_file_layout(
+            config.data_shards,
+            config.parity_shards,
+            config.shard_size,
+            payload.len() as u64,
+        );
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
 
         let data_start = layout.payload_offset as usize;
         bytes[data_start + 0] ^= 0xFF;
@@ -564,7 +659,10 @@ mod read_tests {
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let result = super::read_unversioned_akh(&path);
-        assert!(result.is_err(), "Damaging more shards than the parity count can repair should fail the read.");
+        assert!(
+            result.is_err(),
+            "Damaging more shards than the parity count can repair should fail the read."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -583,13 +681,17 @@ mod read_tests {
         crate::akh_wrapper::write_v1_akh(&path, &payload, config)
             .expect("wrapper write should succeed");
 
-        let mut bytes = std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
+        let mut bytes =
+            std::fs::read(&path).expect("saved wrapper should be readable as raw bytes");
         let footer_offset = bytes.len() - crate::akh_wrapper::AKH_V1_FOOTER_SIZE as usize;
         bytes[footer_offset + 148] ^= 0xFF;
         std::fs::write(&path, &bytes).expect("corrupted bytes should be written back to disk");
 
         let result = super::read_unversioned_akh(&path);
-        assert!(result.is_err(), "Damaging the footer should make the file unreadable in v1.");
+        assert!(
+            result.is_err(),
+            "Damaging the footer should make the file unreadable in v1."
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -605,7 +707,10 @@ mod read_tests {
             "created_with": { "app_name": "Akhsia", "app_version": "0.1.0" },
             "report": { "title": "test", "sql_variant": "sqlite", "query_text": "select 1" }
         }"#;
-        assert!(is_valid_legacy_report_json(json), "A valid legacy report shape should be accepted.");
+        assert!(
+            is_valid_legacy_report_json(json),
+            "A valid legacy report shape should be accepted."
+        );
     }
 
     #[test]
@@ -615,6 +720,9 @@ mod read_tests {
          * still has the expected top-level report shape.
          */
         let json = br#"{"hello":"world"}"#;
-        assert!(!is_valid_legacy_report_json(json), "Arbitrary JSON should not be treated as a report file.");
+        assert!(
+            !is_valid_legacy_report_json(json),
+            "Arbitrary JSON should not be treated as a report file."
+        );
     }
 }

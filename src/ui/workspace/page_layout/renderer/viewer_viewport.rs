@@ -1,9 +1,15 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::workspace::page_layout::renderer::viewer_state::{PreviewViewportStateV1, PreviewZoomPresetV1};
+use crate::ui::workspace::page_layout::renderer::viewer_state::{
+    PreviewViewportStateV1, PreviewZoomPresetV1,
+};
 
-pub(crate) fn scroll_page_into_view(scroller: &gtk::ScrolledWindow, page_widget: &gtk::Widget, align_top: bool) {
+pub(crate) fn scroll_page_into_view(
+    scroller: &gtk::ScrolledWindow,
+    page_widget: &gtk::Widget,
+    align_top: bool,
+) {
     let allocation = page_widget.allocation();
     let widget_x = allocation.x();
     let widget_y = allocation.y();
@@ -89,17 +95,8 @@ mod tests {
 
     #[test]
     fn compute_scroll_target_keeps_widget_visible_when_it_is_visible() {
-        let (target_x, target_y) = compute_scroll_target(
-            50.0,
-            100.0,
-            100.0,
-            200.0,
-            50.0,
-            75.0,
-            800.0,
-            600.0,
-            false,
-        );
+        let (target_x, target_y) =
+            compute_scroll_target(50.0, 100.0, 100.0, 200.0, 50.0, 75.0, 800.0, 600.0, false);
 
         assert_eq!(target_x, 50.0);
         assert_eq!(target_y, 100.0);
@@ -107,17 +104,8 @@ mod tests {
 
     #[test]
     fn compute_scroll_target_keeps_widget_visible_when_partially_hidden() {
-        let (target_x, target_y) = compute_scroll_target(
-            0.0,
-            0.0,
-            750.0,
-            550.0,
-            50.0,
-            75.0,
-            800.0,
-            600.0,
-            false,
-        );
+        let (target_x, target_y) =
+            compute_scroll_target(0.0, 0.0, 750.0, 550.0, 50.0, 75.0, 800.0, 600.0, false);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 25.0);
@@ -125,17 +113,8 @@ mod tests {
 
     #[test]
     fn compute_scroll_target_aligns_widget_to_top_when_align_top_is_true() {
-        let (target_x, target_y) = compute_scroll_target(
-            0.0,
-            0.0,
-            750.0,
-            550.0,
-            50.0,
-            75.0,
-            800.0,
-            600.0,
-            true,
-        );
+        let (target_x, target_y) =
+            compute_scroll_target(0.0, 0.0, 750.0, 550.0, 50.0, 75.0, 800.0, 600.0, true);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 550.0);
@@ -143,17 +122,8 @@ mod tests {
 
     #[test]
     fn compute_scroll_target_does_not_scroll_when_widget_is_already_visible() {
-        let (target_x, target_y) = compute_scroll_target(
-            50.0,
-            100.0,
-            100.0,
-            200.0,
-            50.0,
-            75.0,
-            800.0,
-            600.0,
-            false,
-        );
+        let (target_x, target_y) =
+            compute_scroll_target(50.0, 100.0, 100.0, 200.0, 50.0, 75.0, 800.0, 600.0, false);
 
         assert_eq!(target_x, 50.0);
         assert_eq!(target_y, 100.0);
@@ -161,17 +131,8 @@ mod tests {
 
     #[test]
     fn compute_scroll_target_returns_current_values_when_widget_is_larger_than_viewport() {
-        let (target_x, target_y) = compute_scroll_target(
-            0.0,
-            0.0,
-            100.0,
-            100.0,
-            1000.0,
-            800.0,
-            800.0,
-            600.0,
-            true,
-        );
+        let (target_x, target_y) =
+            compute_scroll_target(0.0, 0.0, 100.0, 100.0, 1000.0, 800.0, 800.0, 600.0, true);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 0.0);

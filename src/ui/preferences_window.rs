@@ -6,16 +6,16 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
-use crate::appimage_desktop_integration::{
-    has_desktop_integration, integration_status_text, is_appimage_build,
-};
 use crate::app_settings::{
     AppSettings, MINIMAP_DIFF_SENSITIVITY_MAX, MINIMAP_DIFF_SENSITIVITY_MIN, NullDisplayMode,
     PreferenceValue, TableMinimapMode, TableTextStylePreference,
 };
+use crate::appimage_desktop_integration::{
+    has_desktop_integration, integration_status_text, is_appimage_build,
+};
 
 use super::font_style_widget::{
-    apply_text_style_patch_with_capabilities, build_text_style_widget, TextStyleWidgetCapabilities,
+    TextStyleWidgetCapabilities, apply_text_style_patch_with_capabilities, build_text_style_widget,
 };
 
 /// Opens the application Preferences window.
@@ -342,10 +342,7 @@ fn text_style_preference_row(
             let enabled = check.is_active();
             style_widget.set_sensitive(enabled);
             background_row.set_sensitive(enabled);
-            on_change(
-                enabled_key.to_string(),
-                PreferenceValue::Bool(enabled),
-            );
+            on_change(enabled_key.to_string(), PreferenceValue::Bool(enabled));
         }
     });
     row

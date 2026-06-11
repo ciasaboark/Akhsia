@@ -1,8 +1,8 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::appimage_desktop_integration::integration_status_text;
 use crate::app_settings::AppSettings;
+use crate::appimage_desktop_integration::integration_status_text;
 
 /// Opens the first-run desktop integration prompt for AppImage builds.
 pub(crate) fn show_desktop_integration_prompt<F, G>(
@@ -10,8 +10,7 @@ pub(crate) fn show_desktop_integration_prompt<F, G>(
     settings: &AppSettings,
     on_install: F,
     on_not_now: G,
-)
-where
+) where
     F: Fn() + 'static,
     G: Fn() + 'static,
 {

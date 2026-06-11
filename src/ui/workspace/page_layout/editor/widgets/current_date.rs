@@ -15,16 +15,16 @@ use crate::ui::workspace::page_layout::common::color::{
     hex_from_rgba, parse_hex_color, rgba_from_hex,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label,
-};
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
 use crate::ui::workspace::page_layout::editor::widgets::text::date_format_is_valid;
-use crate::ui::workspace::page_layout::editor::geometry_controls;
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
+};
 
 /// Builds the inspector controls for a current-date page object.
 pub(crate) fn build_current_date_inspector(

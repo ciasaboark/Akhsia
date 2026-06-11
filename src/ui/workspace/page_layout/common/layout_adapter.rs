@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::state::{
     PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryResult,
-    ReportAttachmentsV1, ReportAssetsV1,
+    ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 
@@ -38,7 +38,8 @@ pub(crate) struct PageSetSummary {
     /// Live query result column names for the page set's bound query.
     pub(crate) query_result_column_names: Vec<String>,
     /// Live query result column names keyed by report query name.
-    pub(crate) query_result_column_names_by_query_name: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) query_result_column_names_by_query_name:
+        std::collections::HashMap<String, Vec<String>>,
     /// Live query result rows for the page set's bound query, if available.
     pub(crate) query_result: Option<QueryResult>,
     /// Total number of pages in this page set (derived from render plan).
@@ -112,7 +113,10 @@ pub(crate) fn page_sets_from_layout(
                     .collect(),
                 &query_result_column_names,
             );
-            let query_result = runtime.query_results_by_query_name.get(&query_name).cloned();
+            let query_result = runtime
+                .query_results_by_query_name
+                .get(&query_name)
+                .cloned();
             let page_count = compute_page_count_for_page_set(
                 page,
                 &query_name,
@@ -171,7 +175,8 @@ fn compute_page_count_for_page_set(
     );
     match plan {
         Ok(plan) => {
-            let pages = crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan);
+            let pages =
+                crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan);
             pages.len().max(1)
         }
         Err(_) => 1,
@@ -226,12 +231,12 @@ mod tests {
     use super::{
         generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_size_points,
     };
-    use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAttachmentsV1, ReportAssetsV1, ResultColumn,
+        ReportAssetsV1, ReportAttachmentsV1, ResultColumn,
     };
+    use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 
     /// Checks the unit conversion used by page rendering dimensions.
@@ -318,9 +323,10 @@ mod tests {
          * get their concrete page-object copies.
          */
         let mut layout = PageLayoutV1::default();
-        layout
-            .page_definitions
-            .push(PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()));
+        layout.page_definitions.push(PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        ));
         layout.objects.push(PageObjectV1::new(
             "query-table".to_string(),
             "page-1".to_string(),

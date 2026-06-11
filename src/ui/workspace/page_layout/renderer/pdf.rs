@@ -1,23 +1,24 @@
 use std::collections::HashMap;
 
-use crate::image_support::{
-    decoded_image_to_pdf_bytes, fit_image_to_frame, resolve_image_source,
-};
+use super::widget_render_contract::PageRenderDrawOperationV1;
+use crate::image_support::{decoded_image_to_pdf_bytes, fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
     PaperSizeV1, QueryResult, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1, TextStyleV1,
     WatermarkObjectV1, length_to_points,
 };
+use crate::ui::workspace::page_layout::common::text_layout::{
+    PangoTextLayoutSpec, build_pango_text_layout, pango_text_alignment_offset,
+    pango_text_vertical_offset,
+};
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_alignment_offset, pango_text_vertical_offset, PangoTextLayoutSpec,
-};
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
+use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
-use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
 use relm4::gtk;
 use relm4::gtk::pango;
@@ -66,14 +67,13 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
                 (&widget.kind, &widget.source)
                 && let Some(spec) =
                     build_image_xobject_spec(widget, image_frame, &plan, &mut next_ref)
-                {
-                    next_ref = spec.next_ref;
-                    image_specs.push(spec.spec);
-                }
+            {
+                next_ref = spec.next_ref;
+                image_specs.push(spec.spec);
+            }
             if let (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) =
                 (&widget.kind, &widget.source)
-                && let Some(spec) =
-                    build_watermark_spec(widget, watermark, &mut next_ref)
+                && let Some(spec) = build_watermark_spec(widget, watermark, &mut next_ref)
             {
                 next_ref = spec.next_ref;
                 watermark_specs.push(spec.spec);
@@ -101,7 +101,9 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             }
             image.finish();
 
-            if let Some(alpha) = &image_spec.alpha && let Some(mask_ref) = image_spec.mask_ref {
+            if let Some(alpha) = &image_spec.alpha
+                && let Some(mask_ref) = image_spec.mask_ref
+            {
                 let mut mask = pdf.image_xobject(mask_ref, alpha);
                 mask.width(image_spec.width as i32);
                 mask.height(image_spec.height as i32);
@@ -112,23 +114,18 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
         }
         {
             let mut page_builder = pdf.page(page_ref);
-            page_builder
-                .parent(pages_ref)
-                .media_box(Rect::new(
-                    0.0_f32,
-                    0.0_f32,
-                    page_width as f32,
-                    page_height as f32,
-                ));
-            page_builder
-                .resources()
-                .fonts()
-                .pair(Name(b"F1"), font_ref);
+            page_builder.parent(pages_ref).media_box(Rect::new(
+                0.0_f32,
+                0.0_f32,
+                page_width as f32,
+                page_height as f32,
+            ));
+            page_builder.resources().fonts().pair(Name(b"F1"), font_ref);
             for watermark_spec in &watermark_specs {
-                page_builder
-                    .resources()
-                    .ext_g_states()
-                    .pair(Name(watermark_spec.name.as_bytes()), watermark_spec.gstate_ref);
+                page_builder.resources().ext_g_states().pair(
+                    Name(watermark_spec.name.as_bytes()),
+                    watermark_spec.gstate_ref,
+                );
             }
             for image_spec in &image_specs {
                 page_builder
@@ -160,6 +157,44 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
     pdf.pages(pages_ref)
         .kids(page_refs)
         .count(plan.pages.len() as i32);
+
+    Ok(pdf.finish())
+}
+
+/// Converts one shared render result into a printable PDF byte stream.
+pub(crate) fn render_page_result_to_pdf_bytes(
+    result: &PageRenderResultV1,
+    pango_context: &pango::Context,
+) -> Result<Vec<u8>, PdfExportError> {
+    let mut pdf = Pdf::new();
+    let catalog_ref = Ref::new(1);
+    let pages_ref = Ref::new(2);
+    pdf.catalog(catalog_ref).pages(pages_ref);
+
+    let mut next_ref = 3;
+    let page_ref = Ref::new(next_ref);
+    next_ref += 1;
+    let contents_ref = Ref::new(next_ref);
+    next_ref += 1;
+    let font_ref = Ref::new(next_ref);
+
+    let (page_width, page_height) = page_size_points(&result.page_setup);
+    pdf.type1_font(font_ref).base_font(Name(b"Helvetica"));
+    {
+        let mut page_builder = pdf.page(page_ref);
+        page_builder.parent(pages_ref).media_box(Rect::new(
+            0.0_f32,
+            0.0_f32,
+            page_width as f32,
+            page_height as f32,
+        ));
+        page_builder.resources().fonts().pair(Name(b"F1"), font_ref);
+        page_builder.contents(contents_ref);
+    }
+
+    let content = build_page_result_content(result, page_width, page_height, pango_context);
+    pdf.stream(contents_ref, &content);
+    pdf.pages(pages_ref).kids(vec![page_ref]).count(1);
 
     Ok(pdf.finish())
 }
@@ -243,7 +278,14 @@ fn build_page_content(
                     .iter()
                     .find(|spec| spec.object_id == widget.object_id)
                 {
-                    build_watermark_content(&mut content, widget, watermark, spec, page_height, pango_context);
+                    build_watermark_content(
+                        &mut content,
+                        widget,
+                        watermark,
+                        spec,
+                        page_height,
+                        pango_context,
+                    );
                 }
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
@@ -274,6 +316,154 @@ fn build_page_content(
     content.into_bytes()
 }
 
+/// Builds one PDF content stream from a shared render result.
+fn build_page_result_content(
+    result: &PageRenderResultV1,
+    page_width: f64,
+    page_height: f64,
+    pango_context: &pango::Context,
+) -> Vec<u8> {
+    let mut content = String::new();
+    push_line(&mut content, "q");
+    fill_page_background_from_setup(&mut content, &result.page_setup, page_width, page_height);
+    push_line(&mut content, "0.85 0.85 0.85 RG");
+    push_line(&mut content, "1 w");
+    push_rect_stroke(&mut content, 0.0, 0.0, page_width, page_height);
+    push_pdf_text(
+        &mut content,
+        result.display_label.as_str(),
+        &TextStyleV1::default(),
+        12.0,
+        page_height - 18.0,
+    );
+
+    replay_page_render_operations_to_pdf(
+        &mut content,
+        &result.draw_operations,
+        page_height,
+        pango_context,
+    );
+
+    push_line(&mut content, "Q");
+    content.into_bytes()
+}
+
+/// Renders the shared draw operations into a PDF content stream in the recorded order.
+fn replay_page_render_operations_to_pdf(
+    content: &mut String,
+    operations: &[PageRenderDrawOperationV1],
+    page_height: f64,
+    pango_context: &pango::Context,
+) {
+    let mut clip_active = false;
+
+    for operation in operations {
+        match operation {
+            PageRenderDrawOperationV1::ClipRect(rect) => {
+                if clip_active {
+                    push_line(content, "Q");
+                }
+                let (x, y, width, height) = page_rect(rect, page_height);
+                push_line(content, "q");
+                push_line(
+                    content,
+                    &format!("{x:.2} {y:.2} {width:.2} {height:.2} re W n"),
+                );
+                clip_active = true;
+            }
+            PageRenderDrawOperationV1::Text {
+                text,
+                x,
+                y,
+                font_size,
+            } => {
+                let mut style = TextStyleV1::default();
+                style.font_size = *font_size;
+                let font_x = length_to_points(*x);
+                let font_y = page_height - length_to_points(*y) - length_to_points(*font_size);
+                push_pdf_text(content, text, &style, font_x, font_y);
+            }
+            PageRenderDrawOperationV1::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                line_width,
+            } => {
+                let (red, green, blue) =
+                    parse_hex_color(&TextStyleV1::default().color).unwrap_or((0.12, 0.13, 0.14));
+                push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
+                push_line(
+                    content,
+                    &format!("{:.2} w", length_to_points(*line_width).max(1.0)),
+                );
+                push_line(
+                    content,
+                    &format!(
+                        "{:.2} {:.2} m",
+                        length_to_points(*x1),
+                        page_height - length_to_points(*y1)
+                    ),
+                );
+                push_line(
+                    content,
+                    &format!(
+                        "{:.2} {:.2} l S",
+                        length_to_points(*x2),
+                        page_height - length_to_points(*y2)
+                    ),
+                );
+            }
+            PageRenderDrawOperationV1::Rect(rect) => {
+                let (x, y, width, height) = page_rect(rect, page_height);
+                push_line(content, "0.88 0.88 0.88 rg");
+                push_rect_fill(content, x, y, width, height);
+                push_line(content, "0.42 0.42 0.42 RG");
+                push_line(content, "1 w");
+                push_rect_stroke(content, x, y, width, height);
+            }
+            PageRenderDrawOperationV1::Image { rect, .. } => {
+                let (x, y, width, height) = page_rect(rect, page_height);
+                push_line(content, "0.90 0.90 0.90 rg");
+                push_rect_fill(content, x, y, width, height);
+                push_line(content, "0.42 0.42 0.42 RG");
+                push_line(content, "1 w");
+                push_rect_stroke(content, x, y, width, height);
+                push_pdf_text(
+                    content,
+                    "Image",
+                    &TextStyleV1::default(),
+                    x + 4.0,
+                    y + height - 4.0,
+                );
+            }
+        }
+    }
+
+    if clip_active {
+        push_line(content, "Q");
+    }
+}
+
+/// Fills the PDF page background from the page setup, or white if no color is configured.
+fn fill_page_background_from_setup(
+    content: &mut String,
+    page_setup: &PageSetupV1,
+    page_width: f64,
+    page_height: f64,
+) {
+    if let Some(color) = &page_setup.background_color {
+        if let Some((red, green, blue)) = parse_hex_color(color) {
+            push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+            push_rect_fill(content, 0.0, 0.0, page_width, page_height);
+            return;
+        }
+    }
+
+    push_line(content, "1 1 1 rg");
+    push_rect_fill(content, 0.0, 0.0, page_width, page_height);
+}
+
 /// Draws one text frame into the PDF content stream.
 fn build_text_frame_content(
     content: &mut String,
@@ -296,7 +486,10 @@ fn build_text_frame_content(
         && let Some((red, green, blue)) = parse_hex_color(&border.color)
     {
         push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
-        push_line(content, &format!("{:.2} w", length_to_points(border.width).max(0.5)));
+        push_line(
+            content,
+            &format!("{:.2} w", length_to_points(border.width).max(0.5)),
+        );
         push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
     }
 
@@ -332,7 +525,7 @@ fn build_text_frame_content(
 
     // Calculate alignment offset
     let x_offset = pango_text_alignment_offset(rect.2, text_width, text_frame.style.alignment);
-    
+
     // Calculate vertical centering offset
     let y_offset = pango_text_vertical_offset(rect.3, text_height);
 
@@ -370,7 +563,10 @@ fn build_current_date_content(
         && let Some((red, green, blue)) = parse_hex_color(&border.color)
     {
         push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
-        push_line(content, &format!("{:.2} w", length_to_points(border.width).max(0.5)));
+        push_line(
+            content,
+            &format!("{:.2} w", length_to_points(border.width).max(0.5)),
+        );
         push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
     }
 
@@ -402,7 +598,7 @@ fn build_current_date_content(
 
     // Calculate alignment offset
     let x_offset = pango_text_alignment_offset(rect.2, text_width, current_date.style.alignment);
-    
+
     // Calculate vertical centering offset
     let y_offset = pango_text_vertical_offset(rect.3, text_height);
 
@@ -529,7 +725,11 @@ fn build_image_xobject_spec(
             width: decoded.width,
             height: decoded.height,
             rgb,
-            alpha: if mask_ref.is_some() { Some(alpha) } else { None },
+            alpha: if mask_ref.is_some() {
+                Some(alpha)
+            } else {
+                None
+            },
         },
         next_ref: *next_ref,
     })
@@ -618,14 +818,8 @@ fn build_watermark_content(
     let cos = angle.cos();
     let sin = angle.sin();
     let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
-    let positions = watermark_tile_positions(
-        rect.2,
-        rect.3,
-        watermark.repeat,
-        step_x,
-        step_y,
-        font_size,
-    );
+    let positions =
+        watermark_tile_positions(rect.2, rect.3, watermark.repeat, step_x, step_y, font_size);
 
     push_line(content, "q");
     push_line(content, &format!("/{} gs", spec.name));
@@ -661,7 +855,10 @@ fn build_line_content(content: &mut String, line: &crate::state::LineObjectV1, p
     let end_y = page_height - length_to_points(line.end.y);
     let (red, green, blue) = parse_hex_color(&line.stroke.color).unwrap_or((0.0, 0.0, 0.0));
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
-    push_line(content, &format!("{:.2} w", length_to_points(line.stroke.width).max(1.0)));
+    push_line(
+        content,
+        &format!("{:.2} w", length_to_points(line.stroke.width).max(1.0)),
+    );
     push_line(content, &format!("{start_x:.2} {start_y:.2} m"));
     push_line(content, &format!("{end_x:.2} {end_y:.2} l S"));
 }
@@ -682,7 +879,13 @@ fn build_placeholder_box(
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} RG"));
     push_line(content, "1 w");
     push_rect_stroke(content, rect.0, rect.1, rect.2, rect.3);
-    push_pdf_text(content, label, &TextStyleV1::default(), rect.0 + 4.0, rect.1 + rect.3 - 4.0);
+    push_pdf_text(
+        content,
+        label,
+        &TextStyleV1::default(),
+        rect.0 + 4.0,
+        rect.1 + rect.3 - 4.0,
+    );
 }
 
 /// Emits a PDF text object with a simple Helvetica font (no Pango measurement).
@@ -692,7 +895,10 @@ fn push_pdf_text(content: &mut String, text: &str, style: &TextStyleV1, x: f64, 
     let (red, green, blue) = parse_hex_color(&style.color).unwrap_or((0.12, 0.13, 0.14));
     push_line(content, "BT");
     push_line(content, "/F1 1 Tf");
-    push_line(content, &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"));
+    push_line(
+        content,
+        &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"),
+    );
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
     push_line(content, &format!("({escaped}) Tj"));
     push_line(content, "ET");
@@ -716,12 +922,18 @@ fn emit_pdf_pango_text(
 
     // Emit clipping rectangle
     push_line(content, "q");
-    push_line(content, &format!("{clip_x:.2} {clip_y:.2} {clip_width:.2} {clip_height:.2} re W n"));
+    push_line(
+        content,
+        &format!("{clip_x:.2} {clip_y:.2} {clip_width:.2} {clip_height:.2} re W n"),
+    );
 
     // Emit text
     push_line(content, "BT");
     push_line(content, "/F1 1 Tf");
-    push_line(content, &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"));
+    push_line(
+        content,
+        &format!("{font_size:.2} 0 0 {font_size:.2} {x:.2} {y:.2} Tm"),
+    );
     push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
     push_line(content, &format!("({escaped}) Tj"));
     push_line(content, "ET");
@@ -741,15 +953,16 @@ fn page_rect(bounds: &crate::state::RectV1, page_height: f64) -> (f64, f64, f64,
 
 /// Returns the page size in PDF points for one page setup.
 fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
-    let (mut width, mut height) = setup
-        .paper_size
-        .points()
-        .unwrap_or_else(|| match &setup.paper_size {
-            PaperSizeV1::Custom { width, height } => {
-                (length_to_points(*width), length_to_points(*height))
-            }
-            _ => (612.0, 792.0),
-        });
+    let (mut width, mut height) =
+        setup
+            .paper_size
+            .points()
+            .unwrap_or_else(|| match &setup.paper_size {
+                PaperSizeV1::Custom { width, height } => {
+                    (length_to_points(*width), length_to_points(*height))
+                }
+                _ => (612.0, 792.0),
+            });
 
     if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
         std::mem::swap(&mut width, &mut height);
@@ -889,12 +1102,18 @@ mod tests {
     /// Confirms watermark text uses measured layout width for repeat spacing.
     #[test]
     fn build_watermark_content_uses_measured_layout_width_for_tiling() {
-        use crate::state::{PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, WatermarkObjectV1, WatermarkPresetV1, TextStyleV1, TextAlignmentV1, LengthUnitV1};
+        use crate::state::{
+            LengthUnitV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1,
+            TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+        };
         use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 
         let mut layout = PageLayoutV1::default();
-        layout.page_definitions.push(PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string()));
-        
+        layout.page_definitions.push(PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Page 1".to_string(),
+        ));
+
         let watermark = WatermarkObjectV1 {
             preset: WatermarkPresetV1::Custom,
             text: Some("WATERMARK".to_string()),
@@ -933,7 +1152,8 @@ mod tests {
             &attachments,
             None,
             &[],
-        ).unwrap();
+        )
+        .unwrap();
 
         let pango_context = Context::new();
         let bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();

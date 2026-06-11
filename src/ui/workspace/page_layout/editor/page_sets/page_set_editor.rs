@@ -4,13 +4,11 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::editor::{
-    self, EditorBehaviorState, EditorInputProfile,
-};
-use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
 use super::browser::{build as build_page_set_browser, install_edit_handler};
 use crate::state::{PageLayoutV1, PageObjectV1};
+use crate::ui::WorkspaceInput;
+use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::editor::{self, EditorBehaviorState, EditorInputProfile};
 
 /// Shows the page-set browser and makes the breadcrumb represent the top-level view.
 pub(crate) fn show_page_set_list(

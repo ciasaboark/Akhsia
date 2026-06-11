@@ -114,8 +114,8 @@ fn parameter_for_prompt(
 mod tests {
     use super::{ExecutableQuery, QueryParameter, build_executable_query};
     use crate::state::{
-        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportAttachmentsV1,
-        ReportAssetsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
+        PromptDataType, PromptNumberConfig, PromptStringConfig, QueryPart, ReportAssetsV1,
+        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
     use std::collections::HashMap;
 

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::state::{
-    ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1,
-    QueryTableFrameObjectV1, QueryResult, reconcile_query_table_columns,
+    ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1, QueryResult,
+    QueryTableFrameObjectV1, reconcile_query_table_columns,
 };
 
 /// Captures the live query-result metadata needed to build page-layout previews.
@@ -113,9 +113,7 @@ impl PageLayoutQueryRuntime {
 }
 
 /// Returns the query-table payload stored inside one page object for mutation.
-fn query_table_frame_object_mut(
-    object: &mut PageObjectV1,
-) -> Option<&mut QueryTableFrameObjectV1> {
+fn query_table_frame_object_mut(object: &mut PageObjectV1) -> Option<&mut QueryTableFrameObjectV1> {
     let PageObjectKindV1::QueryTable(table) = &mut object.kind else {
         return None;
     };
@@ -127,8 +125,8 @@ mod tests {
     use super::PageLayoutQueryRuntime;
     use crate::state::{
         LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
-        PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1,
-        QueryTableObjectV1, RectV1, ReportAttachmentsV1, ReportAssetsV1, ResultColumn,
+        PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+        RectV1, ReportAssetsV1, ReportAttachmentsV1, ResultColumn,
     };
     use crate::state::{PageDefinitionV1, PageLayoutV1};
 

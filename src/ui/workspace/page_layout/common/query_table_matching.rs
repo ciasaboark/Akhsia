@@ -1,6 +1,4 @@
-use crate::state::query_table_column_matching::{
-    ColumnValueTypeV1, CurrentQueryColumnV1,
-};
+use crate::state::query_table_column_matching::{ColumnValueTypeV1, CurrentQueryColumnV1};
 use crate::state::{QueryColumnSourceV1, QueryTableColumnV1};
 
 /// Result of matching a saved query table column against current query output.
@@ -46,11 +44,7 @@ pub(crate) fn saved_query_table_column_from_current(
         current.name.clone()
     };
     let stable_id = stable_query_column_key(current);
-    let mut column = QueryTableColumnV1::field(
-        stable_id,
-        display_name.clone(),
-        display_name,
-    );
+    let mut column = QueryTableColumnV1::field(stable_id, display_name.clone(), display_name);
     column.source = QueryColumnSourceV1::Field {
         source_id: current.source_id.clone(),
         name: if current.name.trim().is_empty() {
@@ -221,9 +215,7 @@ mod tests {
         refresh_query_table_columns, saved_query_table_column_from_current,
         stable_query_column_key,
     };
-    use crate::state::query_table_column_matching::{
-        ColumnValueTypeV1, CurrentQueryColumnV1,
-    };
+    use crate::state::query_table_column_matching::{ColumnValueTypeV1, CurrentQueryColumnV1};
     use crate::state::{QueryColumnSourceV1, QueryTableColumnV1};
 
     #[test]
@@ -240,12 +232,8 @@ mod tests {
 
     #[test]
     fn derive_query_table_column_key_falls_back_to_name_when_source_id_is_missing() {
-        let column = CurrentQueryColumnV1::new(
-            None,
-            "amount".to_string(),
-            3,
-            ColumnValueTypeV1::Number,
-        );
+        let column =
+            CurrentQueryColumnV1::new(None, "amount".to_string(), 3, ColumnValueTypeV1::Number);
 
         assert_eq!(stable_query_column_key(&column), "name:amount");
     }
@@ -312,12 +300,14 @@ mod tests {
 
     #[test]
     fn reconcile_query_table_columns_appends_unmatched_columns_in_result_order() {
-        let saved_columns = vec![saved_query_table_column_from_current(&CurrentQueryColumnV1::new(
-            Some("stable-1".to_string()),
-            "first".to_string(),
-            0,
-            ColumnValueTypeV1::Text,
-        ))];
+        let saved_columns = vec![saved_query_table_column_from_current(
+            &CurrentQueryColumnV1::new(
+                Some("stable-1".to_string()),
+                "first".to_string(),
+                0,
+                ColumnValueTypeV1::Text,
+            ),
+        )];
         let current_columns = vec![
             CurrentQueryColumnV1::new(
                 Some("stable-1".to_string()),
@@ -325,18 +315,8 @@ mod tests {
                 0,
                 ColumnValueTypeV1::Text,
             ),
-            CurrentQueryColumnV1::new(
-                None,
-                "second".to_string(),
-                1,
-                ColumnValueTypeV1::Text,
-            ),
-            CurrentQueryColumnV1::new(
-                None,
-                "third".to_string(),
-                2,
-                ColumnValueTypeV1::Text,
-            ),
+            CurrentQueryColumnV1::new(None, "second".to_string(), 1, ColumnValueTypeV1::Text),
+            CurrentQueryColumnV1::new(None, "third".to_string(), 2, ColumnValueTypeV1::Text),
         ];
 
         let reconciled = reconcile_query_table_columns(&saved_columns, &current_columns);
@@ -513,7 +493,10 @@ mod tests {
          * When the query changed too much, the matcher should fail safely instead
          * of guessing and wiring the style onto the wrong column.
          */
-        assert_eq!(match_query_column(&column, &current_columns), QueryColumnMatchV1::Missing);
+        assert_eq!(
+            match_query_column(&column, &current_columns),
+            QueryColumnMatchV1::Missing
+        );
     }
 
     #[test]

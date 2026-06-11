@@ -14,11 +14,11 @@ pub(crate) mod common;
 pub(crate) mod editor;
 pub(crate) mod renderer;
 
-use super::common::ReportViewCapabilities;
 use super::WorkspaceInput;
+use super::common::ReportViewCapabilities;
+use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1};
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
-use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1};
 use editor::page_sets::append_new_page_set;
 
 /// Capability declaration owned by the future print-oriented page layout.

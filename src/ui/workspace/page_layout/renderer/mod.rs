@@ -1,6 +1,14 @@
 //! Renderer helpers for the page-layout subsystem.
 
+pub(crate) mod page_renderer;
 pub(crate) mod pdf;
+pub(crate) mod preview;
+pub(crate) mod query_table;
+pub(crate) mod render_context;
+pub(crate) mod render_plan;
+pub(crate) mod render_result;
+pub(crate) mod render_target;
+pub(crate) mod tests;
 pub(crate) mod viewer;
 pub(crate) mod viewer_card;
 pub(crate) mod viewer_labels;
@@ -9,6 +17,6 @@ pub(crate) mod viewer_selection;
 pub(crate) mod viewer_state;
 pub(crate) mod viewer_viewport;
 pub(crate) mod viewer_zoom;
-pub(crate) mod preview;
-pub(crate) mod render_plan;
-pub(crate) mod query_table;
+pub(crate) mod widget_dispatch;
+pub(crate) mod widget_render_contract;
+pub(crate) mod widget_slice_context;

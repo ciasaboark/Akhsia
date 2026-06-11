@@ -173,12 +173,16 @@ impl SelectionStateV1 {
             .cloned()
             .collect::<Vec<_>>();
 
-        let Some(anchor_index) = scoped_targets.iter().position(|candidate| candidate == &anchor)
+        let Some(anchor_index) = scoped_targets
+            .iter()
+            .position(|candidate| candidate == &anchor)
         else {
             self.replace(target);
             return;
         };
-        let Some(target_index) = scoped_targets.iter().position(|candidate| candidate == &target)
+        let Some(target_index) = scoped_targets
+            .iter()
+            .position(|candidate| candidate == &target)
         else {
             self.replace(target);
             return;

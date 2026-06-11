@@ -4,8 +4,8 @@ use std::process::Command;
 
 use directories::BaseDirs;
 
-use crate::build_info;
 use crate::app_settings::AppSettings;
+use crate::build_info;
 
 /// Stable application identifier used by the Linux desktop metadata.
 pub(crate) const APP_ID: &str = "io.phobotic.akhsia";
@@ -59,7 +59,10 @@ pub(crate) enum DesktopIntegrationError {
 impl std::fmt::Display for DesktopIntegrationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotAppImageBuild => write!(f, "desktop integration is only available in AppImage builds"),
+            Self::NotAppImageBuild => write!(
+                f,
+                "desktop integration is only available in AppImage builds"
+            ),
             Self::MissingAppImagePath => write!(f, "the APPIMAGE environment variable is missing"),
             Self::MissingHomeDirectory => write!(f, "unable to resolve the user home directory"),
             Self::Io(message) => f.write_str(message),
@@ -89,8 +92,7 @@ pub(crate) fn has_desktop_integration(settings: &AppSettings) -> bool {
 
 /// Installs the per-user desktop metadata required for AppImage integration.
 pub(crate) fn install_desktop_integration()
-    -> Result<DesktopIntegrationInstallResult, DesktopIntegrationError>
-{
+-> Result<DesktopIntegrationInstallResult, DesktopIntegrationError> {
     if !is_appimage_build() {
         return Err(DesktopIntegrationError::NotAppImageBuild);
     }
@@ -105,55 +107,81 @@ pub(crate) fn install_desktop_integration()
     let mime_packages_dir = data_root.join("mime/packages");
     let icons_root = data_root.join("icons/hicolor");
 
-    fs::create_dir_all(&applications_dir)
-        .map_err(|error| DesktopIntegrationError::Io(format!("unable to create {}: {error}", applications_dir.display())))?;
-    fs::create_dir_all(&mime_packages_dir)
-        .map_err(|error| DesktopIntegrationError::Io(format!("unable to create {}: {error}", mime_packages_dir.display())))?;
+    fs::create_dir_all(&applications_dir).map_err(|error| {
+        DesktopIntegrationError::Io(format!(
+            "unable to create {}: {error}",
+            applications_dir.display()
+        ))
+    })?;
+    fs::create_dir_all(&mime_packages_dir).map_err(|error| {
+        DesktopIntegrationError::Io(format!(
+            "unable to create {}: {error}",
+            mime_packages_dir.display()
+        ))
+    })?;
 
     for (size, bytes) in icon_sources() {
         let app_icon_dir = icons_root.join(format!("{size}x{size}/apps"));
         let mime_icon_dir = icons_root.join(format!("{size}x{size}/mimetypes"));
-        fs::create_dir_all(&app_icon_dir)
-            .map_err(|error| DesktopIntegrationError::Io(format!("unable to create {}: {error}", app_icon_dir.display())))?;
-        fs::create_dir_all(&mime_icon_dir)
-            .map_err(|error| DesktopIntegrationError::Io(format!("unable to create {}: {error}", mime_icon_dir.display())))?;
+        fs::create_dir_all(&app_icon_dir).map_err(|error| {
+            DesktopIntegrationError::Io(format!(
+                "unable to create {}: {error}",
+                app_icon_dir.display()
+            ))
+        })?;
+        fs::create_dir_all(&mime_icon_dir).map_err(|error| {
+            DesktopIntegrationError::Io(format!(
+                "unable to create {}: {error}",
+                mime_icon_dir.display()
+            ))
+        })?;
 
-        fs::write(app_icon_dir.join(format!("{APP_ICON_NAME}.png")), bytes)
-            .map_err(|error| DesktopIntegrationError::Io(format!("unable to write app icon: {error}")))?;
-        fs::write(mime_icon_dir.join(format!("{MIME_ICON_NAME}.png")), bytes)
-            .map_err(|error| DesktopIntegrationError::Io(format!("unable to write MIME icon: {error}")))?;
+        fs::write(app_icon_dir.join(format!("{APP_ICON_NAME}.png")), bytes).map_err(|error| {
+            DesktopIntegrationError::Io(format!("unable to write app icon: {error}"))
+        })?;
+        fs::write(mime_icon_dir.join(format!("{MIME_ICON_NAME}.png")), bytes).map_err(|error| {
+            DesktopIntegrationError::Io(format!("unable to write MIME icon: {error}"))
+        })?;
     }
 
     let mime_xml_path = mime_packages_dir.join(MIME_XML_FILE_NAME);
-    fs::write(&mime_xml_path, mime_xml_contents())
-        .map_err(|error| DesktopIntegrationError::Io(format!("unable to write {}: {error}", mime_xml_path.display())))?;
+    fs::write(&mime_xml_path, mime_xml_contents()).map_err(|error| {
+        DesktopIntegrationError::Io(format!(
+            "unable to write {}: {error}",
+            mime_xml_path.display()
+        ))
+    })?;
 
     let desktop_file_path = applications_dir.join(DESKTOP_FILE_NAME);
-    fs::write(&desktop_file_path, desktop_file_contents(&appimage_path))
-        .map_err(|error| DesktopIntegrationError::Io(format!("unable to write {}: {error}", desktop_file_path.display())))?;
+    fs::write(&desktop_file_path, desktop_file_contents(&appimage_path)).map_err(|error| {
+        DesktopIntegrationError::Io(format!(
+            "unable to write {}: {error}",
+            desktop_file_path.display()
+        ))
+    })?;
 
     let mut warnings = Vec::new();
     warnings.extend(run_best_effort_command(
         "update-mime-database",
-        &[
-            data_root
-                .to_str()
-                .ok_or_else(|| DesktopIntegrationError::Io(String::from("unable to format mime database path")))?,
-        ],
+        &[data_root.to_str().ok_or_else(|| {
+            DesktopIntegrationError::Io(String::from("unable to format mime database path"))
+        })?],
     ));
     warnings.extend(run_best_effort_command(
         "update-desktop-database",
-        &[
-            applications_dir
-                .to_str()
-                .ok_or_else(|| DesktopIntegrationError::Io(String::from("unable to format desktop database path")))?,
-        ],
+        &[applications_dir.to_str().ok_or_else(|| {
+            DesktopIntegrationError::Io(String::from("unable to format desktop database path"))
+        })?],
     ));
     warnings.extend(run_best_effort_command(
         "gtk-update-icon-cache",
-        &["-f", "-t", icons_root.to_str().ok_or_else(|| {
-            DesktopIntegrationError::Io(String::from("unable to format icon cache path"))
-        })?],
+        &[
+            "-f",
+            "-t",
+            icons_root.to_str().ok_or_else(|| {
+                DesktopIntegrationError::Io(String::from("unable to format icon cache path"))
+            })?,
+        ],
     ));
 
     let last_ran_utc = current_utc_timestamp()?;
@@ -264,11 +292,7 @@ fn escape_desktop_exec_value(path: &Path) -> String {
 
 /// Returns the icon bytes paired with their target size.
 fn icon_sources() -> [(u32, &'static [u8]); 3] {
-    [
-        (32, APP_ICON_32),
-        (128, APP_ICON_128),
-        (256, APP_ICON_256),
-    ]
+    [(32, APP_ICON_32), (128, APP_ICON_128), (256, APP_ICON_256)]
 }
 
 /// Runs one optional cache-update command and converts failures into warnings.
@@ -278,9 +302,13 @@ fn run_best_effort_command(command: &str, args: &[&str]) -> Vec<String> {
         Ok(status) if status.success() => Vec::new(),
         Ok(status) => vec![format!(
             "{command} exited with status {}",
-            status.code().map_or_else(|| String::from("unknown"), |code| code.to_string())
+            status
+                .code()
+                .map_or_else(|| String::from("unknown"), |code| code.to_string())
         )],
-        Err(error) => vec![format!("{command} is unavailable or failed to start: {error}")],
+        Err(error) => vec![format!(
+            "{command} is unavailable or failed to start: {error}"
+        )],
     }
 }
 
@@ -290,7 +318,10 @@ mod tests {
 
     #[test]
     fn release_target_detection_uses_appimage_substring() {
-        assert_eq!(super::is_appimage_build(), build_info::is_appimage_release_target());
+        assert_eq!(
+            super::is_appimage_build(),
+            build_info::is_appimage_release_target()
+        );
     }
 
     #[test]

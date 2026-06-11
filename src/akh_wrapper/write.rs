@@ -1,10 +1,10 @@
 use crate::akh_wrapper::{
-    build_checksum_entries_for_group, build_header_recovery_block, blake3_hash,
-    calculate_v1_file_layout, encode_checksum_table, encode_footer_v1, encode_header_v1,
-    generate_parity_shards, hash_footer_v1, hash_header_v1, split_into_data_shards,
-    AkhFooterV1, AkhHeaderV1, RecoveryConfigV1, WrapperError, AKH_V1_FOOTER_MAGIC,
-    AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC, AKH_V1_HEADER_RECOVERY_BLOCK_SIZE,
-    AKH_V1_HEADER_SIZE, AKH_V1_WRAPPER_VERSION,
+    AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
+    AKH_V1_HEADER_RECOVERY_BLOCK_SIZE, AKH_V1_HEADER_SIZE, AKH_V1_WRAPPER_VERSION, AkhFooterV1,
+    AkhHeaderV1, RecoveryConfigV1, WrapperError, blake3_hash, build_checksum_entries_for_group,
+    build_header_recovery_block, calculate_v1_file_layout, encode_checksum_table, encode_footer_v1,
+    encode_header_v1, generate_parity_shards, hash_footer_v1, hash_header_v1,
+    split_into_data_shards,
 };
 
 /// Write a payload as a v1 wrapped file.
@@ -45,11 +45,13 @@ pub fn write_v1_akh(
             &[]
         };
 
-        let data_shards = split_into_data_shards(group_payload, config.data_shards, config.shard_size);
+        let data_shards =
+            split_into_data_shards(group_payload, config.data_shards, config.shard_size);
         let parity_shards = generate_parity_shards(&data_shards, config.parity_shards);
 
         let data_region_offset = layout.payload_offset as usize + group_index * group_capacity;
-        let parity_region_offset = layout.parity_offset as usize + group_index * parity_group_length;
+        let parity_region_offset =
+            layout.parity_offset as usize + group_index * parity_group_length;
 
         for (shard_index, shard) in data_shards.iter().enumerate() {
             let shard_offset = data_region_offset + shard_index * config.shard_size as usize;
@@ -131,13 +133,11 @@ pub fn write_v1_akh(
     // which are duplicated so either copy can be used during recovery.
     let primary_checksum_offset = layout.checksum_table_primary_offset as usize;
     let checksum_table_end = primary_checksum_offset + checksum_table_bytes.len();
-    file_bytes[primary_checksum_offset..checksum_table_end]
-        .copy_from_slice(&checksum_table_bytes);
+    file_bytes[primary_checksum_offset..checksum_table_end].copy_from_slice(&checksum_table_bytes);
 
     let backup_checksum_offset = layout.checksum_table_backup_offset as usize;
     let backup_checksum_end = backup_checksum_offset + checksum_table_bytes.len();
-    file_bytes[backup_checksum_offset..backup_checksum_end]
-        .copy_from_slice(&checksum_table_bytes);
+    file_bytes[backup_checksum_offset..backup_checksum_end].copy_from_slice(&checksum_table_bytes);
 
     let mut footer = AkhFooterV1 {
         magic: AKH_V1_FOOTER_MAGIC,
@@ -159,9 +159,8 @@ pub fn write_v1_akh(
 
     // Write to a temp file first for atomic replacement
     let tmp_path = path.with_extension("akh.tmp");
-    
-    std::fs::write(&tmp_path, &file_bytes)
-        .map_err(|_| WrapperError::Io)?;
+
+    std::fs::write(&tmp_path, &file_bytes).map_err(|_| WrapperError::Io)?;
 
     // Fsync the temp file
     if let Ok(file) = std::fs::File::open(&tmp_path) {
@@ -169,8 +168,7 @@ pub fn write_v1_akh(
     }
 
     // Atomically replace the target file
-    std::fs::rename(&tmp_path, path)
-        .map_err(|_| WrapperError::Io)?;
+    std::fs::rename(&tmp_path, path).map_err(|_| WrapperError::Io)?;
 
     Ok(())
 }
@@ -184,21 +182,29 @@ mod write_tests {
         let payload = b"test payload";
         let config = RecoveryConfigV1::default();
         let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_header.akh");
-        
+
         let _ = std::fs::remove_file(&temp_path);
-        
+
         let result = write_v1_akh(&temp_path, &payload[..], config);
-        
+
         if result.is_ok() {
             // Read back the file and check header
             let bytes = std::fs::read(&temp_path).expect("Failed to read saved file");
             assert_eq!(&bytes[0..8], &crate::akh_wrapper::AKH_V1_HEADER_MAGIC);
             assert_eq!(&bytes[8..10], &1u16.to_le_bytes());
             assert_eq!(&bytes[10..12], &256u16.to_le_bytes());
-            assert_ne!(&bytes[0x7C..0x9C], &[0u8; 32], "The payload hash must be populated.");
-            assert_ne!(&bytes[0x9C..0xBC], &[0u8; 32], "The checksum table hash must be populated.");
+            assert_ne!(
+                &bytes[0x7C..0x9C],
+                &[0u8; 32],
+                "The payload hash must be populated."
+            );
+            assert_ne!(
+                &bytes[0x9C..0xBC],
+                &[0u8; 32],
+                "The checksum table hash must be populated."
+            );
         }
-        
+
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
         let _ = result;
@@ -209,15 +215,15 @@ mod write_tests {
         let payload = b"test payload";
         let config = RecoveryConfigV1::default();
         let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_atomic.akh");
-        
+
         let _ = std::fs::remove_file(&temp_path);
-        
+
         // The write function already uses atomic replacement internally
         let result = write_v1_akh(&temp_path, &payload[..], config);
-        
+
         // Just verify it succeeds
         assert!(result.is_ok(), "Atomic write should succeed");
-        
+
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
     }
@@ -227,17 +233,20 @@ mod write_tests {
         let payload = b"test payload data";
         let config = RecoveryConfigV1::default();
         let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_payload.akh");
-        
+
         let _ = std::fs::remove_file(&temp_path);
-        
+
         let result = write_v1_akh(&temp_path, &payload[..], config);
-        
+
         if result.is_ok() {
             let bytes = std::fs::read(&temp_path).expect("Failed to read saved file");
             assert!(bytes.len() > 0, "File should have content.");
-            assert!(bytes.windows(payload.len()).any(|window| window == payload), "The original payload bytes should still appear in the wrapped file.");
+            assert!(
+                bytes.windows(payload.len()).any(|window| window == payload),
+                "The original payload bytes should still appear in the wrapped file."
+            );
         }
-        
+
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
         let _ = result;
@@ -248,15 +257,15 @@ mod write_tests {
         // 100 MiB + 1 byte
         let payload = vec![0u8; (100 * 1024 * 1024) as usize + 1];
         let config = RecoveryConfigV1::default();
-        
+
         let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_large.akh");
         let _ = std::fs::remove_file(&temp_path);
-        
+
         let result = write_v1_akh(&temp_path, &payload, config);
-        
+
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
-        
+
         assert_eq!(result, Err(WrapperError::PayloadTooLarge));
     }
 

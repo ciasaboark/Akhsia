@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Bundled font family metadata written for the About window.
 #[derive(Clone, Debug)]
@@ -118,8 +118,12 @@ fn stage_bundled_font_family(
         ));
     };
     println!("cargo:rerun-if-changed={}", license_path.display());
-    let license_text = fs::read_to_string(&license_path)
-        .map_err(|error| format!("unable to read bundled font license {}: {error}", license_path.display()))?;
+    let license_text = fs::read_to_string(&license_path).map_err(|error| {
+        format!(
+            "unable to read bundled font license {}: {error}",
+            license_path.display()
+        )
+    })?;
 
     let family_target_dir = font_output_dir.join(&family_name);
     fs::create_dir_all(&family_target_dir).map_err(|error| {
@@ -157,7 +161,10 @@ fn collect_font_files_recursive(
     let entries = read_dir_paths(current_dir)?;
     for path in entries {
         let Ok(file_type) = fs::metadata(&path).map(|metadata| metadata.file_type()) else {
-            return Err(format!("unable to inspect bundled font entry {}", path.display()));
+            return Err(format!(
+                "unable to inspect bundled font entry {}",
+                path.display()
+            ));
         };
         if file_type.is_dir() {
             collect_font_files_recursive(root_dir, &path, files)?;
@@ -211,9 +218,8 @@ fn read_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
         .map_err(|error| format!("unable to read directory {}: {error}", dir.display()))?;
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!("unable to read entry under {}: {error}", dir.display())
-        })?;
+        let entry = entry
+            .map_err(|error| format!("unable to read entry under {}: {error}", dir.display()))?;
         paths.push(entry.path());
     }
     Ok(paths)
@@ -234,7 +240,12 @@ fn copy_font_family_files_recursive(
 
     for path in entries {
         let file_type = fs::metadata(&path)
-            .map_err(|error| format!("unable to inspect bundled font entry {}: {error}", path.display()))?
+            .map_err(|error| {
+                format!(
+                    "unable to inspect bundled font entry {}: {error}",
+                    path.display()
+                )
+            })?
             .file_type();
 
         if file_type.is_dir() {
@@ -297,8 +308,14 @@ fn write_font_credits_file(path: &Path, bundles: &[BundledFontCredit]) -> Result
             output.push_str(&format!("            {:?},\n", file_name));
         }
         output.push_str("        ],\n");
-        output.push_str(&format!("        license_name: {:?},\n", bundle.license_name));
-        output.push_str(&format!("        license_text: {:?},\n", bundle.license_text));
+        output.push_str(&format!(
+            "        license_name: {:?},\n",
+            bundle.license_name
+        ));
+        output.push_str(&format!(
+            "        license_text: {:?},\n",
+            bundle.license_text
+        ));
         output.push_str("    },\n");
     }
     output.push_str("];\n");

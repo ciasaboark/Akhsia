@@ -135,20 +135,20 @@ mod tests {
          * Verify that the magic bytes, version, and fixed sizes match the wire
          * format specification.
          */
-        assert_eq!(AKH_V1_HEADER_MAGIC, *b"AKHWRAP1", "Header magic should match spec.");
-        assert_eq!(AKH_V1_FOOTER_MAGIC, *b"AKHENDV1", "Footer magic should match spec.");
+        assert_eq!(
+            AKH_V1_HEADER_MAGIC, *b"AKHWRAP1",
+            "Header magic should match spec."
+        );
+        assert_eq!(
+            AKH_V1_FOOTER_MAGIC, *b"AKHENDV1",
+            "Footer magic should match spec."
+        );
         assert_eq!(
             AKH_V1_WRAPPER_VERSION, 1,
             "Wrapper version should be 1 in v1."
         );
-        assert_eq!(
-            AKH_V1_HEADER_SIZE, 256,
-            "Header size should be 256 bytes."
-        );
-        assert_eq!(
-            AKH_V1_FOOTER_SIZE, 192,
-            "Footer size should be 192 bytes."
-        );
+        assert_eq!(AKH_V1_HEADER_SIZE, 256, "Header size should be 256 bytes.");
+        assert_eq!(AKH_V1_FOOTER_SIZE, 192, "Footer size should be 192 bytes.");
         assert_eq!(
             AKH_V1_HEADER_RECOVERY_BLOCK_SIZE, 256,
             "Header recovery block size should be 256 bytes."
@@ -169,8 +169,14 @@ mod tests {
         /* Check RecoveryConfigV1 */
         let config = RecoveryConfigV1::default();
         assert_eq!(config.data_shards, 20, "Default data_shards should be 20.");
-        assert_eq!(config.parity_shards, 2, "Default parity_shards should be 2.");
-        assert_eq!(config.shard_size, 4096, "Default shard_size should be 4096.");
+        assert_eq!(
+            config.parity_shards, 2,
+            "Default parity_shards should be 2."
+        );
+        assert_eq!(
+            config.shard_size, 4096,
+            "Default shard_size should be 4096."
+        );
 
         /* Check AkhHeaderV1 */
         let header = AkhHeaderV1 {
@@ -206,10 +212,7 @@ mod tests {
             header.wrapper_version, 0,
             "Header wrapper_version field exists."
         );
-        assert_eq!(
-            header.header_size, 0,
-            "Header header_size field exists."
-        );
+        assert_eq!(header.header_size, 0, "Header header_size field exists.");
 
         /* Check AkhFooterV1 */
         let footer = AkhFooterV1 {
@@ -241,10 +244,12 @@ mod tests {
             checksum: [0; 32],
             reserved1: [0; 8],
         };
-        assert_eq!(entry.group_index, 0, "Checksum entry group_index field exists.");
         assert_eq!(
-            entry.shard_index,
-            0,
+            entry.group_index, 0,
+            "Checksum entry group_index field exists."
+        );
+        assert_eq!(
+            entry.shard_index, 0,
             "Checksum entry shard_index field exists."
         );
 
@@ -263,7 +268,11 @@ mod tests {
             warnings: Vec::new(),
         };
         assert!(result.payload.is_empty(), "Result payload field exists.");
-        assert_eq!(result.status, ReadStatus::Clean, "Result status field exists.");
+        assert_eq!(
+            result.status,
+            ReadStatus::Clean,
+            "Result status field exists."
+        );
 
         /* Check AkhHeaderRecoveryBlockV1 type alias */
         let _block: AkhHeaderRecoveryBlockV1 = [0; 256];
