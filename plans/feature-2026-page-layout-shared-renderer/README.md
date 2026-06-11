@@ -10,6 +10,7 @@
 - Tickets: written for milestones 1 through 10
 - Completed: tickets 001-006
 - Next ticket: 007
+- Updated: plan README with completion status
 
 ## Goal
 
