@@ -5,24 +5,22 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use super::{PAN_KEY_STEP_PX, ZOOM_STEP, object_frame, object_page_id};
 use crate::state::{
-    EditHistory, FrameOriginV1, PageFrameV1, PageObjectV1, ReportAttachmentsV1, ReportAssetsV1,
+    EditHistory, FrameOriginV1, PageFrameV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::editor::inspector;
 use crate::ui::workspace::page_layout::editor::interaction::{
-    cursor_names_for_drag_mode, drag_snap_point_for_rect, rect_from_points, rect_to_points,
-    select_object_at, selected_object_drag_mode, selected_object_interaction, set_cursor_from_names,
-    set_pan_cursor, snap_drag_rect, transformed_drag_rect, update_object_frame_from_drag,
-    PointRect,
+    PointRect, cursor_names_for_drag_mode, drag_snap_point_for_rect, rect_from_points,
+    rect_to_points, select_object_at, selected_object_drag_mode, selected_object_interaction,
+    set_cursor_from_names, set_pan_cursor, snap_drag_rect, transformed_drag_rect,
+    update_object_frame_from_drag,
 };
+use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorBehaviorState, EditorViewportState, ObjectDragMode,
-    PageEditorEdit,
+    EditorBehaviorState, EditorViewportState, ObjectDragMode, PageEditorEdit,
+    record_page_editor_edit,
 };
-use crate::ui::workspace::page_layout::editor::selection::{
-    SelectionStateV1, SelectionTargetV1,
-};
-use super::{object_frame, object_page_id, PAN_KEY_STEP_PX, ZOOM_STEP};
 
 /// Describes which input control scheme is active for the editor.
 ///
@@ -173,7 +171,12 @@ fn install_primary_selection(
         } else {
             selection_state.borrow_mut().clear();
         }
-        let _ = (&history, &history_changed, &objects_changed, &area_for_click);
+        let _ = (
+            &history,
+            &history_changed,
+            &objects_changed,
+            &area_for_click,
+        );
         refresh_views();
         area_for_click.queue_draw();
     });
@@ -186,7 +189,9 @@ fn install_primary_object_drag(
     state: Rc<RefCell<EditorViewportState>>,
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>>,
+    selection_state: Rc<
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+    >,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -317,7 +322,13 @@ fn install_primary_object_drag(
                     },
                 );
                 objects_changed();
-                let _ = (&selection_state, &state, &objects, &history, &area_for_drag_end);
+                let _ = (
+                    &selection_state,
+                    &state,
+                    &objects,
+                    &history,
+                    &area_for_drag_end,
+                );
                 refresh_views();
             }
         });
@@ -391,7 +402,9 @@ fn install_keyboard_navigation(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>>,
+    selection_state: Rc<
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+    >,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     report_file_path: Option<PathBuf>,
@@ -477,7 +490,11 @@ fn install_keyboard_navigation(
             gtk::gdk::Key::Up => state.pan_y += PAN_KEY_STEP_PX,
             gtk::gdk::Key::Down => state.pan_y -= PAN_KEY_STEP_PX,
             gtk::gdk::Key::plus | gtk::gdk::Key::KP_Add | gtk::gdk::Key::equal => {
-                state.zoom_by(ZOOM_STEP, f64::from(area_for_key.width()), f64::from(area_for_key.height()));
+                state.zoom_by(
+                    ZOOM_STEP,
+                    f64::from(area_for_key.width()),
+                    f64::from(area_for_key.height()),
+                );
             }
             gtk::gdk::Key::minus | gtk::gdk::Key::KP_Subtract => {
                 state.zoom_by(

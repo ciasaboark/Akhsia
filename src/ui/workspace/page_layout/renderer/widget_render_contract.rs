@@ -227,7 +227,12 @@ impl PageRenderableWidgetV1 for DummyWidgetV1 {
         draw_sink: &mut dyn PageRenderDrawSinkV1,
     ) {
         // Dummy widget just draws its text at a fixed position
-        draw_sink.draw_text(&self.text, LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+        draw_sink.draw_text(
+            &self.text,
+            LengthV1::points(10.0),
+            LengthV1::points(10.0),
+            LengthV1::points(12.0),
+        );
     }
 }
 
@@ -266,10 +271,10 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
@@ -308,10 +313,10 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
@@ -320,7 +325,10 @@ mod tests {
         widget.render(&context, &slice_context, &mut sink);
 
         assert_eq!(sink.operations().len(), 1);
-        assert!(matches!(sink.operations()[0], PageRenderDrawOperationV1::Text { .. }));
+        assert!(matches!(
+            sink.operations()[0],
+            PageRenderDrawOperationV1::Text { .. }
+        ));
     }
 
     #[test]
@@ -333,7 +341,12 @@ mod tests {
             LengthV1::points(100.0),
             LengthV1::points(100.0),
         ));
-        sink.draw_text("Test", LengthV1::points(10.0), LengthV1::points(20.0), LengthV1::points(12.0));
+        sink.draw_text(
+            "Test",
+            LengthV1::points(10.0),
+            LengthV1::points(20.0),
+            LengthV1::points(12.0),
+        );
         sink.draw_line(
             LengthV1::points(0.0),
             LengthV1::points(0.0),
@@ -349,9 +362,21 @@ mod tests {
         ));
 
         assert_eq!(sink.operations().len(), 4);
-        assert!(matches!(sink.operations()[0], PageRenderDrawOperationV1::ClipRect(_)));
-        assert!(matches!(sink.operations()[1], PageRenderDrawOperationV1::Text { .. }));
-        assert!(matches!(sink.operations()[2], PageRenderDrawOperationV1::Line { .. }));
-        assert!(matches!(sink.operations()[3], PageRenderDrawOperationV1::Rect(_)));
+        assert!(matches!(
+            sink.operations()[0],
+            PageRenderDrawOperationV1::ClipRect(_)
+        ));
+        assert!(matches!(
+            sink.operations()[1],
+            PageRenderDrawOperationV1::Text { .. }
+        ));
+        assert!(matches!(
+            sink.operations()[2],
+            PageRenderDrawOperationV1::Line { .. }
+        ));
+        assert!(matches!(
+            sink.operations()[3],
+            PageRenderDrawOperationV1::Rect(_)
+        ));
     }
 }

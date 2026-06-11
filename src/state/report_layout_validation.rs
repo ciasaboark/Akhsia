@@ -1,4 +1,7 @@
-use super::report_layout::{get_referenced_attachment_hashes, PageLayoutV1, PageObjectKindV1, PageObjectV1, ReportAttachmentsV1, ReportAssetsV1};
+use super::report_layout::{
+    PageLayoutV1, PageObjectKindV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
+    get_referenced_attachment_hashes,
+};
 use std::collections::HashSet;
 
 /// Human-readable validation error for report layout files.
@@ -79,7 +82,11 @@ pub(crate) fn validate_page_layout_with_references(
     for object in layout.objects.iter() {
         if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
             // Support both new source field and legacy asset_id field
-            let asset_id = image_frame.source.attachment_hash().or(image_frame.asset_id.as_deref()).unwrap_or("");
+            let asset_id = image_frame
+                .source
+                .attachment_hash()
+                .or(image_frame.asset_id.as_deref())
+                .unwrap_or("");
             if asset_id.is_empty() {
                 errors.push(PageLayoutValidationError {
                     field: "objects.image_frame.source.embedded".to_string(),
@@ -113,19 +120,17 @@ pub(crate) fn validate_page_layout_with_references(
 #[cfg(test)]
 mod tests {
     use crate::state::report_layout_validation::{
-        validate_page_layout, validate_page_layout_with_references,
-        validate_attachment_metadata, validate_image_attachment_references,
-        validate_report_for_save,
+        validate_attachment_metadata, validate_image_attachment_references, validate_page_layout,
+        validate_page_layout_with_references, validate_report_for_save,
     };
     use crate::state::{
-        CurrentDateObjectV1, FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1,
-        ImageSourceV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1,
-        PageFrameV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
-        PageSetupV1, PaperSizeV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportAssetsV1,
-        ReportLayout, ReportLayoutV5, StrokeV1, TableLayoutV1, TextAlignmentV1,
-        TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
-        length_to_points,
+        CurrentDateObjectV1, FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
+        InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
+        PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
+        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
+        ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportLayout,
+        ReportLayoutV5, StrokeV1, TableLayoutV1, TextAlignmentV1, TextFrameObjectV1,
+        TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1, length_to_points,
     };
 
     #[test]
@@ -255,7 +260,11 @@ mod tests {
             .iter()
             .find(|error| error.field == "objects.image_frame.source.embedded")
             .expect("Blank image asset IDs should be reported.");
-        assert!(error.message.contains("image attachment hash is required"), "Got: {}", error.message);
+        assert!(
+            error.message.contains("image attachment hash is required"),
+            "Got: {}",
+            error.message
+        );
     }
 
     #[test]
@@ -399,7 +408,11 @@ mod tests {
             .iter()
             .find(|error| error.field == "objects.image_frame.source.embedded")
             .expect("Missing embedded attachment should be reported.");
-        assert!(error.message.contains("Missing embedded attachment reference"));
+        assert!(
+            error
+                .message
+                .contains("Missing embedded attachment reference")
+        );
         assert!(error.message.contains("missing-hash"));
     }
 
@@ -540,7 +553,11 @@ mod tests {
             !errors.is_empty(),
             "Missing embedded attachment should be detected"
         );
-        assert!(errors.iter().any(|e| e.message.contains("Missing embedded attachment reference")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("Missing embedded attachment reference"))
+        );
     }
 
     #[test]
@@ -669,7 +686,10 @@ pub(crate) fn validate_report_for_save(
     let mut errors = Vec::new();
 
     if let Some(page_layout) = layout {
-        errors.extend(validate_image_attachment_references(&page_layout.objects, attachments));
+        errors.extend(validate_image_attachment_references(
+            &page_layout.objects,
+            attachments,
+        ));
     }
 
     errors.extend(validate_attachment_metadata(attachments));

@@ -1,6 +1,8 @@
 //! Page render target identity and label helpers.
 
-use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPageV1, PageRenderPlanV1};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageV1, PageRenderPlanV1,
+};
 
 use super::render_plan::PageRenderError;
 
@@ -73,7 +75,10 @@ impl PageRenderTargetV1 {
 /// let target = PageRenderTargetV1::new("page-1", 26, 26);
 /// assert_eq!(page_render_target_display_label(&target, true), "1AA");
 /// ```
-pub fn page_render_target_display_label(target: &PageRenderTargetV1, has_continuations: bool) -> String {
+pub fn page_render_target_display_label(
+    target: &PageRenderTargetV1,
+    has_continuations: bool,
+) -> String {
     if !has_continuations {
         return (target.page_index + 1).to_string();
     }
@@ -89,7 +94,8 @@ pub fn page_render_target_display_label(target: &PageRenderTargetV1, has_continu
 /// Multi-letter suffixes: AA, AB, AC, ..., AZ, BA, BB, ..., ZZ, AAA, ...
 fn continuation_index_to_label(index: usize) -> String {
     if index < 26 {
-        let letter = char::from_u32('A' as u32 + (index as u32)).expect("index must be within A-Z range");
+        let letter =
+            char::from_u32('A' as u32 + (index as u32)).expect("index must be within A-Z range");
         return letter.to_string();
     }
 
@@ -99,12 +105,14 @@ fn continuation_index_to_label(index: usize) -> String {
     let mut value = index;
     while value >= 26 {
         let remainder = value % 26;
-        let letter = char::from_u32('A' as u32 + (remainder as u32)).expect("remainder must be within A-Z range");
+        let letter = char::from_u32('A' as u32 + (remainder as u32))
+            .expect("remainder must be within A-Z range");
         result.insert(0, letter);
         value /= 26;
     }
     // Handle the remaining value (0-indexed, so A=0 gives 'A')
-    let letter = char::from_u32('A' as u32 + ((value - 1) as u32)).expect("value must be within A-Z range");
+    let letter =
+        char::from_u32('A' as u32 + ((value - 1) as u32)).expect("value must be within A-Z range");
     result.insert(0, letter);
     result
 }
@@ -162,7 +170,9 @@ pub fn page_render_page_for_target<'a>(
     if target.continuation_index >= pages.len() {
         return Err(PageRenderError::new(format!(
             "continuation index {} is out of range for page '{}'. Found {} continuation(s)",
-            target.continuation_index, target.page_id, pages.len()
+            target.continuation_index,
+            target.page_id,
+            pages.len()
         )));
     }
 
@@ -233,7 +243,8 @@ pub fn page_render_targets_for_plan(plan: &PageRenderPlanV1) -> Vec<PageRenderTa
     }
 
     // Track which page_ids we've already processed to avoid duplicates
-    let mut processed_page_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut processed_page_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
     // Second pass: iterate over pages in original order, generating targets for each unique page_id
     for page in &plan.pages {
@@ -298,7 +309,9 @@ pub fn validate_page_render_target(
     if target.continuation_index >= pages.len() {
         return Err(PageRenderError::new(format!(
             "continuation index {} is out of range for page '{}'. Found {} continuation(s)",
-            target.continuation_index, target.page_id, pages.len()
+            target.continuation_index,
+            target.page_id,
+            pages.len()
         )));
     }
 
@@ -549,7 +562,12 @@ mod tests {
             let target = PageRenderTargetV1::new("page-1", i, i);
             let label = page_render_target_display_label(&target, true);
             let expected_letter = char::from_u32('A' as u32 + (i as u32)).expect("valid letter");
-            assert_eq!(label, format!("1{}", expected_letter), "continuation index {}", i);
+            assert_eq!(
+                label,
+                format!("1{}", expected_letter),
+                "continuation index {}",
+                i
+            );
         }
 
         // Multi-letter suffixes starting at AA (index 26)

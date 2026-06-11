@@ -5,26 +5,25 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use super::child::{
+    QueryTableChildKindV1, QueryTableChildSelectionV1, query_table_child_kind_label,
+    query_table_child_label_values, query_table_child_selection, query_table_child_style_values,
+    restore_hidden_query_table_column_to_far_right, update_query_table_frame,
+};
+use super::controls::append_query_table_style_controls;
 use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
+use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label, show_selected_object_inspector,
 };
-use crate::ui::workspace::page_layout::editor::{
-    EditorViewportState, PageEditorEdit, MIN_OBJECT_SIZE_PT,
-};
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::selection::{
     SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
 };
 use crate::ui::workspace::page_layout::editor::widget_tree;
-use super::child::{
-    query_table_child_kind_label,
-    query_table_child_label_values, query_table_child_selection,
-    query_table_child_style_values, QueryTableChildKindV1, QueryTableChildSelectionV1,
-    restore_hidden_query_table_column_to_far_right, update_query_table_frame,
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit,
 };
-use super::controls::append_query_table_style_controls;
 
 /// Builds the top-level inspector controls for a query-table widget.
 pub(crate) fn build_query_table_widget_inspector(
@@ -104,9 +103,7 @@ pub(crate) fn build_query_table_widget_inspector(
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             row.set_hexpand(true);
             let label = gtk::Label::new(Some(&widget_tree::query_table_child_label(
-                "Hidden",
-                &column,
-                index,
+                "Hidden", &column, index,
             )));
             label.set_hexpand(true);
             label.set_xalign(0.0);
@@ -126,10 +123,7 @@ pub(crate) fn build_query_table_widget_inspector(
                         &objects_changed,
                         &object_id,
                         |query_table| {
-                            restore_hidden_query_table_column_to_far_right(
-                                query_table,
-                                &column.id,
-                            );
+                            restore_hidden_query_table_column_to_far_right(query_table, &column.id);
                         },
                     );
                     canvas.queue_draw();
@@ -207,9 +201,11 @@ pub(crate) fn build_query_table_child_inspector(
         let host = host.clone();
         let canvas = canvas.clone();
         back.connect_clicked(move |_| {
-            selection_state.borrow_mut().replace(SelectionTargetV1::Widget {
-                widget_id: object_id.clone(),
-            });
+            selection_state
+                .borrow_mut()
+                .replace(SelectionTargetV1::Widget {
+                    widget_id: object_id.clone(),
+                });
             show_selected_object_inspector(
                 &host,
                 state.clone(),

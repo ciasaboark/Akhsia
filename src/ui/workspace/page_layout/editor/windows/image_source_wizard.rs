@@ -10,8 +10,7 @@ use relm4::gtk::prelude::*;
 
 use crate::image_support::{
     decode_image_bytes, decoded_image_to_cairo_surface, get_available_standard_sizes,
-    get_default_resize_preset, get_image_display_path, get_image_dimensions,
-    get_preset_dimensions,
+    get_default_resize_preset, get_image_dimensions, get_image_display_path, get_preset_dimensions,
 };
 use crate::state::{
     ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentKindV1, ReportAttachmentV1,
@@ -87,7 +86,10 @@ pub(crate) fn prompt_image_source_choice_dialog(
             .unwrap_or("Use original size")
             .to_string(),
     ));
-    let parent_dir_available = report_file_path.as_ref().and_then(|path| path.parent()).is_some();
+    let parent_dir_available = report_file_path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .is_some();
     if !parent_dir_available && matches!(selected_path_kind.get(), ImageLinkPathKindV1::Relative) {
         selected_path_kind.set(ImageLinkPathKindV1::Absolute);
     }
@@ -117,12 +119,10 @@ pub(crate) fn prompt_image_source_choice_dialog(
         let apply_selection = apply_selection.clone();
         Rc::new(move || {
             let path_kind = selected_path_kind.get();
-            let path_string = linked_image_selection_path(
-                &selected_path,
-                report_file_path.as_deref(),
-                path_kind,
-            );
-            let label = get_image_display_path(&path_string, path_kind, report_file_path.as_deref());
+            let path_string =
+                linked_image_selection_path(&selected_path, report_file_path.as_deref(), path_kind);
+            let label =
+                get_image_display_path(&path_string, path_kind, report_file_path.as_deref());
             apply_selection(
                 ImageSourceV1::Linked {
                     path: path_string,
@@ -485,7 +485,10 @@ fn build_image_source_choice_page(
     {
         let stack = stack.clone();
         cancel_button.connect_clicked(move |_| {
-            if let Some(root) = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok()) {
+            if let Some(root) = stack
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok())
+            {
                 root.close();
             }
         });
@@ -498,7 +501,10 @@ fn build_image_source_choice_page(
         primary_button.connect_clicked(move |_| match selected_choice.get() {
             ImageSourceWizardChoice::Link => {
                 apply_link_selection();
-                if let Some(root) = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok()) {
+                if let Some(root) = stack
+                    .root()
+                    .and_then(|root| root.downcast::<gtk::Window>().ok())
+                {
                     root.close();
                 }
             }
@@ -873,7 +879,10 @@ fn build_image_resize_page(
     {
         let stack = stack.clone();
         cancel_button.connect_clicked(move |_| {
-            if let Some(root) = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok()) {
+            if let Some(root) = stack
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok())
+            {
                 root.close();
             }
         });
@@ -882,7 +891,10 @@ fn build_image_resize_page(
         let stack = stack.clone();
         add_button.connect_clicked(move |_| {
             finalize_embedded_selection();
-            if let Some(root) = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok()) {
+            if let Some(root) = stack
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok())
+            {
                 root.close();
             }
         });
@@ -940,9 +952,7 @@ fn format_decimal_bytes(size: usize) -> String {
 /// Returns the explanatory text shown under the resize preset selector.
 fn resize_preset_summary_text(preset: &str) -> String {
     match preset {
-        "Use original size" => {
-            String::from("The original image dimensions will be retained.")
-        }
+        "Use original size" => String::from("The original image dimensions will be retained."),
         "Small" => String::from(
             "The aspect ratio will be retained and the image will be scaled down. Use this option if the image will occupy approximately 1/4 the width of the page.",
         ),

@@ -1,11 +1,7 @@
 use reed_solomon_erasure::galois_8::ReedSolomon;
 
 /// Split a payload into data shards for a single recovery group.
-pub fn split_into_data_shards(
-    payload: &[u8],
-    data_shards: u16,
-    shard_size: u32,
-) -> Vec<Vec<u8>> {
+pub fn split_into_data_shards(payload: &[u8], data_shards: u16, shard_size: u32) -> Vec<Vec<u8>> {
     let shard_size = shard_size as usize;
     let total_shards = data_shards as usize;
     let mut shards = Vec::with_capacity(total_shards);
@@ -30,10 +26,7 @@ pub fn split_into_data_shards(
 }
 
 /// Generate parity shards for a single recovery group.
-pub fn generate_parity_shards(
-    data_shards: &[Vec<u8>],
-    parity_shards: u16,
-) -> Vec<Vec<u8>> {
+pub fn generate_parity_shards(data_shards: &[Vec<u8>], parity_shards: u16) -> Vec<Vec<u8>> {
     let num_data = data_shards.len();
     let num_parity = parity_shards as usize;
 
@@ -57,8 +50,7 @@ pub fn generate_parity_shards(
     all_shards.extend(data_shards.iter().cloned());
     all_shards.extend((0..num_parity).map(|_| vec![0u8; shard_size]));
 
-    let rs = ReedSolomon::new(num_data, num_parity)
-        .expect("Failed to create Reed-Solomon encoder");
+    let rs = ReedSolomon::new(num_data, num_parity).expect("Failed to create Reed-Solomon encoder");
     rs.encode(&mut all_shards)
         .expect("Reed-Solomon encoding failed");
 
@@ -132,8 +124,15 @@ mod reed_solomon_tests {
         let payload = vec![0xAB; 9];
         let shards = split_into_data_shards(&payload, 4, 4);
 
-        assert_eq!(shards.len(), 4, "The helper should always emit the requested shard count.");
-        assert!(shards.iter().all(|shard| shard.len() == 4), "Each shard must be padded to the requested width.");
+        assert_eq!(
+            shards.len(),
+            4,
+            "The helper should always emit the requested shard count."
+        );
+        assert!(
+            shards.iter().all(|shard| shard.len() == 4),
+            "Each shard must be padded to the requested width."
+        );
         assert_eq!(&shards[0], &[0xAB, 0xAB, 0xAB, 0xAB]);
         assert_eq!(&shards[1], &[0xAB, 0xAB, 0xAB, 0xAB]);
         assert_eq!(&shards[2], &[0xAB, 0x00, 0x00, 0x00]);
@@ -146,7 +145,12 @@ mod reed_solomon_tests {
         let parity = generate_parity_shards(&data_shards, 2);
 
         assert_eq!(parity.len(), 2, "Two parity shards should be generated.");
-        assert!(parity.iter().any(|shard| shard.iter().any(|byte| *byte != 0)), "Parity shards must not be all zeros.");
+        assert!(
+            parity
+                .iter()
+                .any(|shard| shard.iter().any(|byte| *byte != 0)),
+            "Parity shards must not be all zeros."
+        );
     }
 
     #[test]
@@ -161,17 +165,27 @@ mod reed_solomon_tests {
             Some(parity_shards[1].clone()),
         ];
 
-        let recovered = reconstruct_shards(&mut shards, 2, 2)
-            .expect("Reed-Solomon should reconstruct a single missing shard when parity is available.");
+        let recovered = reconstruct_shards(&mut shards, 2, 2).expect(
+            "Reed-Solomon should reconstruct a single missing shard when parity is available.",
+        );
 
-        assert_eq!(recovered[0], data_shards[0], "The first data shard should remain intact.");
-        assert_eq!(recovered[1], data_shards[1], "The missing data shard should be reconstructed exactly.");
+        assert_eq!(
+            recovered[0], data_shards[0],
+            "The first data shard should remain intact."
+        );
+        assert_eq!(
+            recovered[1], data_shards[1],
+            "The missing data shard should be reconstructed exactly."
+        );
     }
 
     #[test]
     fn reassembly_handles_empty_inputs_without_panicking() {
         let payload = reassemble_payload(&[], 0);
 
-        assert!(payload.is_empty(), "An empty shard list should reassemble to an empty payload.");
+        assert!(
+            payload.is_empty(),
+            "An empty shard list should reassemble to an empty payload."
+        );
     }
 }

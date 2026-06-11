@@ -3,22 +3,20 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::glib;
 use serde::{Deserialize, Serialize};
 
-use crate::akh_wrapper::{read_unversioned_akh, write_v1_akh, RecoveryConfigV1};
+use crate::akh_wrapper::{RecoveryConfigV1, read_unversioned_akh, write_v1_akh};
 use crate::image_support::{get_image_dimensions, image_source_hash};
 use crate::state::default_page_report::build_default_page_layout_for_query;
+use crate::state::report_layout_validation::validate_report_for_save;
 use crate::state::{
-    ImageSourceV1, PageObjectKindV1, QueryPart, ReportAttachmentKindV1, ReportAttachmentV1,
-    ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
+    ImageSourceV1, PageObjectKindV1, QueryPart, ReportAssetsV1, ReportAttachmentKindV1,
+    ReportAttachmentV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
-use crate::state::report_layout_validation::validate_report_for_save;
 
 const CURRENT_REPORT_FORMAT_VERSION: u32 = 6;
 
 /// Cleans up unreferenced attachments from the report.
-pub(crate) fn cleanup_unreferenced_attachments(
-    report: &ReportDefinition,
-) -> ReportAttachmentsV1 {
+pub(crate) fn cleanup_unreferenced_attachments(report: &ReportDefinition) -> ReportAttachmentsV1 {
     let mut referenced_hashes = Vec::new();
     if let Some(layout) = &report.page_layout {
         for object in &layout.objects {
@@ -29,14 +27,14 @@ pub(crate) fn cleanup_unreferenced_attachments(
             }
         }
     }
-    
+
     let mut cleaned = ReportAttachmentsV1::default();
     for hash in referenced_hashes {
         if let Some(attachment) = report.attachments.attachments.get(&hash) {
             cleaned.attachments.insert(hash, attachment.clone());
         }
     }
-    
+
     cleaned
 }
 
@@ -84,9 +82,7 @@ fn normalize_legacy_image_sources(report: &mut ReportDefinition) {
             );
         }
 
-        image_frame.source = ImageSourceV1::Embedded {
-            attachment_hash,
-        };
+        image_frame.source = ImageSourceV1::Embedded { attachment_hash };
         image_frame.asset_id = None;
         migrated_asset_ids.push(legacy_asset_id);
     }
@@ -104,7 +100,7 @@ pub(crate) fn save_report(
     preview: Option<PersistedReportPreview<'_>>,
 ) -> Result<(), String> {
     let cleaned_attachments = cleanup_unreferenced_attachments(report);
-    
+
     let validation_errors = validate_report_for_save(&report.page_layout, &cleaned_attachments);
     if !validation_errors.is_empty() {
         let error_messages: Vec<String> = validation_errors
@@ -938,9 +934,9 @@ mod tests {
         LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         PromptDataType, PromptStringConfig, QueryColumnSourceV1, QueryPart, QueryTableColumnV1,
-        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAttachmentKindV1,
-        ReportAttachmentV1, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout,
-        ReportLayoutV5, ReportQuery, StrokeV1, TableLayoutV1, TextAlignmentV1,
+        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
+        ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportDefinition,
+        ReportLayout, ReportLayoutV5, ReportQuery, StrokeV1, TableLayoutV1, TextAlignmentV1,
         TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
         length_to_points,
     };
@@ -2022,7 +2018,7 @@ mod tests {
                 layout: ReportLayoutV5::Table(TableLayoutV1::default()),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
-            attachments: ReportAttachmentsV1::default(),
+                attachments: ReportAttachmentsV1::default(),
             },
             last_run: None,
             preview: None,
@@ -2094,7 +2090,7 @@ mod tests {
                 }),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
-            attachments: ReportAttachmentsV1::default(),
+                attachments: ReportAttachmentsV1::default(),
             },
             last_run: None,
             preview: None,

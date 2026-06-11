@@ -5,12 +5,12 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::details::PageSetDetailsPanel;
-use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::editor::page_set_card;
 use crate::state::{
-    PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAttachmentsV1, ReportAssetsV1,
+    PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::WorkspaceInput;
+use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::editor::page_set_card;
 
 thread_local! {
     /// Temporarily stores the edit callback for the most recently built page-set browser.
@@ -88,7 +88,9 @@ pub(crate) fn build(
             );
             input_sender.emit(WorkspaceInput::PageLayoutChanged {
                 report_id,
-                page_layout: super::page_set_editor::page_layout_from_page_sets(&page_sets.borrow()),
+                page_layout: super::page_set_editor::page_layout_from_page_sets(
+                    &page_sets.borrow(),
+                ),
             });
         })
     });

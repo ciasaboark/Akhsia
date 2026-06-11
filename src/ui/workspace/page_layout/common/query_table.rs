@@ -58,10 +58,10 @@ pub(crate) fn query_table_column_text_candidates(
 
     for column in columns.iter().filter(|column| column.visible) {
         let mut column_candidates = Vec::new();
-        
+
         // Add column label as first candidate
         column_candidates.push(column.label.clone());
-        
+
         // Add visible cell values for this column
         for row in rows {
             // Find the cell that maps to this column using last_seen_index
@@ -71,7 +71,7 @@ pub(crate) fn query_table_column_text_candidates(
                 }
             }
         }
-        
+
         candidates.push(column_candidates);
     }
 
@@ -97,8 +97,14 @@ where
     candidates
         .into_iter()
         .map(|column_candidates| {
-            if let Some((_, measured_width)) = widest_text_and_width(&column_candidates, &measure_width) {
-                required_query_table_column_width(measured_width, horizontal_padding_points, minimum_width_points)
+            if let Some((_, measured_width)) =
+                widest_text_and_width(&column_candidates, &measure_width)
+            {
+                required_query_table_column_width(
+                    measured_width,
+                    horizontal_padding_points,
+                    minimum_width_points,
+                )
             } else {
                 minimum_width_points
             }
@@ -138,7 +144,10 @@ pub(crate) fn paginate_query_table_columns<'a>(
 }
 
 /// Returns the number of horizontal pages a query table needs for the supplied width.
-pub(crate) fn query_table_page_count(columns: &[QueryTableColumnV1], table_width_points: f64) -> usize {
+pub(crate) fn query_table_page_count(
+    columns: &[QueryTableColumnV1],
+    table_width_points: f64,
+) -> usize {
     let page_count = paginate_query_table_columns(columns, table_width_points).len();
     page_count.max(1)
 }
@@ -163,7 +172,10 @@ pub(crate) fn query_table_total_page_count(
 
 /// Returns the total width consumed by a column slice in page points.
 pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
-    columns.iter().map(|column| normalized_column_width(column)).sum()
+    columns
+        .iter()
+        .map(|column| normalized_column_width(column))
+        .sum()
 }
 
 /// Returns one page slice from a paginated query-table column set.
@@ -207,11 +219,12 @@ pub(crate) fn paginate_query_table_rows<'a>(
 
 /// Returns the number of body rows that fit on one query-table page slice.
 fn query_table_rows_per_page(table_height_points: f64) -> usize {
-    let usable_height = (table_height_points
-        - QUERY_TABLE_HEADER_HEIGHT_POINTS
-        - QUERY_TABLE_FOOTER_HEIGHT_POINTS)
-        .max(QUERY_TABLE_ROW_HEIGHT_POINTS);
-    (usable_height / QUERY_TABLE_ROW_HEIGHT_POINTS).floor().max(1.0) as usize
+    let usable_height =
+        (table_height_points - QUERY_TABLE_HEADER_HEIGHT_POINTS - QUERY_TABLE_FOOTER_HEIGHT_POINTS)
+            .max(QUERY_TABLE_ROW_HEIGHT_POINTS);
+    (usable_height / QUERY_TABLE_ROW_HEIGHT_POINTS)
+        .floor()
+        .max(1.0) as usize
 }
 
 /// Returns the width that should participate in page-slice pagination.
@@ -309,13 +322,14 @@ mod tests {
         saved_query_table_column_from_current,
     };
     use crate::ui::workspace::page_layout::renderer::render_plan::{
-        derive_page_render_plan, render_plan_pages, PageRenderPageRoleV1, PageRenderWidgetKindV1,
+        PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan, render_plan_pages,
     };
     use relm4::gtk::pango;
 
     /// Confirms row pagination creates additional pages when the table is tall.
     #[test]
-    fn paginate_query_table_rows_creates_additional_pages_when_row_count_exceeds_available_height() {
+    fn paginate_query_table_rows_creates_additional_pages_when_row_count_exceeds_available_height()
+    {
         let rows = (0..8)
             .map(|index| ResultRow {
                 values: vec![ResultCell::value(format!("row-{index}"))],
@@ -325,7 +339,10 @@ mod tests {
         let pages = paginate_query_table_rows(&rows, 80.0);
 
         assert!(pages.len() > 1);
-        assert_eq!(pages.iter().map(|page| page.len()).sum::<usize>(), rows.len());
+        assert_eq!(
+            pages.iter().map(|page| page.len()).sum::<usize>(),
+            rows.len()
+        );
         assert_eq!(query_table_row_page_count(&rows, 80.0), pages.len());
     }
 
@@ -342,7 +359,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(query_table_total_page_count(&columns, &rows, 140.0, 90.0), 4);
+        assert_eq!(
+            query_table_total_page_count(&columns, &rows, 140.0, 90.0),
+            4
+        );
     }
 
     /// Confirms stable columns keep their order while new results are appended to the right.
@@ -449,7 +469,10 @@ mod tests {
         assert_eq!(plan.pages[0].widgets[0].page_count, 4);
         assert_eq!(plan.pages[0].widgets[0].page_index, 0);
         assert_eq!(plan.pages[3].widgets[0].page_index, 3);
-        assert_eq!(query_table_total_page_count(&columns, &query_result.rows, 240.0, 100.0), 4);
+        assert_eq!(
+            query_table_total_page_count(&columns, &query_result.rows, 240.0, 100.0),
+            4
+        );
 
         let pango_context = pango::Context::new();
         let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
@@ -478,7 +501,10 @@ mod tests {
 
         assert_eq!(pages.len(), 1);
         assert_eq!(
-            pages[0].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            pages[0]
+                .iter()
+                .map(|column| column.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b", "c"]
         );
         assert!(pages[0].iter().all(|column| column.visible));
@@ -497,10 +523,19 @@ mod tests {
 
         assert_eq!(pages.len(), 2);
         assert_eq!(
-            pages[0].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            pages[0]
+                .iter()
+                .map(|column| column.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b"]
         );
-        assert_eq!(pages[1].iter().map(|column| column.id.as_str()).collect::<Vec<_>>(), vec!["c"]);
+        assert_eq!(
+            pages[1]
+                .iter()
+                .map(|column| column.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c"]
+        );
         assert_eq!(query_table_page_slice_width(&pages[0]), 220.0);
     }
 
@@ -518,7 +553,10 @@ mod tests {
         assert_eq!(
             original
                 .iter()
-                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .map(|page| page
+                    .iter()
+                    .map(|column| column.id.as_str())
+                    .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["a", "b"], vec!["c", "d"]]
         );
@@ -529,7 +567,10 @@ mod tests {
         assert_eq!(
             shifted
                 .iter()
-                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .map(|page| page
+                    .iter()
+                    .map(|column| column.id.as_str())
+                    .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["a", "b", "c"], vec!["d"]]
         );
@@ -560,7 +601,11 @@ mod tests {
     fn query_table_hidden_columns_do_not_appear_in_the_render_plan() {
         let mut hidden = query_column("hidden", 60.0);
         hidden.visible = false;
-        let columns = vec![query_column("visible-a", 60.0), hidden, query_column("visible-b", 60.0)];
+        let columns = vec![
+            query_column("visible-a", 60.0),
+            hidden,
+            query_column("visible-b", 60.0),
+        ];
 
         let pages = paginate_query_table_columns(&columns, 500.0);
 
@@ -587,7 +632,10 @@ mod tests {
         assert_eq!(
             original
                 .iter()
-                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .map(|page| page
+                    .iter()
+                    .map(|column| column.id.as_str())
+                    .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["a", "b"], vec!["c"]]
         );
@@ -597,7 +645,10 @@ mod tests {
         assert_eq!(
             shifted
                 .iter()
-                .map(|page| page.iter().map(|column| column.id.as_str()).collect::<Vec<_>>())
+                .map(|page| page
+                    .iter()
+                    .map(|column| column.id.as_str())
+                    .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["a"], vec!["b", "c"]]
         );
@@ -670,9 +721,21 @@ mod tests {
 
         let candidates = query_table_column_text_candidates(&columns, &rows);
 
-        assert_eq!(candidates.len(), 2, "Should have one candidate list per visible column.");
-        assert_eq!(candidates[0].len(), 3, "First column should have header + 2 rows.");
-        assert_eq!(candidates[1].len(), 3, "Second column should have header + 2 rows.");
+        assert_eq!(
+            candidates.len(),
+            2,
+            "Should have one candidate list per visible column."
+        );
+        assert_eq!(
+            candidates[0].len(),
+            3,
+            "First column should have header + 2 rows."
+        );
+        assert_eq!(
+            candidates[1].len(),
+            3,
+            "Second column should have header + 2 rows."
+        );
     }
 
     /// Confirms the helper includes headers and visible cells.
@@ -683,21 +746,31 @@ mod tests {
         let mut column_b = query_column("b", 100.0);
         column_b.last_seen_index = Some(1);
         let columns = vec![column_a, column_b];
-        let rows = vec![
-            ResultRow {
-                values: vec![
-                    ResultCell::value("row1-a".to_string()),
-                    ResultCell::value("row1-b".to_string()),
-                ],
-            },
-        ];
+        let rows = vec![ResultRow {
+            values: vec![
+                ResultCell::value("row1-a".to_string()),
+                ResultCell::value("row1-b".to_string()),
+            ],
+        }];
 
         let candidates = query_table_column_text_candidates(&columns, &rows);
 
-        assert_eq!(candidates[0][0], "Field a", "First candidate should be header.");
-        assert_eq!(candidates[0][1], "row1-a", "Second candidate should be first row value.");
-        assert_eq!(candidates[1][0], "Field b", "Second column header should be correct.");
-        assert_eq!(candidates[1][1], "row1-b", "Second column first row should be correct.");
+        assert_eq!(
+            candidates[0][0], "Field a",
+            "First candidate should be header."
+        );
+        assert_eq!(
+            candidates[0][1], "row1-a",
+            "Second candidate should be first row value."
+        );
+        assert_eq!(
+            candidates[1][0], "Field b",
+            "Second column header should be correct."
+        );
+        assert_eq!(
+            candidates[1][1], "row1-b",
+            "Second column first row should be correct."
+        );
     }
 
     /// Confirms the helper prefers measured width over character count.
@@ -741,7 +814,10 @@ mod tests {
         let widths = query_table_column_widths(&columns, &rows, measure_width, 20.0, 50.0);
 
         assert_eq!(widths.len(), 1, "Should have one width per visible column.");
-        assert_eq!(widths[0], 90.0, "Field a (70) + padding (20) should be the result.");
+        assert_eq!(
+            widths[0], 90.0,
+            "Field a (70) + padding (20) should be the result."
+        );
     }
 
     /// Builds a compact query result fixture for pagination and body rendering tests.
@@ -785,7 +861,8 @@ mod tests {
             .collect::<Vec<_>>();
 
         // 2 column slices (100+100 fits, 100 goes to next page) x 2 row slices (6 rows / 3 per page) = 4 total pages
-        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
+        let context =
+            query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
 
         assert_eq!(context.column_slice_index, 0);
         assert_eq!(context.row_slice_index, 0);
@@ -794,13 +871,15 @@ mod tests {
         assert_eq!(context.columns.len(), 2);
         assert_eq!(context.rows.len(), 3);
 
-        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 1).unwrap();
+        let context =
+            query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 1).unwrap();
 
         assert_eq!(context.column_slice_index, 1);
         assert_eq!(context.row_slice_index, 0);
         assert_eq!(context.columns.len(), 1);
 
-        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 2).unwrap();
+        let context =
+            query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 2).unwrap();
 
         assert_eq!(context.column_slice_index, 0);
         assert_eq!(context.row_slice_index, 1);
@@ -825,7 +904,8 @@ mod tests {
             .collect::<Vec<_>>();
 
         // 2 column slices x 3 row slices (9 rows / 3 per page) = 6 total pages
-        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
+        let context =
+            query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
 
         assert_eq!(context.column_slice_count, 2);
         assert_eq!(context.row_slice_count, 3);

@@ -4,9 +4,7 @@ use std::collections::HashMap;
 use crate::app_settings::TableTextStylePreference;
 
 /// Returns all embedded attachment hashes referenced by image widgets in a report.
-pub(crate) fn get_referenced_attachment_hashes(
-    objects: &[PageObjectV1],
-) -> Vec<String> {
+pub(crate) fn get_referenced_attachment_hashes(objects: &[PageObjectV1]) -> Vec<String> {
     let mut hashes = Vec::new();
     for object in objects {
         if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
@@ -864,10 +862,9 @@ impl PaperSizeV1 {
             Self::A4 => Some((595.2755905511812, 841.8897637795277)),
             Self::A5 => Some((419.52755905511816, 595.2755905511812)),
             Self::A6 => Some((297.6377952755906, 419.52755905511816)),
-            Self::Custom { width, height } => Some((
-                length_to_points(*width),
-                length_to_points(*height),
-            )),
+            Self::Custom { width, height } => {
+                Some((length_to_points(*width), length_to_points(*height)))
+            }
         }
     }
 }
@@ -1592,13 +1589,13 @@ mod tests {
         ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
         ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
         InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
-        PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageObjectV1,
-        PageOrientationV1, PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1,
-        QueryTableObjectV1, RectV1, ReportAttachmentKindV1, ReportAttachmentV1,
-        ReportAttachmentsV1, ReportAssetsV1, StrokeDashV1, StrokeV1, TextFrameObjectV1,
-        TextOverflowModeV1, TextRenderContextV1, TextRunV1, VerticalOverflowModeV1,
-        WatermarkObjectV1, WatermarkPresetV1, default_alpha, default_page_start_number,
-        default_true, default_watermark_font_size, default_watermark_opacity_percent,
+        PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
+        PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
+        RectV1, ReportAssetsV1, ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1,
+        StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
+        TextRunV1, VerticalOverflowModeV1, WatermarkObjectV1, WatermarkPresetV1, default_alpha,
+        default_page_start_number, default_true, default_watermark_font_size,
+        default_watermark_opacity_percent,
     };
     use crate::app_settings::TableTextStylePreference;
 
@@ -1775,7 +1772,10 @@ mod tests {
             Some("image_frame")
         );
         assert_eq!(
-            value.get("source").and_then(|v| v.get("attachment_hash")).and_then(|v| v.as_str()),
+            value
+                .get("source")
+                .and_then(|v| v.get("attachment_hash"))
+                .and_then(|v| v.as_str()),
             Some("logo")
         );
     }
@@ -2139,9 +2139,7 @@ mod tests {
                 LengthV1::points(80.0),
                 LengthV1::points(24.0),
             ),
-            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some(
-                "%Y-%m-%d".to_string(),
-            ))),
+            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some("%Y-%m-%d".to_string()))),
         );
         let value = serde_json::to_value(object)
             .expect("Current-date objects should serialize to JSON cleanly.");
@@ -2178,8 +2176,7 @@ mod tests {
             "Watermarks should start larger than ordinary text widgets."
         );
         assert_eq!(
-            watermark.opacity_percent,
-            5,
+            watermark.opacity_percent, 5,
             "Watermarks should start faint so they behave like overlays."
         );
         assert!(
@@ -2299,19 +2296,27 @@ mod tests {
             data_base64: "c29tZS1kYXRh".to_string(),
             original_filename: Some("screenshot.png".to_string()),
         };
-        attachments.attachments.insert(attachment.source_hash.clone(), attachment);
+        attachments
+            .attachments
+            .insert(attachment.source_hash.clone(), attachment);
 
         let json = serde_json::to_string(&attachments).expect("Serialization should succeed");
         let restored: super::ReportAttachmentsV1 =
             serde_json::from_str(&json).expect("Deserialization should succeed");
 
         assert_eq!(restored.attachments.len(), 1);
-        let restored_attachment = restored.attachments.get("abc123").expect("Hash lookup should succeed");
+        let restored_attachment = restored
+            .attachments
+            .get("abc123")
+            .expect("Hash lookup should succeed");
         assert_eq!(restored_attachment.source_hash, "abc123");
         assert_eq!(restored_attachment.mime_type, "image/png");
         assert_eq!(restored_attachment.width, Some(1920));
         assert_eq!(restored_attachment.height, Some(1080));
-        assert_eq!(restored_attachment.original_filename, Some("screenshot.png".to_string()));
+        assert_eq!(
+            restored_attachment.original_filename,
+            Some("screenshot.png".to_string())
+        );
     }
 
     /// Confirms image source variants serialize with correct tags.
@@ -2328,7 +2333,10 @@ mod tests {
         let embedded_value = serde_json::to_value(embedded).expect("Embedded should serialize");
         let linked_value = serde_json::to_value(linked).expect("Linked should serialize");
 
-        assert_eq!(embedded_value.get("source_type").and_then(|v| v.as_str()), Some("embedded"));
+        assert_eq!(
+            embedded_value.get("source_type").and_then(|v| v.as_str()),
+            Some("embedded")
+        );
         assert_eq!(
             embedded_value
                 .get("attachment_hash")
@@ -2336,15 +2344,16 @@ mod tests {
             Some("def456")
         );
 
-        assert_eq!(linked_value.get("source_type").and_then(|v| v.as_str()), Some("linked"));
+        assert_eq!(
+            linked_value.get("source_type").and_then(|v| v.as_str()),
+            Some("linked")
+        );
         assert_eq!(
             linked_value.get("path").and_then(|v| v.as_str()),
             Some("/path/to/image.png")
         );
         assert_eq!(
-            linked_value
-                .get("path_kind")
-                .and_then(|v| v.as_str()),
+            linked_value.get("path_kind").and_then(|v| v.as_str()),
             Some("absolute")
         );
     }
@@ -2373,19 +2382,30 @@ mod tests {
             fit_mode: ImageFitModeV1::Cover,
         };
 
-        let embedded_json = serde_json::to_string(&frame_embedded).expect("Embedded frame should serialize");
-        let linked_json = serde_json::to_string(&frame_linked).expect("Linked frame should serialize");
+        let embedded_json =
+            serde_json::to_string(&frame_embedded).expect("Embedded frame should serialize");
+        let linked_json =
+            serde_json::to_string(&frame_linked).expect("Linked frame should serialize");
 
         let embedded_parsed: super::ImageFrameObjectV1 =
             serde_json::from_str(&embedded_json).expect("Embedded should deserialize");
         let linked_parsed: super::ImageFrameObjectV1 =
             serde_json::from_str(&linked_json).expect("Linked should deserialize");
 
-        assert_eq!(frame_embedded.background_color, embedded_parsed.background_color);
-        assert_eq!(frame_embedded.opacity_percent, embedded_parsed.opacity_percent);
+        assert_eq!(
+            frame_embedded.background_color,
+            embedded_parsed.background_color
+        );
+        assert_eq!(
+            frame_embedded.opacity_percent,
+            embedded_parsed.opacity_percent
+        );
         assert_eq!(frame_embedded.fit_mode, embedded_parsed.fit_mode);
 
-        assert_eq!(frame_linked.background_color, linked_parsed.background_color);
+        assert_eq!(
+            frame_linked.background_color,
+            linked_parsed.background_color
+        );
         assert_eq!(frame_linked.opacity_percent, linked_parsed.opacity_percent);
         assert_eq!(frame_linked.fit_mode, linked_parsed.fit_mode);
     }
@@ -2425,7 +2445,9 @@ mod tests {
         let error = serde_json::from_value::<super::ImageFrameObjectV1>(json)
             .expect_err("Malformed image frame should fail to deserialize");
         assert!(
-            error.to_string().contains("missing both source and legacy asset_id"),
+            error
+                .to_string()
+                .contains("missing both source and legacy asset_id"),
             "The deserializer should report a clear error when both fields are absent."
         );
     }

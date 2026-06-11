@@ -631,7 +631,7 @@ fn read_settings_file(path: &Path) -> Result<AppSettings, String> {
 }
 
 /// Reads the legacy settings payload used before preferences were generalized.
-    fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
+fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
     let json = fs::read_to_string(path).map_err(|error| {
         format!(
             "Unable to read legacy application settings from {}: {error}",
@@ -906,8 +906,12 @@ mod tests {
         store
             .set_desktop_integration_state(
                 Some(String::from("2026-06-02T12:34:56Z")),
-                Some(String::from("/home/user/.local/share/applications/io.phobotic.akhsia.desktop")),
-                Some(String::from("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml")),
+                Some(String::from(
+                    "/home/user/.local/share/applications/io.phobotic.akhsia.desktop",
+                )),
+                Some(String::from(
+                    "/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml",
+                )),
             )
             .expect("Desktop integration state should persist successfully.");
 
@@ -915,7 +919,11 @@ mod tests {
             .expect("The preferences file written by desktop integration should reload.");
 
         assert_eq!(
-            reloaded.settings().desktop_integration.last_ran_utc.as_deref(),
+            reloaded
+                .settings()
+                .desktop_integration
+                .last_ran_utc
+                .as_deref(),
             Some("2026-06-02T12:34:56Z"),
             "The last successful integration timestamp should round-trip."
         );
@@ -929,7 +937,11 @@ mod tests {
             "The installed desktop file path should round-trip."
         );
         assert_eq!(
-            reloaded.settings().desktop_integration.mime_file_path.as_deref(),
+            reloaded
+                .settings()
+                .desktop_integration
+                .mime_file_path
+                .as_deref(),
             Some("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml"),
             "The installed MIME XML path should round-trip."
         );

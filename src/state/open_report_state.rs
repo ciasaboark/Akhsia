@@ -256,7 +256,9 @@ impl OpenReportState {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_RUNTIME_ZOOM_PERCENT, OpenReportState};
-    use crate::state::{QueryPart, ReportAttachmentsV1, ReportAssetsV1, ReportDefinition, ReportLayout, ReportQuery};
+    use crate::state::{
+        QueryPart, ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
+    };
     use std::collections::HashMap;
 
     /// Builds a report definition with the requested number of named queries.

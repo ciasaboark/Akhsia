@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
-use crate::state::{PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, ReportAssetsV1};
+use crate::state::{PageSetupV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1};
 
 use super::render_target::PageRenderTargetV1;
-use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPageV1, PageRenderPageRoleV1};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageRoleV1, PageRenderPageV1,
+};
 
 /// Shared page-render context that every widget renderer receives.
 ///
@@ -96,7 +98,12 @@ impl PageRenderContextV1 {
         let width_points = width - left_margin - right_margin;
         let height_points = height - top_margin - bottom_margin;
 
-        RectV1::new(x, y, crate::state::LengthV1::points(width_points), crate::state::LengthV1::points(height_points))
+        RectV1::new(
+            x,
+            y,
+            crate::state::LengthV1::points(width_points),
+            crate::state::LengthV1::points(height_points),
+        )
     }
 
     /// Returns the page role for the current page.
@@ -170,7 +177,10 @@ mod tests {
         let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
 
         assert_eq!(context.report_title, "Test Report");
-        assert_eq!(context.report_file_path, Some(std::path::PathBuf::from("/test/report.pdf")));
+        assert_eq!(
+            context.report_file_path,
+            Some(std::path::PathBuf::from("/test/report.pdf"))
+        );
     }
 
     #[test]
@@ -315,7 +325,10 @@ mod tests {
         let context = PageRenderContextV1::from_plan_page_target(&plan, &page, target);
 
         assert_eq!(context.report_title(), "Test Report");
-        assert_eq!(context.report_file_path(), Some(std::path::Path::new("/test/report.pdf")));
+        assert_eq!(
+            context.report_file_path(),
+            Some(std::path::Path::new("/test/report.pdf"))
+        );
         assert!(context.page_bounds().width.value > 0.0);
         assert!(context.page_bounds().height.value > 0.0);
     }

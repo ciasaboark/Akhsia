@@ -8,6 +8,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::app_settings::TextStyleConfig;
+use crate::ui::font_style_widget::{
+    TextStylePatch, TextStyleWidgetCapabilities, build_text_style_widget,
+};
 use crate::ui::workspace::page_layout::common::color::{
     hex_from_rgba, parse_hex_color, rgba_from_hex,
 };
@@ -17,12 +20,9 @@ use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit,
-};
 use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
-use crate::ui::font_style_widget::{
-    build_text_style_widget, TextStylePatch, TextStyleWidgetCapabilities,
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
 };
 
 /// Applies one text-frame update and returns the before/after snapshots when the value changed.
@@ -683,12 +683,18 @@ mod tests {
             panic!("expected a text-frame change to produce a snapshot");
         };
         assert_eq!(page_id, "page-1");
-        assert_eq!(before.runs, vec![TextRunV1::Literal {
-            value: "before".to_string(),
-        }]);
-        assert_eq!(after.runs, vec![TextRunV1::Literal {
-            value: "after".to_string(),
-        }]);
+        assert_eq!(
+            before.runs,
+            vec![TextRunV1::Literal {
+                value: "before".to_string(),
+            }]
+        );
+        assert_eq!(
+            after.runs,
+            vec![TextRunV1::Literal {
+                value: "after".to_string(),
+            }]
+        );
     }
 
     /// Confirms the snapshot setter replaces the saved text frame in place.

@@ -9,7 +9,7 @@ use crate::state::{
     PaperSizeV1,
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::{
-    page_setup_label, page_size_points, PageSetSummary,
+    PageSetSummary, page_setup_label, page_size_points,
 };
 use crate::ui::workspace::page_layout::editor::page_sets::conversion_dialog::{
     show_page_size_conversion_warning, show_unit_system_conversion_warning,
@@ -188,10 +188,14 @@ impl PageSetDetailsPanel {
                 self.custom_size_row.set_visible(is_custom);
                 self.update_custom_units(page_set.setup.unit_system);
 
-                self.portrait_button
-                    .set_active(matches!(page_set.setup.orientation, PageOrientationV1::Portrait));
-                self.landscape_button
-                    .set_active(matches!(page_set.setup.orientation, PageOrientationV1::Landscape));
+                self.portrait_button.set_active(matches!(
+                    page_set.setup.orientation,
+                    PageOrientationV1::Portrait
+                ));
+                self.landscape_button.set_active(matches!(
+                    page_set.setup.orientation,
+                    PageOrientationV1::Landscape
+                ));
 
                 let (width, height) = custom_page_size_values(&page_set.setup);
                 self.custom_width_entry.set_text(&format_dimension(width));
@@ -419,7 +423,11 @@ impl PageSetDetailsPanel {
                             move |page_set| {
                                 page_set.setup.unit_system = new_unit_system;
                                 page_set.setup.paper_size = page_size_for_convert.clone();
-                                convert_page_setup_measurements(&mut page_set.setup, current_unit_system, new_unit_system);
+                                convert_page_setup_measurements(
+                                    &mut page_set.setup,
+                                    current_unit_system,
+                                    new_unit_system,
+                                );
                                 sync_page_geometry(page_set);
                             },
                         );
@@ -724,18 +732,29 @@ fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String
                 "Metric",
                 [PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::A4],
                 "US Customary System",
-                [PaperSizeV1::Letter, PaperSizeV1::Legal, PaperSizeV1::Tabloid],
+                [
+                    PaperSizeV1::Letter,
+                    PaperSizeV1::Legal,
+                    PaperSizeV1::Tabloid,
+                ],
             ),
             PageUnitSystemV1::UsCustomary => (
                 "US Customary System",
-                [PaperSizeV1::Letter, PaperSizeV1::Legal, PaperSizeV1::Tabloid],
+                [
+                    PaperSizeV1::Letter,
+                    PaperSizeV1::Legal,
+                    PaperSizeV1::Tabloid,
+                ],
                 "Metric",
                 [PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::A4],
             ),
         };
 
     entries.push((
-        format!("header:{}", first_group_label.to_ascii_lowercase().replace(' ', "-")),
+        format!(
+            "header:{}",
+            first_group_label.to_ascii_lowercase().replace(' ', "-")
+        ),
         first_group_label.to_string(),
     ));
     entries.extend(first_group_sizes.into_iter().map(|size| {
@@ -743,7 +762,10 @@ fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String
         (id, format!("  {}", paper_size_display_label(size)))
     }));
     entries.push((
-        format!("header:{}", second_group_label.to_ascii_lowercase().replace(' ', "-")),
+        format!(
+            "header:{}",
+            second_group_label.to_ascii_lowercase().replace(' ', "-")
+        ),
         second_group_label.to_string(),
     ));
     entries.extend(second_group_sizes.into_iter().map(|size| {
@@ -781,7 +803,11 @@ mod tests {
     #[test]
     fn convert_length_switches_between_inches_and_millimeters() {
         let inch = LengthV1::inches(1.0);
-        let mm = convert_length(inch, PageUnitSystemV1::UsCustomary, PageUnitSystemV1::Metric);
+        let mm = convert_length(
+            inch,
+            PageUnitSystemV1::UsCustomary,
+            PageUnitSystemV1::Metric,
+        );
         assert!((mm.value - 25.4).abs() < 0.01);
         assert_eq!(mm.unit, LengthUnitV1::Mm);
 

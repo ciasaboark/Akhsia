@@ -146,8 +146,8 @@ fn collect_prompt_names_for_query(
 mod tests {
     use crate::prompt_validation::{PromptValidationStatus, validate_prompt_references};
     use crate::state::{
-        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportAttachmentsV1,
-        ReportAssetsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
+        PromptDataType, PromptPredefinedValuesConfig, QueryPart, ReportAssetsV1,
+        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery,
     };
 
     use super::validate_report_prompts;

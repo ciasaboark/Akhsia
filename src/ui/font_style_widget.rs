@@ -139,16 +139,10 @@ pub(crate) fn build_text_style_widget(
 
     let detail_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     if capabilities.size {
-        detail_row.append(&build_size_selector(
-            &selected_style,
-            emit_patch.clone(),
-        ));
+        detail_row.append(&build_size_selector(&selected_style, emit_patch.clone()));
     }
     if capabilities.style {
-        detail_row.append(&build_style_selector(
-            &selected_style,
-            emit_patch.clone(),
-        ));
+        detail_row.append(&build_style_selector(&selected_style, emit_patch.clone()));
     }
     if detail_row.first_child().is_some() {
         root.append(&detail_row);
@@ -294,12 +288,22 @@ fn build_style_selector(
     italic.set_active(selected_style.borrow().italic);
     underline.set_active(selected_style.borrow().underline);
 
-    connect_style_toggle(&bold, selected_style, on_change.clone(), move |style, value| {
-        style.bold = value;
-    });
-    connect_style_toggle(&italic, selected_style, on_change.clone(), move |style, value| {
-        style.italic = value;
-    });
+    connect_style_toggle(
+        &bold,
+        selected_style,
+        on_change.clone(),
+        move |style, value| {
+            style.bold = value;
+        },
+    );
+    connect_style_toggle(
+        &italic,
+        selected_style,
+        on_change.clone(),
+        move |style, value| {
+            style.italic = value;
+        },
+    );
     connect_style_toggle(
         &underline,
         selected_style,
@@ -476,9 +480,7 @@ fn update_text_style_state(
     update: impl FnOnce(&mut TextStyleConfig),
 ) -> bool {
     let Ok(mut style) = selected_style.try_borrow_mut() else {
-        log::error!(
-            "{change_label} was not recorded: font style state was already borrowed"
-        );
+        log::error!("{change_label} was not recorded: font style state was already borrowed");
         return false;
     };
     update(&mut style);

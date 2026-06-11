@@ -1,4 +1,7 @@
-pub(crate) fn page_labels_for_page_set(page_set: &crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary, report_title: &str) -> Vec<String> {
+pub(crate) fn page_labels_for_page_set(
+    page_set: &crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary,
+    report_title: &str,
+) -> Vec<String> {
     let layout = crate::state::PageLayoutV1 {
         page_setup: page_set.setup.clone(),
         page_definitions: vec![page_set.page.clone()],
@@ -21,7 +24,11 @@ pub(crate) fn page_labels_for_page_set(page_set: &crate::ui::workspace::page_lay
     .ok();
 
     let page_count = plan
-        .map(|plan| crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan).len().max(1))
+        .map(|plan| {
+            crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan)
+                .len()
+                .max(1)
+        })
         .unwrap_or(1);
     page_number_labels(page_count)
 }

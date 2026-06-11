@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use super::render_context::PageRenderContextV1;
 use super::render_plan::{PageRenderWidgetKindV1, PageRenderWidgetV1};
 use super::render_target::PageRenderTargetV1;
-use super::widget_render_contract::{PageRenderableWidgetV1, PageRenderDrawSinkV1};
+use super::widget_render_contract::{PageRenderDrawSinkV1, PageRenderableWidgetV1};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
 
 /// Registry that maps widget kinds to their render implementations.
@@ -36,7 +36,11 @@ impl PageRenderableWidgetRegistryV1 {
     ///
     /// * `kind` - The widget kind to register.
     /// * `renderer` - The boxed renderer implementation.
-    pub fn insert(&mut self, kind: PageRenderWidgetKindV1, renderer: Box<dyn PageRenderableWidgetV1>) {
+    pub fn insert(
+        &mut self,
+        kind: PageRenderWidgetKindV1,
+        renderer: Box<dyn PageRenderableWidgetV1>,
+    ) {
         self.renderers.insert(kind, renderer);
     }
 
@@ -78,7 +82,7 @@ pub fn render_page_widget(
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
     let kind = widget.kind;
-    
+
     match registry.renderers.get(&kind) {
         Some(renderer) => {
             renderer.render(context, slice_context, draw_sink);
@@ -148,7 +152,7 @@ pub fn render_page_widget_with_legacy_fallback(
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
     let kind = widget.kind;
-    
+
     if registry.contains_kind(&kind) {
         // Use registry-based rendering
         render_page_widget(registry, widget, context, slice_context, draw_sink)
@@ -183,11 +187,11 @@ impl std::error::Error for PageRenderError {}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::{LengthV1, RectV1};
     use super::super::render_target::PageRenderTargetV1;
     use super::super::widget_render_contract::PageRenderDrawOperationV1;
     use super::super::widget_render_contract::PageRenderDrawSinkRecordingV1;
+    use super::*;
+    use crate::state::{LengthV1, RectV1};
 
     /// A test widget that records its render calls.
     struct TestWidgetV1 {
@@ -207,7 +211,12 @@ mod tests {
             _slice_context: &PageRenderWidgetSliceContextV1,
             draw_sink: &mut dyn PageRenderDrawSinkV1,
         ) {
-            draw_sink.draw_text(&format!("Rendered by {}", self.name), LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+            draw_sink.draw_text(
+                &format!("Rendered by {}", self.name),
+                LengthV1::points(10.0),
+                LengthV1::points(10.0),
+                LengthV1::points(12.0),
+            );
         }
     }
 
@@ -242,15 +251,18 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
 
         // Create registry with test renderer
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("test-renderer")));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(TestWidgetV1::new("test-renderer")),
+        );
 
         // Create widget
         let widget = PageRenderWidgetV1 {
@@ -272,10 +284,13 @@ mod tests {
         // Render using registry
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
-        
+
         assert!(result.is_ok());
         assert_eq!(sink.operations().len(), 1);
-        assert!(matches!(sink.operations()[0], PageRenderDrawOperationV1::Text { .. }));
+        assert!(matches!(
+            sink.operations()[0],
+            PageRenderDrawOperationV1::Text { .. }
+        ));
     }
 
     #[test]
@@ -309,10 +324,10 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
 
         // Create empty registry (no renderers registered)
@@ -322,7 +337,7 @@ mod tests {
         let widget = PageRenderWidgetV1 {
             object_id: "widget-1".to_string(),
             z_index: 0,
-            kind: PageRenderWidgetKindV1::Watermark,  // Not registered, no legacy implementation
+            kind: PageRenderWidgetKindV1::Watermark, // Not registered, no legacy implementation
             bounds: RectV1::new(
                 LengthV1::points(0.0),
                 LengthV1::points(0.0),
@@ -343,8 +358,14 @@ mod tests {
 
         // Render with legacy fallback - should return error since no legacy implementation
         let mut sink = PageRenderDrawSinkRecordingV1::new();
-        let result = render_page_widget_with_legacy_fallback(&registry, &widget, &context, &slice_context, &mut sink);
-        
+        let result = render_page_widget_with_legacy_fallback(
+            &registry,
+            &widget,
+            &context,
+            &slice_context,
+            &mut sink,
+        );
+
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("No legacy renderer available"));
@@ -381,21 +402,24 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
 
         // Create registry with test renderer for a different kind
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("test-renderer")));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(TestWidgetV1::new("test-renderer")),
+        );
 
         // Create widget with unknown kind
         let widget = PageRenderWidgetV1 {
             object_id: "widget-1".to_string(),
             z_index: 0,
-            kind: PageRenderWidgetKindV1::Watermark,  // Not registered
+            kind: PageRenderWidgetKindV1::Watermark, // Not registered
             bounds: RectV1::new(
                 LengthV1::points(0.0),
                 LengthV1::points(0.0),
@@ -417,7 +441,7 @@ mod tests {
         // Render should fail with error from legacy fallback
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
-        
+
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("No renderer registered"));
@@ -454,21 +478,24 @@ mod tests {
         let slice_context = PageRenderWidgetSliceContextV1::new(
             PageRenderTargetV1::new("page-1", 0, 0),
             "widget-1",
-            0,  // column_slice_index
-            1,  // column_slice_count
-            0,  // row_slice_index
-            1,  // row_slice_count
+            0, // column_slice_index
+            1, // column_slice_count
+            0, // row_slice_index
+            1, // row_slice_count
         );
 
         // Create registry with test renderer for a different kind
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("test-renderer")));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(TestWidgetV1::new("test-renderer")),
+        );
 
         // Create widget with unknown kind
         let widget = PageRenderWidgetV1 {
             object_id: "widget-1".to_string(),
             z_index: 0,
-            kind: PageRenderWidgetKindV1::Watermark,  // Not registered
+            kind: PageRenderWidgetKindV1::Watermark, // Not registered
             bounds: RectV1::new(
                 LengthV1::points(0.0),
                 LengthV1::points(0.0),
@@ -490,7 +517,7 @@ mod tests {
         // Render should fail with error
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
-        
+
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("No renderer registered"));

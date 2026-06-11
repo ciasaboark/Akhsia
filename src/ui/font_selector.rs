@@ -217,7 +217,10 @@ mod tests {
          * even when the installed family list is empty or later refreshed.
          */
         let entries = font_family_entries(vec!["Sans".into(), "Serif".into()]);
-        assert_eq!(entries.first().map(String::as_str), Some(SYSTEM_DEFAULT_FONT_LABEL));
+        assert_eq!(
+            entries.first().map(String::as_str),
+            Some(SYSTEM_DEFAULT_FONT_LABEL)
+        );
         assert_eq!(entries[1], "Sans");
         assert_eq!(entries[2], "Serif");
     }

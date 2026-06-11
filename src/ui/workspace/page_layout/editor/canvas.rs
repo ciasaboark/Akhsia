@@ -1,33 +1,35 @@
-use std::path::Path;
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use relm4::gtk;
 use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 
-use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
-use crate::state::{
-    CurrentDateObjectV1, ImageFrameObjectV1, LengthV1, PageFrameV1,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1,
-    TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1,
-    WatermarkObjectV1, WatermarkPresetV1, length_to_points,
+use crate::image_support::{
+    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
 use crate::state::TextRunV1;
+use crate::state::{
+    CurrentDateObjectV1, ImageFrameObjectV1, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1,
+    PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextFrameObjectV1,
+    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+    length_to_points,
+};
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_alignment_offset, pango_text_vertical_offset,
-    PangoTextLayoutSpec,
+    PangoTextLayoutSpec, build_pango_text_layout, pango_text_alignment_offset,
+    pango_text_vertical_offset,
 };
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
 use pangocairo::functions as pangocairo;
 
-use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
 use crate::ui::workspace::page_layout::editor::widgets::query_table::{
     draw_query_table_widget, page_continuation_count,
 };
+use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
 
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
@@ -107,13 +109,7 @@ pub(crate) fn draw_page_objects(
         } else if let PageObjectKindV1::Watermark(watermark) = &object.kind {
             draw_watermark(context, &rect, watermark, pango_context);
         } else if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
-            draw_image_frame(
-                context,
-                &rect,
-                image_frame,
-                attachments,
-                report_file_path,
-            );
+            draw_image_frame(context, &rect, image_frame, attachments, report_file_path);
         }
 
         let selected = selected_object_id == Some(object.id.as_str());
@@ -192,7 +188,8 @@ pub(crate) fn draw_editor_view(
     let page_setup = state.page_setup.clone();
     let selected_object_id = state.selected_object_id.clone();
     let drag_snap_point = state.drag_snap_point;
-    let selected_origin_point = selected_object_origin_point(objects, selected_object_id.as_deref());
+    let selected_origin_point =
+        selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
 
     let pango_context = widget.create_pango_context();
@@ -206,21 +203,21 @@ pub(crate) fn draw_editor_view(
             draw_grid_overlay(context, page_width, page_height, &page_setup);
         }
         draw_margin_guides(context, page_width, page_height, &page_setup);
-            draw_page(
-                context,
-                page_width,
-                page_height,
-                objects,
-                attachments,
-                report_file_path,
-                selected_object_id.as_deref(),
-                report_title,
-                query_result,
-                zoom,
-                page_index,
-                continuation_pages,
-                &pango_context,
-            );
+        draw_page(
+            context,
+            page_width,
+            page_height,
+            objects,
+            attachments,
+            report_file_path,
+            selected_object_id.as_deref(),
+            report_title,
+            query_result,
+            zoom,
+            page_index,
+            continuation_pages,
+            &pango_context,
+        );
         if page_index == 0 {
             if let Some((snap_x, snap_y)) = drag_snap_point {
                 draw_crosshair(context, snap_x, snap_y, zoom);
@@ -256,7 +253,12 @@ fn draw_resize_handles(context: &gtk::cairo::Context, rect: &RectV1, zoom: f64) 
 }
 
 /// Builds a Pango layout for a text frame.
-fn text_frame_layout<'a>(rect: &RectV1, text_frame: &TextFrameObjectV1, report_title: &str, pango_context: &gtk::pango::Context) -> gtk::pango::Layout {
+fn text_frame_layout<'a>(
+    rect: &RectV1,
+    text_frame: &TextFrameObjectV1,
+    report_title: &str,
+    pango_context: &gtk::pango::Context,
+) -> gtk::pango::Layout {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
@@ -300,7 +302,8 @@ fn draw_text_frame(
     context.clip();
 
     let (layout_width, layout_height) = layout.pixel_size();
-    let y = length_to_points(rect.y) + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
+    let y = length_to_points(rect.y)
+        + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
     context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
@@ -314,7 +317,10 @@ fn draw_text_frame(
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
         context.move_to(x, y + f64::from(layout_height) + 2.0);
-        context.line_to(x + f64::from(layout_width), y + f64::from(layout_height) + 2.0);
+        context.line_to(
+            x + f64::from(layout_width),
+            y + f64::from(layout_height) + 2.0,
+        );
         let _ = context.stroke();
     }
     let _ = context.restore();
@@ -322,13 +328,20 @@ fn draw_text_frame(
 }
 
 /// Builds a Pango layout for a current-date widget.
-fn current_date_layout(rect: &RectV1, current_date: &CurrentDateObjectV1, pango_context: &gtk::pango::Context) -> gtk::pango::Layout {
+fn current_date_layout(
+    rect: &RectV1,
+    current_date: &CurrentDateObjectV1,
+    pango_context: &gtk::pango::Context,
+) -> gtk::pango::Layout {
     let spec = current_date_layout_spec(rect, current_date);
     build_pango_text_layout(pango_context, &spec)
 }
 
 /// Builds a Pango layout specification for a current-date widget.
-fn current_date_layout_spec(rect: &RectV1, current_date: &CurrentDateObjectV1) -> PangoTextLayoutSpec {
+fn current_date_layout_spec(
+    rect: &RectV1,
+    current_date: &CurrentDateObjectV1,
+) -> PangoTextLayoutSpec {
     let text = current_date_text(&current_date.format);
 
     PangoTextLayoutSpec {
@@ -346,7 +359,12 @@ fn current_date_layout_spec(rect: &RectV1, current_date: &CurrentDateObjectV1) -
 }
 
 /// Draws one current-date object using its saved font and date format.
-fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date: &CurrentDateObjectV1, pango_context: &gtk::pango::Context) {
+fn draw_current_date(
+    context: &gtk::cairo::Context,
+    rect: &RectV1,
+    current_date: &CurrentDateObjectV1,
+    pango_context: &gtk::pango::Context,
+) {
     draw_current_date_background(context, rect, current_date);
     let layout = current_date_layout(rect, current_date, pango_context);
 
@@ -360,7 +378,8 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
     context.clip();
 
     let (layout_width, layout_height) = layout.pixel_size();
-    let y = length_to_points(rect.y) + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
+    let y = length_to_points(rect.y)
+        + pango_text_vertical_offset(length_to_points(rect.height), f64::from(layout_height));
     context.move_to(length_to_points(rect.x), y);
     pangocairo::show_layout(context, &layout);
 
@@ -374,7 +393,10 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
         let underline_height = (f64::from(layout_height) / 14.0).max(0.75);
         context.set_line_width(underline_height);
         context.move_to(x, y + f64::from(layout_height) + 2.0);
-        context.line_to(x + f64::from(layout_width), y + f64::from(layout_height) + 2.0);
+        context.line_to(
+            x + f64::from(layout_width),
+            y + f64::from(layout_height) + 2.0,
+        );
         let _ = context.stroke();
     }
     let _ = context.restore();
@@ -382,7 +404,11 @@ fn draw_current_date(context: &gtk::cairo::Context, rect: &RectV1, current_date:
 }
 
 /// Builds a Pango layout for a watermark object.
-fn watermark_layout(rect: &RectV1, watermark: &WatermarkObjectV1, pango_context: &gtk::pango::Context) -> gtk::pango::Layout {
+fn watermark_layout(
+    rect: &RectV1,
+    watermark: &WatermarkObjectV1,
+    pango_context: &gtk::pango::Context,
+) -> gtk::pango::Layout {
     let spec = watermark_layout_spec(rect, watermark);
     build_pango_text_layout(pango_context, &spec)
 }
@@ -406,7 +432,12 @@ fn watermark_layout_spec(rect: &RectV1, watermark: &WatermarkObjectV1) -> PangoT
 }
 
 /// Draws one watermark object as a large faint diagonal overlay.
-fn draw_watermark(context: &gtk::cairo::Context, rect: &RectV1, watermark: &WatermarkObjectV1, pango_context: &gtk::pango::Context) {
+fn draw_watermark(
+    context: &gtk::cairo::Context,
+    rect: &RectV1,
+    watermark: &WatermarkObjectV1,
+    pango_context: &gtk::pango::Context,
+) {
     let text = watermark.resolved_text();
     if text.trim().is_empty() {
         return;
@@ -442,7 +473,10 @@ fn draw_watermark(context: &gtk::cairo::Context, rect: &RectV1, watermark: &Wate
         step_y,
         font_size,
     ) {
-        context.move_to(tile.x - (f64::from(layout_width) / 2.0), tile.y + (f64::from(layout_height) / 2.0));
+        context.move_to(
+            tile.x - (f64::from(layout_width) / 2.0),
+            tile.y + (f64::from(layout_height) / 2.0),
+        );
         pangocairo::show_layout(context, &layout);
     }
     let _ = context.restore();
@@ -469,7 +503,8 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path) else {
+    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path)
+    else {
         return;
     };
     let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
@@ -677,7 +712,9 @@ fn selected_object_origin_point(
     selected_object_id: Option<&str>,
 ) -> Option<(f64, f64)> {
     let selected_object_id = selected_object_id?;
-    let object = objects.iter().find(|object| object.id == selected_object_id)?;
+    let object = objects
+        .iter()
+        .find(|object| object.id == selected_object_id)?;
     Some(frame_origin_point(&object.frame))
 }
 
@@ -813,7 +850,11 @@ fn resize_handle_centers(rect: &RectV1) -> [(f64, f64); 8] {
 }
 
 /// Builds a Pango layout specification for a text frame.
-fn text_frame_layout_spec(rect: &RectV1, text_frame: &TextFrameObjectV1, report_title: &str) -> PangoTextLayoutSpec {
+fn text_frame_layout_spec(
+    rect: &RectV1,
+    text_frame: &TextFrameObjectV1,
+    report_title: &str,
+) -> PangoTextLayoutSpec {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
@@ -848,7 +889,9 @@ mod tests {
             height: LengthV1::millimeters(20.0),
         };
         let text_frame = TextFrameObjectV1 {
-            runs: vec![TextRunV1::Literal { value: "Short".to_string() }],
+            runs: vec![TextRunV1::Literal {
+                value: "Short".to_string(),
+            }],
             style: TextStyleV1 {
                 font_family: "Sans".to_string(),
                 font_size: LengthV1::millimeters(3.0),
@@ -865,7 +908,11 @@ mod tests {
 
         let spec = text_frame_layout_spec(&rect, &text_frame, "Report");
 
-        assert_eq!(spec.width_points, length_to_points(LengthV1::millimeters(50.0)), "Layout width should use frame width.");
+        assert_eq!(
+            spec.width_points,
+            length_to_points(LengthV1::millimeters(50.0)),
+            "Layout width should use frame width."
+        );
     }
 
     /// Confirms the helper preserves alignment and style flags.
@@ -878,7 +925,9 @@ mod tests {
             height: LengthV1::millimeters(20.0),
         };
         let text_frame = TextFrameObjectV1 {
-            runs: vec![TextRunV1::Literal { value: "Test".to_string() }],
+            runs: vec![TextRunV1::Literal {
+                value: "Test".to_string(),
+            }],
             style: TextStyleV1 {
                 font_family: "Serif".to_string(),
                 font_size: LengthV1::millimeters(3.0),
@@ -895,11 +944,19 @@ mod tests {
 
         let spec = text_frame_layout_spec(&rect, &text_frame, "Report");
 
-        assert_eq!(spec.font_family, Some("Serif".to_string()), "Font family should be preserved.");
+        assert_eq!(
+            spec.font_family,
+            Some("Serif".to_string()),
+            "Font family should be preserved."
+        );
         assert!(spec.bold, "Bold should be preserved.");
         assert!(spec.italic, "Italic should be preserved.");
         assert!(spec.underline, "Underline should be preserved.");
-        assert_eq!(spec.alignment, TextAlignmentV1::Right, "Alignment should be preserved.");
+        assert_eq!(
+            spec.alignment,
+            TextAlignmentV1::Right,
+            "Alignment should be preserved."
+        );
     }
 
     /// Confirms the helper uses the frame width, not the rendered string length, as the layout width.
@@ -929,7 +986,11 @@ mod tests {
 
         let spec = current_date_layout_spec(&rect, &current_date);
 
-        assert_eq!(spec.width_points, length_to_points(LengthV1::millimeters(50.0)), "Layout width should use frame width.");
+        assert_eq!(
+            spec.width_points,
+            length_to_points(LengthV1::millimeters(50.0)),
+            "Layout width should use frame width."
+        );
     }
 
     /// Confirms the helper preserves alignment and style flags.
@@ -959,11 +1020,19 @@ mod tests {
 
         let spec = current_date_layout_spec(&rect, &current_date);
 
-        assert_eq!(spec.font_family, Some("Serif".to_string()), "Font family should be preserved.");
+        assert_eq!(
+            spec.font_family,
+            Some("Serif".to_string()),
+            "Font family should be preserved."
+        );
         assert!(spec.bold, "Bold should be preserved.");
         assert!(spec.italic, "Italic should be preserved.");
         assert!(spec.underline, "Underline should be preserved.");
-        assert_eq!(spec.alignment, TextAlignmentV1::Right, "Alignment should be preserved.");
+        assert_eq!(
+            spec.alignment,
+            TextAlignmentV1::Right,
+            "Alignment should be preserved."
+        );
     }
 
     /// Confirms the helper preserves the selected font size.
@@ -993,7 +1062,11 @@ mod tests {
 
         let spec = watermark_layout_spec(&rect, &watermark);
 
-        assert_eq!(spec.font_size_pt, length_to_points(LengthV1::millimeters(4.0)), "Font size should be preserved.");
+        assert_eq!(
+            spec.font_size_pt,
+            length_to_points(LengthV1::millimeters(4.0)),
+            "Font size should be preserved."
+        );
     }
 
     /// Confirms the helper preserves alignment and style flags.
@@ -1023,10 +1096,18 @@ mod tests {
 
         let spec = watermark_layout_spec(&rect, &watermark);
 
-        assert_eq!(spec.font_family, Some("Serif".to_string()), "Font family should be preserved.");
+        assert_eq!(
+            spec.font_family,
+            Some("Serif".to_string()),
+            "Font family should be preserved."
+        );
         assert!(spec.bold, "Bold should be preserved.");
         assert!(spec.italic, "Italic should be preserved.");
         assert!(spec.underline, "Underline should be preserved.");
-        assert_eq!(spec.alignment, TextAlignmentV1::Right, "Alignment should be preserved.");
+        assert_eq!(
+            spec.alignment,
+            TextAlignmentV1::Right,
+            "Alignment should be preserved."
+        );
     }
 }

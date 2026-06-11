@@ -134,7 +134,12 @@ mod tests {
         let ref_b0 = PreviewPageRefV1::new("set_b", 0);
         let ref_a2 = PreviewPageRefV1::new("set_a", 2);
 
-        let mut pages = vec![ref_b0.clone(), ref_a2.clone(), ref_a0.clone(), ref_a1.clone()];
+        let mut pages = vec![
+            ref_b0.clone(),
+            ref_a2.clone(),
+            ref_a0.clone(),
+            ref_a1.clone(),
+        ];
         pages.sort();
 
         assert_eq!(pages, vec![ref_a0, ref_a1, ref_a2, ref_b0]);

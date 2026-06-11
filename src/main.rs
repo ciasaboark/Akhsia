@@ -1,7 +1,7 @@
-mod app;
-mod appimage_desktop_integration;
-mod app_settings;
 mod akh_wrapper;
+mod app;
+mod app_settings;
+mod appimage_desktop_integration;
 mod build_info;
 mod connection_storage;
 mod export;

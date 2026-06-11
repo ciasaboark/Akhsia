@@ -1,7 +1,7 @@
 use super::report_layout::{
-    CurrentDateObjectV1, LengthV1, LineObjectV1, PageDefinitionV1, PageLayoutV1,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1,
-    RectV1, StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextStyleV1,
+    CurrentDateObjectV1, LengthV1, LineObjectV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1,
+    PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, StrokeV1,
+    TextAlignmentV1, TextFrameObjectV1, TextStyleV1,
 };
 
 /// Builds the default page layout shell for a report query.
@@ -123,10 +123,10 @@ mod tests {
         assert_eq!(query_table_object.frame.y.value, 96.0);
 
         match &query_table_object.kind {
-                PageObjectKindV1::QueryTable(query_table) => {
-                    assert_eq!(query_table.query_name, "sales");
-                }
-                _ => panic!("expected default page object to be a query table"),
+            PageObjectKindV1::QueryTable(query_table) => {
+                assert_eq!(query_table.query_name, "sales");
+            }
+            _ => panic!("expected default page object to be a query table"),
         }
     }
 
@@ -158,9 +158,12 @@ mod tests {
 
         match &layout.objects[0].kind {
             PageObjectKindV1::TextFrame(text_frame) => {
-                assert_eq!(text_frame.runs, vec![TextRunV1::Literal {
-                    value: "sales".to_string(),
-                }]);
+                assert_eq!(
+                    text_frame.runs,
+                    vec![TextRunV1::Literal {
+                        value: "sales".to_string(),
+                    }]
+                );
             }
             _ => panic!("expected first object to be a literal text frame"),
         }

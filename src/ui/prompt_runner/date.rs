@@ -8,8 +8,8 @@ use crate::state::{PromptDateConfig, ReportPrompt};
 
 use super::format::{
     current_local_date_reference, format_date, parse_date, resolve_beginning_of_week_date,
-    resolve_end_of_week_date, resolve_today_date, resolve_tomorrow_date,
-    resolve_yesterday_date, validate_date_format,
+    resolve_end_of_week_date, resolve_today_date, resolve_tomorrow_date, resolve_yesterday_date,
+    validate_date_format,
 };
 use super::{PromptValueRow, append_help_text, build_error_label, build_prompt_row, set_error};
 

@@ -6,9 +6,13 @@ use relm4::gtk::prelude::*;
 
 use crate::state::{PageLayoutV1, QueryResult};
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    derive_page_render_plan, render_plan_pages,
+};
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
-use crate::ui::workspace::page_layout::renderer::viewer_state::{PreviewViewportStateV1, PreviewZoomPresetV1};
-use crate::ui::workspace::page_layout::renderer::render_plan::{derive_page_render_plan, render_plan_pages};
+use crate::ui::workspace::page_layout::renderer::viewer_state::{
+    PreviewViewportStateV1, PreviewZoomPresetV1,
+};
 
 const PAGE_TILE_WIDTH_PX: i32 = 168;
 const TILE_GAP_PX: i32 = 12;
@@ -22,7 +26,9 @@ pub(crate) fn resolve_zoom_percent(
     report_title: &str,
     viewport: &PreviewViewportStateV1,
 ) -> f64 {
-    let custom_zoom_percent = viewport.custom_zoom_percent.clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
+    let custom_zoom_percent = viewport
+        .custom_zoom_percent
+        .clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
     match viewport.zoom_preset {
         PreviewZoomPresetV1::Custom => custom_zoom_percent,
         PreviewZoomPresetV1::FitWidth => fit_width_zoom_percent(scroller),
@@ -49,7 +55,11 @@ pub(crate) fn fit_page_zoom_percent(
     let mut zoom_percent = ZOOM_MAX_PERCENT;
 
     for page_set in page_sets {
-        let (page_width_pt, page_height_pt) = crate::ui::workspace::page_layout::common::layout_adapter::page_size_points(&page_set.setup, &page_set.page);
+        let (page_width_pt, page_height_pt) =
+            crate::ui::workspace::page_layout::common::layout_adapter::page_size_points(
+                &page_set.setup,
+                &page_set.page,
+            );
         if page_width_pt <= 0.0 || page_height_pt <= 0.0 {
             continue;
         }
@@ -79,7 +89,9 @@ pub(crate) fn fit_set_zoom_percent(
     let widest_columns = page_sets
         .iter()
         .map(|page_set| {
-            let page_count = page_labels_for_page_set(page_set, report_title).len().max(1);
+            let page_count = page_labels_for_page_set(page_set, report_title)
+                .len()
+                .max(1);
             page_count.min(5).max(1)
         })
         .max()
@@ -94,7 +106,11 @@ pub(crate) fn fit_set_zoom_percent(
 }
 
 pub(crate) fn page_card_size_px(page_set: &PageSetSummary, zoom_percent: f64) -> (i32, i32) {
-    let (page_width_pt, page_height_pt) = crate::ui::workspace::page_layout::common::layout_adapter::page_size_points(&page_set.setup, &page_set.page);
+    let (page_width_pt, page_height_pt) =
+        crate::ui::workspace::page_layout::common::layout_adapter::page_size_points(
+            &page_set.setup,
+            &page_set.page,
+        );
     let scale = zoom_percent.max(ZOOM_MIN_PERCENT) / 100.0;
     let page_width_px = (f64::from(PAGE_TILE_WIDTH_PX) * scale).round().max(1.0) as i32;
     let tile_height_px = ((page_height_pt / page_width_pt.max(1.0)) * f64::from(page_width_px))
@@ -184,7 +200,11 @@ mod tests {
         zoom_percent.clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT)
     }
 
-    fn fit_set_zoom_percent_mock(width: i32, _page_sets: &[PageSetSummary], _report_title: &str) -> f64 {
+    fn fit_set_zoom_percent_mock(
+        width: i32,
+        _page_sets: &[PageSetSummary],
+        _report_title: &str,
+    ) -> f64 {
         let content_width = f64::from(width) - f64::from(PREVIEW_MARGIN_PX * 2);
         let widest_columns = 1;
         let row_width = f64::from(PAGE_TILE_WIDTH_PX) * widest_columns as f64

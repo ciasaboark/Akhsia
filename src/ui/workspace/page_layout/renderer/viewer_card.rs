@@ -12,7 +12,10 @@ use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
 
 const PULSE_INTERVAL_MS: u32 = 500;
 
-pub(crate) fn placeholder_page_tile_css_classes(is_focused: bool, is_selected: bool) -> Vec<&'static str> {
+pub(crate) fn placeholder_page_tile_css_classes(
+    is_focused: bool,
+    is_selected: bool,
+) -> Vec<&'static str> {
     let mut classes = vec!["page-layout-renderer-page"];
 
     if is_selected {
@@ -102,7 +105,11 @@ pub(crate) fn install_page_click_handler(
     tile.add_controller(gesture);
 }
 
-pub(crate) fn apply_placeholder_page_tile_state(tile: &gtk::Frame, is_focused: bool, is_selected: bool) {
+pub(crate) fn apply_placeholder_page_tile_state(
+    tile: &gtk::Frame,
+    is_focused: bool,
+    is_selected: bool,
+) {
     tile.remove_css_class("page-layout-renderer-page-selected");
     tile.remove_css_class("page-layout-renderer-page-focused");
 
@@ -143,15 +150,31 @@ mod tests {
         assert_eq!(classes, vec!["page-layout-renderer-page"]);
 
         let classes = placeholder_page_tile_css_classes(true, false);
-        assert_eq!(classes, vec!["page-layout-renderer-page", "page-layout-renderer-page-focused"]);
+        assert_eq!(
+            classes,
+            vec![
+                "page-layout-renderer-page",
+                "page-layout-renderer-page-focused"
+            ]
+        );
 
         let classes = placeholder_page_tile_css_classes(false, true);
-        assert_eq!(classes, vec!["page-layout-renderer-page", "page-layout-renderer-page-selected"]);
+        assert_eq!(
+            classes,
+            vec![
+                "page-layout-renderer-page",
+                "page-layout-renderer-page-selected"
+            ]
+        );
 
         let classes = placeholder_page_tile_css_classes(true, true);
         assert_eq!(
             classes,
-            vec!["page-layout-renderer-page", "page-layout-renderer-page-selected", "page-layout-renderer-page-focused"]
+            vec![
+                "page-layout-renderer-page",
+                "page-layout-renderer-page-selected",
+                "page-layout-renderer-page-focused"
+            ]
         );
     }
 }

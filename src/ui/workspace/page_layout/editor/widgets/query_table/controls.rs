@@ -7,15 +7,15 @@ use relm4::gtk::prelude::*;
 use crate::app_settings::{TableTextStylePreference, TextStyleConfig};
 use crate::state::{EditHistory, PageObjectV1};
 use crate::ui::font_style_widget::{
-    apply_text_style_patch_with_capabilities, build_text_style_widget, TextStyleWidgetCapabilities,
+    TextStyleWidgetCapabilities, apply_text_style_patch_with_capabilities, build_text_style_widget,
 };
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
-use crate::ui::workspace::page_layout::editor::inspector::field_label;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::child::{
-    update_query_table_child_styles, QueryTableChildSelectionV1,
-};
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
+use crate::ui::workspace::page_layout::editor::inspector::field_label;
 use crate::ui::workspace::page_layout::editor::selection::SelectionPropertyStateV1;
+use crate::ui::workspace::page_layout::editor::widgets::query_table::child::{
+    QueryTableChildSelectionV1, update_query_table_child_styles,
+};
 
 /// Builds the query-table text styling controls and the background color row.
 pub(crate) fn append_query_table_style_controls(

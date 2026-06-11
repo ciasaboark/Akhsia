@@ -44,6 +44,6 @@ impl CurrentQueryColumnV1 {
 }
 
 pub(crate) use crate::ui::workspace::page_layout::common::query_table_matching::{
-    match_query_column, reconcile_query_table_columns, refresh_query_table_columns,
-    saved_query_table_column_from_current, stable_query_column_key, QueryColumnMatchV1,
+    QueryColumnMatchV1, match_query_column, reconcile_query_table_columns,
+    refresh_query_table_columns, saved_query_table_column_from_current, stable_query_column_key,
 };

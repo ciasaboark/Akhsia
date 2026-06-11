@@ -5,30 +5,32 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
-use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
-use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label,
-};
-use crate::ui::workspace::page_layout::editor::{
-    record_page_editor_edit, EditorViewportState, PageEditorEdit, MIN_OBJECT_SIZE_PT,
-};
-use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::image_support::{
     file_name_for_path, get_image_display_path, guess_image_mime_type, image_source_hash,
 };
 use crate::state::{
-    EditHistory, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1, PageFrameV1,
-    PageObjectKindV1, PageObjectV1, ReportAttachmentsV1, ReportAssetsV1,
+    EditHistory, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1, PageFrameV1, PageObjectKindV1,
+    PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
+};
+use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
+use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
+use crate::ui::workspace::page_layout::editor::geometry_controls;
+use crate::ui::workspace::page_layout::editor::inspector::{
+    build_delete_object_button, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
+use crate::ui::workspace::page_layout::editor::{
+    EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
+};
 
 /// Builds the inspector controls for an image page object.
 pub(crate) fn build_image_frame_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>>,
+    selection_state: Rc<
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+    >,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     report_file_path: Option<&Path>,

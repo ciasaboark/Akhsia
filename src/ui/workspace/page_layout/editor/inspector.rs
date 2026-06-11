@@ -7,19 +7,17 @@ use relm4::gtk::prelude::*;
 
 use crate::state::{
     EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, QueryTableFrameObjectV1,
-    ReportAttachmentsV1, ReportAssetsV1, TextFrameObjectV1,
+    ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::widgets::current_date::build_current_date_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
+use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 
-use super::{
-    EditorViewportState, PageEditorEdit, record_page_editor_edit, set_object_frame,
-};
 use super::selection::{SelectionPropertyStateV1, SelectionStateV1};
+use super::{EditorViewportState, PageEditorEdit, record_page_editor_edit, set_object_frame};
 
 /// Shows the empty editor sidebar when no editable object is selected.
 pub(crate) fn show_empty_inspector(host: &gtk::Box) {
@@ -275,7 +273,10 @@ fn show_multi_object_inspector(
     title.set_xalign(0.0);
     root.append(&title);
 
-    let count = gtk::Label::new(Some(&format!("{} widgets selected", selected_objects.len())));
+    let count = gtk::Label::new(Some(&format!(
+        "{} widgets selected",
+        selected_objects.len()
+    )));
     count.set_xalign(0.0);
     count.add_css_class("dim-label");
     root.append(&count);
@@ -455,7 +456,9 @@ fn update_multi_widget_frames(
     {
         let objects_snapshot = objects.borrow();
         for widget_id in widget_ids {
-            let Some(object) = objects_snapshot.iter().find(|object| object.id == *widget_id)
+            let Some(object) = objects_snapshot
+                .iter()
+                .find(|object| object.id == *widget_id)
             else {
                 continue;
             };

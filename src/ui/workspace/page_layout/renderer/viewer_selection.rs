@@ -3,7 +3,9 @@ use std::rc::Rc;
 
 use relm4::gtk;
 
-use crate::ui::workspace::page_layout::renderer::viewer_state::{PreviewCanvasStateV1, PreviewPageRefV1};
+use crate::ui::workspace::page_layout::renderer::viewer_state::{
+    PreviewCanvasStateV1, PreviewPageRefV1,
+};
 
 pub(crate) enum PreviewClickActionV1 {
     SelectSingle,
@@ -21,7 +23,10 @@ pub(crate) fn resolve_click_action(modifiers: gtk::gdk::ModifierType) -> Preview
     }
 }
 
-pub(crate) fn ordered_page_index(ordered_pages: &[PreviewPageRefV1], page: &PreviewPageRefV1) -> Option<usize> {
+pub(crate) fn ordered_page_index(
+    ordered_pages: &[PreviewPageRefV1],
+    page: &PreviewPageRefV1,
+) -> Option<usize> {
     ordered_pages.iter().position(|p| p == page)
 }
 
@@ -32,7 +37,10 @@ pub(crate) fn select_single_page(state: &mut PreviewCanvasStateV1, clicked_page:
     state.selection.selection_anchor = Some(clicked_page);
 }
 
-pub(crate) fn toggle_page_selection(state: &mut PreviewCanvasStateV1, clicked_page: PreviewPageRefV1) {
+pub(crate) fn toggle_page_selection(
+    state: &mut PreviewCanvasStateV1,
+    clicked_page: PreviewPageRefV1,
+) {
     let is_selected = state.selection.selected_pages.contains(&clicked_page);
 
     if is_selected {
