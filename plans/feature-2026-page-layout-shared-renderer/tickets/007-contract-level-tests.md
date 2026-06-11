@@ -14,12 +14,12 @@ Add the integration-style tests that prove the shared renderer contract types wo
 
 ## Checklist
 
-- [ ] Create the renderer contract test module.
-- [ ] Add the module hook from `renderer/mod.rs`.
-- [ ] Add the dummy registry, dummy widget renderer, and recording sink used by the integration tests.
-- [ ] Add the contract-level integration tests.
-- [ ] Add doc comments on the test helpers where they are not obvious.
-- [ ] Commit the changes after verification.
+- [x] Create the renderer contract test module.
+- [x] Add the module hook from `renderer/mod.rs`.
+- [x] Add the dummy registry, dummy widget renderer, and recording sink used by the integration tests.
+- [x] Add the contract-level integration tests.
+- [x] Add doc comments on the test helpers where they are not obvious.
+- [x] Commit the changes after verification.
 
 ## Tests
 
