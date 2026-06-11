@@ -14,12 +14,12 @@ Add the shared page renderer helpers that select the correct derived page slice 
 
 ## Checklist
 
-- [ ] Add the page-target resolution helper.
-- [ ] Add the deterministic widget-order helper.
-- [ ] Keep the ordering aligned with the existing render-plan rules.
-- [ ] Add doc comments on the helpers.
-- [ ] Add unit tests for target resolution and ordering.
-- [ ] Commit the changes after verification.
+- [x] Add the page-target resolution helper.
+- [x] Add the deterministic widget-order helper.
+- [x] Keep the ordering aligned with the existing render-plan rules.
+- [x] Add doc comments on the helpers.
+- [x] Add unit tests for target resolution and ordering.
+- [x] Commit the changes after verification.
 
 ## Tests
 
