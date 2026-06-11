@@ -26,12 +26,12 @@ Add the query-table helpers that resolve the active horizontal and vertical slic
 
 ## Checklist
 
-- [ ] Add the new query-table slice context type.
-- [ ] Add the helper that resolves one page index to one column/row slice pair.
-- [ ] Keep the existing one-dimensional pagination helpers intact.
-- [ ] Add doc comments on the new type and helper.
-- [ ] Add unit tests for slice resolution and rejection behavior.
-- [ ] Commit the changes after verification.
+- [x] Add the new query-table slice context type.
+- [x] Add the helper that resolves one page index to one column/row slice pair.
+- [x] Keep the existing one-dimensional pagination helpers intact.
+- [x] Add doc comments on the new type and helper.
+- [x] Add unit tests for slice resolution and rejection behavior.
+- [x] Commit the changes after verification.
 
 ## Tests
 

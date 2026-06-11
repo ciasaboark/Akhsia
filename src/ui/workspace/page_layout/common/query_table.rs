@@ -223,6 +223,79 @@ fn normalized_column_width(column: &QueryTableColumnV1) -> f64 {
     }
 }
 
+/// Context for one slice of a query table that spans multiple page targets.
+///
+/// This context is used by query-table widgets that can overflow
+/// across multiple physical page slices. It carries information about
+/// which horizontal and vertical slice is being rendered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryTableSliceContextV1<'a> {
+    /// Zero-based column slice index.
+    pub column_slice_index: usize,
+    /// Total number of column slices for this table.
+    pub column_slice_count: usize,
+    /// Zero-based row slice index.
+    pub row_slice_index: usize,
+    /// Total number of row slices for this table.
+    pub row_slice_count: usize,
+    /// Columns in this column slice.
+    pub columns: Vec<&'a QueryTableColumnV1>,
+    /// Rows in this row slice.
+    pub rows: Vec<&'a ResultRow>,
+}
+
+/// Returns the query-table slice context for a given page index.
+///
+/// This helper resolves which column and row slice corresponds to the given
+/// zero-based page index, combining horizontal and vertical pagination.
+///
+/// # Arguments
+///
+/// * `columns` - The query-table columns to paginate horizontally.
+/// * `rows` - The query-table rows to paginate vertically.
+/// * `table_width_points` - The total width available for the table.
+/// * `table_height_points` - The total height available for the table.
+/// * `page_index` - Zero-based page index to resolve.
+///
+/// # Returns
+///
+/// Returns `Some(QueryTableSliceContextV1)` when the page index is valid,
+/// or `None` when the page index exceeds the available slice combinations.
+pub fn query_table_slice_context_for_page_index<'a>(
+    columns: &'a [QueryTableColumnV1],
+    rows: &'a [ResultRow],
+    table_width_points: f64,
+    table_height_points: f64,
+    page_index: usize,
+) -> Option<QueryTableSliceContextV1<'a>> {
+    let column_slices = paginate_query_table_columns(columns, table_width_points);
+    let row_slices = paginate_query_table_rows(rows, table_height_points);
+
+    let column_slice_count = column_slices.len();
+    let row_slice_count = row_slices.len();
+
+    if column_slice_count == 0 || row_slice_count == 0 {
+        return None;
+    }
+
+    let total_slices = column_slice_count * row_slice_count;
+    if page_index >= total_slices {
+        return None;
+    }
+
+    let column_slice_index = page_index % column_slice_count;
+    let row_slice_index = page_index / column_slice_count;
+
+    Some(QueryTableSliceContextV1 {
+        column_slice_index,
+        column_slice_count,
+        row_slice_index,
+        row_slice_count,
+        columns: column_slices[column_slice_index].clone(),
+        rows: row_slices[row_slice_index].clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +765,90 @@ mod tests {
                 .collect(),
             row_count: 5,
         }
+    }
+
+    /// Confirms the helper maps a valid page index to the correct column and row slice.
+    #[test]
+    fn query_table_slice_context_for_page_index_resolves_column_and_row_slices() {
+        let columns = vec![
+            query_column("a", 100.0),
+            query_column("b", 100.0),
+            query_column("c", 100.0),
+        ];
+        let rows = (0..6)
+            .map(|index| ResultRow {
+                values: vec![
+                    ResultCell::value(format!("row-{index}-a")),
+                    ResultCell::value(format!("row-{index}-b")),
+                ],
+            })
+            .collect::<Vec<_>>();
+
+        // 2 column slices (100+100 fits, 100 goes to next page) x 2 row slices (6 rows / 3 per page) = 4 total pages
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
+
+        assert_eq!(context.column_slice_index, 0);
+        assert_eq!(context.row_slice_index, 0);
+        assert_eq!(context.column_slice_count, 2);
+        assert_eq!(context.row_slice_count, 2);
+        assert_eq!(context.columns.len(), 2);
+        assert_eq!(context.rows.len(), 3);
+
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 1).unwrap();
+
+        assert_eq!(context.column_slice_index, 1);
+        assert_eq!(context.row_slice_index, 0);
+        assert_eq!(context.columns.len(), 1);
+
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 2).unwrap();
+
+        assert_eq!(context.column_slice_index, 0);
+        assert_eq!(context.row_slice_index, 1);
+        assert_eq!(context.rows.len(), 3);
+    }
+
+    /// Confirms the helper reports the total number of column and row slices.
+    #[test]
+    fn query_table_slice_context_for_page_index_reports_the_column_and_row_slice_counts() {
+        let columns = vec![
+            query_column("a", 100.0),
+            query_column("b", 100.0),
+            query_column("c", 100.0),
+        ];
+        let rows = (0..9)
+            .map(|index| ResultRow {
+                values: vec![
+                    ResultCell::value(format!("row-{index}-a")),
+                    ResultCell::value(format!("row-{index}-b")),
+                ],
+            })
+            .collect::<Vec<_>>();
+
+        // 2 column slices x 3 row slices (9 rows / 3 per page) = 6 total pages
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0).unwrap();
+
+        assert_eq!(context.column_slice_count, 2);
+        assert_eq!(context.row_slice_count, 3);
+    }
+
+    /// Confirms the helper returns None for out-of-range page indexes.
+    #[test]
+    fn query_table_slice_context_for_page_index_returns_none_for_out_of_range_page_indexes() {
+        let columns = vec![query_column("a", 100.0)];
+        let rows = (0..2)
+            .map(|index| ResultRow {
+                values: vec![ResultCell::value(format!("row-{index}-a"))],
+            })
+            .collect::<Vec<_>>();
+
+        // 1 column slice x 1 row slice = 1 total page (rows.chunks creates at least 1 chunk)
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 0);
+        assert!(context.is_some());
+
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 1);
+        assert!(context.is_none());
+
+        let context = query_table_slice_context_for_page_index(&columns, &rows, 200.0, 100.0, 10);
+        assert!(context.is_none());
     }
 }

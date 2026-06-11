@@ -8,8 +8,8 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10
-- Completed: tickets 001-011
-- Next ticket: 012
+- Completed: tickets 001-012
+- Next ticket: 013
 - Updated: plan README with completion status
 
 ## Goal
