@@ -22,11 +22,11 @@ Add the helper methods on `PageRenderContextV1` that later widget renderers will
 
 ## Checklist
 
-- [ ] Add the accessor methods on `PageRenderContextV1`.
-- [ ] Keep the methods backend-neutral and read-only.
-- [ ] Add doc comments on the methods.
-- [ ] Add unit tests for the accessors.
-- [ ] Commit the changes after verification.
+- [x] Add the accessor methods on `PageRenderContextV1`.
+- [x] Keep the methods backend-neutral and read-only.
+- [x] Add doc comments on the methods.
+- [x] Add unit tests for the accessors.
+- [x] Commit the changes after verification.
 
 ## Tests
 
