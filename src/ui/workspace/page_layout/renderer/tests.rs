@@ -1860,62 +1860,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         use crate::ui::workspace::page_layout::renderer::render_plan::{
             PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
         };
-
-        /// A widget renderer that simulates a legacy preview path
-        struct LegacyPreviewWidgetV1 {
-            object_id: String,
-        }
-
-        impl LegacyPreviewWidgetV1 {
-            fn new(id: impl Into<String>) -> Self {
-                Self { object_id: id.into() }
-            }
-        }
-
-        impl PageRenderableWidgetV1 for LegacyPreviewWidgetV1 {
-            fn render(
-                &self,
-                _context: &PageRenderContextV1,
-                _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
-                draw_sink: &mut dyn PageRenderDrawSinkV1,
-            ) {
-                // Legacy preview path - draws a simple rectangle
-                draw_sink.draw_rect(RectV1::new(
-                    LengthV1::points(0.0),
-                    LengthV1::points(0.0),
-                    LengthV1::points(100.0),
-                    LengthV1::points(50.0),
-                ));
-            }
-        }
-
-        /// A widget renderer that simulates a legacy PDF path
-        struct LegacyPdfWidgetV1 {
-            object_id: String,
-        }
-
-        impl LegacyPdfWidgetV1 {
-            fn new(id: impl Into<String>) -> Self {
-                Self { object_id: id.into() }
-            }
-        }
-
-        impl PageRenderableWidgetV1 for LegacyPdfWidgetV1 {
-            fn render(
-                &self,
-                _context: &PageRenderContextV1,
-                _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
-                draw_sink: &mut dyn PageRenderDrawSinkV1,
-            ) {
-                // Legacy PDF path - draws a text label
-                draw_sink.draw_text(
-                    &self.object_id,
-                    LengthV1::points(10.0),
-                    LengthV1::points(10.0),
-                    LengthV1::points(12.0),
-                );
-            }
-        }
+        use crate::ui::workspace::page_layout::renderer::widget_dispatch::render_page_widget_with_legacy_fallback;
 
         /// A widget renderer that uses the new shared contract
         struct SharedContractWidgetV1 {
@@ -1947,9 +1892,14 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         }
 
         /// Confirms legacy preview and PDF paths remain available during migration
+        ///
+        /// This test verifies that unmigrated widgets (those without registry renderers)
+        /// can still be rendered through the legacy fallback bridge. The test uses
+        /// an empty registry so all widgets fall back to the legacy implementation.
         #[test]
         fn migration_safety_integration_keeps_legacy_preview_and_pdf_paths_available() {
-            // Create a plan with widgets using legacy paths
+            // Create a plan with widgets that will use legacy fallback
+            // (no registry renderers registered, so fallback bridge handles them)
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
@@ -2006,27 +1956,24 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             };
 
             let target = PageRenderTargetV1::new("page-1", 0, 0);
-            let mut registry = PageRenderableWidgetRegistryV1::new();
-            registry.insert(
-                PageRenderWidgetKindV1::ImageFrame,
-                Box::new(LegacyPreviewWidgetV1::new("legacy-preview-widget")),
-            );
-            registry.insert(
-                PageRenderWidgetKindV1::TextFrame,
-                Box::new(LegacyPdfWidgetV1::new("legacy-pdf-widget")),
-            );
+            // Empty registry - all widgets use legacy fallback bridge
+            let registry = PageRenderableWidgetRegistryV1::new();
             let mut sink = PageRenderDrawSinkRecordingV1::new();
 
             // Render the page
             let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
-            // Verify both legacy widgets were rendered
+            // Verify both widgets were rendered through legacy fallback
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
             assert_eq!(sink.operations().len(), 2);
         }
 
         /// Confirms shared and legacy paths can coexist in the same plan
+        ///
+        /// This test verifies that migrated widgets (with registry renderers) and
+        /// unmigrated widgets (falling back to legacy bridge) can coexist in the
+        /// same plan without conflict.
         #[test]
         fn migration_safety_integration_allows_shared_and_legacy_paths_to_coexist() {
             // Create a plan with both migrated (shared) and unmigrated (legacy) widgets
@@ -2081,7 +2028,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                             page_count: 1,
                             page_index: 0,
                         },
-                        // Unmigrated widget using legacy path
+                        // Unmigrated widget using legacy fallback bridge
                         PageRenderWidgetV1 {
                             object_id: "legacy-widget".to_string(),
                             z_index: 1,
@@ -2124,15 +2071,13 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             );
 
             let target = PageRenderTargetV1::new("page-1", 0, 0);
+            // Only register the QueryTable renderer; ImageFrame uses legacy fallback
             let mut registry = PageRenderableWidgetRegistryV1::new();
             registry.insert(
                 PageRenderWidgetKindV1::QueryTable,
                 Box::new(SharedContractWidgetV1::new("shared-widget")),
             );
-            registry.insert(
-                PageRenderWidgetKindV1::ImageFrame,
-                Box::new(LegacyPreviewWidgetV1::new("legacy-widget")),
-            );
+            // ImageFrame is NOT registered - it will use legacy fallback bridge
             let mut sink = PageRenderDrawSinkRecordingV1::new();
 
             // Render the page
@@ -2145,6 +2090,10 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         }
 
         /// Confirms the plan does not force all-at-once migration
+        ///
+        /// This test verifies that a plan can render successfully even when only
+        /// some widgets have registry renderers. The unmigrated widgets fall back
+        /// to the legacy bridge.
         #[test]
         fn migration_safety_integration_does_not_force_an_all_at_once_widget_migration() {
             // Create a plan with only one migrated widget - the rest use legacy
@@ -2199,7 +2148,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                             page_count: 1,
                             page_index: 0,
                         },
-                        // Multiple legacy widgets
+                        // Multiple legacy widgets using fallback bridge
                         PageRenderWidgetV1 {
                             object_id: "legacy-widget-1".to_string(),
                             z_index: 1,
@@ -2246,6 +2195,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                             page_count: 1,
                             page_index: 0,
                         },
+
                     ],
                 }],
             };
@@ -2265,15 +2215,13 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             );
 
             let target = PageRenderTargetV1::new("page-1", 0, 0);
+            // Only register QueryTable; ImageFrame widgets use legacy fallback
             let mut registry = PageRenderableWidgetRegistryV1::new();
             registry.insert(
                 PageRenderWidgetKindV1::QueryTable,
                 Box::new(SharedContractWidgetV1::new("shared-widget")),
             );
-            registry.insert(
-                PageRenderWidgetKindV1::ImageFrame,
-                Box::new(LegacyPreviewWidgetV1::new("legacy-widget")),
-            );
+            // ImageFrame is NOT registered - it will use legacy fallback bridge
             let mut sink = PageRenderDrawSinkRecordingV1::new();
 
             // Render the page - should work even though only 1 of 3 widgets is migrated
