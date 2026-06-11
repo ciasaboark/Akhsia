@@ -1,9 +1,11 @@
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
-use crate::image_support::{decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source};
+use crate::image_support::{
+    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
+};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
-    PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1,
-    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
+    PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1,
+    TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
@@ -11,31 +13,50 @@ use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
-use crate::ui::workspace::page_layout::common::layout_adapter::{
-    page_size_points, PageSetSummary,
-};
+use crate::ui::workspace::page_layout::common::layout_adapter::{PageSetSummary, page_size_points};
 use crate::ui::workspace::page_layout::common::text_layout::{
-    build_pango_text_layout, pango_text_vertical_offset, PangoTextLayoutSpec,
+    PangoTextLayoutSpec, build_pango_text_layout, pango_text_vertical_offset,
 };
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
+use crate::ui::workspace::page_layout::renderer::page_renderer::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 use pangocairo::functions as pangocairo;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
-pub(crate) fn build_thumbnail(
-    page_set: &PageSetSummary,
-    report_title: &str,
-) -> gtk::Widget {
+pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
     if let Some(widget) = build_pdf_thumbnail(page_set, report_title) {
         return widget;
     }
 
     build_fallback_thumbnail(page_set, report_title)
+}
+
+/// Builds a preview widget from one shared render result.
+pub(crate) fn render_page_result_to_preview_widget(result: &PageRenderResultV1) -> gtk::Widget {
+    let (page_width, page_height) = page_size_points(
+        &result.page_setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
+    let width = page_width.ceil() as i32;
+    let height = page_height.ceil() as i32;
+    let result = result.clone();
+
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(width);
+    area.set_content_height(height);
+    area.set_width_request(width);
+    area.set_height_request(height);
+    area.set_draw_func(move |_widget, context, _, _| {
+        render_page_result_to_preview_cairo(context, &result);
+    });
+
+    area.upcast()
 }
 
 /// Builds the preferred PDF-backed thumbnail preview.
@@ -149,6 +170,140 @@ fn draw_page_set(
     }
 }
 
+/// Replays one shared render result into the supplied Cairo context.
+pub(crate) fn render_page_result_to_preview_cairo(
+    context: &gtk::cairo::Context,
+    result: &PageRenderResultV1,
+) {
+    let (page_width, page_height) = page_size_points(
+        &result.page_setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
+    draw_page_result_background(context, &result.page_setup, page_width, page_height);
+    draw_page_result_border(context, page_width, page_height);
+    draw_page_result_label(context, &result.page_label, page_height);
+    replay_page_render_operations(context, &result.operations, page_height);
+}
+
+/// Applies the result page background color, or white if none is configured.
+fn draw_page_result_background(
+    context: &gtk::cairo::Context,
+    page_setup: &crate::state::PageSetupV1,
+    page_width: f64,
+    page_height: f64,
+) {
+    if let Some(color) = &page_setup.background_color {
+        if let Some((red, green, blue, _alpha)) = parse_hex_color(color) {
+            context.set_source_rgb(red, green, blue);
+            context.rectangle(0.0, 0.0, page_width, page_height);
+            let _ = context.fill();
+            return;
+        }
+    }
+
+    context.set_source_rgb(1.0, 1.0, 1.0);
+    context.rectangle(0.0, 0.0, page_width, page_height);
+    let _ = context.fill();
+}
+
+/// Draws the result page border.
+fn draw_page_result_border(context: &gtk::cairo::Context, page_width: f64, page_height: f64) {
+    context.set_source_rgb(0.72, 0.72, 0.72);
+    context.rectangle(0.0, 0.0, page_width, page_height);
+    let _ = context.stroke();
+}
+
+/// Draws the result page label in the upper-left corner.
+fn draw_page_result_label(context: &gtk::cairo::Context, label: &str, page_height: f64) {
+    context.set_source_rgb(0.12, 0.13, 0.14);
+    context.select_font_face(
+        "Sans",
+        gtk::cairo::FontSlant::Normal,
+        gtk::cairo::FontWeight::Normal,
+    );
+    context.set_font_size(12.0);
+    context.move_to(12.0, page_height - 12.0);
+    let _ = context.show_text(label);
+}
+
+/// Replays recorded shared draw operations into the Cairo preview context.
+fn replay_page_render_operations(
+    context: &gtk::cairo::Context,
+    operations: &[PageRenderDrawOperationV1],
+    page_height: f64,
+) {
+    let mut clip_active = false;
+
+    for operation in operations {
+        match operation {
+            PageRenderDrawOperationV1::ClipRect(rect) => {
+                if clip_active {
+                    let _ = context.restore();
+                }
+                let rect = scaled_rect(rect, 1.0);
+                let _ = context.save();
+                context.rectangle(rect.x, rect.y, rect.width, rect.height);
+                context.clip();
+                clip_active = true;
+            }
+            PageRenderDrawOperationV1::Text {
+                text,
+                x,
+                y,
+                font_size,
+            } => {
+                context.set_source_rgb(0.12, 0.13, 0.14);
+                context.select_font_face(
+                    "Sans",
+                    gtk::cairo::FontSlant::Normal,
+                    gtk::cairo::FontWeight::Normal,
+                );
+                context.set_font_size(length_to_points(*font_size));
+                context.move_to(length_to_points(*x), page_height - length_to_points(*y));
+                let _ = context.show_text(text);
+            }
+            PageRenderDrawOperationV1::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                line_width,
+            } => {
+                context.set_source_rgb(0.12, 0.13, 0.14);
+                context.set_line_width(length_to_points(*line_width).max(1.0));
+                context.move_to(length_to_points(*x1), page_height - length_to_points(*y1));
+                context.line_to(length_to_points(*x2), page_height - length_to_points(*y2));
+                let _ = context.stroke();
+            }
+            PageRenderDrawOperationV1::Rect(rect) => {
+                let rect = scaled_rect(rect, 1.0);
+                context.set_source_rgb(0.88, 0.88, 0.88);
+                context.rectangle(rect.x, rect.y, rect.width, rect.height);
+                let _ = context.fill_preserve();
+                context.set_source_rgb(0.42, 0.42, 0.42);
+                context.set_line_width(1.0);
+                let _ = context.stroke();
+            }
+            PageRenderDrawOperationV1::Image { rect, .. } => {
+                let rect = scaled_rect(rect, 1.0);
+                context.set_source_rgb(0.90, 0.90, 0.90);
+                context.rectangle(rect.x, rect.y, rect.width, rect.height);
+                let _ = context.fill_preserve();
+                context.set_source_rgb(0.42, 0.42, 0.42);
+                context.set_line_width(1.0);
+                let _ = context.stroke();
+                context.set_source_rgb(0.42, 0.42, 0.42);
+                context.move_to(rect.x + 4.0, rect.y + 14.0);
+                let _ = context.show_text("Image");
+            }
+        }
+    }
+
+    if clip_active {
+        let _ = context.restore();
+    }
+}
+
 /// Draws the paper background, border, and shadow for one physical page.
 fn draw_page_shell(context: &gtk::cairo::Context, page_width: f64, page_height: f64, scale: f64) {
     let width = page_width * scale;
@@ -205,7 +360,14 @@ fn draw_page_object(
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_text_frame(context, &rect, text_frame, report_title, scale, pango_context);
+            draw_text_frame(
+                context,
+                &rect,
+                text_frame,
+                report_title,
+                scale,
+                pango_context,
+            );
         }
         PageObjectKindV1::CurrentDate(current_date) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
@@ -229,7 +391,14 @@ fn draw_page_object(
         }
         PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
-            draw_image_frame(context, &rect, image_frame, assets, attachments, report_file_path);
+            draw_image_frame(
+                context,
+                &rect,
+                image_frame,
+                assets,
+                attachments,
+                report_file_path,
+            );
         }
     }
 }
@@ -396,7 +565,8 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path) else {
+    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path)
+    else {
         return;
     };
     let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
@@ -505,7 +675,9 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1, WatermarkPresetV1};
+    use crate::state::{
+        LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1, WatermarkPresetV1,
+    };
     use relm4::gtk;
     use relm4::gtk::prelude::*;
 

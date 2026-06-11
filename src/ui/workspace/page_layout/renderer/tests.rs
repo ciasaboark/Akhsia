@@ -1,12 +1,22 @@
 //! Integration tests for the shared renderer contract.
 
-use super::page_renderer::{render_page_layout_target, PageRenderResultV1};
+use super::page_renderer::{PageRenderResultV1, render_page_layout_target};
+use super::pdf::render_page_result_to_pdf_bytes;
+use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
-use super::render_target::{page_render_page_for_target, validate_page_render_target, PageRenderTargetV1};
+use super::render_target::{
+    PageRenderTargetV1, page_render_page_for_target, validate_page_render_target,
+};
 use super::widget_dispatch::PageRenderableWidgetRegistryV1;
-use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1, PageRenderableWidgetV1};
-use crate::state::{ImageFrameObjectV1, LengthV1, RectV1};
-use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderWidgetKindV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetV1};
+use super::widget_render_contract::{
+    PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
+    PageRenderableWidgetV1,
+};
+use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+};
+use relm4::gtk;
 
 /// Dummy widget renderer for testing.
 pub(crate) struct DummyWidgetRendererV1;
@@ -28,10 +38,52 @@ impl PageRenderableWidgetV1 for DummyWidgetRendererV1 {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_shared_render_result() -> PageRenderResultV1 {
+        PageRenderResultV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            continuation_index: 0,
+            page_label: "Page 1".to_string(),
+            page_setup: PageSetupV1::default(),
+            page_bounds: RectV1::new(
+                LengthV1::points(18.0),
+                LengthV1::points(18.0),
+                LengthV1::points(576.0),
+                LengthV1::points(756.0),
+            ),
+            operations: vec![
+                PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(18.0),
+                    LengthV1::points(18.0),
+                    LengthV1::points(120.0),
+                    LengthV1::points(48.0),
+                )),
+                PageRenderDrawOperationV1::Text {
+                    text: "Hello".to_string(),
+                    x: LengthV1::points(24.0),
+                    y: LengthV1::points(42.0),
+                    font_size: LengthV1::points(12.0),
+                },
+                PageRenderDrawOperationV1::Line {
+                    x1: LengthV1::points(18.0),
+                    y1: LengthV1::points(96.0),
+                    x2: LengthV1::points(138.0),
+                    y2: LengthV1::points(96.0),
+                    line_width: LengthV1::points(1.0),
+                },
+                PageRenderDrawOperationV1::Rect(RectV1::new(
+                    LengthV1::points(18.0),
+                    LengthV1::points(108.0),
+                    LengthV1::points(120.0),
+                    LengthV1::points(36.0),
+                )),
+            ],
+        }
+    }
 
     #[test]
     fn shared_renderer_contract_rejects_invalid_targets_before_widget_rendering() {
@@ -340,9 +392,15 @@ mod tests {
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn { name: "field1".to_string() },
-                crate::state::ResultColumn { name: "field2".to_string() },
-                crate::state::ResultColumn { name: "field3".to_string() },
+                crate::state::ResultColumn {
+                    name: "field1".to_string(),
+                },
+                crate::state::ResultColumn {
+                    name: "field2".to_string(),
+                },
+                crate::state::ResultColumn {
+                    name: "field3".to_string(),
+                },
             ],
             rows,
             row_count: 6,
@@ -517,9 +575,15 @@ mod tests {
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn { name: "field1".to_string() },
-                crate::state::ResultColumn { name: "field2".to_string() },
-                crate::state::ResultColumn { name: "field3".to_string() },
+                crate::state::ResultColumn {
+                    name: "field1".to_string(),
+                },
+                crate::state::ResultColumn {
+                    name: "field2".to_string(),
+                },
+                crate::state::ResultColumn {
+                    name: "field3".to_string(),
+                },
             ],
             rows,
             row_count: 6,
@@ -597,7 +661,9 @@ mod tests {
     #[test]
     fn widget_render_contract_integration_renders_a_simple_widget_through_the_registry() {
         // Import the widget dispatch module
-        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{PageRenderableWidgetRegistryV1, render_page_widget};
+        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
+            PageRenderableWidgetRegistryV1, render_page_widget,
+        };
 
         // A test widget that records its render calls
         struct TestWidgetV1;
@@ -609,7 +675,12 @@ mod tests {
                 _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
                 draw_sink: &mut dyn PageRenderDrawSinkV1,
             ) {
-                draw_sink.draw_text("TestWidget", LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+                draw_sink.draw_text(
+                    "TestWidget",
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
             }
         }
 
@@ -672,7 +743,7 @@ mod tests {
         // Render using registry
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
-        
+
         assert!(result.is_ok());
         assert_eq!(sink.operations().len(), 1);
         matches!(sink.operations()[0], PageRenderDrawOperationV1::Text { .. });
@@ -681,7 +752,9 @@ mod tests {
     #[test]
     fn widget_render_contract_integration_renders_an_overflow_widget_with_slice_context() {
         // Import the widget dispatch module
-        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{PageRenderableWidgetRegistryV1, render_page_widget};
+        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
+            PageRenderableWidgetRegistryV1, render_page_widget,
+        };
 
         // A test widget that uses slice context
         struct OverflowWidgetV1;
@@ -694,8 +767,17 @@ mod tests {
                 draw_sink: &mut dyn PageRenderDrawSinkV1,
             ) {
                 // Use slice context to determine which portion to render
-                let slice_label = format!("Slice {}/{}", slice_context.column_slice_index(), slice_context.column_slice_count());
-                draw_sink.draw_text(&slice_label, LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+                let slice_label = format!(
+                    "Slice {}/{}",
+                    slice_context.column_slice_index(),
+                    slice_context.column_slice_count()
+                );
+                draw_sink.draw_text(
+                    &slice_label,
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
             }
         }
 
@@ -736,7 +818,10 @@ mod tests {
 
         // Create registry with test renderer
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::QueryTable, Box::new(OverflowWidgetV1));
+        registry.insert(
+            PageRenderWidgetKindV1::QueryTable,
+            Box::new(OverflowWidgetV1),
+        );
 
         // Create widget
         let widget = PageRenderWidgetV1 {
@@ -750,12 +835,12 @@ mod tests {
                 LengthV1::points(100.0),
             ),
             editable: true,
-            source: crate::state::PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "test-query".to_string(),
-                table: crate::state::QueryTableObjectV1 {
-                    columns: vec![],
+            source: crate::state::PageObjectKindV1::QueryTable(
+                crate::state::QueryTableFrameObjectV1 {
+                    query_name: "test-query".to_string(),
+                    table: crate::state::QueryTableObjectV1 { columns: vec![] },
                 },
-            }),
+            ),
             page_count: 2,
             page_index: 0,
         };
@@ -763,7 +848,7 @@ mod tests {
         // Render using registry
         let mut sink = PageRenderDrawSinkRecordingV1::new();
         let result = render_page_widget(&registry, &widget, &context, &slice_context, &mut sink);
-        
+
         assert!(result.is_ok());
         assert_eq!(sink.operations().len(), 1);
         matches!(sink.operations()[0], PageRenderDrawOperationV1::Text { .. });
@@ -772,7 +857,9 @@ mod tests {
     #[test]
     fn widget_render_contract_integration_uses_the_legacy_fallback_when_needed() {
         // Import the widget dispatch module
-        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{PageRenderableWidgetRegistryV1, render_page_widget_with_legacy_fallback};
+        use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
+            PageRenderableWidgetRegistryV1, render_page_widget_with_legacy_fallback,
+        };
 
         // Create a minimal plan and context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
@@ -831,8 +918,14 @@ mod tests {
 
         // Render with legacy fallback - now returns Result since it may fail
         let mut sink = PageRenderDrawSinkRecordingV1::new();
-        let _ = render_page_widget_with_legacy_fallback(&registry, &widget, &context, &slice_context, &mut sink);
-        
+        let _ = render_page_widget_with_legacy_fallback(
+            &registry,
+            &widget,
+            &context,
+            &slice_context,
+            &mut sink,
+        );
+
         // Legacy fallback returns an error since no legacy implementation exists yet
         // The test verifies the function doesn't panic and returns a Result
     }
@@ -908,7 +1001,12 @@ mod tests {
                 _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
                 draw_sink: &mut dyn PageRenderDrawSinkV1,
             ) {
-                draw_sink.draw_text("TestWidget", LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+                draw_sink.draw_text(
+                    "TestWidget",
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
             }
         }
         registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1));
@@ -1010,7 +1108,9 @@ mod tests {
         }
         impl TestWidgetV1 {
             fn new(id: impl Into<String>) -> Self {
-                Self { object_id: id.into() }
+                Self {
+                    object_id: id.into(),
+                }
             }
         }
         impl PageRenderableWidgetV1 for TestWidgetV1 {
@@ -1020,12 +1120,20 @@ mod tests {
                 _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
                 draw_sink: &mut dyn PageRenderDrawSinkV1,
             ) {
-                draw_sink.draw_text(&self.object_id, LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+                draw_sink.draw_text(
+                    &self.object_id,
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
             }
         }
         // Register the same renderer for all widgets (since we can only have one per kind)
         // The ordering should still work because sorted_widgets_for_page_target sorts by object_id
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1::new("dummy")));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(TestWidgetV1::new("dummy")),
+        );
 
         // Render the page
         let target = PageRenderTargetV1::new("page-1", 0, 0);
@@ -1091,7 +1199,12 @@ mod tests {
                 _slice_context: &crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1,
                 draw_sink: &mut dyn PageRenderDrawSinkV1,
             ) {
-                draw_sink.draw_text("ShouldNotRender", LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(12.0));
+                draw_sink.draw_text(
+                    "ShouldNotRender",
+                    LengthV1::points(10.0),
+                    LengthV1::points(10.0),
+                    LengthV1::points(12.0),
+                );
             }
         }
         registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(TestWidgetV1));
@@ -1103,7 +1216,74 @@ mod tests {
 
         // Verify error is returned before any rendering occurs
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("page target not found"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("page target not found")
+        );
         assert_eq!(sink.operations().len(), 0); // No operations should be recorded
+    }
+
+    #[test]
+    fn adapter_boundary_replays_the_same_shared_result_into_pdf_and_preview_outputs() {
+        let result = sample_shared_render_result();
+        let pango_context = gtk::pango::Context::new();
+
+        let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF"));
+        assert!(!pdf_bytes.is_empty());
+
+        // Keep the widget constructor on the boundary without depending on GTK widget init in the test thread.
+        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
+            render_page_result_to_preview_widget;
+
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
+            .expect("preview test surface should be creatable");
+        let context = gtk::cairo::Context::new(&surface)
+            .expect("preview test cairo context should be creatable");
+        render_page_result_to_preview_cairo(&context, &result);
+        surface.flush();
+        assert_eq!(surface.width(), 612);
+        assert_eq!(surface.height(), 792);
+    }
+
+    #[test]
+    fn adapter_boundary_keeps_validation_errors_separate_from_result_rendering() {
+        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                widgets: vec![],
+            }],
+        };
+        let invalid_target = PageRenderTargetV1::new("page-999", 0, 0);
+        let registry = PageRenderableWidgetRegistryV1::new();
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+
+        let validation_error =
+            render_page_layout_target(&plan, invalid_target, &registry, &mut sink)
+                .unwrap_err()
+                .to_string();
+        assert!(validation_error.contains("page target not found"));
+
+        let result = sample_shared_render_result();
+        let pango_context = gtk::pango::Context::new();
+        assert!(render_page_result_to_pdf_bytes(&result, &pango_context).is_ok());
+        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
+            render_page_result_to_preview_widget;
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
+            .expect("preview test surface should be creatable");
+        let context = gtk::cairo::Context::new(&surface)
+            .expect("preview test cairo context should be creatable");
+        render_page_result_to_preview_cairo(&context, &result);
     }
 }

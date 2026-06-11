@@ -8,9 +8,9 @@
 - Started from: 66c5f60165a95dfab84c30785ee293f582dcff1e
 - Milestone goals: written in `01-10` goal documents
 - Tickets: written for milestones 1 through 10 plus milestone 5 touch-up tickets
-- Completed: tickets 1a-5h
-- Next ticket: 5i
-- Updated: plan README with completion status for tickets 2c-5h
+- Completed: tickets 1a-6c
+- Next ticket: 7a
+- Updated: plan README with completion status for tickets 2c-6c
 
 ## Goal
 
@@ -70,13 +70,13 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/5f-shared-page-render-uses-widget-slice-helper.md`
 - [x] `tickets/5g-render-plan-context-error-propagation.md`
 - [x] `tickets/5h-render-target-validation-and-label-hardening.md`
-- [ ] `tickets/5i-legacy-widget-fallback-implementation.md`
-- [ ] `tickets/5j-legacy-fallback-test-correction.md`
-- [ ] `tickets/5k-draw-operation-ordering-assertions.md`
-- [ ] `tickets/5l-render-target-label-defensive-guard.md`
-- [ ] `tickets/6a-pdf-adapter-boundary.md`
-- [ ] `tickets/6b-preview-adapter-boundary.md`
-- [ ] `tickets/6c-adapter-boundary-tests.md`
+- [x] `tickets/5i-legacy-widget-fallback-implementation.md`
+- [x] `tickets/5j-legacy-fallback-test-correction.md`
+- [x] `tickets/5k-draw-operation-ordering-assertions.md`
+- [x] `tickets/5l-render-target-label-defensive-guard.md`
+- [x] `tickets/6a-pdf-adapter-boundary.md`
+- [x] `tickets/6b-preview-adapter-boundary.md`
+- [x] `tickets/6c-adapter-boundary-tests.md`
 - [ ] `tickets/7a-render-target-lookup-and-continuation-validation.md`
 - [ ] `tickets/7b-render-plan-object-and-label-lookups.md`
 - [ ] `tickets/7c-lookup-helper-tests.md`
@@ -92,4 +92,4 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - This plan is intended to replace duplicated widget drawing logic in the preview and PDF paths with a shared renderer structure.
 - Preview and PDF should continue to match visually for page-layout widgets once the shared seam is in place.
 - The 5d-5h tickets are touch-up work for the contract and orchestration layers before the adapter milestones begin.
-- The 5i-5l tickets are the next touch-up batch for the remaining legacy-fallback and validation rough edges.
+- The 5i-5l tickets finished the remaining legacy-fallback and validation rough edges before the adapter milestone.

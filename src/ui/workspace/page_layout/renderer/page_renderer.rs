@@ -2,17 +2,22 @@
 
 use std::collections::HashMap;
 
-use crate::state::{ImageFrameObjectV1, LengthV1, RectV1, TextFrameObjectV1};
+use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1, TextFrameObjectV1};
 
 use super::render_context::PageRenderContextV1;
 use super::render_target::PageRenderTargetV1;
-use super::widget_dispatch::{PageRenderableWidgetRegistryV1, PageRenderError, render_page_widget};
-use super::widget_render_contract::{PageRenderDrawOperationV1, PageRenderDrawSinkV1, PageRenderDrawSinkRecordingV1};
+use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget};
+use super::widget_render_contract::{
+    PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
+};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
-use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, PageRenderPageV1, PageRenderWidgetV1, PageRenderWidgetKindV1, page_render_widget_slice_context_for_widget};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+    page_render_widget_slice_context_for_widget,
+};
 
 /// Result of a page render operation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PageRenderResultV1 {
     /// The page ID that was rendered.
     pub page_id: String,
@@ -20,6 +25,12 @@ pub struct PageRenderResultV1 {
     pub page_index: usize,
     /// The continuation index that was rendered.
     pub continuation_index: usize,
+    /// The display label for the rendered page.
+    pub page_label: String,
+    /// The page setup used to render this page.
+    pub page_setup: PageSetupV1,
+    /// The page bounds used to render this page.
+    pub page_bounds: RectV1,
     /// The list of draw operations that were emitted.
     pub operations: Vec<PageRenderDrawOperationV1>,
 }
@@ -118,6 +129,9 @@ pub fn render_page_layout_target(
         page_id: target.page_id,
         page_index: target.page_index,
         continuation_index: target.continuation_index,
+        page_label: context.display_label.clone(),
+        page_setup: context.page_setup().clone(),
+        page_bounds: context.page_bounds().clone(),
         operations,
     })
 }
@@ -244,7 +258,10 @@ mod tests {
 
         let target = PageRenderTargetV1::new("page-1", 0, 0);
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(DummyWidgetRenderer),
+        );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
@@ -315,7 +332,10 @@ mod tests {
         // Render the primary slice
         let target = PageRenderTargetV1::new("page-1", 0, 0);
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(DummyWidgetRenderer),
+        );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
@@ -356,7 +376,12 @@ mod tests {
         let result = render_page_layout_target(&plan, target, &registry, &mut sink);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("page target not found"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("page target not found")
+        );
     }
 
     #[test]
@@ -392,7 +417,10 @@ mod tests {
         let page = resolve_page_render_target(&plan, &target).unwrap();
         assert_eq!(page.page_id, "page-1");
         assert_eq!(page.page_index, 0);
-        assert_eq!(page.role, crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary);
+        assert_eq!(
+            page.role,
+            crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary
+        );
 
         // Test continuation page
         let target = PageRenderTargetV1::new("page-1", 1, 1);
@@ -424,7 +452,12 @@ mod tests {
         let result = resolve_page_render_target(&plan, &target);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("page target not found"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("page target not found")
+        );
     }
 
     #[test]
@@ -563,7 +596,10 @@ mod tests {
 
         let target = PageRenderTargetV1::new("page-1", 0, 0);
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(DummyWidgetRenderer),
+        );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         let _ = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
@@ -608,14 +644,20 @@ mod tests {
 
         let target = PageRenderTargetV1::new("page-1", 0, 0);
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(DummyWidgetRenderer),
+        );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
 
         // Verify the returned result contains the operations
         assert_eq!(result.operations.len(), 1);
-        assert!(matches!(result.operations[0], PageRenderDrawOperationV1::Rect { .. }));
+        assert!(matches!(
+            result.operations[0],
+            PageRenderDrawOperationV1::Rect { .. }
+        ));
     }
 
     #[test]
@@ -670,7 +712,10 @@ mod tests {
 
         let target = PageRenderTargetV1::new("page-1", 0, 0);
         let mut registry = PageRenderableWidgetRegistryV1::new();
-        registry.insert(PageRenderWidgetKindV1::TextFrame, Box::new(DummyWidgetRenderer));
+        registry.insert(
+            PageRenderWidgetKindV1::TextFrame,
+            Box::new(DummyWidgetRenderer),
+        );
         let mut sink = PageRenderDrawSinkRecordingV1::new();
 
         let result = render_page_layout_target(&plan, target, &registry, &mut sink).unwrap();
