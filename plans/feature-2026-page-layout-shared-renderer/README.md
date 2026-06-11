@@ -77,7 +77,7 @@ This ticket queue covers milestones 1 through 10 in implementation order. Each t
 - [x] `tickets/6a-pdf-adapter-boundary.md`
 - [x] `tickets/6b-preview-adapter-boundary.md`
 - [x] `tickets/6c-adapter-boundary-tests.md`
-- [ ] `tickets/7a-render-target-lookup-and-continuation-validation.md`
+- [x] `tickets/7a-render-target-lookup-and-continuation-validation.md`
 - [ ] `tickets/7b-render-plan-object-and-label-lookups.md`
 - [ ] `tickets/7c-lookup-helper-tests.md`
 - [ ] `tickets/8a-shared-render-result-type.md`
