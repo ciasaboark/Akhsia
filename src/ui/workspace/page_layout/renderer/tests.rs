@@ -233,4 +233,424 @@ mod tests {
         assert!(ops.len() >= 1);
         matches!(ops[0], PageRenderDrawOperationV1::Rect(_));
     }
+
+    #[test]
+    fn renderer_slice_context_integration_uses_a_single_slice_for_simple_widgets() {
+        // Create a plan with a simple text-frame widget
+        let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![],
+        };
+
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: Default::default(),
+            widgets: vec![
+                crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetV1 {
+                    object_id: "text-1".to_string(),
+                    z_index: 0,
+                    kind: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1::TextFrame,
+                    bounds: RectV1::new(
+                        LengthV1::points(10.0),
+                        LengthV1::points(10.0),
+                        LengthV1::points(100.0),
+                        LengthV1::points(50.0),
+                    ),
+                    editable: true,
+                    source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+                    page_count: 1,
+                    page_index: 0,
+                },
+            ],
+        };
+        plan.pages.push(page);
+
+        // Get the page and widget
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let page = page_render_page_for_target(&plan, &target).unwrap();
+        let widget = &plan.pages[0].widgets[0];
+
+        // Get the slice context for the widget
+        let context = crate::ui::workspace::page_layout::renderer::render_plan::page_render_widget_slice_context_for_widget(&plan, page, widget).unwrap();
+
+        // Simple widgets should use a single slice
+        assert_eq!(context.column_slice_count(), 1);
+        assert_eq!(context.row_slice_count(), 1);
+        assert_eq!(context.column_slice_index(), 0);
+        assert_eq!(context.row_slice_index(), 0);
+    }
+
+    #[test]
+    fn renderer_slice_context_integration_resolves_query_table_column_and_row_slices() {
+        // Create a plan with a query-table widget that has overflow
+        let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![],
+        };
+
+        // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
+        let columns = vec![
+            crate::state::QueryTableColumnV1 {
+                id: "col-1".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field1".to_string(),
+                },
+                label: "Field 1".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+            crate::state::QueryTableColumnV1 {
+                id: "col-2".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field2".to_string(),
+                },
+                label: "Field 2".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+            crate::state::QueryTableColumnV1 {
+                id: "col-3".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field3".to_string(),
+                },
+                label: "Field 3".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+        ];
+
+        // Create query result rows (6 rows, each 20pt high, table height is 100pt)
+        let rows = vec![
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("a".to_string()),
+                    crate::state::ResultCell::value("b".to_string()),
+                    crate::state::ResultCell::value("c".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("d".to_string()),
+                    crate::state::ResultCell::value("e".to_string()),
+                    crate::state::ResultCell::value("f".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("g".to_string()),
+                    crate::state::ResultCell::value("h".to_string()),
+                    crate::state::ResultCell::value("i".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("j".to_string()),
+                    crate::state::ResultCell::value("k".to_string()),
+                    crate::state::ResultCell::value("l".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("m".to_string()),
+                    crate::state::ResultCell::value("n".to_string()),
+                    crate::state::ResultCell::value("o".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("p".to_string()),
+                    crate::state::ResultCell::value("q".to_string()),
+                    crate::state::ResultCell::value("r".to_string()),
+                ],
+            },
+        ];
+
+        // Create query result
+        let query_result = crate::state::QueryResult {
+            columns: vec![
+                crate::state::ResultColumn { name: "field1".to_string() },
+                crate::state::ResultColumn { name: "field2".to_string() },
+                crate::state::ResultColumn { name: "field3".to_string() },
+            ],
+            rows,
+            row_count: 6,
+        };
+
+        // Store query result in plan
+        plan.query_results_by_query_name
+            .insert("test-query".to_string(), query_result);
+
+        // Create query table object
+        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+
+        // Create query table frame (no id or bounds - those are in PageObjectV1)
+        let query_table_frame = crate::state::QueryTableFrameObjectV1 {
+            query_name: "test-query".to_string(),
+            table: query_table_object,
+        };
+
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: Default::default(),
+            widgets: vec![
+                crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetV1 {
+                    object_id: "query-table-1".to_string(),
+                    z_index: 0,
+                    kind: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1::QueryTable,
+                    bounds: RectV1::new(
+                        LengthV1::points(10.0),
+                        LengthV1::points(10.0),
+                        LengthV1::points(200.0),  // 200pt width = 2 columns per page
+                        LengthV1::points(100.0),
+                    ),
+                    editable: true,
+                    source: crate::state::PageObjectKindV1::QueryTable(query_table_frame),
+                    page_count: 2,  // 3 columns / 2 per page = 2 pages
+                    page_index: 0,
+                },
+            ],
+        };
+        plan.pages.push(page);
+
+        // Get the page and widget
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let page = page_render_page_for_target(&plan, &target).unwrap();
+        let widget = &plan.pages[0].widgets[0];
+
+        // Get the slice context for the widget
+        let context = crate::ui::workspace::page_layout::renderer::render_plan::page_render_widget_slice_context_for_widget(&plan, page, widget).unwrap();
+
+        // Query table should resolve to multiple slices
+        // With 3 columns and 200pt table width, we get 2 column slices (2 columns per page)
+        // With 6 rows and 100pt table height, we get 2 row slices (3 rows per page: (100-20-5)/20 = 3.75 -> 3)
+        assert_eq!(context.column_slice_count(), 2);
+        assert_eq!(context.row_slice_count(), 2);
+        assert_eq!(context.column_slice_index(), 0);
+        assert_eq!(context.row_slice_index(), 0);
+    }
+
+    #[test]
+    fn renderer_slice_context_integration_rejects_invalid_widget_page_indexes() {
+        // Create a plan with a query-table widget that has multiple pages
+        let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
+            report_title: "Test".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: vec![],
+        };
+
+        // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
+        let columns = vec![
+            crate::state::QueryTableColumnV1 {
+                id: "col-1".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field1".to_string(),
+                },
+                label: "Field 1".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+            crate::state::QueryTableColumnV1 {
+                id: "col-2".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field2".to_string(),
+                },
+                label: "Field 2".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+            crate::state::QueryTableColumnV1 {
+                id: "col-3".to_string(),
+                source: crate::state::QueryColumnSourceV1::Field {
+                    source_id: None,
+                    name: "field3".to_string(),
+                },
+                label: "Field 3".to_string(),
+                visible: true,
+                original_name: None,
+                last_seen_name: None,
+                expression_signature: None,
+                last_seen_index: None,
+                header_style: Default::default(),
+                body_style: Default::default(),
+                width: 100.0,
+            },
+        ];
+
+        // Create query result rows (6 rows, each 20pt high, table height is 100pt)
+        let rows = vec![
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("a".to_string()),
+                    crate::state::ResultCell::value("b".to_string()),
+                    crate::state::ResultCell::value("c".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("d".to_string()),
+                    crate::state::ResultCell::value("e".to_string()),
+                    crate::state::ResultCell::value("f".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("g".to_string()),
+                    crate::state::ResultCell::value("h".to_string()),
+                    crate::state::ResultCell::value("i".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("j".to_string()),
+                    crate::state::ResultCell::value("k".to_string()),
+                    crate::state::ResultCell::value("l".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("m".to_string()),
+                    crate::state::ResultCell::value("n".to_string()),
+                    crate::state::ResultCell::value("o".to_string()),
+                ],
+            },
+            crate::state::ResultRow {
+                values: vec![
+                    crate::state::ResultCell::value("p".to_string()),
+                    crate::state::ResultCell::value("q".to_string()),
+                    crate::state::ResultCell::value("r".to_string()),
+                ],
+            },
+        ];
+
+        // Create query result
+        let query_result = crate::state::QueryResult {
+            columns: vec![
+                crate::state::ResultColumn { name: "field1".to_string() },
+                crate::state::ResultColumn { name: "field2".to_string() },
+                crate::state::ResultColumn { name: "field3".to_string() },
+            ],
+            rows,
+            row_count: 6,
+        };
+
+        // Store query result in plan
+        plan.query_results_by_query_name
+            .insert("test-query".to_string(), query_result);
+
+        // Create query table object
+        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+
+        // Create query table frame
+        let query_table_frame = crate::state::QueryTableFrameObjectV1 {
+            query_name: "test-query".to_string(),
+            table: query_table_object,
+        };
+
+        let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+            page_id: "page-1".to_string(),
+            page_index: 0,
+            role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
+            label: "Page 1".to_string(),
+            page_setup: Default::default(),
+            widgets: vec![
+                crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetV1 {
+                    object_id: "query-table-1".to_string(),
+                    z_index: 0,
+                    kind: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1::QueryTable,
+                    bounds: RectV1::new(
+                        LengthV1::points(10.0),
+                        LengthV1::points(10.0),
+                        LengthV1::points(200.0),
+                        LengthV1::points(100.0),
+                    ),
+                    editable: true,
+                    source: crate::state::PageObjectKindV1::QueryTable(query_table_frame.clone()),
+                    page_count: 2,  // 3 columns / 2 per page = 2 pages
+                    page_index: 0,
+                },
+            ],
+        };
+        plan.pages.push(page);
+
+        // Get the page
+        let target = PageRenderTargetV1::new("page-1", 0, 0);
+        let page = page_render_page_for_target(&plan, &target).unwrap();
+
+        // Valid widget page index (0 is valid for a 2-page widget)
+        let widget = &plan.pages[0].widgets[0];
+        let context = crate::ui::workspace::page_layout::renderer::render_plan::page_render_widget_slice_context_for_widget(&plan, page, widget);
+        assert!(context.is_ok());
+
+        // Invalid widget page index (4 is out of range for a 4-page widget)
+        let invalid_widget = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetV1 {
+            object_id: "query-table-1".to_string(),
+            z_index: 0,
+            kind: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1::QueryTable,
+            bounds: RectV1::new(
+                LengthV1::points(10.0),
+                LengthV1::points(10.0),
+                LengthV1::points(200.0),
+                LengthV1::points(100.0),
+            ),
+            editable: true,
+            source: crate::state::PageObjectKindV1::QueryTable(query_table_frame),
+            page_count: 4,  // 2 column slices * 2 row slices = 4 total pages
+            page_index: 4,  // Invalid: widget has 4 pages (0, 1, 2, 3)
+        };
+
+        let context = crate::ui::workspace::page_layout::renderer::render_plan::page_render_widget_slice_context_for_widget(&plan, page, &invalid_widget);
+        assert!(context.is_err());
+    }
 }
