@@ -690,3 +690,36 @@ mod tests {
         assert_eq!(page_sets.len(), 1);
     }
 }
+
+/// Converts reconciled page sets back into a concrete PageLayoutV1 for persistence.
+///
+/// This function reconstructs the page layout from the reconciled page set summaries,
+/// preserving the layout version and page setup from the original layout when available.
+pub(crate) fn page_layout_from_page_sets(
+    page_sets: &[PageSetSummary],
+    previous_layout: Option<&PageLayoutV1>,
+) -> PageLayoutV1 {
+    let default_layout = PageLayoutV1::default();
+    let previous_layout = previous_layout.unwrap_or(&default_layout);
+
+    let mut page_definitions: Vec<PageDefinitionV1> = Vec::new();
+    let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
+
+    for page_set in page_sets {
+        // Use the page definition from the page set
+        page_definitions.push(page_set.page.clone());
+
+        // Collect objects from this page set, assigning correct page_id
+        for mut object in page_set.objects.clone() {
+            object.page_id = page_set.page_id.clone();
+            objects.push(object);
+        }
+    }
+
+    PageLayoutV1 {
+        layout_version: previous_layout.layout_version,
+        page_setup: previous_layout.page_setup.clone(),
+        page_definitions,
+        objects,
+    }
+}

@@ -50,6 +50,7 @@ use crate::state::{
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::reconcile_query_page_sets;
+use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
     ShellCommand, ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider,
@@ -2050,6 +2051,12 @@ impl AppModel {
     }
 
     /// Reconciles page sets with report queries after editor changes.
+    ///
+    /// This function:
+    /// - Converts the current page layout to page set summaries
+    /// - Reconciles page sets with the query diff
+    /// - Persists the reconciled page sets back to the report's page layout
+    /// - Refreshes shell state to reflect the updated layout
     fn reconcile_page_sets_for_query_changes(
         &mut self,
         report_id: u64,
@@ -2099,15 +2106,25 @@ impl AppModel {
             report_file_path,
         );
 
-        // Log reconciliation results for debugging
-        if !result.created_page_set_names.is_empty() || !result.removed_page_set_names.is_empty() {
-            eprintln!(
-                "Page set reconciliation: created {:?}, removed {:?}, reset {} query tables",
-                result.created_page_set_names,
-                result.removed_page_set_names,
-                result.reset_query_table_count
-            );
-        }
+        // Convert reconciled page sets back to a concrete layout
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+
+        let new_layout = page_layout_from_page_sets(&page_sets, report.report.page_layout.as_ref());
+        report.report.page_layout = Some(new_layout);
+
+        // Store reconciliation result for debugging/testing
+        report.query_page_set_reconciliation_result = Some(result);
+
+        // Refresh shell state to reflect the updated layout
+        drop(report);
+        self.sync_shell_state();
     }
 
     /// Stores one freshly captured runtime preview for an open report.
