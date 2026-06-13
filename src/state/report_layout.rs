@@ -2472,3 +2472,17 @@ mod tests {
         assert!(attachments.attachments.get("missing-hash").is_none());
     }
 }
+
+/// Result of reconciling page sets with report queries after editor changes.
+///
+/// This payload captures the page-set changes needed to keep the renderer
+/// in sync with the report's query structure.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct QueryPageSetReconciliationResultV1 {
+    /// Names of newly created page sets for added queries.
+    pub(crate) created_page_set_names: Vec<String>,
+    /// Names of page sets that were fully removed.
+    pub(crate) removed_page_set_names: Vec<String>,
+    /// Count of query-table widgets that had their bindings cleared.
+    pub(crate) reset_query_table_count: usize,
+}

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, PaperSizeV1, QueryResult,
-    ReportAssetsV1, ReportAttachmentsV1,
+    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, QueryResult,
+    QueryPageSetReconciliationResultV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 
@@ -70,6 +70,125 @@ pub(crate) fn generated_page_sets_for_queries(
         attachments,
         report_file_path,
     )
+}
+
+/// Reconciles page sets with report queries after editor changes.
+///
+/// This function:
+/// - Creates default page sets for newly added queries
+/// - Removes page sets that only reference removed queries
+/// - Resets query-table bindings for removed queries in surviving page sets
+///
+/// Returns a summary of changes made during reconciliation.
+pub(crate) fn reconcile_query_page_sets(
+    page_sets: &mut Vec<PageSetSummary>,
+    report_queries: &[crate::state::ReportQuery],
+    diff: &crate::ui::new_report_dialog::ReportEditorQueryDiffV1,
+    assets: &ReportAssetsV1,
+    attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
+) -> QueryPageSetReconciliationResultV1 {
+    let current_query_names: Vec<String> = report_queries.iter().map(|q| q.name.clone()).collect();
+    let added_query_names: Vec<String> = diff
+        .added_query_names
+        .iter()
+        .filter(|name| !current_query_names.contains(name))
+        .cloned()
+        .collect();
+    let removed_query_names: Vec<String> = diff.removed_query_names.clone();
+
+    let mut created_page_set_names: Vec<String> = Vec::new();
+    let mut removed_page_set_names: Vec<String> = Vec::new();
+    let mut reset_query_table_count: usize = 0;
+
+    let removed_set: std::collections::HashSet<String> = removed_query_names.iter().cloned().collect();
+
+    // Create default page sets for newly added queries
+    if !added_query_names.is_empty() {
+        let new_page_sets = generated_page_sets_for_queries(
+            &added_query_names,
+            &vec![None; added_query_names.len()],
+            assets,
+            attachments,
+            report_file_path,
+        );
+        for mut page_set in new_page_sets {
+            page_set.index = page_sets.len();
+            page_sets.push(page_set);
+            created_page_set_names.push(added_query_names[created_page_set_names.len()].clone());
+        }
+    }
+
+    // Process existing page sets
+    let mut surviving_page_sets: Vec<PageSetSummary> = Vec::new();
+    for (index, page_set) in page_sets.iter().enumerate() {
+        let references_only_removed = page_set_references_only_removed_queries(
+            page_set,
+            &removed_set,
+        );
+
+        if references_only_removed {
+            removed_page_set_names.push(page_set.name.clone());
+            reset_query_table_count += count_query_tables_in_page_set(page_set);
+        } else {
+            let mut page_set = page_set.clone();
+            page_set.index = surviving_page_sets.len();
+            reset_query_table_count += reset_removed_query_bindings(&mut page_set, &removed_set);
+            surviving_page_sets.push(page_set);
+        }
+    }
+
+    *page_sets = surviving_page_sets;
+
+    QueryPageSetReconciliationResultV1 {
+        created_page_set_names,
+        removed_page_set_names,
+        reset_query_table_count,
+    }
+}
+
+/// Returns true if the page set only contains query-table widgets that reference removed queries.
+fn page_set_references_only_removed_queries(
+    page_set: &PageSetSummary,
+    removed_query_names: &std::collections::HashSet<String>,
+) -> bool {
+    for object in &page_set.objects {
+        if let crate::state::PageObjectKindV1::QueryTable(query_table) = &object.kind {
+            if !removed_query_names.contains(&query_table.query_name) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Resets query-table bindings for removed queries in a page set.
+/// Returns the count of query-table widgets that were reset.
+fn reset_removed_query_bindings(
+    page_set: &mut PageSetSummary,
+    removed_query_names: &std::collections::HashSet<String>,
+) -> usize {
+    let mut reset_count: usize = 0;
+
+    for object in &mut page_set.objects {
+        if let crate::state::PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
+            if removed_query_names.contains(&query_table.query_name) {
+                query_table.query_name = String::new();
+                reset_count += 1;
+            }
+        }
+    }
+
+    reset_count
+}
+
+/// Counts the number of query-table objects in a page set.
+fn count_query_tables_in_page_set(page_set: &PageSetSummary) -> usize {
+    page_set
+        .objects
+        .iter()
+        .filter(|object| matches!(object.kind, crate::state::PageObjectKindV1::QueryTable(_)))
+        .count()
 }
 
 /// Builds page-set summaries from a concrete saved page layout.
@@ -230,13 +349,15 @@ fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
 mod tests {
     use super::{
         generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_size_points,
+        reconcile_query_page_sets,
     };
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ReportAttachmentsV1, ResultColumn,
+        ReportAssetsV1, ReportAttachmentsV1, ResultColumn, ReportQuery, QueryPart,
     };
     use crate::state::{PageDefinitionV1, PageLayoutV1};
+    use crate::ui::new_report_dialog::ReportEditorQueryDiffV1;
     use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 
     /// Checks the unit conversion used by page rendering dimensions.
@@ -389,5 +510,183 @@ mod tests {
             vec!["First".to_string(), "second".to_string()]
         );
         assert_eq!(query_table.table.columns.len(), 2);
+    }
+
+    /// Tests reconciliation when a new query is added.
+    #[test]
+    fn reconcile_query_page_sets_creates_page_set_for_new_query() {
+        let mut page_sets = Vec::new();
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+
+        let diff = ReportEditorQueryDiffV1 {
+            added_query_names: vec!["new_query".to_string()],
+            removed_query_names: Vec::new(),
+            edited_query_names: Vec::new(),
+        };
+
+        let queries = vec![
+            ReportQuery::default_from_legacy(
+                "Generic SQL".to_string(),
+                "SELECT 1".to_string(),
+                QueryPart::from_query_text("SELECT 1".to_string()),
+                None,
+            ),
+            ReportQuery::default_from_legacy(
+                "new_query".to_string(),
+                "SELECT 2".to_string(),
+                QueryPart::from_query_text("SELECT 2".to_string()),
+                None,
+            ),
+        ];
+
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            &queries,
+            &diff,
+            &assets,
+            &attachments,
+            None,
+        );
+
+        assert_eq!(result.created_page_set_names.len(), 1);
+        assert_eq!(result.created_page_set_names[0], "new_query");
+        assert_eq!(page_sets.len(), 1);
+        assert_eq!(page_sets[0].query_name, "new_query");
+    }
+
+    /// Tests reconciliation when a query is removed and its page set is deleted.
+    #[test]
+    fn reconcile_query_page_sets_removes_page_set_for_removed_query() {
+        let mut page_sets = Vec::new();
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+
+        // Create a page set for a query that will be removed
+        let new_page_sets = generated_page_sets_for_queries(
+            &["removed_query".to_string()],
+            &[None],
+            &assets,
+            &attachments,
+            None,
+        );
+        page_sets.extend(new_page_sets);
+
+        let diff = ReportEditorQueryDiffV1 {
+            added_query_names: Vec::new(),
+            removed_query_names: vec!["removed_query".to_string()],
+            edited_query_names: Vec::new(),
+        };
+
+        let queries = Vec::new();
+
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            &queries,
+            &diff,
+            &assets,
+            &attachments,
+            None,
+        );
+
+        assert_eq!(result.removed_page_set_names.len(), 1);
+        assert_eq!(result.removed_page_set_names[0], "removed_query");
+        assert_eq!(page_sets.len(), 0);
+    }
+
+    /// Tests reconciliation when a query is removed but its page set has other surviving widgets.
+    #[test]
+    fn reconcile_query_page_sets_keeps_page_set_with_surviving_widgets() {
+        let mut page_sets = Vec::new();
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+
+        // Create a page set with two query tables
+        let new_page_sets = generated_page_sets_for_queries(
+            &["surviving_query".to_string(), "removed_query".to_string()],
+            &[None, None],
+            &assets,
+            &attachments,
+            None,
+        );
+        page_sets.extend(new_page_sets);
+
+        let diff = ReportEditorQueryDiffV1 {
+            added_query_names: Vec::new(),
+            removed_query_names: vec!["removed_query".to_string()],
+            edited_query_names: Vec::new(),
+        };
+
+        let queries = vec![ReportQuery::default_from_legacy(
+            "surviving_query".to_string(),
+            "SELECT 1".to_string(),
+            QueryPart::from_query_text("SELECT 1".to_string()),
+            None,
+        )];
+
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            &queries,
+            &diff,
+            &assets,
+            &attachments,
+            None,
+        );
+
+        // The "removed_query" page set should be removed
+        assert_eq!(result.removed_page_set_names.len(), 1);
+        assert_eq!(result.removed_page_set_names[0], "removed_query");
+        // The "surviving_query" page set should be kept
+        assert_eq!(page_sets.len(), 1);
+        assert_eq!(page_sets[0].query_name, "surviving_query");
+        // The removed query binding should be reset (but there are none in the surviving page set)
+        assert_eq!(result.reset_query_table_count, 1);
+    }
+
+    /// Tests reconciliation when a query is edited (name stays same but content changes).
+    #[test]
+    fn reconcile_query_page_sets_handles_edited_query() {
+        let mut page_sets = Vec::new();
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+
+        // Create a page set for the original query
+        let new_page_sets = generated_page_sets_for_queries(
+            &["edited_query".to_string()],
+            &[None],
+            &assets,
+            &attachments,
+            None,
+        );
+        page_sets.extend(new_page_sets);
+
+        let diff = ReportEditorQueryDiffV1 {
+            added_query_names: Vec::new(),
+            removed_query_names: Vec::new(),
+            edited_query_names: vec!["edited_query".to_string()],
+        };
+
+        let mut queries = vec![ReportQuery::default_from_legacy(
+            "edited_query".to_string(),
+            "SELECT 1".to_string(),
+            QueryPart::from_query_text("SELECT 1".to_string()),
+            None,
+        )];
+        // Edit the query
+        queries[0].query_text = "SELECT 2".to_string();
+
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            &queries,
+            &diff,
+            &assets,
+            &attachments,
+            None,
+        );
+
+        // Page set should be kept, no resets needed
+        assert_eq!(result.removed_page_set_names.len(), 0);
+        assert_eq!(result.created_page_set_names.len(), 0);
+        assert_eq!(page_sets.len(), 1);
     }
 }

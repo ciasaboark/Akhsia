@@ -24,9 +24,9 @@ pub(crate) use manage_connections::{show_edit_connection_window, show_manage_con
 pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
 pub(crate) use new_report_dialog::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, SqlCompletionMetadataProvider,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_new_report_dialog,
-    unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
+    SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    show_new_report_dialog, unsafe_sql_statement_names,
 };
 pub(crate) use preferences_window::show_preferences_window;
 pub(crate) use prompt_runner::show_prompt_runner_window;
@@ -36,6 +36,7 @@ pub(crate) use workspace::{
     ReportViewActionState, ReportViewCapabilities, WorkspaceHostComponent, WorkspaceInput,
     WorkspaceOutput, action_state_for_state, capabilities_for_state,
 };
+pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
 
 /// Identifies shell actions that are already wired in the UI even when they are still stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]

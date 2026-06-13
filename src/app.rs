@@ -42,17 +42,21 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1, ReportDefinition,
-    ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
-    next_select_all_target, selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPageSetReconciliationResultV1, QueryPart, QueryResult,
+    ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPreview,
+    ReportPrompt, ReportQuery, ReportSelection, PageLayoutV1, next_select_all_target,
+    selection_to_clipboard_text,
 };
+use crate::ui::workspace::page_layout::common::layout_adapter;
+use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+use crate::ui::reconcile_query_page_sets;
 use crate::ui::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
-    ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
-    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
-    show_prompt_runner_window, unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
+    ShellCommand, ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider,
+    action_state_for_state, show_about_window, show_desktop_integration_prompt,
+    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
+    show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -1937,6 +1941,7 @@ impl AppModel {
          * saved file remains untouched until the user explicitly saves. The
          * fetched data, however, should immediately reflect the edited query.
          */
+        let old_queries = report.report.queries.clone();
         report.report.title = draft.title;
         report.report.description = draft.description;
         report.report.author = draft.author;
@@ -1969,9 +1974,94 @@ impl AppModel {
         report.prompt_validation = validate_report_prompts(&report.report).prompts;
         report.sync_query_states_to_report();
         report.mark_model_dirty();
+
+        // Reconcile page sets if query diff is present
+        if let Some(query_diff) = draft.query_diff {
+            // Collect the data needed for reconciliation before calling the function
+            // This avoids borrowing *self mutably twice
+            let report_assets = report.report.assets.clone();
+            let report_attachments = report.report.attachments.clone();
+            let report_file_path = report.file_path.clone();
+            let new_queries = report.report.queries.clone();
+
+            // Drop the mutable borrow before calling the reconciliation function
+            drop(report);
+
+            self.reconcile_page_sets_for_query_changes(
+                report_id,
+                &old_queries,
+                &new_queries,
+                &query_diff,
+                &report_assets,
+                &report_attachments,
+                report_file_path.as_deref(),
+            );
+        }
+
         self.sync_shell_state();
         self.sync_accelerators();
         self.start_report_execution(report_id, sender);
+    }
+
+    /// Reconciles page sets with report queries after editor changes.
+    fn reconcile_page_sets_for_query_changes(
+        &mut self,
+        report_id: u64,
+        old_queries: &[ReportQuery],
+        new_queries: &[ReportQuery],
+        diff: &ReportEditorQueryDiffV1,
+        assets: &ReportAssetsV1,
+        attachments: &ReportAttachmentsV1,
+        report_file_path: Option<&Path>,
+    ) {
+        // Get current page sets from the report's page layout
+        let mut page_sets = {
+            let Some(report) = self
+                .state
+                .loaded_reports
+                .iter_mut()
+                .find(|report| report.id == report_id)
+            else {
+                return;
+            };
+
+            match &report.report.page_layout {
+                Some(layout) => {
+                    // Convert the layout to page sets for reconciliation
+                    let query_names: Vec<String> = new_queries.iter().map(|q| q.name.clone()).collect();
+                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
+                    layout_adapter::page_sets_from_layout(
+                        layout,
+                        &query_names,
+                        &runtime,
+                        assets,
+                        attachments,
+                        report_file_path,
+                    )
+                }
+                None => Vec::new(),
+            }
+        };
+
+        // Reconcile page sets with the query diff
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            new_queries,
+            diff,
+            assets,
+            attachments,
+            report_file_path,
+        );
+
+        // Log reconciliation results for debugging
+        if !result.created_page_set_names.is_empty() || !result.removed_page_set_names.is_empty() {
+            eprintln!(
+                "Page set reconciliation: created {:?}, removed {:?}, reset {} query tables",
+                result.created_page_set_names,
+                result.removed_page_set_names,
+                result.reset_query_table_count
+            );
+        }
     }
 
     /// Stores one freshly captured runtime preview for an open report.
