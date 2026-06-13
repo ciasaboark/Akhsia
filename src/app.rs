@@ -438,6 +438,7 @@ mod tests {
         ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
         ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
+    use crate::ui::compute_report_editor_query_diff;
     use std::collections::HashMap;
 
     /// Builds a minimal report with the supplied query list.
@@ -685,6 +686,51 @@ mod tests {
                 .contains_key("image-hash"),
             "Saving should preserve the embedded attachment map."
         );
+    }
+
+    /// Regression test: Verify query diff payload captures changes correctly.
+    #[test]
+    fn query_diff_payload_captures_changes() {
+        let original = vec![
+            report_query("Query 1", "select 1"),
+            report_query("Query 2", "select 2"),
+        ];
+        let current = vec![
+            report_query("Query 1", "select 1"),
+            report_query("Query 3", "select 3"),
+        ];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert_eq!(diff.added_query_names, vec!["Query 3"]);
+        assert_eq!(diff.removed_query_names, vec!["Query 2"]);
+        assert!(diff.edited_query_names.is_empty());
+    }
+
+    /// Regression test: Verify edited-only queries produce correct diff.
+    #[test]
+    fn query_diff_edited_only() {
+        let original = vec![report_query("Query 1", "select 1")];
+        let current = vec![report_query("Query 1", "select 1 edited")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(diff.added_query_names.is_empty());
+        assert!(diff.removed_query_names.is_empty());
+        assert_eq!(diff.edited_query_names, vec!["Query 1"]);
+    }
+
+    /// Regression test: Verify empty diff when no changes.
+    #[test]
+    fn query_diff_no_changes() {
+        let original = vec![report_query("Query 1", "select 1")];
+        let current = vec![report_query("Query 1", "select 1")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(diff.added_query_names.is_empty());
+        assert!(diff.removed_query_names.is_empty());
+        assert!(diff.edited_query_names.is_empty());
     }
 }
 
