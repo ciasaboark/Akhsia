@@ -76,6 +76,67 @@ pub(crate) struct NewReportDraft {
     pub(crate) selected_schema: Option<String>,
 }
 
+/// Query diff payload that captures changes made in the report editor.
+///
+/// This payload is computed only when the user clicks Apply Changes and carries
+/// the query delta back to the main window without doing field-level diffing.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct ReportEditorQueryDiffV1 {
+    /// Names of queries that were added in the editor.
+    pub(crate) added_query_names: Vec<String>,
+    /// Names of queries that were removed in the editor.
+    pub(crate) removed_query_names: Vec<String>,
+    /// Names of queries that were edited in the editor.
+    pub(crate) edited_query_names: Vec<String>,
+}
+
+/// Computes the difference between two query lists by comparing query names.
+///
+/// - Names present only in `current` go into `added_query_names`
+/// - Names present only in `original` go into `removed_query_names`
+/// - Names present in both but with a different `ReportQuery` value go into `edited_query_names`
+pub(crate) fn compute_report_editor_query_diff(
+    original: &[ReportQuery],
+    current: &[ReportQuery],
+) -> ReportEditorQueryDiffV1 {
+    let original_names: Vec<String> = original.iter().map(|q| q.name.clone()).collect();
+    let current_names: Vec<String> = current.iter().map(|q| q.name.clone()).collect();
+
+    let added_query_names: Vec<String> = current_names
+        .iter()
+        .filter(|name| !original_names.contains(name))
+        .cloned()
+        .collect();
+
+    let removed_query_names: Vec<String> = original_names
+        .iter()
+        .filter(|name| !current_names.contains(name))
+        .cloned()
+        .collect();
+
+    let edited_query_names: Vec<String> = current_names
+        .iter()
+        .filter(|name| original_names.contains(name))
+        .filter_map(|name| {
+            let original_index = original_names.iter().position(|n| n == name)?;
+            let current_index = current_names.iter().position(|n| n == name)?;
+            let original_query = original.get(original_index)?;
+            let current_query = current.get(current_index)?;
+            if original_query != current_query {
+                Some(name.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    ReportEditorQueryDiffV1 {
+        added_query_names,
+        removed_query_names,
+        edited_query_names,
+    }
+}
+
 /// Stores the existing report values used to pre-populate the edit-query dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EditReportDraft {
@@ -101,6 +162,8 @@ pub(crate) struct EditReportDraft {
     pub(crate) connection_name: Option<String>,
     /// Saved schema name used by the reserved schema token.
     pub(crate) selected_schema: Option<String>,
+    /// Query diff payload that travels from the editor back to the app on Apply Changes.
+    pub(crate) query_diff: Option<ReportEditorQueryDiffV1>,
 }
 
 /// Builds the single numbered query used by current single-editor dialog paths.
@@ -172,7 +235,12 @@ enum ReportDialogMode {
     /// Creates a brand-new report and returns a full draft to the caller.
     Create(Rc<dyn Fn(NewReportDraft)>),
     /// Updates one existing in-memory report without auto-saving it to disk.
-    Edit(Rc<dyn Fn(EditReportDraft)>),
+    Edit {
+        /// Callback that receives the edited draft with query diff payload.
+        on_accept: Rc<dyn Fn(EditReportDraft)>,
+        /// Original query names captured when the dialog opened.
+        original_query_names: Vec<String>,
+    },
 }
 
 /// Opens the initial "New Report" dialog with a syntax-highlighted SQL editor.
@@ -280,6 +348,9 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
 ) where
     F: Fn(EditReportDraft) + 'static,
 {
+    // Capture the original query names before showing the dialog
+    let original_query_names = draft.queries.iter().map(|q| q.name.clone()).collect::<Vec<_>>();
+
     show_report_query_dialog(
         parent,
         connection_profiles,
@@ -298,7 +369,10 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
             selected_schema: draft.selected_schema,
         }),
         prompts,
-        ReportDialogMode::Edit(Rc::new(on_accept)),
+        ReportDialogMode::Edit {
+            on_accept: Rc::new(on_accept),
+            original_query_names,
+        },
         initial_tab,
     );
 }
@@ -323,7 +397,7 @@ fn show_report_query_dialog(
     let application = relm4::main_application();
     let (dialog_title, submit_label) = match mode {
         ReportDialogMode::Create(_) => ("New Report", "Create Report"),
-        ReportDialogMode::Edit(_) => ("Edit Report", "Apply Changes"),
+        ReportDialogMode::Edit { .. } => ("Edit Report", "Apply Changes"),
     };
     let is_create_mode = matches!(mode, ReportDialogMode::Create(_));
     let dialog = gtk::Window::builder()
@@ -3041,19 +3115,47 @@ fn build_action_bar(
 fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
     match mode {
         ReportDialogMode::Create(on_create) => on_create(draft),
-        ReportDialogMode::Edit(on_accept) => on_accept(EditReportDraft {
-            title: draft.title,
-            description: draft.description,
-            author: draft.author,
-            sql_variant: draft.sql_variant,
-            query_text: draft.query_text,
-            query_parts: draft.query_parts,
-            queries: draft.queries,
-            prompts: draft.prompts,
-            safe_mode: draft.safe_mode,
-            connection_name: draft.connection_name,
-            selected_schema: draft.selected_schema,
-        }),
+        ReportDialogMode::Edit {
+            on_accept,
+            original_query_names,
+        } => {
+            // Compute the query diff using the original and current query names
+            let current_queries = &draft.queries;
+            let original_queries: Vec<ReportQuery> = original_query_names
+                .iter()
+                .map(|name| {
+                    // Find the query in current draft with this name, or create a placeholder
+                    current_queries
+                        .iter()
+                        .find(|q| q.name == *name)
+                        .cloned()
+                        .unwrap_or_else(|| ReportQuery {
+                            name: name.clone(),
+                            sql_variant: draft.sql_variant.clone(),
+                            query_text: String::new(),
+                            query_parts: QueryPart::from_query_text(String::new()),
+                            connection_name: None,
+                        })
+                })
+                .collect();
+
+            let query_diff = compute_report_editor_query_diff(&original_queries, current_queries);
+
+            on_accept(EditReportDraft {
+                title: draft.title,
+                description: draft.description,
+                author: draft.author,
+                sql_variant: draft.sql_variant,
+                query_text: draft.query_text,
+                query_parts: draft.query_parts,
+                queries: draft.queries,
+                prompts: draft.prompts,
+                safe_mode: draft.safe_mode,
+                connection_name: draft.connection_name,
+                selected_schema: draft.selected_schema,
+                query_diff: Some(query_diff),
+            });
+        }
     }
 }
 
@@ -3113,7 +3215,7 @@ fn show_validation_choice_dialog(
 
     let action_label = match mode {
         ReportDialogMode::Create(_) => "creating the report",
-        ReportDialogMode::Edit(_) => "saving the query changes",
+        ReportDialogMode::Edit { .. } => "saving the query changes",
     };
     let message = gtk::Label::new(Some(&format!(
         "{}\n\nFix the validation error before {action_label}?",
@@ -3180,7 +3282,13 @@ fn show_validation_choice_dialog(
 fn clone_dialog_mode(mode: &ReportDialogMode) -> ReportDialogMode {
     match mode {
         ReportDialogMode::Create(on_create) => ReportDialogMode::Create(on_create.clone()),
-        ReportDialogMode::Edit(on_accept) => ReportDialogMode::Edit(on_accept.clone()),
+        ReportDialogMode::Edit {
+            on_accept,
+            original_query_names,
+        } => ReportDialogMode::Edit {
+            on_accept: on_accept.clone(),
+            original_query_names: original_query_names.clone(),
+        },
     }
 }
 
@@ -3829,11 +3937,12 @@ fn end_location(sql_text: &str) -> Location {
 mod tests {
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        NewReportDraft, ValidationErrorKind, build_imported_report_draft,
-        infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
-        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
-        query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
-        validate_sql_safety,
+        NewReportDraft, ReportEditorQueryDiffV1, ValidationErrorKind,
+        build_imported_report_draft, compute_report_editor_query_diff,
+        show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
+        infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
+        prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
+        validate_report_queries, validate_sql_safety,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
@@ -4430,4 +4539,181 @@ mod tests {
             "Unknown connection names should not infer a SQL variant."
         );
     }
+
+    /// Builds a minimal query for query diff tests.
+    fn test_query_for_diff(name: &str, sql: &str) -> ReportQuery {
+        ReportQuery {
+            name: name.to_string(),
+            sql_variant: String::from("Generic SQL"),
+            query_text: sql.to_string(),
+            query_parts: QueryPart::from_query_text(sql.to_string()),
+            connection_name: None,
+        }
+    }
+
+    /// Confirms the query diff payload captures added queries.
+    #[test]
+    fn compute_report_editor_query_diff_captures_added_queries() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let current = vec![
+            test_query_for_diff("Query 1", "select 1"),
+            test_query_for_diff("Query 2", "select 2"),
+        ];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert_eq!(
+            diff.added_query_names,
+            vec!["Query 2"],
+            "The new query name should appear in added_query_names."
+        );
+        assert!(
+            diff.removed_query_names.is_empty(),
+            "No queries were removed."
+        );
+        assert!(
+            diff.edited_query_names.is_empty(),
+            "No queries were edited."
+        );
+    }
+
+    /// Confirms the query diff payload captures removed queries.
+    #[test]
+    fn compute_report_editor_query_diff_captures_removed_queries() {
+        let original = vec![
+            test_query_for_diff("Query 1", "select 1"),
+            test_query_for_diff("Query 2", "select 2"),
+        ];
+        let current = vec![test_query_for_diff("Query 1", "select 1")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(
+            diff.added_query_names.is_empty(),
+            "No queries were added."
+        );
+        assert_eq!(
+            diff.removed_query_names,
+            vec!["Query 2"],
+            "The removed query name should appear in removed_query_names."
+        );
+        assert!(
+            diff.edited_query_names.is_empty(),
+            "No queries were edited."
+        );
+    }
+
+    /// Confirms the query diff payload captures edited queries.
+    #[test]
+    fn compute_report_editor_query_diff_captures_edited_queries() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let current = vec![test_query_for_diff("Query 1", "select 2")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(
+            diff.added_query_names.is_empty(),
+            "No queries were added."
+        );
+        assert!(
+            diff.removed_query_names.is_empty(),
+            "No queries were removed."
+        );
+        assert_eq!(
+            diff.edited_query_names,
+            vec!["Query 1"],
+            "The edited query name should appear in edited_query_names when SQL changed."
+        );
+    }
+
+    /// Confirms the query diff payload ignores unchanged queries.
+    #[test]
+    fn compute_report_editor_query_diff_ignores_unchanged_queries() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let current = vec![test_query_for_diff("Query 1", "select 1")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(
+            diff.added_query_names.is_empty(),
+            "No queries were added."
+        );
+        assert!(
+            diff.removed_query_names.is_empty(),
+            "No queries were removed."
+        );
+        assert!(
+            diff.edited_query_names.is_empty(),
+            "No queries were edited when SQL is identical."
+        );
+    }
+
+    /// Confirms the query diff payload captures mixed changes.
+    #[test]
+    fn compute_report_editor_query_diff_captures_mixed_changes() {
+        let original = vec![
+            test_query_for_diff("Query 1", "select 1"),
+            test_query_for_diff("Query 2", "select 2"),
+            test_query_for_diff("Query 3", "select 3"),
+        ];
+        let current = vec![
+            test_query_for_diff("Query 1", "select 1 edited"), // edited
+            test_query_for_diff("Query 3", "select 3"),        // unchanged
+            test_query_for_diff("Query 4", "select 4"),        // added
+        ];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert_eq!(
+            diff.added_query_names,
+            vec!["Query 4"],
+            "Query 4 should be in added_query_names."
+        );
+        assert_eq!(
+            diff.removed_query_names,
+            vec!["Query 2"],
+            "Query 2 should be in removed_query_names."
+        );
+        assert_eq!(
+            diff.edited_query_names,
+            vec!["Query 1"],
+            "Query 1 should be in edited_query_names."
+        );
+    }
+
+    /// Confirms the query diff payload is cloned correctly.
+    #[test]
+    fn report_editor_query_diff_is_clonable() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let current = vec![test_query_for_diff("Query 2", "select 2")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+        let cloned = diff.clone();
+
+        assert_eq!(diff, cloned, "The cloned diff should equal the original.");
+    }
+
+    /// Confirms the query diff payload implements Debug.
+    #[test]
+    fn report_editor_query_diff_implements_debug() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let current = vec![test_query_for_diff("Query 2", "select 2")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+        let debug_str = format!("{:?}", diff);
+
+        assert!(
+            debug_str.contains("added_query_names"),
+            "Debug output should include added_query_names."
+        );
+        assert!(
+            debug_str.contains("removed_query_names"),
+            "Debug output should include removed_query_names."
+        );
+        assert!(
+            debug_str.contains("edited_query_names"),
+            "Debug output should include edited_query_names."
+        );
+    }
 }
+

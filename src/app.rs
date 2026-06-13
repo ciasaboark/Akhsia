@@ -1591,6 +1591,7 @@ impl AppModel {
                 safe_mode: active_report.report.safe_mode,
                 connection_name: active_report.active_connection_name.clone(),
                 selected_schema: active_report.active_schema_name.clone(),
+                query_diff: None,
             },
             active_report.report.prompts.clone(),
             initial_tab,

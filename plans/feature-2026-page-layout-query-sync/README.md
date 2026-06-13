@@ -8,7 +8,7 @@
 - Started from: e143096229cf2f0aa91047e08cbc426eccc1850b
 - Milestone goals: pending
 - Tickets: written for milestones 1 through 4
-- Next ticket: `tickets/1a-report-editor-query-diff-payload.md`
+- Next ticket: `tickets/1b-app-query-reconciliation-and-page-set-cleanup.md`
 
 ## Goal
 
@@ -38,7 +38,7 @@ This plan will focus on the report/editor handoff and the renderer gaps that are
 
 Milestone 1 covers the report-editor/app reconciliation path.
 
-- [ ] `tickets/1a-report-editor-query-diff-payload.md`
+- [x] `tickets/1a-report-editor-query-diff-payload.md`
 - [ ] `tickets/1b-app-query-reconciliation-and-page-set-cleanup.md`
 - [ ] `tickets/1c-query-reconciliation-regression-tests.md`
 
