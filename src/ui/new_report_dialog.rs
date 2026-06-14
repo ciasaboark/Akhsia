@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -122,10 +123,10 @@ pub(crate) fn compute_report_editor_query_diff(
             let current_index = current_names.iter().position(|n| n == name)?;
             let original_query = original.get(original_index)?;
             let current_query = current.get(current_index)?;
-            if original_query != current_query {
-                Some(name.clone())
-            } else {
+            if report_queries_match_for_legacy_diff(original_query, current_query) {
                 None
+            } else {
+                Some(name.clone())
             }
         })
         .collect();
@@ -135,6 +136,20 @@ pub(crate) fn compute_report_editor_query_diff(
         removed_query_names,
         edited_query_names,
     }
+}
+
+/// Compares report queries the way the legacy name-based diff expects.
+///
+/// The diff payload is intended to track user-visible query changes, not the
+/// persisted UUID migration field. UUIDs are therefore ignored here so the
+/// legacy Apply Changes path does not treat a stable query as edited merely
+/// because the UUID was introduced later in the file format.
+fn report_queries_match_for_legacy_diff(original: &ReportQuery, current: &ReportQuery) -> bool {
+    original.name == current.name
+        && original.sql_variant == current.sql_variant
+        && original.query_text == current.query_text
+        && original.query_parts == current.query_parts
+        && original.connection_name == current.connection_name
 }
 
 /// Query diff payload that captures changes made in the report editor using stable UUIDs.
@@ -157,25 +172,37 @@ pub(crate) fn compute_report_editor_query_diff_by_uuid(
         original.iter().map(|query| (query.query_uuid, query)).collect();
     let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
         current.iter().map(|query| (query.query_uuid, query)).collect();
+    let original_uuids: HashSet<uuid::Uuid> = original_by_uuid.keys().copied().collect();
+    let current_uuids: HashSet<uuid::Uuid> = current_by_uuid.keys().copied().collect();
 
-    let added_query_uuids: Vec<uuid::Uuid> = current_by_uuid
-        .keys()
-        .filter(|uuid| !original_by_uuid.contains_key(uuid))
-        .copied()
-        .collect();
-
-    let removed_query_uuids: Vec<uuid::Uuid> = original_by_uuid
-        .keys()
-        .filter(|uuid| !current_by_uuid.contains_key(uuid))
-        .copied()
-        .collect();
-
-    let edited_query_uuids: Vec<uuid::Uuid> = current_by_uuid
+    let added_query_uuids: Vec<uuid::Uuid> = current
         .iter()
-        .filter_map(|(uuid, current_query)| {
-            let original_query = original_by_uuid.get(uuid)?;
-            if *original_query != *current_query {
-                Some(*uuid)
+        .filter_map(|query| {
+            if original_uuids.contains(&query.query_uuid) {
+                None
+            } else {
+                Some(query.query_uuid)
+            }
+        })
+        .collect();
+
+    let removed_query_uuids: Vec<uuid::Uuid> = original
+        .iter()
+        .filter_map(|query| {
+            if current_uuids.contains(&query.query_uuid) {
+                None
+            } else {
+                Some(query.query_uuid)
+            }
+        })
+        .collect();
+
+    let edited_query_uuids: Vec<uuid::Uuid> = current
+        .iter()
+        .filter_map(|current_query| {
+            let original_query = original_by_uuid.get(&current_query.query_uuid)?;
+            if *original_query != current_query {
+                Some(current_query.query_uuid)
             } else {
                 None
             }
@@ -3974,6 +4001,7 @@ mod tests {
     use super::{
         NewReportDraft, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationErrorKind,
         build_imported_report_draft, compute_report_editor_query_diff,
+        compute_report_editor_query_diff_by_uuid,
         show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
         infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
         prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
@@ -4750,6 +4778,101 @@ mod tests {
         assert!(
             debug_str.contains("edited_query_names"),
             "Debug output should include edited_query_names."
+        );
+    }
+
+    /// Confirms the UUID diff keeps added queries in current order.
+    #[test]
+    fn compute_report_editor_query_diff_by_uuid_preserves_added_order() {
+        let original = vec![test_query_for_diff("Query 1", "select 1")];
+        let added_one = ReportQuery {
+            query_uuid: uuid::Uuid::new_v4(),
+            name: "Query 2".to_string(),
+            sql_variant: "Generic SQL".to_string(),
+            query_text: "select 2".to_string(),
+            query_parts: QueryPart::from_query_text("select 2".to_string()),
+            connection_name: None,
+        };
+        let added_two = ReportQuery {
+            query_uuid: uuid::Uuid::new_v4(),
+            name: "Query 3".to_string(),
+            sql_variant: "Generic SQL".to_string(),
+            query_text: "select 3".to_string(),
+            query_parts: QueryPart::from_query_text("select 3".to_string()),
+            connection_name: None,
+        };
+        let current = vec![original[0].clone(), added_one.clone(), added_two.clone()];
+
+        let diff = compute_report_editor_query_diff_by_uuid(&original, &current);
+
+        assert_eq!(
+            diff.added_query_uuids,
+            vec![added_one.query_uuid, added_two.query_uuid],
+            "Added UUIDs should follow the current slice order."
+        );
+    }
+
+    /// Confirms the UUID diff keeps removed queries in original order.
+    #[test]
+    fn compute_report_editor_query_diff_by_uuid_preserves_removed_order() {
+        let removed_one = test_query_for_diff("Query 1", "select 1");
+        let removed_two = ReportQuery {
+            query_uuid: uuid::Uuid::new_v4(),
+            name: "Query 2".to_string(),
+            sql_variant: "Generic SQL".to_string(),
+            query_text: "select 2".to_string(),
+            query_parts: QueryPart::from_query_text("select 2".to_string()),
+            connection_name: None,
+        };
+        let original = vec![removed_one.clone(), removed_two.clone()];
+        let current = vec![];
+
+        let diff = compute_report_editor_query_diff_by_uuid(&original, &current);
+
+        assert_eq!(
+            diff.removed_query_uuids,
+            vec![removed_one.query_uuid, removed_two.query_uuid],
+            "Removed UUIDs should follow the original slice order."
+        );
+    }
+
+    /// Confirms the UUID diff keeps edited queries in current order.
+    #[test]
+    fn compute_report_editor_query_diff_by_uuid_preserves_edited_order() {
+        let original_one = test_query_for_diff("Query 1", "select 1");
+        let original_two = ReportQuery {
+            query_uuid: uuid::Uuid::new_v4(),
+            name: "Query 2".to_string(),
+            sql_variant: "Generic SQL".to_string(),
+            query_text: "select 2".to_string(),
+            query_parts: QueryPart::from_query_text("select 2".to_string()),
+            connection_name: None,
+        };
+        let current_one = ReportQuery {
+            query_uuid: original_one.query_uuid,
+            name: original_one.name.clone(),
+            sql_variant: original_one.sql_variant.clone(),
+            query_text: "select 1 edited".to_string(),
+            query_parts: QueryPart::from_query_text("select 1 edited".to_string()),
+            connection_name: None,
+        };
+        let current_two = ReportQuery {
+            query_uuid: original_two.query_uuid,
+            name: original_two.name.clone(),
+            sql_variant: original_two.sql_variant.clone(),
+            query_text: "select 2 edited".to_string(),
+            query_parts: QueryPart::from_query_text("select 2 edited".to_string()),
+            connection_name: None,
+        };
+        let original = vec![original_one, original_two];
+        let current = vec![current_one.clone(), current_two.clone()];
+
+        let diff = compute_report_editor_query_diff_by_uuid(&original, &current);
+
+        assert_eq!(
+            diff.edited_query_uuids,
+            vec![current_one.query_uuid, current_two.query_uuid],
+            "Edited UUIDs should follow the current slice order."
         );
     }
 }

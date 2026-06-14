@@ -283,7 +283,6 @@ pub(crate) fn reconcile_query_page_sets(
             page_set,
             &removed_query_uuids,
             &old_query_uuids_by_name,
-            &current_query_uuids_by_name,
         );
 
         if references_only_removed {
@@ -350,18 +349,13 @@ fn page_set_references_only_removed_queries(
     page_set: &PageSetSummary,
     removed_query_uuids: &HashSet<Uuid>,
     old_query_uuids_by_name: &HashMap<String, Uuid>,
-    current_query_uuids_by_name: &HashMap<String, Uuid>,
 ) -> bool {
     let mut saw_query_table = false;
 
     for object in &page_set.objects {
         if let crate::state::PageObjectKindV1::QueryTable(query_table) = &object.kind {
             saw_query_table = true;
-            let Some(query_uuid) = resolve_query_table_uuid(
-                query_table,
-                old_query_uuids_by_name,
-                current_query_uuids_by_name,
-            ) else {
+            let Some(query_uuid) = resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name) else {
                 return false;
             };
             if !removed_query_uuids.contains(&query_uuid) {
@@ -386,20 +380,24 @@ fn reset_removed_query_bindings(
 
     for object in &mut page_set.objects {
         if let crate::state::PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
-            let Some(query_uuid) = resolve_query_table_uuid(
-                query_table,
-                old_query_uuids_by_name,
-                current_query_uuids_by_name,
-            ) else {
+            let Some(query_uuid) =
+                resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name)
+            else {
                 continue;
             };
             if removed_query_uuids.contains(&query_uuid) {
                 query_table.query_name = String::new();
                 query_table.query_uuid = None;
                 reset_count += 1;
-            } else if let Some(query_name) = current_query_names_by_uuid.get(&query_uuid) {
-                query_table.query_name = query_name.clone();
-                query_table.query_uuid = Some(query_uuid);
+            } else if let Some((current_query_uuid, current_query_name)) =
+                resolve_current_query_table_binding(
+                    query_table,
+                    current_query_uuids_by_name,
+                    current_query_names_by_uuid,
+                )
+            {
+                query_table.query_name = current_query_name;
+                query_table.query_uuid = Some(current_query_uuid);
             }
         }
     }
@@ -432,23 +430,41 @@ fn query_names_by_uuid(queries: &[ReportQuery]) -> HashMap<Uuid, String> {
         .collect()
 }
 
-/// Resolves the effective UUID for one query-table frame using UUIDs when available.
-fn resolve_query_table_uuid(
+/// Resolves the legacy UUID for one query-table frame using the historical binding first.
+fn resolve_legacy_query_table_uuid(
     query_table: &crate::state::QueryTableFrameObjectV1,
     old_query_uuids_by_name: &HashMap<String, Uuid>,
-    current_query_uuids_by_name: &HashMap<String, Uuid>,
 ) -> Option<Uuid> {
     if let Some(query_uuid) = query_table.query_uuid {
-        return Some(query_uuid);
-    }
-
-    if let Some(query_uuid) = current_query_uuids_by_name.get(&query_table.query_name).copied() {
         return Some(query_uuid);
     }
 
     old_query_uuids_by_name
         .get(&query_table.query_name)
         .copied()
+}
+
+/// Resolves the current UUID and display name for one query-table frame after removal checks.
+fn resolve_current_query_table_binding(
+    query_table: &crate::state::QueryTableFrameObjectV1,
+    current_query_uuids_by_name: &HashMap<String, Uuid>,
+    current_query_names_by_uuid: &HashMap<Uuid, String>,
+) -> Option<(Uuid, String)> {
+    if let Some(query_uuid) = query_table.query_uuid {
+        if let Some(query_name) = current_query_names_by_uuid.get(&query_uuid) {
+            return Some((query_uuid, query_name.clone()));
+        }
+    }
+
+    current_query_uuids_by_name
+        .get(&query_table.query_name)
+        .copied()
+        .and_then(|query_uuid| {
+            current_query_names_by_uuid
+                .get(&query_uuid)
+                .cloned()
+                .map(|query_name| (query_uuid, query_name))
+        })
 }
 
 /// Builds page-set summaries from a concrete saved page layout.
@@ -1028,6 +1044,94 @@ mod tests {
         assert_eq!(result.reset_query_table_count, 0);
         assert_eq!(page_sets.len(), 1);
         assert_eq!(page_sets[0].name, "static_page");
+    }
+
+    /// Tests that UUID-less legacy query tables do not get rebound to a same-name replacement query.
+    #[test]
+    fn reconcile_query_page_sets_prefers_legacy_binding_over_same_name_current_query() {
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+        let surviving_query = ReportQuery::default_from_legacy(
+            "Generic SQL".to_string(),
+            "SELECT 1".to_string(),
+            QueryPart::from_query_text("SELECT 1".to_string()),
+            None,
+        );
+        let removed_query = ReportQuery::default_from_legacy(
+            "Generic SQL".to_string(),
+            "SELECT 2".to_string(),
+            QueryPart::from_query_text("SELECT 2".to_string()),
+            None,
+        );
+        let mut replacement_query = ReportQuery::default_from_legacy(
+            "Generic SQL".to_string(),
+            "SELECT 3".to_string(),
+            QueryPart::from_query_text("SELECT 3".to_string()),
+            None,
+        );
+        replacement_query.name = removed_query.name.clone();
+
+        let mut page_sets = generated_page_sets_for_queries(
+            &[surviving_query.name.clone(), removed_query.name.clone()],
+            &[surviving_query.query_uuid, removed_query.query_uuid],
+            &[None, None],
+            &assets,
+            &attachments,
+            None,
+        );
+        for object in &mut page_sets[1].objects {
+            if let PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
+                query_table.query_uuid = None;
+            }
+        }
+
+        let old_queries = vec![surviving_query.clone(), removed_query.clone()];
+        let current_queries = vec![surviving_query.clone(), replacement_query.clone()];
+        let diff = ReportEditorQueryDiffV2 {
+            added_query_uuids: vec![replacement_query.query_uuid],
+            removed_query_uuids: vec![removed_query.query_uuid],
+            edited_query_uuids: Vec::new(),
+        };
+
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            &old_queries,
+            &current_queries,
+            &diff,
+            &assets,
+            &attachments,
+            None,
+        );
+
+        assert_eq!(
+            result.created_page_set_names,
+            vec![removed_query.name.clone()],
+            "The replacement query should still create one new page set."
+        );
+        assert_eq!(
+            result.removed_page_set_names,
+            vec![removed_query.name.clone()],
+            "The legacy page set should be removed using the historical binding."
+        );
+        assert_eq!(page_sets.len(), 2);
+        assert!(
+            page_sets
+                .iter()
+                .any(|page_set| page_set.query_uuid == surviving_query.query_uuid),
+            "The surviving query page set should remain bound to the original UUID."
+        );
+        assert!(
+            page_sets
+                .iter()
+                .any(|page_set| page_set.query_uuid == replacement_query.query_uuid),
+            "The newly added same-name query should get its own page set."
+        );
+        assert!(
+            page_sets
+                .iter()
+                .all(|page_set| page_set.query_uuid != removed_query.query_uuid),
+            "The removed query UUID should not remain attached to any page set."
+        );
     }
 }
 
