@@ -6,10 +6,10 @@
 - Default branch: main
 - Feature branch: feature/2026-page-layout-query-sync
 - Started from: e143096229cf2f0aa91047e08cbc426eccc1850b
-- Milestone goals: 1a, 1b, 1c, 1d, 1e, 1f, and 1g complete
+- Milestone goals: 1a, 1b, 1c, 1d, 1e, 1f, 1g, 2a, 2b, 2c, 2d, 2e, 2f, 3a, 3b, 3c, 3d, 3e, 3f, and 4a complete
 - Review follow-up tickets: added for milestone 1 persistence and diff fixes
 - Tickets: written for milestones 1 through 4
-- Next ticket: `tickets/2a-query-uuid-migration-and-report-upgrade.md`
+- Next ticket: `tickets/4b-render-result-parity-tests.md`
 
 ## Goal
 
@@ -49,25 +49,25 @@ Milestone 1 covers the report-editor/app reconciliation path.
 
 Milestone 2 covers query identity migration, default page-set synthesis, and renderer-side coverage.
 
-- [ ] `tickets/2a-query-uuid-migration-and-report-upgrade.md`
-- [ ] `tickets/2b-default-page-set-synthesis-helper.md`
-- [ ] `tickets/2c-query-table-default-styles-and-auto-sizing.md`
-- [ ] `tickets/2d-widget-bounding-box-renderer-coverage.md`
-- [ ] `tickets/2e-query-uuid-based-reconciliation.md`
-- [ ] `tickets/2f-default-layout-fallback-for-all-queries.md`
+- [x] `tickets/2a-query-uuid-migration-and-report-upgrade.md`
+- [x] `tickets/2b-default-page-set-synthesis-helper.md`
+- [x] `tickets/2c-query-table-default-styles-and-auto-sizing.md`
+- [x] `tickets/2d-widget-bounding-box-renderer-coverage.md`
+- [x] `tickets/2e-query-uuid-based-reconciliation.md`
+- [x] `tickets/2f-default-layout-fallback-for-all-queries.md`
 
 Milestone 3 covers async thumbnails and page-count refresh behavior in the browser.
 
-- [ ] `tickets/3a-async-thumbnail-generation-and-browser-wiring.md`
-- [ ] `tickets/3b-page-count-invalidation-and-rerender-refresh.md`
-- [ ] `tickets/3c-thumbnail-failure-fallback.md`
-- [ ] `tickets/3d-continuation-label-refresh-integration.md`
-- [ ] `tickets/3e-deterministic-query-diff-ordering.md`
-- [ ] `tickets/3f-legacy-query-table-uuid-resolution.md`
+- [x] `tickets/3a-async-thumbnail-generation-and-browser-wiring.md`
+- [x] `tickets/3b-page-count-invalidation-and-rerender-refresh.md`
+- [x] `tickets/3c-thumbnail-failure-fallback.md`
+- [x] `tickets/3d-continuation-label-refresh-integration.md`
+- [x] `tickets/3e-deterministic-query-diff-ordering.md`
+- [x] `tickets/3f-legacy-query-table-uuid-resolution.md`
 
 Milestone 4 covers renderer/runtime hardening and parity follow-up.
 
-- [ ] `tickets/4a-thumbnail-job-cancellation-and-deduping.md`
+- [x] `tickets/4a-thumbnail-job-cancellation-and-deduping.md`
 - [ ] `tickets/4b-render-result-parity-tests.md`
 - [ ] `tickets/4c-report-refresh-invalidation-hooks.md`
 - [ ] `tickets/4d-thumbnail-failure-logging-and-recovery.md`
