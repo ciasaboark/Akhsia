@@ -58,11 +58,16 @@ impl ViewerThumbnailJobQueueV1 {
         self.pending_jobs.clear();
     }
 
-    /// Schedules one thumbnail render request on a worker thread.
-    pub(crate) fn schedule(
+    /// Returns the most recent pending job id for one page tile, if any.
+    pub(crate) fn pending_job_id(&self, page_ref: &PreviewPageRefV1) -> Option<u64> {
+        self.pending_jobs.get(page_ref).copied()
+    }
+
+    /// Queues one thumbnail render request on a worker thread and returns its job id.
+    pub(crate) fn enqueue_thumbnail_job(
         &mut self,
         request: crate::ui::workspace::page_layout::renderer::preview::PageThumbnailRenderRequestV1,
-    ) {
+    ) -> u64 {
         let job = PageThumbnailJobV1 {
             job_id: self.next_job_id,
             page_ref: PreviewPageRefV1::new(&request.page_set_id, request.page_index),
@@ -82,6 +87,31 @@ impl ViewerThumbnailJobQueueV1 {
                 result,
             });
         });
+
+        job.job_id
+    }
+
+    /// Cancels one pending thumbnail request if it is still tracked in the queue.
+    pub(crate) fn cancel_thumbnail_job(&mut self, page_ref: &PreviewPageRefV1) -> bool {
+        self.pending_jobs.remove(page_ref).is_some()
+    }
+
+    /// Replaces any pending thumbnail request for one page tile with a fresh job.
+    pub(crate) fn supersede_thumbnail_job(
+        &mut self,
+        request: crate::ui::workspace::page_layout::renderer::preview::PageThumbnailRenderRequestV1,
+    ) -> u64 {
+        let page_ref = PreviewPageRefV1::new(&request.page_set_id, request.page_index);
+        self.cancel_thumbnail_job(&page_ref);
+        self.enqueue_thumbnail_job(request)
+    }
+
+    /// Schedules one thumbnail render request on a worker thread.
+    pub(crate) fn schedule(
+        &mut self,
+        request: crate::ui::workspace::page_layout::renderer::preview::PageThumbnailRenderRequestV1,
+    ) {
+        self.supersede_thumbnail_job(request);
     }
 
     /// Drains completed thumbnail jobs into the supplied page tiles.
@@ -96,7 +126,7 @@ impl ViewerThumbnailJobQueueV1 {
                     page_ref,
                     result,
                 }) => {
-                    if self.pending_jobs.get(&page_ref) != Some(&job_id) {
+                    if self.pending_job_id(&page_ref) != Some(job_id) {
                         continue;
                     }
 
@@ -113,5 +143,117 @@ impl ViewerThumbnailJobQueueV1 {
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ViewerThumbnailJobQueueV1;
+    use crate::ui::workspace::page_layout::common::layout_adapter::{
+        build_default_page_set_for_query, DefaultQueryPageSetSpecV1,
+    };
+    use crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request;
+    use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
+
+    /// Confirms the thumbnail queue tracks the most recent job id for one page tile.
+    #[test]
+    fn enqueue_thumbnail_job_tracks_pending_job_id() {
+        let mut queue = ViewerThumbnailJobQueueV1::new();
+        let assets = crate::state::ReportAssetsV1::default();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let page_set = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 {
+                query_name: "Query 1".to_string(),
+                query_uuid: uuid::Uuid::nil(),
+                query_result: None,
+                page_set_index: 0,
+                report_file_path: None,
+            },
+            &assets,
+            &attachments,
+        );
+        let page_ref = PreviewPageRefV1::new(&page_set.page_id, 0);
+        assert!(
+            queue.pending_job_id(&page_ref).is_none(),
+            "A new queue should not track any pending jobs."
+        );
+        let request = build_page_thumbnail_request(&page_set, "Report", 0);
+
+        let job_id = queue.enqueue_thumbnail_job(request);
+        assert_eq!(queue.pending_job_id(&page_ref), Some(job_id));
+    }
+
+    /// Confirms a newer thumbnail request supersedes the prior one for the same tile.
+    #[test]
+    fn supersede_thumbnail_job_replaces_previous_job_id() {
+        let mut queue = ViewerThumbnailJobQueueV1::new();
+        let assets = crate::state::ReportAssetsV1::default();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let page_set = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 {
+                query_name: "Query 1".to_string(),
+                query_uuid: uuid::Uuid::nil(),
+                query_result: None,
+                page_set_index: 0,
+                report_file_path: None,
+            },
+            &assets,
+            &attachments,
+        );
+        let request = build_page_thumbnail_request(&page_set, "Report", 0);
+        let page_ref = PreviewPageRefV1::new(&page_set.page_id, 0);
+
+        let first_job_id = queue.enqueue_thumbnail_job(request.clone());
+        let second_job_id = queue.supersede_thumbnail_job(request);
+
+        assert_ne!(first_job_id, second_job_id);
+        assert_eq!(queue.pending_job_id(&page_ref), Some(second_job_id));
+    }
+
+    /// Confirms cancellation removes one page tile without touching unrelated tiles.
+    #[test]
+    fn cancel_thumbnail_job_only_removes_one_page_tile() {
+        let mut queue = ViewerThumbnailJobQueueV1::new();
+        let assets = crate::state::ReportAssetsV1::default();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let page_set_a = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 {
+                query_name: "Query A".to_string(),
+                query_uuid: uuid::Uuid::nil(),
+                query_result: None,
+                page_set_index: 0,
+                report_file_path: None,
+            },
+            &assets,
+            &attachments,
+        );
+        let page_ref_a = PreviewPageRefV1::new(&page_set_a.page_id, 0);
+        let page_set_b = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 {
+                query_name: "Query B".to_string(),
+                query_uuid: uuid::Uuid::nil(),
+                query_result: None,
+                page_set_index: 1,
+                report_file_path: None,
+            },
+            &assets,
+            &attachments,
+        );
+        let page_ref_b = PreviewPageRefV1::new(&page_set_b.page_id, 0);
+        queue.enqueue_thumbnail_job(build_page_thumbnail_request(&page_set_a, "Report", 0));
+        queue.enqueue_thumbnail_job(build_page_thumbnail_request(&page_set_b, "Report", 0));
+
+        assert_ne!(page_set_a.page_id, page_set_b.page_id);
+        assert!(
+            queue.pending_job_id(&page_ref_a).is_some(),
+            "The first page tile should be tracked before cancellation."
+        );
+        assert!(
+            queue.pending_job_id(&page_ref_b).is_some(),
+            "The second page tile should be tracked before cancellation."
+        );
+        assert!(queue.cancel_thumbnail_job(&page_ref_a));
+        assert_eq!(queue.pending_job_id(&page_ref_a), None);
+        assert!(queue.pending_job_id(&page_ref_b).is_some());
     }
 }
