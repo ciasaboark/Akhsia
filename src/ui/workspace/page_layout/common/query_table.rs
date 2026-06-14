@@ -1,4 +1,7 @@
-use crate::state::{QueryTableColumnV1, ResultRow};
+use crate::state::{QueryTableColumnV1, QueryTableObjectV1, ResultRow};
+use crate::ui::workspace::page_layout::common::query_table_defaults::{
+    DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
+};
 
 /// Height of the query-table header row in page points.
 pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
@@ -110,6 +113,68 @@ where
             }
         })
         .collect()
+}
+
+/// Measures query-table column widths using the shared typography defaults.
+///
+/// The caller supplies the actual text-measure callback so UI code can use
+/// Pango while backend-only code can use a deterministic approximation.
+pub(crate) fn measure_query_table_column_widths<F>(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+    typography: &QueryTableTypographyV1,
+    measure_text: F,
+) -> Vec<f64>
+where
+    F: Fn(&str, f64) -> f64,
+{
+    columns
+        .iter()
+        .filter(|column| column.visible)
+        .map(|column| {
+            let label_width = widest_text_and_width(std::slice::from_ref(&column.label), |text| {
+                measure_text(text, typography.header_font_size_points)
+            })
+            .map(|(_, width)| width)
+            .unwrap_or(0.0);
+
+            let cell_values: Vec<String> = column
+                .last_seen_index
+                .map(|index| {
+                    rows.iter()
+                        .filter_map(|row| row.values.get(index))
+                        .map(|cell| cell.text_or_null().to_string())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let cell_width = widest_text_and_width(&cell_values, |text| {
+                measure_text(text, typography.body_font_size_points)
+            })
+            .map(|(_, width)| width)
+            .unwrap_or(0.0);
+
+            required_query_table_column_width(
+                label_width.max(cell_width),
+                typography.column_padding_points * 2.0,
+                typography.minimum_column_width_points,
+            )
+        })
+        .collect()
+}
+
+/// Applies measured query-table widths back into the saved model.
+pub(crate) fn apply_query_table_column_widths(
+    table: &mut QueryTableObjectV1,
+    widths: Vec<f64>,
+) {
+    for (column, width) in table
+        .columns
+        .iter_mut()
+        .filter(|column| column.visible)
+        .zip(widths.into_iter())
+    {
+        column.width = width.max(1.0);
+    }
 }
 
 /// Slices visible query-table columns into the pages they fit on.
@@ -317,9 +382,12 @@ mod tests {
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
-        PageObjectKindV1, PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ResultCell,
-        ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1, reconcile_query_table_columns,
-        saved_query_table_column_from_current,
+        PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1,
+        ReportAssetsV1, ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
+        reconcile_query_table_columns, saved_query_table_column_from_current,
+    };
+    use crate::ui::workspace::page_layout::common::query_table_defaults::{
+        DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_plan::{
         PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan, render_plan_pages,
@@ -441,6 +509,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table,
             }),
         ));
@@ -818,6 +887,55 @@ mod tests {
             widths[0], 90.0,
             "Field a (70) + padding (20) should be the result."
         );
+    }
+
+    /// Confirms the shared typography defaults stay hard-coded and deterministic.
+    #[test]
+    fn default_query_table_typography_values_are_hard_coded() {
+        assert_eq!(
+            DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
+            QueryTableTypographyV1 {
+                header_font_size_points: 14.0,
+                body_font_size_points: 10.0,
+                row_padding_points: 4.0,
+                column_padding_points: 10.0,
+                minimum_column_width_points: 50.0,
+            }
+        );
+    }
+
+    /// Confirms the shared measurement helper uses the supplied typography values.
+    #[test]
+    fn measure_query_table_column_widths_uses_the_shared_typography_defaults() {
+        let mut column = query_column("alpha", 0.0);
+        column.last_seen_index = Some(0);
+        let columns = vec![column];
+        let rows = vec![ResultRow {
+            values: vec![ResultCell::value("long body value".to_string())],
+        }];
+
+        let widths = measure_query_table_column_widths(
+            &columns,
+            &rows,
+            &DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
+            |text, font_size| f64::from(text.chars().count() as u32) * font_size,
+        );
+
+        assert_eq!(widths.len(), 1);
+        assert!(widths[0] >= DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1.minimum_column_width_points);
+    }
+
+    /// Confirms the helper writes measured widths back into the saved table model.
+    #[test]
+    fn apply_query_table_column_widths_updates_visible_columns_in_order() {
+        let mut table = QueryTableObjectV1 {
+            columns: vec![query_column("a", 10.0), query_column("b", 20.0)],
+        };
+
+        apply_query_table_column_widths(&mut table, vec![120.0, 180.0]);
+
+        assert_eq!(table.columns[0].width, 120.0);
+        assert_eq!(table.columns[1].width, 180.0);
     }
 
     /// Builds a compact query result fixture for pagination and body rendering tests.

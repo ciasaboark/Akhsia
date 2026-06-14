@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{PageLayoutV1, ReportAssetsV1, ReportAttachmentsV1, ReportLayout, ReportPrompt};
 
@@ -88,6 +89,9 @@ fn append_text_with_schema_tokens(parts: &mut Vec<QueryPart>, value: &str) {
 /// Stores one named query inside a report definition.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReportQuery {
+    /// Stable identifier used to keep this query distinct across edits and saves.
+    #[serde(default = "new_report_query_uuid")]
+    pub(crate) query_uuid: Uuid,
     /// User-facing query name shown in the report editor and result tabs.
     pub(crate) name: String,
     /// SQL dialect used to validate and run this query.
@@ -101,6 +105,11 @@ pub(crate) struct ReportQuery {
 }
 
 impl ReportQuery {
+    /// Returns a fresh UUID for one report query.
+    pub(crate) fn new_uuid() -> Uuid {
+        new_report_query_uuid()
+    }
+
     /// Builds the default query wrapper for a legacy single-query report.
     pub(crate) fn default_from_legacy(
         sql_variant: String,
@@ -108,7 +117,25 @@ impl ReportQuery {
         query_parts: Vec<QueryPart>,
         connection_name: Option<String>,
     ) -> Self {
+        Self::default_from_legacy_with_uuid(
+            new_report_query_uuid(),
+            sql_variant,
+            query_text,
+            query_parts,
+            connection_name,
+        )
+    }
+
+    /// Builds the default query wrapper for a legacy report using a caller-supplied UUID.
+    pub(crate) fn default_from_legacy_with_uuid(
+        query_uuid: Uuid,
+        sql_variant: String,
+        query_text: String,
+        query_parts: Vec<QueryPart>,
+        connection_name: Option<String>,
+    ) -> Self {
         Self {
+            query_uuid,
             name: ReportDefinition::DEFAULT_QUERY_NAME.to_string(),
             sql_variant,
             query_text,
@@ -116,6 +143,11 @@ impl ReportQuery {
             connection_name,
         }
     }
+}
+
+/// Returns a fresh UUID for a new report query.
+fn new_report_query_uuid() -> Uuid {
+    Uuid::new_v4()
 }
 
 /// Direction used when reordering report queries.
@@ -418,6 +450,7 @@ mod tests {
             connection_name: Some(String::from("Old Connection")),
             queries: vec![
                 ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
                     name: String::from("Query 1"),
                     sql_variant: String::from("SQLite"),
                     query_text: String::from("select current"),
@@ -425,6 +458,7 @@ mod tests {
                     connection_name: Some(String::from("Local")),
                 },
                 ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
                     name: String::from("Audit"),
                     sql_variant: String::from("SQLite"),
                     query_text: String::from("select audit"),
@@ -471,6 +505,7 @@ mod tests {
             safe_mode: true,
             connection_name: None,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("Query 1"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select 2"),
@@ -604,6 +639,7 @@ mod tests {
     /// Builds a minimal query for query-list helper tests.
     fn test_query(name: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: String::from("select 1"),

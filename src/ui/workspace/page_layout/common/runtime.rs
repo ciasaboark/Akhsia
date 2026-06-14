@@ -194,6 +194,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table: {
                     let mut table = QueryTableObjectV1::new();
                     table.columns.push(QueryTableColumnV1::field(

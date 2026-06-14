@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::akh_wrapper::{RecoveryConfigV1, read_unversioned_akh, write_v1_akh};
 use crate::image_support::{get_image_dimensions, image_source_hash};
-use crate::state::default_page_report::build_default_page_layout_for_query;
+use crate::state::default_page_report::build_default_page_layout_for_queries;
 use crate::state::report_layout_validation::validate_report_for_save;
 use crate::state::{
     ImageSourceV1, PageObjectKindV1, QueryPart, ReportAssetsV1, ReportAttachmentKindV1,
@@ -13,7 +13,7 @@ use crate::state::{
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 6;
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 7;
 
 /// Cleans up unreferenced attachments from the report.
 pub(crate) fn cleanup_unreferenced_attachments(report: &ReportDefinition) -> ReportAttachmentsV1 {
@@ -113,13 +113,13 @@ pub(crate) fn save_report(
         ));
     }
 
-    let stored_report = AkhFileV6 {
+    let stored_report = AkhFileV7 {
         format_version: CURRENT_REPORT_FORMAT_VERSION,
         created_with: CreatedWith {
             app_name: String::from("Akhsia"),
             app_version: String::from(env!("CARGO_PKG_VERSION")),
         },
-        report: ReportBodyV6 {
+        report: ReportBodyV7 {
             title: report.title.clone(),
             description: report.description.clone(),
             author: report.author.clone(),
@@ -154,14 +154,11 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
                 return ReportLayoutV5::Page(page_layout);
             }
 
-            let query_name = report
-                .queries
-                .first()
-                .map(|query| query.name.clone())
-                .unwrap_or_else(|| ReportDefinition::DEFAULT_QUERY_NAME.to_string());
+            let query_names: Vec<String> = report.queries.iter().map(|query| query.name.clone()).collect();
+            let query_uuids: Vec<uuid::Uuid> = report.queries.iter().map(|query| query.query_uuid).collect();
 
             // Older in-memory reports may not yet have a concrete page layout.
-            ReportLayoutV5::Page(build_default_page_layout_for_query(query_name))
+            ReportLayoutV5::Page(build_default_page_layout_for_queries(&query_names, &query_uuids))
         }
     }
 }
@@ -215,6 +212,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         4 => import_report_v4(raw_value),
         5 => import_report_v5(raw_value),
         6 => import_report_v6(raw_value),
+        7 => import_report_v7(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
@@ -321,10 +319,42 @@ impl From<ReportBodyV6> for ReportBodyV5 {
     }
 }
 
+/// Converts a ReportBodyV7 to ReportBodyV5 for current import compatibility.
+impl From<ReportBodyV7> for ReportBodyV5 {
+    fn from(v7: ReportBodyV7) -> Self {
+        Self {
+            title: v7.title,
+            description: v7.description,
+            author: v7.author,
+            safe_mode: v7.safe_mode,
+            queries: v7.queries,
+            selected_schema: v7.selected_schema,
+            layout: v7.layout,
+            prompts: v7.prompts,
+            assets: v7.assets,
+            attachments: v7.attachments,
+        }
+    }
+}
+
 /// Imports report format version 6 into the current in-memory report model.
 fn import_report_v6(raw_value: serde_json::Value) -> Result<ReportDefinition, String> {
     let stored_report: AkhFileV6 = serde_json::from_value(raw_value)
         .map_err(|error| format!("Unable to decode v6 report file: {error}"))?;
+    let report_body_v5: ReportBodyV5 = ReportBodyV5::from(stored_report.report);
+    open_akh_v5_current(AkhFileV5 {
+        format_version: stored_report.format_version,
+        created_with: stored_report.created_with,
+        report: report_body_v5,
+        last_run: stored_report.last_run,
+        preview: stored_report.preview,
+    })
+}
+
+/// Imports report format version 7 into the current in-memory report model.
+fn import_report_v7(raw_value: serde_json::Value) -> Result<ReportDefinition, String> {
+    let stored_report: AkhFileV7 = serde_json::from_value(raw_value)
+        .map_err(|error| format!("Unable to decode v7 report file: {error}"))?;
     let report_body_v5: ReportBodyV5 = ReportBodyV5::from(stored_report.report);
     open_akh_v5_current(AkhFileV5 {
         format_version: stored_report.format_version,
@@ -466,6 +496,7 @@ fn open_akh_v4_current(stored_report: StoredReportV4Imported) -> Result<ReportDe
         }
 
         queries.push(ReportQuery {
+            query_uuid: query.query_uuid,
             name: query.name,
             sql_variant: query.sql_variant,
             query_text: query.query_text,
@@ -539,6 +570,7 @@ fn open_akh_v5_current(stored_report: AkhFileV5) -> Result<ReportDefinition, Str
         }
 
         queries.push(ReportQuery {
+            query_uuid: query.query_uuid,
             name: query.name,
             sql_variant: query.sql_variant,
             query_text: query.query_text,
@@ -627,9 +659,57 @@ struct AkhFileV6 {
     preview: Option<StoredPreview>,
 }
 
+/// Stores the newest persisted report file payload (v7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AkhFileV7 {
+    /// Declares which on-disk schema this file follows.
+    format_version: u32,
+    /// Identifies the app version that wrote this file.
+    created_with: CreatedWith,
+    /// Stores the user-authored report definition.
+    report: ReportBodyV7,
+    /// Reserves space for future execution metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run: Option<serde_json::Value>,
+    /// Reserves space for future embedded preview images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<StoredPreview>,
+}
+
 /// Stores the v6 saveable report body contents (with attachments).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ReportBodyV6 {
+    /// Human-readable report title.
+    pub(crate) title: String,
+    /// Optional user-authored description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// Optional user-authored author or owner information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<String>,
+    /// Whether the report editor should prevent unsafe SQL statements.
+    pub(crate) safe_mode: bool,
+    /// Ordered named queries stored in this report.
+    pub(crate) queries: Vec<ReportQuery>,
+    /// Saved schema name used by the reserved schema query token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_schema: Option<String>,
+    /// Saved workspace layout engine used when reopening the report.
+    pub(crate) layout: ReportLayoutV5,
+    /// Prompt variables defined for the report query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prompts: Option<Vec<ReportPrompt>>,
+    /// Embedded assets for the report.
+    #[serde(default, skip_serializing_if = "ReportAssetsV1::is_empty")]
+    pub(crate) assets: ReportAssetsV1,
+    /// Embedded attachments for the report.
+    #[serde(default, skip_serializing_if = "ReportAttachmentsV1::is_empty")]
+    pub(crate) attachments: ReportAttachmentsV1,
+}
+
+/// Stores the v7 saveable report body contents, including query UUIDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ReportBodyV7 {
     /// Human-readable report title.
     pub(crate) title: String,
     /// Optional user-authored description.
@@ -1169,6 +1249,7 @@ mod tests {
             safe_mode: true,
             connection_name: None,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("sales"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select 1"),
@@ -1233,6 +1314,7 @@ mod tests {
             safe_mode: true,
             connection_name: None,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("sales"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select 1"),
@@ -1538,6 +1620,7 @@ mod tests {
             safe_mode: true,
             connection_name: None,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("sales"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select * from sales"),
@@ -1576,19 +1659,19 @@ mod tests {
             .map(|object| object.id.as_str())
             .collect::<Vec<_>>();
         assert!(
-            object_ids.contains(&"report-title"),
+            object_ids.contains(&"report-title-1"),
             "The default saved page layout should include the title frame object."
         );
         assert!(
-            object_ids.contains(&"generated-date"),
+            object_ids.contains(&"generated-date-1"),
             "The default saved page layout should include the generated-date frame object."
         );
         assert!(
-            object_ids.contains(&"header-divider"),
+            object_ids.contains(&"header-divider-1"),
             "The default saved page layout should include the header divider object."
         );
         assert!(
-            object_ids.contains(&"query-table-1"),
+            object_ids.contains(&"query-table-1-1"),
             "The default saved page layout should include the query table object."
         );
         assert!(
@@ -1648,6 +1731,7 @@ mod tests {
             safe_mode: true,
             connection_name: None,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("sales"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select * from sales"),
@@ -1785,8 +1869,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(
-            json["format_version"], 6,
-            "Saving should write the new v6 report format."
+            json["format_version"], 7,
+            "Saving should write the new v7 report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -1910,6 +1994,7 @@ mod tests {
             connection_name: Some(String::from("Local")),
             queries: vec![
                 ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
                     name: String::from("Query 1"),
                     sql_variant: String::from("SQLite"),
                     query_text: String::from("select 1"),
@@ -1917,6 +2002,7 @@ mod tests {
                     connection_name: Some(String::from("Local")),
                 },
                 ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
                     name: String::from("Audit"),
                     sql_variant: String::from("Generic SQL"),
                     query_text: String::from("select 2"),
@@ -1938,7 +2024,7 @@ mod tests {
         let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(json["format_version"], 6);
+        assert_eq!(json["format_version"], 7);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(
@@ -1961,6 +2047,7 @@ mod tests {
             author: None,
             safe_mode: true,
             queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: String::from("Query 1"),
                 sql_variant: String::from("SQLite"),
                 query_text: String::from("select 1"),
@@ -2007,10 +2094,11 @@ mod tests {
                 description: None,
                 author: None,
                 safe_mode: true,
-                queries: vec![ReportQuery {
-                    name: String::from("Query 1"),
-                    sql_variant: String::from("SQLite"),
-                    query_text: String::from("select 1"),
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("Query 1"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
                     query_parts: QueryPart::from_query_text(String::from("select 1")),
                     connection_name: None,
                 }],
@@ -2067,6 +2155,7 @@ mod tests {
                 author: None,
                 safe_mode: true,
                 queries: vec![ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
                     name: String::from("Query 1"),
                     sql_variant: String::from("SQLite"),
                     query_text: String::from("select 1"),

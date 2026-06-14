@@ -6,7 +6,7 @@
 - Default branch: main
 - Feature branch: feature/2026-page-layout-query-sync
 - Started from: e143096229cf2f0aa91047e08cbc426eccc1850b
-- Milestone goals: 1a, 1b, 1c, 1d, 1e, and 1f complete
+- Milestone goals: 1a, 1b, 1c, 1d, 1e, 1f, and 1g complete
 - Review follow-up tickets: added for milestone 1 persistence and diff fixes
 - Tickets: written for milestones 1 through 4
 - Next ticket: `tickets/2a-query-uuid-migration-and-report-upgrade.md`
@@ -45,6 +45,7 @@ Milestone 1 covers the report-editor/app reconciliation path.
 - [x] `tickets/1d-persist-reconciled-page-sets-back-into-report-state.md`
 - [x] `tickets/1e-create-page-sets-for-added-queries-from-the-diff.md`
 - [x] `tickets/1f-capture-original-query-snapshot-for-edit-diff.md`
+- [x] `tickets/1g-preserve-static-page-sets-during-query-removal.md`
 
 Milestone 2 covers query identity migration, default page-set synthesis, and renderer-side coverage.
 
@@ -52,6 +53,8 @@ Milestone 2 covers query identity migration, default page-set synthesis, and ren
 - [ ] `tickets/2b-default-page-set-synthesis-helper.md`
 - [ ] `tickets/2c-query-table-default-styles-and-auto-sizing.md`
 - [ ] `tickets/2d-widget-bounding-box-renderer-coverage.md`
+- [ ] `tickets/2e-query-uuid-based-reconciliation.md`
+- [ ] `tickets/2f-default-layout-fallback-for-all-queries.md`
 
 Milestone 3 covers async thumbnails and page-count refresh behavior in the browser.
 
@@ -59,6 +62,8 @@ Milestone 3 covers async thumbnails and page-count refresh behavior in the brows
 - [ ] `tickets/3b-page-count-invalidation-and-rerender-refresh.md`
 - [ ] `tickets/3c-thumbnail-failure-fallback.md`
 - [ ] `tickets/3d-continuation-label-refresh-integration.md`
+- [ ] `tickets/3e-deterministic-query-diff-ordering.md`
+- [ ] `tickets/3f-legacy-query-table-uuid-resolution.md`
 
 Milestone 4 covers renderer/runtime hardening and parity follow-up.
 

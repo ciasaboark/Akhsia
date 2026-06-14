@@ -268,6 +268,7 @@ mod tests {
     fn report_with_query_count(query_count: usize) -> ReportDefinition {
         let queries = (0..query_count)
             .map(|index| ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: format!("Query {}", index + 1),
                 sql_variant: String::from("Generic SQL"),
                 query_text: format!("select {index}"),

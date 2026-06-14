@@ -15,6 +15,7 @@ pub(crate) mod viewer_labels;
 pub(crate) mod viewer_navigation;
 pub(crate) mod viewer_selection;
 pub(crate) mod viewer_state;
+pub(crate) mod viewer_thumbnail;
 pub(crate) mod viewer_viewport;
 pub(crate) mod viewer_zoom;
 pub(crate) mod widget_dispatch;

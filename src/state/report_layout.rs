@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
+use uuid::Uuid;
 
 use crate::app_settings::TableTextStylePreference;
 
@@ -1342,6 +1343,9 @@ impl LineObjectV1 {
 pub(crate) struct QueryTableFrameObjectV1 {
     /// Name of the report query to render.
     pub(crate) query_name: String,
+    /// Stable UUID for the report query when one is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) query_uuid: Option<Uuid>,
     /// Table layout and column definitions.
     pub(crate) table: QueryTableObjectV1,
 }

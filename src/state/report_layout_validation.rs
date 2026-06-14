@@ -322,6 +322,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "sales".to_string(),
+                query_uuid: None,
                 table: QueryTableObjectV1::new(),
             }),
         ));

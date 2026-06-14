@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
@@ -12,6 +13,7 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
 };
 use crate::ui::workspace::page_layout::renderer::viewer_card::{
     build_placeholder_page_tile, install_page_click_handler,
+    PageThumbnailTileV1,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
 use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
@@ -21,6 +23,7 @@ use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
 use crate::ui::workspace::page_layout::renderer::viewer_state::{
     PreviewCanvasStateV1, PreviewPageRefV1, PreviewZoomPresetV1,
 };
+use crate::ui::workspace::page_layout::renderer::viewer_thumbnail::ViewerThumbnailJobQueueV1;
 use crate::ui::workspace::page_layout::renderer::viewer_viewport::ensure_focused_page_visible;
 use crate::ui::workspace::page_layout::renderer::viewer_zoom::resolve_zoom_percent;
 
@@ -65,7 +68,10 @@ pub(crate) fn build(
     let visible_rows_by_page_set = Rc::new(RefCell::new(HashMap::<String, usize>::new()));
     let canvas_state = Rc::new(RefCell::new(PreviewCanvasStateV1::new()));
     let ordered_pages = Rc::new(RefCell::new(Vec::<PreviewPageRefV1>::new()));
-    let page_widgets = Rc::new(RefCell::new(HashMap::<PreviewPageRefV1, gtk::Widget>::new()));
+    let page_widgets = Rc::new(RefCell::new(
+        HashMap::<PreviewPageRefV1, Rc<PageThumbnailTileV1>>::new(),
+    ));
+    let thumbnail_jobs = Rc::new(RefCell::new(ViewerThumbnailJobQueueV1::new()));
     let page_sets_for_refresh = page_sets.clone();
     let report_title = report_title.to_string();
     let rebuild = {
@@ -74,6 +80,7 @@ pub(crate) fn build(
         let canvas_state = canvas_state.clone();
         let ordered_pages = ordered_pages.clone();
         let page_widgets = page_widgets.clone();
+        let thumbnail_jobs = thumbnail_jobs.clone();
         let page_sets = page_sets_for_refresh.clone();
         let report_title = report_title.clone();
         let scroller = scroller.clone();
@@ -88,6 +95,7 @@ pub(crate) fn build(
                 &canvas_state,
                 &ordered_pages,
                 &page_widgets,
+                &thumbnail_jobs,
             );
         })
     };
@@ -111,6 +119,18 @@ pub(crate) fn build(
         ordered_pages_clone,
         refresh_clone,
     );
+
+    {
+        let page_widgets = page_widgets.clone();
+        let thumbnail_jobs = thumbnail_jobs.clone();
+        gtk::glib::timeout_add_local(Duration::from_millis(75), move || {
+            let page_tiles = page_widgets.borrow();
+            thumbnail_jobs
+                .borrow_mut()
+                .drain_completed_jobs(&*page_tiles);
+            gtk::glib::ControlFlow::Continue
+        });
+    }
 
     root.upcast()
 }
@@ -310,7 +330,8 @@ fn rebuild_viewer_sections(
     visible_rows_by_page_set: &Rc<RefCell<HashMap<String, usize>>>,
     canvas_state: &Rc<RefCell<PreviewCanvasStateV1>>,
     ordered_pages: &Rc<RefCell<Vec<PreviewPageRefV1>>>,
-    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, gtk::Widget>>>,
+    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, Rc<PageThumbnailTileV1>>>>,
+    thumbnail_jobs: &Rc<RefCell<ViewerThumbnailJobQueueV1>>,
 ) {
     clear_box_children(content);
 
@@ -323,6 +344,7 @@ fn rebuild_viewer_sections(
     );
 
     page_widgets.borrow_mut().clear();
+    thumbnail_jobs.borrow_mut().reset();
 
     let ordered_pages_vec = collect_ordered_pages(page_sets, report_title);
     ordered_pages.replace(ordered_pages_vec);
@@ -339,6 +361,7 @@ fn rebuild_viewer_sections(
             let canvas_state = canvas_state.clone();
             let ordered_pages = ordered_pages.clone();
             let page_widgets = page_widgets.clone();
+            let thumbnail_jobs = thumbnail_jobs.clone();
             let scroller = scroller.clone();
             let page_sets = page_sets.to_vec();
             let report_title = report_title.to_string();
@@ -352,6 +375,7 @@ fn rebuild_viewer_sections(
                     &canvas_state,
                     &ordered_pages,
                     &page_widgets,
+                    &thumbnail_jobs,
                 );
             })
         };
@@ -364,6 +388,7 @@ fn rebuild_viewer_sections(
             rebuild_again.clone(),
             rebuild_again,
             &page_widgets,
+            thumbnail_jobs,
         );
         content.append(&section);
         if index + 1 < page_sets.len() {
@@ -382,8 +407,9 @@ fn rebuild_viewer_sections(
 
     let canvas_state_ref = canvas_state.borrow();
     if let Some(focused_page) = &canvas_state_ref.selection.focused_page {
-        if let Some(widget) = page_widgets.borrow().get(focused_page) {
-            ensure_focused_page_visible(scroller, widget, &canvas_state_ref.viewport);
+        if let Some(tile) = page_widgets.borrow().get(focused_page) {
+            let tile_widget: gtk::Widget = tile.frame().upcast();
+            ensure_focused_page_visible(scroller, &tile_widget, &canvas_state_ref.viewport);
         }
     }
 }
@@ -404,7 +430,8 @@ fn build_page_set_section(
     canvas_state: &Rc<RefCell<PreviewCanvasStateV1>>,
     on_refresh: Rc<dyn Fn()>,
     on_show_more: Rc<dyn Fn()>,
-    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, gtk::Widget>>>,
+    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, Rc<PageThumbnailTileV1>>>>,
+    thumbnail_jobs: &Rc<RefCell<ViewerThumbnailJobQueueV1>>,
 ) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 12);
     section.add_css_class("page-layout-renderer-page-set");
@@ -444,8 +471,11 @@ fn build_page_set_section(
         tile_height_px,
         canvas_state,
         &page_set.page_id,
+        page_set,
+        report_title,
         on_refresh,
         page_widgets,
+        thumbnail_jobs,
     );
     section.append(&grid);
 
@@ -468,8 +498,11 @@ fn build_page_grid(
     tile_height_px: i32,
     canvas_state: &Rc<RefCell<PreviewCanvasStateV1>>,
     page_set_id: &str,
+    page_set: &PageSetSummary,
+    report_title: &str,
     refresh: Rc<dyn Fn()>,
-    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, gtk::Widget>>>,
+    page_widgets: &Rc<RefCell<HashMap<PreviewPageRefV1, Rc<PageThumbnailTileV1>>>>,
+    thumbnail_jobs: &Rc<RefCell<ViewerThumbnailJobQueueV1>>,
 ) -> gtk::Widget {
     let grid = gtk::Box::new(gtk::Orientation::Vertical, 12);
     grid.set_hexpand(true);
@@ -512,6 +545,7 @@ fn build_page_grid(
                     is_focused,
                     is_selected,
                 );
+                let tile_frame = tile.frame();
 
                 let state_clone = canvas_state.clone();
                 let ordered_pages_clone = ordered_pages.clone();
@@ -520,7 +554,7 @@ fn build_page_grid(
                 let page_widgets_clone = page_widgets.clone();
 
                 install_page_click_handler(
-                    &tile,
+                    &tile_frame,
                     page_ref_clone,
                     &state_clone,
                     ordered_pages_clone,
@@ -529,10 +563,17 @@ fn build_page_grid(
 
                 page_widgets_clone.borrow_mut().insert(
                     PreviewPageRefV1::new(page_set_id, page_index),
-                    tile.clone().upcast(),
+                    tile.clone(),
                 );
 
-                row_box.append(&tile);
+                let thumbnail_request = crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request(
+                    page_set,
+                    report_title,
+                    page_index,
+                );
+                thumbnail_jobs.borrow_mut().schedule(thumbnail_request);
+
+                row_box.append(&tile_frame);
             }
         }
 
@@ -613,6 +654,15 @@ fn install_viewer_css() {
                 padding: 2px 7px;
             }
 
+            box.page-layout-renderer-thumbnail-error-page {
+                background-image: none;
+                background-color: #ffffff;
+            }
+
+            image.page-layout-renderer-thumbnail-error-icon {
+                color: #111111;
+            }
+
             label.page-layout-renderer-page-number {
                 font-weight: 700;
                 color: alpha(@theme_fg_color, 0.82);
@@ -661,6 +711,7 @@ mod tests {
                 query_result_column_names: Vec::new(),
                 query_result_column_names_by_query_name: std::collections::HashMap::new(),
                 query_result: None,
+                query_uuid: uuid::Uuid::nil(),
                 page_count: 2,
             },
             PageSetSummary {
@@ -680,6 +731,7 @@ mod tests {
                 query_result_column_names: Vec::new(),
                 query_result_column_names_by_query_name: std::collections::HashMap::new(),
                 query_result: None,
+                query_uuid: uuid::Uuid::nil(),
                 page_count: 2,
             },
         ];

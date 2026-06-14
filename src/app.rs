@@ -52,7 +52,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
 use crate::ui::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
     ShellCommand, ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider,
     action_state_for_state, show_about_window, show_desktop_integration_prompt,
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
@@ -476,6 +476,7 @@ mod tests {
     /// Builds one named report query for unsafe-review tests.
     fn report_query(name: &str, sql: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: sql.to_string(),
@@ -2062,7 +2063,7 @@ impl AppModel {
         report_id: u64,
         old_queries: &[ReportQuery],
         new_queries: &[ReportQuery],
-        diff: &ReportEditorQueryDiffV1,
+        diff: &ReportEditorQueryDiffV2,
         assets: &ReportAssetsV1,
         attachments: &ReportAttachmentsV1,
         report_file_path: Option<&Path>,
@@ -2082,10 +2083,13 @@ impl AppModel {
                 Some(layout) => {
                     // Convert the layout to page sets for reconciliation
                     let query_names: Vec<String> = new_queries.iter().map(|q| q.name.clone()).collect();
+                    let query_uuids: Vec<uuid::Uuid> =
+                        new_queries.iter().map(|query| query.query_uuid).collect();
                     let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
                     layout_adapter::page_sets_from_layout(
                         layout,
                         &query_names,
+                        &query_uuids,
                         &runtime,
                         assets,
                         attachments,
@@ -2099,6 +2103,7 @@ impl AppModel {
         // Reconcile page sets with the query diff
         let result = reconcile_query_page_sets(
             &mut page_sets,
+            old_queries,
             new_queries,
             diff,
             assets,

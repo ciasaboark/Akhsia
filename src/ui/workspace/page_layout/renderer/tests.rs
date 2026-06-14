@@ -420,6 +420,7 @@ mod tests {
         // Create query table frame (no id or bounds - those are in PageObjectV1)
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
             query_name: "test-query".to_string(),
+            query_uuid: None,
             table: query_table_object,
         };
 
@@ -603,6 +604,7 @@ mod tests {
         // Create query table frame
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
             query_name: "test-query".to_string(),
+            query_uuid: None,
             table: query_table_object,
         };
 
@@ -842,6 +844,7 @@ mod tests {
             source: crate::state::PageObjectKindV1::QueryTable(
                 crate::state::QueryTableFrameObjectV1 {
                     query_name: "test-query".to_string(),
+                    query_uuid: None,
                     table: crate::state::QueryTableObjectV1 { columns: vec![] },
                 },
             ),
@@ -2032,6 +2035,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                             editable: true,
                             source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                                 query_name: "test-query".to_string(),
+                                query_uuid: None,
                                 table: crate::state::QueryTableObjectV1 {
                                     columns: vec![
                                         crate::state::QueryTableColumnV1 {
@@ -2179,6 +2183,7 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
                             editable: true,
                             source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                                 query_name: "test-query".to_string(),
+                                query_uuid: None,
                                 table: crate::state::QueryTableObjectV1 {
                                     columns: vec![
                                         crate::state::QueryTableColumnV1 {

@@ -365,6 +365,7 @@ pub(crate) fn install_query_list_handlers(behavior: QueryListBehavior) {
             });
             let query_name = unique_report_query_name(&queries, "Query");
             queries.push(ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: query_name,
                 sql_variant: template.sql_variant,
                 query_text: String::new(),

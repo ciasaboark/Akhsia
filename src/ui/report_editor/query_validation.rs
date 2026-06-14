@@ -30,6 +30,7 @@ mod tests {
     /// Builds one minimal query for query-name validation tests.
     fn report_query(name: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: String::from("select 1"),

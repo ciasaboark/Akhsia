@@ -137,6 +137,58 @@ pub(crate) fn compute_report_editor_query_diff(
     }
 }
 
+/// Query diff payload that captures changes made in the report editor using stable UUIDs.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct ReportEditorQueryDiffV2 {
+    /// UUIDs of queries that were added in the editor.
+    pub(crate) added_query_uuids: Vec<uuid::Uuid>,
+    /// UUIDs of queries that were removed in the editor.
+    pub(crate) removed_query_uuids: Vec<uuid::Uuid>,
+    /// UUIDs of queries that were edited in the editor.
+    pub(crate) edited_query_uuids: Vec<uuid::Uuid>,
+}
+
+/// Computes the difference between two query lists by comparing query UUIDs.
+pub(crate) fn compute_report_editor_query_diff_by_uuid(
+    original: &[ReportQuery],
+    current: &[ReportQuery],
+) -> ReportEditorQueryDiffV2 {
+    let original_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
+        original.iter().map(|query| (query.query_uuid, query)).collect();
+    let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
+        current.iter().map(|query| (query.query_uuid, query)).collect();
+
+    let added_query_uuids: Vec<uuid::Uuid> = current_by_uuid
+        .keys()
+        .filter(|uuid| !original_by_uuid.contains_key(uuid))
+        .copied()
+        .collect();
+
+    let removed_query_uuids: Vec<uuid::Uuid> = original_by_uuid
+        .keys()
+        .filter(|uuid| !current_by_uuid.contains_key(uuid))
+        .copied()
+        .collect();
+
+    let edited_query_uuids: Vec<uuid::Uuid> = current_by_uuid
+        .iter()
+        .filter_map(|(uuid, current_query)| {
+            let original_query = original_by_uuid.get(uuid)?;
+            if *original_query != *current_query {
+                Some(*uuid)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    ReportEditorQueryDiffV2 {
+        added_query_uuids,
+        removed_query_uuids,
+        edited_query_uuids,
+    }
+}
+
 /// Stores the existing report values used to pre-populate the edit-query dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EditReportDraft {
@@ -163,7 +215,7 @@ pub(crate) struct EditReportDraft {
     /// Saved schema name used by the reserved schema token.
     pub(crate) selected_schema: Option<String>,
     /// Query diff payload that travels from the editor back to the app on Apply Changes.
-    pub(crate) query_diff: Option<ReportEditorQueryDiffV1>,
+    pub(crate) query_diff: Option<ReportEditorQueryDiffV2>,
 }
 
 /// Builds the single numbered query used by current single-editor dialog paths.
@@ -3121,7 +3173,8 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
         } => {
             // Compute the query diff using the original query objects and current queries
             let current_queries = &draft.queries;
-            let query_diff = compute_report_editor_query_diff(original_queries, current_queries);
+            let query_diff =
+                compute_report_editor_query_diff_by_uuid(original_queries, current_queries);
 
             on_accept(EditReportDraft {
                 title: draft.title,
@@ -3919,7 +3972,7 @@ fn end_location(sql_text: &str) -> Location {
 mod tests {
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        NewReportDraft, ReportEditorQueryDiffV1, ValidationErrorKind,
+        NewReportDraft, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationErrorKind,
         build_imported_report_draft, compute_report_editor_query_diff,
         show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
         infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
@@ -4004,6 +4057,7 @@ mod tests {
     /// Builds a small query draft for duplicate-name validation tests.
     fn test_report_query(name: &str, sql: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: sql.to_string(),
@@ -4525,6 +4579,7 @@ mod tests {
     /// Builds a minimal query for query diff tests.
     fn test_query_for_diff(name: &str, sql: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: sql.to_string(),
@@ -4698,4 +4753,3 @@ mod tests {
         );
     }
 }
-

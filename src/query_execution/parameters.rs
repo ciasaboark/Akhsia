@@ -287,6 +287,7 @@ mod tests {
          */
         let report = report_with_parts(Vec::new());
         let query = ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: String::from("Details"),
             sql_variant: String::from("Generic SQL"),
             query_text: String::from("select * from people where age >= ??age??"),

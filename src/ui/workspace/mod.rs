@@ -672,6 +672,9 @@ impl WorkspaceHostComponent {
 
         let previous_viewports = self.capture_rendered_table_viewports();
         clear_children(&self.active_report_host);
+        let query_entries = active_report.report.queries_for_storage();
+        let query_names: Vec<String> = query_entries.iter().map(|query| query.name.clone()).collect();
+        let query_uuids: Vec<uuid::Uuid> = query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
             active_report.normalized_runtime_zoom_percent(),
@@ -687,12 +690,8 @@ impl WorkspaceHostComponent {
             &active_report.report.assets,
             &active_report.report.attachments,
             active_report.file_path(),
-            &active_report
-                .report
-                .queries_for_storage()
-                .into_iter()
-                .map(|query| query.name)
-                .collect::<Vec<_>>(),
+            &query_names,
+            &query_uuids,
             active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
@@ -1164,6 +1163,7 @@ fn build_active_report_widget(
     report_attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     query_names: &[String],
+    query_uuids: &[uuid::Uuid],
     report_title: &str,
     active_query_index: usize,
     query_views: &[TableQueryView<'_>],
@@ -1206,6 +1206,7 @@ fn build_active_report_widget(
                 report_file_path,
                 report_title,
                 query_names,
+                query_uuids,
                 &query_views
                     .iter()
                     .map(|query_view| query_view.result)
