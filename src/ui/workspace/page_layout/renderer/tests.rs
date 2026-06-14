@@ -1980,14 +1980,32 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             // Verify both widgets were rendered through legacy fallback
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
-            assert_eq!(sink.operations().len(), 2);
+            assert_eq!(sink.operations().len(), 4);
             assert!(matches!(
-                sink.operations()[0],
-                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+                &sink.operations()[0],
+                PageRenderDrawOperationV1::Rect(rect) if *rect == RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                )
             ));
             assert!(matches!(
-                sink.operations()[1],
-                PageRenderDrawOperationV1::Text { ref text, .. } if text == &legacy_text
+                &sink.operations()[1],
+                PageRenderDrawOperationV1::Image { image, .. } if image == &expected_image
+            ));
+            assert!(matches!(
+                &sink.operations()[2],
+                PageRenderDrawOperationV1::Rect(rect) if *rect == RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(60.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                )
+            ));
+            assert!(matches!(
+                &sink.operations()[3],
+                PageRenderDrawOperationV1::Text { text, .. } if text == &legacy_text
             ));
         }
 
@@ -2118,24 +2136,33 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             // Verify both migrated and unmigrated widgets were rendered
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
-            assert_eq!(sink.operations().len(), 2);
+            assert_eq!(sink.operations().len(), 3);
             assert!(matches!(
-                sink.operations()[0],
+                &sink.operations()[0],
                 PageRenderDrawOperationV1::Line {
                     x1,
                     y1,
                     x2,
                     y2,
                     line_width,
-                } if x1 == LengthV1::points(0.0)
-                    && y1 == LengthV1::points(0.0)
-                    && x2 == LengthV1::points(100.0)
-                    && y2 == LengthV1::points(50.0)
-                    && line_width == LengthV1::points(1.0)
+                } if *x1 == LengthV1::points(0.0)
+                    && *y1 == LengthV1::points(0.0)
+                    && *x2 == LengthV1::points(100.0)
+                    && *y2 == LengthV1::points(50.0)
+                    && *line_width == LengthV1::points(1.0)
             ));
             assert!(matches!(
-                sink.operations()[1],
-                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+                &sink.operations()[1],
+                PageRenderDrawOperationV1::Rect(rect) if *rect == RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(60.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                )
+            ));
+            assert!(matches!(
+                &sink.operations()[2],
+                PageRenderDrawOperationV1::Image { image, .. } if image == &expected_image
             ));
         }
 
@@ -2290,29 +2317,219 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
             // Verify the migrated widget and legacy widgets were all rendered
             assert_eq!(result.page_id, "page-1");
             assert_eq!(result.page_index, 0);
-            assert_eq!(sink.operations().len(), 3);
+            assert_eq!(sink.operations().len(), 5);
             assert!(matches!(
-                sink.operations()[0],
+                &sink.operations()[0],
                 PageRenderDrawOperationV1::Line {
                     x1,
                     y1,
                     x2,
                     y2,
                     line_width,
-                } if x1 == LengthV1::points(0.0)
-                    && y1 == LengthV1::points(0.0)
-                    && x2 == LengthV1::points(100.0)
-                    && y2 == LengthV1::points(50.0)
-                    && line_width == LengthV1::points(1.0)
+                } if *x1 == LengthV1::points(0.0)
+                    && *y1 == LengthV1::points(0.0)
+                    && *x2 == LengthV1::points(100.0)
+                    && *y2 == LengthV1::points(50.0)
+                    && *line_width == LengthV1::points(1.0)
             ));
             assert!(matches!(
-                sink.operations()[1],
-                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+                &sink.operations()[1],
+                PageRenderDrawOperationV1::Rect(rect) if *rect == RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(60.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                )
             ));
             assert!(matches!(
-                sink.operations()[2],
-                PageRenderDrawOperationV1::Image { ref image, .. } if image == &expected_image
+                &sink.operations()[2],
+                PageRenderDrawOperationV1::Image { image, .. } if image == &expected_image
             ));
+            assert!(matches!(
+                &sink.operations()[3],
+                PageRenderDrawOperationV1::Rect(rect) if *rect == RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(120.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(50.0),
+                )
+            ));
+            assert!(matches!(
+                &sink.operations()[4],
+                PageRenderDrawOperationV1::Image { image, .. } if image == &expected_image
+            ));
+        }
+    }
+
+    mod parity_tests {
+        use super::*;
+        use relm4::gtk::prelude::*;
+        use crate::ui::workspace::page_layout::renderer::render_plan::{
+            render_plan_pages, PageRenderPageRoleV1, PageRenderPlanV1, PageRenderPageV1,
+        };
+        use crate::ui::workspace::page_layout::renderer::render_target::{
+            page_render_target_display_label, PageRenderTargetV1,
+        };
+        use crate::ui::workspace::page_layout::renderer::render_result::{
+            page_render_results_for_plan, PageRenderResultV1,
+        };
+
+        /// Builds a representative render plan with a continuation sequence.
+        ///
+        /// The fixture keeps the same page ids and labels the browser uses when it
+        /// derives overlay labels from the shared render pipeline.
+        fn sample_parity_plan() -> PageRenderPlanV1 {
+            PageRenderPlanV1 {
+                report_title: "Parity Report".to_string(),
+                assets: Default::default(),
+                attachments: Default::default(),
+                report_file_path: None,
+                query_results_by_query_name: Default::default(),
+                pages: vec![
+                    PageRenderPageV1 {
+                        page_id: "page-a".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Alpha".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                    PageRenderPageV1 {
+                        page_id: "page-a".to_string(),
+                        page_index: 1,
+                        role: PageRenderPageRoleV1::Continuation,
+                        label: "Alpha - Continuation 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                    PageRenderPageV1 {
+                        page_id: "page-b".to_string(),
+                        page_index: 2,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Beta".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
+            }
+        }
+
+        /// Builds a shared render result with enough draw operations to exercise the preview and PDF adapters.
+        fn sample_parity_result() -> PageRenderResultV1 {
+            super::sample_shared_render_result()
+        }
+
+        /// Confirms the shared plan order and the derived result order stay aligned for browser labels.
+        #[test]
+        fn parity_tests_keep_render_plan_page_order_and_overlay_labels_aligned() {
+            let plan = sample_parity_plan();
+            let pages = render_plan_pages(&plan);
+
+            assert_eq!(pages.len(), 3);
+            assert_eq!(pages[0].page_id, "page-a");
+            assert_eq!(pages[0].page_index, 0);
+            assert_eq!(pages[1].page_id, "page-a");
+            assert_eq!(pages[1].page_index, 1);
+            assert_eq!(pages[2].page_id, "page-b");
+            assert_eq!(pages[2].page_index, 2);
+
+            let ordered_results = page_render_results_for_plan(vec![
+                PageRenderResultV1::from_context_and_draw_operations(
+                    &crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1::from_plan_page_target(
+                        &plan,
+                        &pages[2],
+                        PageRenderTargetV1::new("page-b", 2, 0),
+                    ),
+                    1,
+                    vec![],
+                ),
+                PageRenderResultV1::from_context_and_draw_operations(
+                    &crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1::from_plan_page_target(
+                        &plan,
+                        &pages[1],
+                        PageRenderTargetV1::new("page-a", 1, 1),
+                    ),
+                    1,
+                    vec![],
+                ),
+                PageRenderResultV1::from_context_and_draw_operations(
+                    &crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1::from_plan_page_target(
+                        &plan,
+                        &pages[0],
+                        PageRenderTargetV1::new("page-a", 0, 0),
+                    ),
+                    1,
+                    vec![],
+                ),
+            ]);
+
+            assert_eq!(ordered_results.len(), 3);
+            assert_eq!(ordered_results[0].page_id, "page-a");
+            assert_eq!(ordered_results[0].page_index, 0);
+            assert_eq!(ordered_results[1].page_id, "page-a");
+            assert_eq!(ordered_results[1].page_index, 1);
+            assert_eq!(ordered_results[2].page_id, "page-b");
+            assert_eq!(ordered_results[2].page_index, 2);
+
+            let primary_label = page_render_target_display_label(
+                &PageRenderTargetV1::new("page-a", 0, 0),
+                true,
+            );
+            let continuation_label = page_render_target_display_label(
+                &PageRenderTargetV1::new("page-a", 1, 1),
+                true,
+            );
+            assert_eq!(primary_label, "1A");
+            assert_eq!(continuation_label, "1B");
+        }
+
+        /// Confirms the preview and PDF adapters both accept the same shared result fixture.
+        #[test]
+        fn parity_tests_render_shared_results_through_preview_and_pdf_adapters() {
+            gtk::init().expect("GTK should initialize for preview parity tests");
+            let result = sample_parity_result();
+            let pango_context = gtk::pango::Context::new();
+
+            let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context)
+                .expect("PDF export should accept the shared result fixture");
+            assert!(pdf_bytes.starts_with(b"%PDF"));
+            assert!(pdf_bytes.len() > 32);
+
+            let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
+                .expect("preview test surface should be creatable");
+            let before = surface
+                .data()
+                .expect("preview test surface should expose bytes")
+                .to_vec();
+            {
+                let context = gtk::cairo::Context::new(&surface)
+                    .expect("preview test cairo context should be creatable");
+                render_page_result_to_preview_cairo(&context, &result);
+            }
+            surface.flush();
+            let after = surface
+                .data()
+                .expect("preview test surface should expose bytes after rendering")
+                .to_vec();
+
+            assert_ne!(before, after);
+            assert!(after.iter().any(|byte| *byte != 0));
+
+            let preview_widget = render_page_result_to_preview_widget(&result);
+            let preview_widget = preview_widget
+                .downcast::<gtk::DrawingArea>()
+                .expect("shared result should build a drawing area preview widget");
+            assert!(preview_widget.width_request() > 0);
+            assert!(preview_widget.height_request() > 0);
+        }
+
+        /// Confirms the shared result fixture still carries the page metadata used by the browser overlay.
+        #[test]
+        fn parity_tests_preserve_display_labels_in_shared_results() {
+            let result = sample_parity_result();
+            assert_eq!(result.display_label(), "Page 1");
+            assert_eq!(result.page_target().page_id, "page-1");
+            assert_eq!(result.page_target().continuation_index, 0);
         }
     }
 }

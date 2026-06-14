@@ -6,10 +6,10 @@
 - Default branch: main
 - Feature branch: feature/2026-page-layout-query-sync
 - Started from: e143096229cf2f0aa91047e08cbc426eccc1850b
-- Milestone goals: 1a, 1b, 1c, 1d, 1e, 1f, 1g, 2a, 2b, 2c, 2d, 2e, 2f, 3a, 3b, 3c, 3d, 3e, 3f, and 4a complete
+- Milestone goals: 1a, 1b, 1c, 1d, 1e, 1f, 1g, 2a, 2b, 2c, 2d, 2e, 2f, 3a, 3b, 3c, 3d, 3e, 3f, and 4a, 4b, and 4d complete
 - Review follow-up tickets: added for milestone 1 persistence and diff fixes
 - Tickets: written for milestones 1 through 4
-- Next ticket: `tickets/4b-render-result-parity-tests.md`
+- Next ticket: `tickets/4c-report-refresh-invalidation-hooks.md`
 
 ## Goal
 
@@ -68,9 +68,9 @@ Milestone 3 covers async thumbnails and page-count refresh behavior in the brows
 Milestone 4 covers renderer/runtime hardening and parity follow-up.
 
 - [x] `tickets/4a-thumbnail-job-cancellation-and-deduping.md`
-- [ ] `tickets/4b-render-result-parity-tests.md`
+- [x] `tickets/4b-render-result-parity-tests.md`
 - [ ] `tickets/4c-report-refresh-invalidation-hooks.md`
-- [ ] `tickets/4d-thumbnail-failure-logging-and-recovery.md`
+- [x] `tickets/4d-thumbnail-failure-logging-and-recovery.md`
 
 ## Notes
 

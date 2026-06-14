@@ -43,6 +43,15 @@ impl PageThumbnailTileV1 {
             .set_child(Some(&build_thumbnail_error_content()));
     }
 
+    /// Returns `true` when the tile is showing the failure fallback content.
+    #[cfg(test)]
+    pub(crate) fn is_error_state(&self) -> bool {
+        self.overlay
+            .child()
+            .map(|child| child.has_css_class("page-layout-renderer-thumbnail-error-page"))
+            .unwrap_or(false)
+    }
+
     /// Stops the pulse animation and hides the pending spinner.
     fn stop_loading_animation(&self) {
         if let Some(source_id) = self.pulse_source.borrow_mut().take() {

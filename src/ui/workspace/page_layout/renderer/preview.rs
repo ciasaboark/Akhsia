@@ -29,6 +29,7 @@ use crate::ui::workspace::page_layout::renderer::render_target::page_render_targ
 use crate::ui::workspace::page_layout::renderer::widget_dispatch::PageRenderableWidgetRegistryV1;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
+use uuid::Uuid;
 use pangocairo::functions as pangocairo;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
@@ -43,6 +44,8 @@ pub(crate) struct PageThumbnailRenderRequestV1 {
     pub(crate) page_set_name: String,
     /// Query name used to build the render plan.
     pub(crate) query_name: String,
+    /// Stable query UUID used for failure logging.
+    pub(crate) query_uuid: Uuid,
     /// Report title used to build the render plan.
     pub(crate) report_title: String,
     /// Page layout snapshot for the page set.
@@ -89,6 +92,7 @@ pub(crate) fn build_page_thumbnail_request(
         page_set_id: page_set.page_id.clone(),
         page_set_name: page_set.name.clone(),
         query_name: page_set.query_name.clone(),
+        query_uuid: page_set.query_uuid,
         report_title: report_title.to_string(),
         page_layout: PageLayoutV1 {
             page_setup: page_set.setup.clone(),

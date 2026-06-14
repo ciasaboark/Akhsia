@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
+use log::warn;
+
 use crate::ui::workspace::page_layout::renderer::preview::{
     render_page_result_to_thumbnail_bitmap, render_page_thumbnail_result,
     thumbnail_bitmap_to_widget,
@@ -24,6 +26,14 @@ enum PageThumbnailJobMessageV1 {
         job_id: u64,
         /// Page reference that was rendered.
         page_ref: PreviewPageRefV1,
+        /// Query name tied to the rendered page set.
+        query_name: String,
+        /// Query UUID tied to the rendered page set.
+        query_uuid: uuid::Uuid,
+        /// Display name for the page set.
+        page_set_name: String,
+        /// One-based page number for the failed or completed tile.
+        page_number: usize,
         /// Rendered thumbnail bitmap, or a render error.
         result: Result<crate::ui::workspace::page_layout::renderer::preview::ThumbnailBitmapV1, String>,
     },
@@ -84,6 +94,10 @@ impl ViewerThumbnailJobQueueV1 {
             let _ = sender.send(PageThumbnailJobMessageV1::Completed {
                 job_id: job.job_id,
                 page_ref: job.page_ref,
+                query_name: request.query_name,
+                query_uuid: request.query_uuid,
+                page_set_name: request.page_set_name,
+                page_number: request.page_index + 1,
                 result,
             });
         });
@@ -124,6 +138,10 @@ impl ViewerThumbnailJobQueueV1 {
                 Ok(PageThumbnailJobMessageV1::Completed {
                     job_id,
                     page_ref,
+                    query_name,
+                    query_uuid,
+                    page_set_name,
+                    page_number,
                     result,
                 }) => {
                     if self.pending_job_id(&page_ref) != Some(job_id) {
@@ -135,7 +153,15 @@ impl ViewerThumbnailJobQueueV1 {
                             Ok(bitmap) => tile.show_thumbnail(
                                 thumbnail_bitmap_to_widget(bitmap),
                             ),
-                            Err(_) => tile.show_error(),
+                            Err(_) => {
+                                log_thumbnail_failure(
+                                    &query_name,
+                                    &query_uuid,
+                                    &page_set_name,
+                                    page_number,
+                                );
+                                tile.show_error();
+                            }
                         }
                     }
                     self.pending_jobs.remove(&page_ref);
@@ -146,14 +172,55 @@ impl ViewerThumbnailJobQueueV1 {
     }
 }
 
+/// Logs the minimal context needed to diagnose one failed thumbnail job.
+fn log_thumbnail_failure(
+    query_name: &str,
+    query_uuid: &uuid::Uuid,
+    page_set_name: &str,
+    page_number: usize,
+) {
+    warn!("{}", thumbnail_failure_message(query_name, query_uuid, page_set_name, page_number));
+}
+
+/// Formats the lightweight warning emitted when thumbnail rendering fails.
+fn thumbnail_failure_message(
+    query_name: &str,
+    query_uuid: &uuid::Uuid,
+    page_set_name: &str,
+    page_number: usize,
+) -> String {
+    format!(
+        "thumbnail render failed for query='{query_name}' uuid='{query_uuid}' page_set='{page_set_name}' page={page_number}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use relm4::gtk;
+
     use super::ViewerThumbnailJobQueueV1;
     use crate::ui::workspace::page_layout::common::layout_adapter::{
         build_default_page_set_for_query, DefaultQueryPageSetSpecV1,
     };
     use crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request;
+    use crate::ui::workspace::page_layout::renderer::viewer_card::build_placeholder_page_tile;
     use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
+    use std::collections::HashMap;
+
+    #[test]
+    fn thumbnail_failure_message_keeps_the_context_short_and_specific() {
+        let message = super::thumbnail_failure_message(
+            "Query 1",
+            &uuid::Uuid::nil(),
+            "Page Set 1",
+            3,
+        );
+
+        assert!(message.contains("Query 1"));
+        assert!(message.contains(&uuid::Uuid::nil().to_string()));
+        assert!(message.contains("Page Set 1"));
+        assert!(message.contains("page=3"));
+    }
 
     /// Confirms the thumbnail queue tracks the most recent job id for one page tile.
     #[test]
@@ -255,5 +322,50 @@ mod tests {
         assert!(queue.cancel_thumbnail_job(&page_ref_a));
         assert_eq!(queue.pending_job_id(&page_ref_a), None);
         assert!(queue.pending_job_id(&page_ref_b).is_some());
+    }
+
+    /// Confirms a failed thumbnail can be retried on a later invalidation.
+    #[test]
+    fn failed_thumbnail_request_can_be_replaced_by_a_later_successful_request() {
+        gtk::init().expect("GTK should initialize for thumbnail queue tests");
+
+        let mut queue = ViewerThumbnailJobQueueV1::new();
+        let assets = crate::state::ReportAssetsV1::default();
+        let attachments = crate::state::ReportAttachmentsV1::default();
+        let page_set = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 {
+                query_name: "Query Retry".to_string(),
+                query_uuid: uuid::Uuid::new_v4(),
+                query_result: None,
+                page_set_index: 0,
+                report_file_path: None,
+            },
+            &assets,
+            &attachments,
+        );
+        let page_ref = PreviewPageRefV1::new(&page_set.page_id, 0);
+        let tile = build_placeholder_page_tile("1", 160, 220, false, false);
+        let page_tiles: HashMap<PreviewPageRefV1, std::rc::Rc<crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1>> =
+            HashMap::from([(page_ref.clone(), tile.clone())]);
+
+        let mut failing_request = build_page_thumbnail_request(&page_set, "Report", 0);
+        failing_request.page_layout.page_definitions.clear();
+        let failed_job_id = queue.enqueue_thumbnail_job(failing_request);
+
+        for _ in 0..50 {
+            queue.drain_completed_jobs(&page_tiles);
+            if queue.pending_job_id(&page_ref).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        assert!(queue.pending_job_id(&page_ref).is_none());
+        assert!(tile.is_error_state());
+
+        let retry_job_id =
+            queue.enqueue_thumbnail_job(build_page_thumbnail_request(&page_set, "Report", 0));
+        assert_ne!(failed_job_id, retry_job_id);
+        assert_eq!(queue.pending_job_id(&page_ref), Some(retry_job_id));
     }
 }
