@@ -6,10 +6,10 @@
 - Default branch: main
 - Feature branch: feature/2026-page-layout-query-sync
 - Started from: e143096229cf2f0aa91047e08cbc426eccc1850b
-- Milestone goals: 1a, 1b, 1c, and 1d complete
+- Milestone goals: 1a, 1b, 1c, 1d, 1e, and 1f complete
 - Review follow-up tickets: added for milestone 1 persistence and diff fixes
 - Tickets: written for milestones 1 through 4
-- Next ticket: `tickets/1e-create-page-sets-for-added-queries-from-the-diff.md`
+- Next ticket: `tickets/2a-query-uuid-migration-and-report-upgrade.md`
 
 ## Goal
 
@@ -43,8 +43,8 @@ Milestone 1 covers the report-editor/app reconciliation path.
 - [x] `tickets/1b-app-query-reconciliation-and-page-set-cleanup.md`
 - [x] `tickets/1c-query-reconciliation-regression-tests.md`
 - [x] `tickets/1d-persist-reconciled-page-sets-back-into-report-state.md`
-- [ ] `tickets/1e-create-page-sets-for-added-queries-from-the-diff.md`
-- [ ] `tickets/1f-capture-original-query-snapshot-for-edit-diff.md`
+- [x] `tickets/1e-create-page-sets-for-added-queries-from-the-diff.md`
+- [x] `tickets/1f-capture-original-query-snapshot-for-edit-diff.md`
 
 Milestone 2 covers query identity migration, default page-set synthesis, and renderer-side coverage.
 
