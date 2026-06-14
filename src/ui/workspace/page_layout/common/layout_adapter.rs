@@ -88,13 +88,8 @@ pub(crate) fn reconcile_query_page_sets(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
 ) -> QueryPageSetReconciliationResultV1 {
-    let current_query_names: Vec<String> = report_queries.iter().map(|q| q.name.clone()).collect();
-    let added_query_names: Vec<String> = diff
-        .added_query_names
-        .iter()
-        .filter(|name| !current_query_names.contains(name))
-        .cloned()
-        .collect();
+    // Treat added_query_names as the source of truth for new queries
+    let added_query_names: Vec<String> = diff.added_query_names.clone();
     let removed_query_names: Vec<String> = diff.removed_query_names.clone();
 
     let mut created_page_set_names: Vec<String> = Vec::new();
@@ -104,20 +99,13 @@ pub(crate) fn reconcile_query_page_sets(
     let removed_set: std::collections::HashSet<String> = removed_query_names.iter().cloned().collect();
 
     // Create default page sets for newly added queries
-    if !added_query_names.is_empty() {
-        let new_page_sets = generated_page_sets_for_queries(
-            &added_query_names,
-            &vec![None; added_query_names.len()],
-            assets,
-            attachments,
-            report_file_path,
-        );
-        for mut page_set in new_page_sets {
-            page_set.index = page_sets.len();
-            page_sets.push(page_set);
-            created_page_set_names.push(added_query_names[created_page_set_names.len()].clone());
-        }
-    }
+    created_page_set_names = append_default_page_sets_for_added_queries(
+        page_sets,
+        &added_query_names,
+        assets,
+        attachments,
+        report_file_path,
+    );
 
     // Process existing page sets
     let mut surviving_page_sets: Vec<PageSetSummary> = Vec::new();
@@ -145,6 +133,37 @@ pub(crate) fn reconcile_query_page_sets(
         removed_page_set_names,
         reset_query_table_count,
     }
+}
+
+/// Creates default page sets for added queries and appends them to the page sets vector.
+/// Returns the names of the page sets that were actually created.
+fn append_default_page_sets_for_added_queries(
+    page_sets: &mut Vec<PageSetSummary>,
+    added_query_names: &[String],
+    assets: &ReportAssetsV1,
+    attachments: &ReportAttachmentsV1,
+    report_file_path: Option<&Path>,
+) -> Vec<String> {
+    if added_query_names.is_empty() {
+        return Vec::new();
+    }
+
+    let new_page_sets = generated_page_sets_for_queries(
+        added_query_names,
+        &vec![None; added_query_names.len()],
+        assets,
+        attachments,
+        report_file_path,
+    );
+
+    let mut created_names: Vec<String> = Vec::new();
+    for mut page_set in new_page_sets {
+        created_names.push(page_set.name.clone());
+        page_set.index = page_sets.len();
+        page_sets.push(page_set);
+    }
+
+    created_names
 }
 
 /// Returns true if the page set only contains query-table widgets that reference removed queries.

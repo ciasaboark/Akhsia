@@ -238,8 +238,8 @@ enum ReportDialogMode {
     Edit {
         /// Callback that receives the edited draft with query diff payload.
         on_accept: Rc<dyn Fn(EditReportDraft)>,
-        /// Original query names captured when the dialog opened.
-        original_query_names: Vec<String>,
+        /// Original query objects captured when the dialog opened.
+        original_queries: Vec<ReportQuery>,
     },
 }
 
@@ -348,8 +348,8 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
 ) where
     F: Fn(EditReportDraft) + 'static,
 {
-    // Capture the original query names before showing the dialog
-    let original_query_names = draft.queries.iter().map(|q| q.name.clone()).collect::<Vec<_>>();
+    // Capture the original query objects before showing the dialog
+    let original_queries = draft.queries.clone();
 
     show_report_query_dialog(
         parent,
@@ -371,7 +371,7 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
         prompts,
         ReportDialogMode::Edit {
             on_accept: Rc::new(on_accept),
-            original_query_names,
+            original_queries,
         },
         initial_tab,
     );
@@ -3117,29 +3117,11 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
         ReportDialogMode::Create(on_create) => on_create(draft),
         ReportDialogMode::Edit {
             on_accept,
-            original_query_names,
+            original_queries,
         } => {
-            // Compute the query diff using the original and current query names
+            // Compute the query diff using the original query objects and current queries
             let current_queries = &draft.queries;
-            let original_queries: Vec<ReportQuery> = original_query_names
-                .iter()
-                .map(|name| {
-                    // Find the query in current draft with this name, or create a placeholder
-                    current_queries
-                        .iter()
-                        .find(|q| q.name == *name)
-                        .cloned()
-                        .unwrap_or_else(|| ReportQuery {
-                            name: name.clone(),
-                            sql_variant: draft.sql_variant.clone(),
-                            query_text: String::new(),
-                            query_parts: QueryPart::from_query_text(String::new()),
-                            connection_name: None,
-                        })
-                })
-                .collect();
-
-            let query_diff = compute_report_editor_query_diff(&original_queries, current_queries);
+            let query_diff = compute_report_editor_query_diff(original_queries, current_queries);
 
             on_accept(EditReportDraft {
                 title: draft.title,
@@ -3284,10 +3266,10 @@ fn clone_dialog_mode(mode: &ReportDialogMode) -> ReportDialogMode {
         ReportDialogMode::Create(on_create) => ReportDialogMode::Create(on_create.clone()),
         ReportDialogMode::Edit {
             on_accept,
-            original_query_names,
+            original_queries,
         } => ReportDialogMode::Edit {
             on_accept: on_accept.clone(),
-            original_query_names: original_query_names.clone(),
+            original_queries: original_queries.clone(),
         },
     }
 }
