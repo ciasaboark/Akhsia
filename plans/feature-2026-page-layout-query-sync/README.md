@@ -65,6 +65,7 @@ Milestone 3 covers async thumbnails and page-count refresh behavior in the brows
 - [x] `tickets/3d-continuation-label-refresh-integration.md`
 - [x] `tickets/3e-deterministic-query-diff-ordering.md`
 - [x] `tickets/3f-legacy-query-table-uuid-resolution.md`
+- [x] `tickets/3g-reusable-page-count-recalculation-helper.md`
 
 Milestone 4 covers renderer/runtime hardening and parity follow-up.
 
@@ -79,5 +80,5 @@ Milestone 4 covers renderer/runtime hardening and parity follow-up.
 - The query-table auto-sizing work should be reusable for both initial default page-set creation and later content-fit recalculation.
 - The page-count helper should assume column widths stay fixed when a query is re-run, while row counts may change.
 - Thumbnail caching is intentionally out of scope for this plan and can be handled later.
-- Milestone 3 will cover the actual browser thumbnail rendering and page-count refresh helpers.
+- Milestone 3 will cover the actual browser thumbnail rendering and page-count refresh helpers, plus the reusable page-count recalculation helper needed to keep preview navigation current after page-set edits.
 - Milestone 4 will stay non-editor and focus on runtime behavior, cancellation, parity, and lightweight failure reporting.

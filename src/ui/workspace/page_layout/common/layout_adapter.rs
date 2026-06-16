@@ -138,7 +138,7 @@ pub(crate) fn build_default_page_set_for_query(
         .first()
         .cloned()
         .unwrap_or_else(|| PageDefinitionV1::new_default(page_id.clone(), page_set_name.clone()));
-    let page_count = compute_page_count_for_page_set(
+    let page_count = page_count_for_page_set(
         &page,
         &spec.query_name,
         &layout.page_setup,
@@ -298,6 +298,7 @@ pub(crate) fn reconcile_query_page_sets(
                 &current_query_uuids_by_name,
                 &current_query_names_by_uuid,
             );
+            recompute_page_count_for_page_set(&mut page_set);
             surviving_page_sets.push(page_set);
         }
     }
@@ -521,7 +522,7 @@ pub(crate) fn page_sets_from_layout(
                 .query_results_by_query_name
                 .get(&query_name)
                 .cloned();
-            let page_count = compute_page_count_for_page_set(
+            let page_count = page_count_for_page_set(
                 page,
                 &query_name,
                 &layout.page_setup,
@@ -554,7 +555,7 @@ pub(crate) fn page_sets_from_layout(
         .collect()
 }
 
-fn compute_page_count_for_page_set(
+pub(crate) fn page_count_for_page_set(
     page: &PageDefinitionV1,
     query_name: &str,
     setup: &PageSetupV1,
@@ -586,6 +587,21 @@ fn compute_page_count_for_page_set(
         }
         Err(_) => 1,
     }
+}
+
+/// Recomputes the cached page count for one synthesized page set.
+pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -> usize {
+    let page_count = page_count_for_page_set(
+        &page_set.page,
+        &page_set.query_name,
+        &page_set.setup,
+        &page_set.objects,
+        &page_set.assets.borrow(),
+        &page_set.attachments.borrow(),
+        page_set.report_file_path.as_deref(),
+    );
+    page_set.page_count = page_count;
+    page_count
 }
 
 
@@ -625,13 +641,14 @@ fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
 #[cfg(test)]
 mod tests {
     use super::{
-        generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_size_points,
-        reconcile_query_page_sets,
+        generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_count_for_page_set,
+        page_size_points, reconcile_query_page_sets, recompute_page_count_for_page_set,
     };
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ReportAttachmentsV1, ResultColumn, ReportQuery, QueryPart,
+        ReportAssetsV1, ReportAttachmentsV1, ResultCell, ResultColumn, ResultRow, ReportQuery,
+        QueryPart,
     };
     use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::ui::new_report_dialog::ReportEditorQueryDiffV2;
@@ -790,6 +807,69 @@ mod tests {
             vec!["First".to_string(), "second".to_string()]
         );
         assert_eq!(query_table.table.columns.len(), 2);
+    }
+
+    /// Confirms the cached page count can be recomputed after the page set changes.
+    #[test]
+    fn recompute_page_count_for_page_set_updates_after_layout_growth() {
+        /*
+         * The page browser caches page counts for navigation, so the edit path
+         * needs a reusable helper that can refresh that cache after objects or
+         * query results change.
+         */
+        let assets = ReportAssetsV1::default();
+        let attachments = ReportAttachmentsV1::default();
+        let mut page_sets = generated_page_sets_for_queries(
+            &["Query 1".to_string()],
+            &[uuid::Uuid::new_v4()],
+            &[None],
+            &assets,
+            &attachments,
+            None,
+        );
+        let page_set = page_sets
+            .first_mut()
+            .expect("Generated query input should yield one page set.");
+        assert_eq!(page_set.page_count, 1);
+
+        let query_result = QueryResult {
+            columns: (0..12)
+                .map(|index| ResultColumn {
+                    name: format!("Very Wide Column {index}"),
+                })
+                .collect(),
+            rows: vec![
+                ResultRow {
+                    values: vec![ResultCell::value("row".to_string()); 12],
+                },
+                ResultRow {
+                    values: vec![ResultCell::value("row".to_string()); 12],
+                },
+            ],
+            row_count: 2,
+        };
+        page_set.query_result = Some(query_result);
+
+        let refreshed_page_count = recompute_page_count_for_page_set(page_set);
+
+        assert_eq!(page_set.page_count, refreshed_page_count);
+        assert!(
+            refreshed_page_count > 1,
+            "A much wider query result should increase the rendered page count."
+        );
+        assert_eq!(
+            page_count_for_page_set(
+                &page_set.page,
+                &page_set.query_name,
+                &page_set.setup,
+                &page_set.objects,
+                &assets,
+                &attachments,
+                None,
+            ),
+            refreshed_page_count,
+            "The reusable page-count helper should match the cached refresh helper."
+        );
     }
 
     /// Tests reconciliation when a new query is added.
