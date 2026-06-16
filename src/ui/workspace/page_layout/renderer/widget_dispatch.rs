@@ -4,6 +4,7 @@
 //! with a fallback to legacy helper functions. This allows incremental migration
 //! of widgets to the shared render contract without forcing an all-at-once change.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use relm4::gtk;
@@ -23,6 +24,37 @@ use super::render_context::PageRenderContextV1;
 use super::render_plan::{PageRenderWidgetKindV1, PageRenderWidgetV1};
 use super::widget_render_contract::{PageRenderDrawSinkV1, PageRenderableWidgetV1};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+
+/// Snapshot of legacy date text values that can be reused by background renders.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyRenderDateTextsV1 {
+    /// Generated-date text used by legacy text-frame rendering.
+    pub(crate) generated_date_text: String,
+    /// Current-date text keyed by the object's saved format string.
+    pub(crate) current_date_texts_by_format: HashMap<Option<String>, String>,
+}
+
+thread_local! {
+    static LEGACY_RENDER_DATE_TEXTS: RefCell<Option<LegacyRenderDateTextsV1>> = const { RefCell::new(None) };
+}
+
+/// Installs a legacy date-text snapshot for the current thread.
+pub(crate) fn install_legacy_render_date_texts(texts: LegacyRenderDateTextsV1) {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| {
+        *slot.borrow_mut() = Some(texts);
+    });
+}
+
+/// Clears any legacy date-text snapshot for the current thread.
+pub(crate) fn clear_legacy_render_date_texts() {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+fn legacy_render_date_texts<R>(f: impl FnOnce(&LegacyRenderDateTextsV1) -> R) -> Option<R> {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| slot.borrow().as_ref().map(f))
+}
 
 /// Registry that maps widget kinds to their render implementations.
 ///
@@ -199,6 +231,10 @@ pub fn render_page_widget_with_legacy_fallback(
 
 /// Returns the current generated date text used by the legacy bridge.
 fn legacy_generated_date_text() -> String {
+    if let Some(text) = legacy_render_date_texts(|texts| texts.generated_date_text.clone()) {
+        return text;
+    }
+
     let Ok(now) = gtk::glib::DateTime::now_local() else {
         return String::new();
     };
@@ -209,6 +245,14 @@ fn legacy_generated_date_text() -> String {
 
 /// Formats the current date using the saved format string used by the legacy bridge.
 fn legacy_current_date_text(format: &Option<String>) -> String {
+    if let Some(text) = legacy_render_date_texts(|texts| {
+        texts.current_date_texts_by_format.get(format).cloned()
+    })
+    .flatten()
+    {
+        return text;
+    }
+
     let Ok(now) = gtk::glib::DateTime::now_local() else {
         return String::new();
     };

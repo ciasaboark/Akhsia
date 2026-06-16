@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use crate::image_support::{
     decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
@@ -26,7 +28,10 @@ use crate::ui::workspace::page_layout::renderer::pdf::render_page_result_to_pdf_
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
-use crate::ui::workspace::page_layout::renderer::widget_dispatch::PageRenderableWidgetRegistryV1;
+use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
+    clear_legacy_render_date_texts, install_legacy_render_date_texts,
+    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1,
+};
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 use uuid::Uuid;
@@ -58,6 +63,10 @@ pub(crate) struct PageThumbnailRenderRequestV1 {
     pub(crate) report_file_path: Option<std::path::PathBuf>,
     /// Live query result for the page set, if available.
     pub(crate) query_result: Option<QueryResult>,
+    /// Generated-date text captured on the GTK thread for legacy renderers.
+    pub(crate) generated_date_text: String,
+    /// Current-date text captured on the GTK thread for legacy renderers.
+    pub(crate) current_date_texts_by_format: HashMap<Option<String>, String>,
     /// Zero-based page index within the page set.
     pub(crate) page_index: usize,
 }
@@ -88,6 +97,8 @@ pub(crate) fn build_page_thumbnail_request(
     report_title: &str,
     page_index: usize,
 ) -> PageThumbnailRenderRequestV1 {
+    let legacy_date_texts = build_legacy_render_date_texts(page_set);
+
     PageThumbnailRenderRequestV1 {
         page_set_id: page_set.page_id.clone(),
         page_set_name: page_set.name.clone(),
@@ -104,6 +115,8 @@ pub(crate) fn build_page_thumbnail_request(
         attachments: page_set.attachments.borrow().clone(),
         report_file_path: page_set.report_file_path.clone(),
         query_result: page_set.query_result.clone(),
+        generated_date_text: legacy_date_texts.generated_date_text,
+        current_date_texts_by_format: legacy_date_texts.current_date_texts_by_format,
         page_index,
     }
 }
@@ -124,17 +137,71 @@ pub(crate) fn render_page_thumbnail_result(
     )
     .map_err(|error| error.to_string())?;
 
-    let targets = page_render_targets_for_plan(&plan);
-    let Some(target) = targets.get(request.page_index).cloned() else {
-        return Err(format!(
-            "page index {} is out of range for page set '{}'",
-            request.page_index, request.page_set_name
-        ));
+    install_legacy_render_date_texts(LegacyRenderDateTextsV1 {
+        generated_date_text: request.generated_date_text.clone(),
+        current_date_texts_by_format: request.current_date_texts_by_format.clone(),
+    });
+
+    let render_result = {
+        let targets = page_render_targets_for_plan(&plan);
+        let Some(target) = targets.get(request.page_index).cloned() else {
+            clear_legacy_render_date_texts();
+            return Err(format!(
+                "page index {} is out of range for page set '{}'",
+                request.page_index, request.page_set_name
+            ));
+        };
+
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        let registry = PageRenderableWidgetRegistryV1::new();
+        render_page_layout_target(&plan, target, &registry, &mut sink)
+            .map_err(|error| error.to_string())
     };
 
-    let mut sink = PageRenderDrawSinkRecordingV1::new();
-    let registry = PageRenderableWidgetRegistryV1::new();
-    render_page_layout_target(&plan, target, &registry, &mut sink).map_err(|error| error.to_string())
+    clear_legacy_render_date_texts();
+    render_result
+}
+
+/// Captures the legacy date text needed by background thumbnail rendering.
+fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDateTextsV1 {
+    let generated_date_text = legacy_generated_date_text_for_gtk();
+    let mut current_date_texts_by_format = HashMap::new();
+
+    for object in &page_set.objects {
+        let PageObjectKindV1::CurrentDate(current_date) = &object.kind else {
+            continue;
+        };
+
+        current_date_texts_by_format.entry(current_date.format.clone()).or_insert_with(|| {
+            legacy_current_date_text_for_gtk(&current_date.format)
+        });
+    }
+
+    LegacyRenderDateTextsV1 {
+        generated_date_text,
+        current_date_texts_by_format,
+    }
+}
+
+/// Formats the legacy generated date text on the GTK thread.
+fn legacy_generated_date_text_for_gtk() -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    now.format("%Y-%m-%d %H:%M")
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Formats a legacy current-date value on the GTK thread.
+fn legacy_current_date_text_for_gtk(format: &Option<String>) -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
+    now.format(format)
+        .map(|text| text.to_string())
+        .unwrap_or_default()
 }
 
 /// Converts one shared render result into a rasterized thumbnail bitmap.

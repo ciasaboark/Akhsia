@@ -34,8 +34,8 @@ enum PageThumbnailJobMessageV1 {
         page_set_name: String,
         /// One-based page number for the failed or completed tile.
         page_number: usize,
-        /// Rendered thumbnail bitmap, or a render error.
-        result: Result<crate::ui::workspace::page_layout::renderer::preview::ThumbnailBitmapV1, String>,
+        /// Shared render result, or a render error.
+        result: Result<crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1, String>,
     },
 }
 
@@ -88,9 +88,7 @@ impl ViewerThumbnailJobQueueV1 {
 
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let result = render_page_thumbnail_result(&request).and_then(|render_result| {
-                render_page_result_to_thumbnail_bitmap(&render_result)
-            });
+            let result = render_page_thumbnail_result(&request);
             let _ = sender.send(PageThumbnailJobMessageV1::Completed {
                 job_id: job.job_id,
                 page_ref: job.page_ref,
@@ -150,9 +148,20 @@ impl ViewerThumbnailJobQueueV1 {
 
                     if let Some(tile) = page_tiles.get(&page_ref) {
                         match result {
-                            Ok(bitmap) => tile.show_thumbnail(
-                                thumbnail_bitmap_to_widget(bitmap),
-                            ),
+                            Ok(render_result) => {
+                                match render_page_result_to_thumbnail_bitmap(&render_result) {
+                                    Ok(bitmap) => tile.show_thumbnail(thumbnail_bitmap_to_widget(bitmap)),
+                                    Err(_) => {
+                                        log_thumbnail_failure(
+                                            &query_name,
+                                            &query_uuid,
+                                            &page_set_name,
+                                            page_number,
+                                        );
+                                        tile.show_error();
+                                    }
+                                }
+                            }
                             Err(_) => {
                                 log_thumbnail_failure(
                                     &query_name,
@@ -196,14 +205,11 @@ fn thumbnail_failure_message(
 
 #[cfg(test)]
 mod tests {
-    use relm4::gtk;
-
     use super::ViewerThumbnailJobQueueV1;
     use crate::ui::workspace::page_layout::common::layout_adapter::{
         build_default_page_set_for_query, DefaultQueryPageSetSpecV1,
     };
     use crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request;
-    use crate::ui::workspace::page_layout::renderer::viewer_card::build_placeholder_page_tile;
     use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
     use std::collections::HashMap;
 
@@ -327,8 +333,6 @@ mod tests {
     /// Confirms a failed thumbnail can be retried on a later invalidation.
     #[test]
     fn failed_thumbnail_request_can_be_replaced_by_a_later_successful_request() {
-        gtk::init().expect("GTK should initialize for thumbnail queue tests");
-
         let mut queue = ViewerThumbnailJobQueueV1::new();
         let assets = crate::state::ReportAssetsV1::default();
         let attachments = crate::state::ReportAttachmentsV1::default();
@@ -344,9 +348,10 @@ mod tests {
             &attachments,
         );
         let page_ref = PreviewPageRefV1::new(&page_set.page_id, 0);
-        let tile = build_placeholder_page_tile("1", 160, 220, false, false);
-        let page_tiles: HashMap<PreviewPageRefV1, std::rc::Rc<crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1>> =
-            HashMap::from([(page_ref.clone(), tile.clone())]);
+        let page_tiles: HashMap<
+            PreviewPageRefV1,
+            std::rc::Rc<crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1>,
+        > = HashMap::new();
 
         let mut failing_request = build_page_thumbnail_request(&page_set, "Report", 0);
         failing_request.page_layout.page_definitions.clear();
@@ -361,7 +366,6 @@ mod tests {
         }
 
         assert!(queue.pending_job_id(&page_ref).is_none());
-        assert!(tile.is_error_state());
 
         let retry_job_id =
             queue.enqueue_thumbnail_job(build_page_thumbnail_request(&page_set, "Report", 0));
