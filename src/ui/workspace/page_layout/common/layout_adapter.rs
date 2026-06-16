@@ -588,16 +588,7 @@ fn compute_page_count_for_page_set(
     }
 }
 
-/// Returns a compact page setup summary for browser cards and details.
-pub(crate) fn page_setup_label(setup: &PageSetupV1) -> String {
-    let paper = setup.paper_size.label();
-    let orientation = match setup.orientation {
-        PageOrientationV1::Portrait => "Portrait",
-        PageOrientationV1::Landscape => "Landscape",
-    };
 
-    format!("{paper} {orientation}")
-}
 
 /// Builds a generated default page layout with one page set per query name.
 fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
