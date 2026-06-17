@@ -66,6 +66,7 @@ Milestone 3 covers async thumbnails and page-count refresh behavior in the brows
 - [x] `tickets/3e-deterministic-query-diff-ordering.md`
 - [x] `tickets/3f-legacy-query-table-uuid-resolution.md`
 - [x] `tickets/3g-reusable-page-count-recalculation-helper.md`
+- [x] `tickets/3h-page-count-helper-uses-live-query-results.md`
 
 Milestone 4 covers renderer/runtime hardening and parity follow-up.
 

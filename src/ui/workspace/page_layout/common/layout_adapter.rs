@@ -141,6 +141,7 @@ pub(crate) fn build_default_page_set_for_query(
     let page_count = page_count_for_page_set(
         &page,
         &spec.query_name,
+        spec.query_result.as_ref(),
         &layout.page_setup,
         &layout.objects,
         assets,
@@ -525,6 +526,7 @@ pub(crate) fn page_sets_from_layout(
             let page_count = page_count_for_page_set(
                 page,
                 &query_name,
+                query_result.as_ref(),
                 &layout.page_setup,
                 &objects,
                 assets,
@@ -558,6 +560,7 @@ pub(crate) fn page_sets_from_layout(
 pub(crate) fn page_count_for_page_set(
     page: &PageDefinitionV1,
     query_name: &str,
+    query_result: Option<&QueryResult>,
     setup: &PageSetupV1,
     objects: &[crate::state::PageObjectV1],
     assets: &ReportAssetsV1,
@@ -577,7 +580,7 @@ pub(crate) fn page_count_for_page_set(
         assets,
         attachments,
         report_file_path,
-        &[None],
+        &[query_result],
     );
     match plan {
         Ok(plan) => {
@@ -594,6 +597,7 @@ pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -
     let page_count = page_count_for_page_set(
         &page_set.page,
         &page_set.query_name,
+        page_set.query_result.as_ref(),
         &page_set.setup,
         &page_set.objects,
         &page_set.assets.borrow(),
@@ -833,20 +837,15 @@ mod tests {
         assert_eq!(page_set.page_count, 1);
 
         let query_result = QueryResult {
-            columns: (0..12)
-                .map(|index| ResultColumn {
-                    name: format!("Very Wide Column {index}"),
+            columns: vec![ResultColumn {
+                name: "col-1".to_string(),
+            }],
+            rows: (0..48)
+                .map(|index| ResultRow {
+                    values: vec![ResultCell::value(format!("row-{index}"))],
                 })
                 .collect(),
-            rows: vec![
-                ResultRow {
-                    values: vec![ResultCell::value("row".to_string()); 12],
-                },
-                ResultRow {
-                    values: vec![ResultCell::value("row".to_string()); 12],
-                },
-            ],
-            row_count: 2,
+            row_count: 48,
         };
         page_set.query_result = Some(query_result);
 
@@ -855,12 +854,13 @@ mod tests {
         assert_eq!(page_set.page_count, refreshed_page_count);
         assert!(
             refreshed_page_count > 1,
-            "A much wider query result should increase the rendered page count."
+            "A much larger row set should increase the rendered page count."
         );
         assert_eq!(
             page_count_for_page_set(
                 &page_set.page,
                 &page_set.query_name,
+                page_set.query_result.as_ref(),
                 &page_set.setup,
                 &page_set.objects,
                 &assets,
