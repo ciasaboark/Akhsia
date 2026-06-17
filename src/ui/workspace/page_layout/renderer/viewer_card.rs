@@ -12,6 +12,58 @@ use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
 
 const PULSE_INTERVAL_MS: u32 = 500;
 
+/// Holds the GTK widgets that make up one browser page tile.
+pub(crate) struct PageThumbnailTileV1 {
+    /// Outer frame that owns the page tile.
+    frame: gtk::Frame,
+    /// Overlay that swaps between loading, rendered, and error content.
+    overlay: gtk::Overlay,
+    /// Spinner shown while thumbnail rendering is still pending.
+    spinner: gtk::Spinner,
+    /// Active pulse source used to animate the loading tile.
+    pulse_source: RefCell<Option<gtk::glib::SourceId>>,
+}
+
+impl PageThumbnailTileV1 {
+    /// Returns the top-level frame for the tile.
+    pub(crate) fn frame(&self) -> gtk::Frame {
+        self.frame.clone()
+    }
+
+    /// Replaces the loading shell with rendered thumbnail content.
+    pub(crate) fn show_thumbnail(&self, content: gtk::Widget) {
+        self.stop_loading_animation();
+        self.overlay.set_child(Some(&content));
+    }
+
+    /// Replaces the loading shell with an error state tile.
+    pub(crate) fn show_error(&self) {
+        self.stop_loading_animation();
+        self.overlay
+            .set_child(Some(&build_thumbnail_error_content()));
+    }
+
+    /// Returns `true` when the tile is showing the failure fallback content.
+    #[cfg(test)]
+    pub(crate) fn is_error_state(&self) -> bool {
+        self.overlay
+            .child()
+            .map(|child| child.has_css_class("page-layout-renderer-thumbnail-error-page"))
+            .unwrap_or(false)
+    }
+
+    /// Stops the pulse animation and hides the pending spinner.
+    fn stop_loading_animation(&self) {
+        if let Some(source_id) = self.pulse_source.borrow_mut().take() {
+            source_id.remove();
+        }
+        self.spinner.set_spinning(false);
+        self.spinner.set_visible(false);
+        self.frame.remove_css_class("page-layout-renderer-page-pulse-low");
+        self.frame.remove_css_class("page-layout-renderer-page-pulse-high");
+    }
+}
+
 pub(crate) fn placeholder_page_tile_css_classes(
     is_focused: bool,
     is_selected: bool,
@@ -35,7 +87,7 @@ pub(crate) fn build_placeholder_page_tile(
     tile_height_px: i32,
     is_focused: bool,
     is_selected: bool,
-) -> gtk::Frame {
+) -> Rc<PageThumbnailTileV1> {
     let tile = gtk::Frame::new(None);
     for class in placeholder_page_tile_css_classes(is_focused, is_selected) {
         tile.add_css_class(class);
@@ -71,9 +123,14 @@ pub(crate) fn build_placeholder_page_tile(
     overlay.add_overlay(&badge);
 
     tile.set_child(Some(&overlay));
-    install_placeholder_pulse(&tile);
+    let pulse_source = install_placeholder_pulse(&tile);
 
-    tile
+    Rc::new(PageThumbnailTileV1 {
+        frame: tile,
+        overlay,
+        spinner,
+        pulse_source: RefCell::new(Some(pulse_source)),
+    })
 }
 
 pub(crate) fn install_page_click_handler(
@@ -122,7 +179,8 @@ pub(crate) fn apply_placeholder_page_tile_state(
     }
 }
 
-pub(crate) fn install_placeholder_pulse(tile: &gtk::Frame) {
+/// Installs the slow pulse animation used while page thumbnails are loading.
+pub(crate) fn install_placeholder_pulse(tile: &gtk::Frame) -> gtk::glib::SourceId {
     let weak_tile = tile.downgrade();
     glib::timeout_add_local(Duration::from_millis(PULSE_INTERVAL_MS as u64), move || {
         let Some(tile) = weak_tile.upgrade() else {
@@ -137,7 +195,26 @@ pub(crate) fn install_placeholder_pulse(tile: &gtk::Frame) {
             tile.add_css_class("page-layout-renderer-page-pulse-low");
         }
         glib::ControlFlow::Continue
-    });
+    })
+}
+
+/// Builds the centered error tile used when thumbnail rendering fails.
+fn build_thumbnail_error_content() -> gtk::Widget {
+    let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    shell.set_hexpand(true);
+    shell.set_vexpand(true);
+    shell.set_halign(gtk::Align::Center);
+    shell.set_valign(gtk::Align::Center);
+    shell.add_css_class("page-layout-renderer-thumbnail-error-page");
+
+    let icon = gtk::Image::from_icon_name("dialog-error-symbolic");
+    icon.add_css_class("page-layout-renderer-thumbnail-error-icon");
+    icon.set_pixel_size(36);
+    icon.set_halign(gtk::Align::Center);
+    icon.set_valign(gtk::Align::Center);
+    shell.append(&icon);
+
+    shell.upcast()
 }
 
 #[cfg(test)]

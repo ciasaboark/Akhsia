@@ -1228,6 +1228,7 @@ fn create_new_page_widget(
         PageWidgetCreationKindV1::QueryTable => {
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: String::new(),
+                query_uuid: None,
                 table: QueryTableObjectV1::new(),
             })
         }

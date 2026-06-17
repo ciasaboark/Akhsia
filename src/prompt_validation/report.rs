@@ -222,6 +222,7 @@ mod tests {
         let mut report = report_with_parts(Vec::new());
         report.queries = vec![
             ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
                 name: String::from("Summary"),
                 sql_variant: String::from("Generic SQL"),
                 query_text: String::from("select 1"),
@@ -229,6 +230,7 @@ mod tests {
                 connection_name: None,
             },
             ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
                 name: String::from("Details"),
                 sql_variant: String::from("Generic SQL"),
                 query_text: String::from("select ??missing_detail??"),

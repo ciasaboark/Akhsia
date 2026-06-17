@@ -4,6 +4,7 @@
 //! with a fallback to legacy helper functions. This allows incremental migration
 //! of widgets to the shared render contract without forcing an all-at-once change.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use relm4::gtk;
@@ -23,6 +24,37 @@ use super::render_context::PageRenderContextV1;
 use super::render_plan::{PageRenderWidgetKindV1, PageRenderWidgetV1};
 use super::widget_render_contract::{PageRenderDrawSinkV1, PageRenderableWidgetV1};
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+
+/// Snapshot of legacy date text values that can be reused by background renders.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyRenderDateTextsV1 {
+    /// Generated-date text used by legacy text-frame rendering.
+    pub(crate) generated_date_text: String,
+    /// Current-date text keyed by the object's saved format string.
+    pub(crate) current_date_texts_by_format: HashMap<Option<String>, String>,
+}
+
+thread_local! {
+    static LEGACY_RENDER_DATE_TEXTS: RefCell<Option<LegacyRenderDateTextsV1>> = const { RefCell::new(None) };
+}
+
+/// Installs a legacy date-text snapshot for the current thread.
+pub(crate) fn install_legacy_render_date_texts(texts: LegacyRenderDateTextsV1) {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| {
+        *slot.borrow_mut() = Some(texts);
+    });
+}
+
+/// Clears any legacy date-text snapshot for the current thread.
+pub(crate) fn clear_legacy_render_date_texts() {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+fn legacy_render_date_texts<R>(f: impl FnOnce(&LegacyRenderDateTextsV1) -> R) -> Option<R> {
+    LEGACY_RENDER_DATE_TEXTS.with(|slot| slot.borrow().as_ref().map(f))
+}
 
 /// Registry that maps widget kinds to their render implementations.
 ///
@@ -149,7 +181,7 @@ pub fn render_page_widget_legacy(
             Ok(())
         }
         crate::state::PageObjectKindV1::Line(line) => {
-            render_legacy_line(line, draw_sink);
+            render_legacy_line(line, widget, draw_sink);
             Ok(())
         }
         crate::state::PageObjectKindV1::ImageFrame(image_frame) => {
@@ -199,6 +231,10 @@ pub fn render_page_widget_with_legacy_fallback(
 
 /// Returns the current generated date text used by the legacy bridge.
 fn legacy_generated_date_text() -> String {
+    if let Some(text) = legacy_render_date_texts(|texts| texts.generated_date_text.clone()) {
+        return text;
+    }
+
     let Ok(now) = gtk::glib::DateTime::now_local() else {
         return String::new();
     };
@@ -209,6 +245,14 @@ fn legacy_generated_date_text() -> String {
 
 /// Formats the current date using the saved format string used by the legacy bridge.
 fn legacy_current_date_text(format: &Option<String>) -> String {
+    if let Some(text) = legacy_render_date_texts(|texts| {
+        texts.current_date_texts_by_format.get(format).cloned()
+    })
+    .flatten()
+    {
+        return text;
+    }
+
     let Ok(now) = gtk::glib::DateTime::now_local() else {
         return String::new();
     };
@@ -225,6 +269,8 @@ fn render_legacy_text_frame(
     widget: &PageRenderWidgetV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) {
+    draw_legacy_widget_bounds(widget, draw_sink);
+
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
         report_title: context.report_title.clone(),
         generated_date: legacy_generated_date_text(),
@@ -245,6 +291,8 @@ fn render_legacy_current_date(
     widget: &PageRenderWidgetV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) {
+    draw_legacy_widget_bounds(widget, draw_sink);
+
     let text = legacy_current_date_text(&current_date.format);
     if text.is_empty() {
         return;
@@ -261,6 +309,8 @@ fn render_legacy_watermark(
     widget: &PageRenderWidgetV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) {
+    draw_legacy_widget_bounds(widget, draw_sink);
+
     let text = watermark.resolved_text();
     if text.trim().is_empty() {
         return;
@@ -285,7 +335,14 @@ fn render_legacy_watermark(
 }
 
 /// Renders one line using the stored line geometry.
-fn render_legacy_line(line: &LineObjectV1, draw_sink: &mut dyn PageRenderDrawSinkV1) {
+fn render_legacy_line(
+    line: &LineObjectV1,
+    widget: &PageRenderWidgetV1,
+    draw_sink: &mut dyn PageRenderDrawSinkV1,
+) {
+    // A line still needs a visible fallback frame so the page preview keeps a
+    // stable placeholder shape even when the line itself is too thin to see.
+    draw_legacy_widget_bounds(widget, draw_sink);
     draw_sink.draw_line(line.start.x, line.start.y, line.end.x, line.end.y, line.stroke.width);
 }
 
@@ -295,6 +352,7 @@ fn render_legacy_image_frame(
     widget: &PageRenderWidgetV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) {
+    draw_legacy_widget_bounds(widget, draw_sink);
     draw_sink.draw_image(image_frame, widget.bounds.clone());
 }
 
@@ -306,6 +364,8 @@ fn render_legacy_query_table(
     slice_context: &PageRenderWidgetSliceContextV1,
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
+    draw_legacy_widget_bounds(widget, draw_sink);
+
     let Some(query_result) = context.query_result(&query_table.query_name) else {
         return Err(PageRenderError::new(format!(
             "Query result not found for query table '{}'",
@@ -331,7 +391,6 @@ fn render_legacy_query_table(
         .unwrap_or(&[]);
 
     let rect = widget.bounds.clone();
-    draw_sink.draw_rect(rect.clone());
 
     let header_height = 20.0;
     let row_height = 18.0;
@@ -399,6 +458,14 @@ fn render_legacy_query_table(
     );
 
     Ok(())
+}
+
+/// Draws the widget bounds so the fallback renderer always has a visible frame.
+fn draw_legacy_widget_bounds(
+    widget: &PageRenderWidgetV1,
+    draw_sink: &mut dyn PageRenderDrawSinkV1,
+) {
+    draw_sink.draw_rect(widget.bounds.clone());
 }
 
 /// Estimates a width for one watermark string so the tile grid stays stable in fallback rendering.
@@ -692,6 +759,7 @@ mod tests {
             PageRenderWidgetKindV1::QueryTable,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "missing-query".to_string(),
+                query_uuid: None,
                 table: QueryTableObjectV1 {
                     columns: vec![QueryTableColumnV1 {
                         id: "col-1".to_string(),
@@ -1047,6 +1115,10 @@ mod tests {
             operation,
             PageRenderDrawOperationV1::Text { text, .. } if text == &expected
         )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
+        )));
     }
 
     #[test]
@@ -1073,6 +1145,10 @@ mod tests {
         assert!(sink.operations().iter().any(|operation| matches!(
             operation,
             PageRenderDrawOperationV1::Text { text, .. } if text == &expected
+        )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
         )));
     }
 
@@ -1106,6 +1182,10 @@ mod tests {
         assert!(sink.operations().iter().any(|operation| matches!(
             operation,
             PageRenderDrawOperationV1::Text { text, .. } if text == &expected
+        )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
         )));
     }
 
@@ -1153,6 +1233,10 @@ mod tests {
                 && *y2 == line.end.y
                 && *line_width == line.stroke.width
         )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
+        )));
     }
 
     #[test]
@@ -1187,6 +1271,10 @@ mod tests {
         assert!(sink.operations().iter().any(|operation| matches!(
             operation,
             PageRenderDrawOperationV1::Image { image, rect } if image == &image_frame && rect == &widget.bounds
+        )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
         )));
     }
 
@@ -1225,6 +1313,7 @@ mod tests {
         let registry = PageRenderableWidgetRegistryV1::new();
         let query_table = QueryTableFrameObjectV1 {
             query_name: "example-query".to_string(),
+            query_uuid: None,
             table: QueryTableObjectV1 {
                 columns: vec![
                     QueryTableColumnV1 {
@@ -1280,6 +1369,10 @@ mod tests {
         assert!(sink.operations().iter().any(|operation| matches!(
             operation,
             PageRenderDrawOperationV1::Text { text, .. } if text == "Alpha"
+        )));
+        assert!(sink.operations().iter().any(|operation| matches!(
+            operation,
+            PageRenderDrawOperationV1::Rect(rect) if rect == &widget.bounds
         )));
         assert!(sink.operations().iter().any(|operation| matches!(
             operation,

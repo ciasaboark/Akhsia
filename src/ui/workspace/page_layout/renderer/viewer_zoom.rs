@@ -166,6 +166,7 @@ mod tests {
             query_result: None,
             assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
             attachments: Rc::new(RefCell::new(crate::state::ReportAttachmentsV1::default())),
+            query_uuid: uuid::Uuid::nil(),
             page_count: 1,
         };
 

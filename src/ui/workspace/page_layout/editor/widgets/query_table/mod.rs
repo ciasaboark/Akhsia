@@ -14,9 +14,10 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::common::query_table::{
     QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
-    QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns, query_table_column_widths,
-    query_table_page_count, query_table_rows_for_page_slice,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, measure_query_table_column_widths,
+    paginate_query_table_columns, query_table_page_count, query_table_rows_for_page_slice,
 };
+use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
 use crate::ui::workspace::page_layout::common::text_layout::{
     PangoTextLayoutSpec, build_pango_text_layout,
 };
@@ -151,20 +152,20 @@ pub(crate) fn draw_query_table_widget(
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
 
-    // Measure column widths using the shared helper
-    let horizontal_padding = 10.0;
-    let minimum_width = 50.0;
-    let column_widths: Vec<f64> = query_table_column_widths(
+    // Measure column widths using the shared helper and the hard-coded defaults.
+    let typography = DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
+    let column_widths: Vec<f64> = measure_query_table_column_widths(
         &query_table.table.columns,
         query_result.map(|r| &r.rows[..]).unwrap_or(&[]),
-        |text| {
+        &typography,
+        |text, font_size| {
             let layout = build_pango_text_layout(
                 pango_context,
                 &PangoTextLayoutSpec {
                     text: text.to_string(),
                     width_points: 1000.0,
                     font_family: None,
-                    font_size_pt: 12.0,
+                    font_size_pt: font_size,
                     bold: true,
                     italic: false,
                     underline: false,
@@ -176,8 +177,6 @@ pub(crate) fn draw_query_table_widget(
             let (width, _height) = layout.pixel_size();
             width as f64
         },
-        horizontal_padding,
-        minimum_width,
     );
 
     let page_column_widths =

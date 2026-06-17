@@ -345,6 +345,7 @@ mod tests {
     fn restore_hidden_query_table_column_to_far_right_appends_the_column() {
         let mut query_table = QueryTableFrameObjectV1 {
             query_name: "Sales".to_string(),
+            query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
                 columns: vec![
                     {
@@ -392,6 +393,7 @@ mod tests {
     fn query_table_child_label_values_returns_selected_labels() {
         let query_table = QueryTableFrameObjectV1 {
             query_name: "Sales".to_string(),
+            query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
                 columns: vec![
                     QueryTableColumnV1::field(
@@ -428,6 +430,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "Sales".to_string(),
+                query_uuid: None,
                 table: crate::state::QueryTableObjectV1 {
                     columns: vec![
                         QueryTableColumnV1::field(

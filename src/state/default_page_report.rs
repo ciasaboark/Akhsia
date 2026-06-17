@@ -3,9 +3,18 @@ use super::report_layout::{
     PageObjectV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, StrokeV1,
     TextAlignmentV1, TextFrameObjectV1, TextStyleV1,
 };
+use uuid::Uuid;
 
 /// Builds the default page layout shell for a report query.
 pub(crate) fn build_default_page_layout_for_query(query_name: String) -> PageLayoutV1 {
+    build_default_page_layout_for_query_with_uuid(query_name, None)
+}
+
+/// Builds the default page layout shell for a report query with an optional UUID.
+pub(crate) fn build_default_page_layout_for_query_with_uuid(
+    query_name: String,
+    query_uuid: Option<Uuid>,
+) -> PageLayoutV1 {
     let mut layout = PageLayoutV1::default();
     layout.page_setup = PageSetupV1::default_letter_portrait();
     layout.page_definitions = vec![PageDefinitionV1::new_default(
@@ -78,11 +87,51 @@ pub(crate) fn build_default_page_layout_for_query(query_name: String) -> PageLay
         ),
         PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
             query_name,
+            query_uuid,
             table: QueryTableObjectV1::new(),
         }),
     );
     query_table.z_index = 3;
     layout.objects.push(query_table);
+
+    layout
+}
+
+/// Builds the default page layout shell for a list of report queries.
+pub(crate) fn build_default_page_layout_for_queries(
+    query_names: &[String],
+    query_uuids: &[Uuid],
+) -> PageLayoutV1 {
+    let query_names = if query_names.is_empty() {
+        vec![String::from("Query 1")]
+    } else {
+        query_names.to_vec()
+    };
+
+    let mut layout = PageLayoutV1::default();
+    layout.page_setup = PageSetupV1::default_letter_portrait();
+
+    for (index, query_name) in query_names.iter().enumerate() {
+        let query_uuid = query_uuids.get(index).copied();
+        let page_number = index + 1;
+        let page_id = format!("page-{page_number}");
+        let page_name = if query_name.trim().is_empty() {
+            format!("Page Set {page_number}")
+        } else {
+            query_name.clone()
+        };
+        let mut query_layout =
+            build_default_page_layout_for_query_with_uuid(query_name.clone(), query_uuid);
+
+        layout
+            .page_definitions
+            .push(PageDefinitionV1::new_default(page_id.clone(), page_name));
+        for object in &mut query_layout.objects {
+            object.page_id = page_id.clone();
+            object.id = format!("{}-{page_number}", object.id);
+        }
+        layout.objects.extend(query_layout.objects);
+    }
 
     layout
 }

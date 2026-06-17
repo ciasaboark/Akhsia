@@ -21,6 +21,9 @@ use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
     ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
+use crate::ui::workspace::page_layout::common::runtime::{
+    publish_report_refresh_invalidation, PageSetRefreshReasonV1, ReportRefreshInvalidationV1,
+};
 
 /// Returns the shell action capabilities for one report layout.
 pub(crate) fn capabilities_for_layout(layout: ReportLayout) -> ReportViewCapabilities {
@@ -672,6 +675,9 @@ impl WorkspaceHostComponent {
 
         let previous_viewports = self.capture_rendered_table_viewports();
         clear_children(&self.active_report_host);
+        let query_entries = active_report.report.queries_for_storage();
+        let query_names: Vec<String> = query_entries.iter().map(|query| query.name.clone()).collect();
+        let query_uuids: Vec<uuid::Uuid> = query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
             active_report.normalized_runtime_zoom_percent(),
@@ -687,12 +693,8 @@ impl WorkspaceHostComponent {
             &active_report.report.assets,
             &active_report.report.attachments,
             active_report.file_path(),
-            &active_report
-                .report
-                .queries_for_storage()
-                .into_iter()
-                .map(|query| query.name)
-                .collect::<Vec<_>>(),
+            &query_names,
+            &query_uuids,
             active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
@@ -768,20 +770,51 @@ impl WorkspaceHostComponent {
         }
 
         let next_results = table_query_result_arcs(active_report);
-        if self.rendered_query_results.len() != next_results.len() {
+        if let Some(changed_query_names) =
+            self.changed_query_names_for_query_result_update(active_report, &next_results)
+        {
+            self.publish_query_result_update_invalidation(active_report, changed_query_names);
             return true;
         }
 
-        self.rendered_query_results
-            .iter()
-            .zip(next_results.iter())
-            .any(|(existing, next)| match (existing, next) {
-                (None, None) => false,
-                (Some(_), None) | (None, Some(_)) => true,
-                (Some(existing_result), Some(next_result)) => {
-                    !Arc::ptr_eq(existing_result, next_result)
-                }
-            })
+        false
+    }
+
+    /// Publishes a refresh invalidation for query-result updates that changed the active report.
+    fn publish_query_result_update_invalidation(
+        &self,
+        active_report: &crate::state::OpenReportState,
+        changed_query_names: Vec<String>,
+    ) {
+        if changed_query_names.is_empty() {
+            return;
+        }
+
+        let _ = publish_report_refresh_invalidation(ReportRefreshInvalidationV1 {
+            report_id: active_report.id,
+            changed_query_names,
+            reason: PageSetRefreshReasonV1::QueryResultUpdate,
+        });
+    }
+
+    /// Returns the query names whose live results changed since the last workspace rebuild.
+    fn changed_query_names_for_query_result_update(
+        &self,
+        active_report: &crate::state::OpenReportState,
+        next_results: &[Option<Arc<QueryResult>>],
+    ) -> Option<Vec<String>> {
+        let query_names: Vec<String> = active_report
+            .report
+            .queries_for_storage()
+            .into_iter()
+            .map(|query| query.name)
+            .collect();
+
+        changed_query_names_for_query_result_update(
+            &query_names,
+            &self.rendered_query_results,
+            next_results,
+        )
     }
 
     /// Updates the rendered table stack and tab styling without rebuilding child tables.
@@ -965,6 +998,40 @@ fn table_query_result_arcs(
         .iter()
         .map(|query_state| query_state.current_result.clone())
         .collect()
+}
+
+/// Returns the ordered query names whose live result pointers changed.
+fn changed_query_names_for_query_result_update(
+    query_names: &[String],
+    rendered_query_results: &[Option<Arc<QueryResult>>],
+    next_results: &[Option<Arc<QueryResult>>],
+) -> Option<Vec<String>> {
+    if rendered_query_results.len() != next_results.len() {
+        return Some(query_names.to_vec());
+    }
+
+    let changed_query_names = rendered_query_results
+        .iter()
+        .zip(next_results.iter())
+        .enumerate()
+        .filter_map(|(query_index, (existing, next))| match (existing, next) {
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => query_names.get(query_index).cloned(),
+            (Some(existing_result), Some(next_result)) => {
+                if Arc::ptr_eq(existing_result, next_result) {
+                    None
+                } else {
+                    query_names.get(query_index).cloned()
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+
+    if changed_query_names.is_empty() {
+        None
+    } else {
+        Some(changed_query_names)
+    }
 }
 
 /// Recursively finds the first scrolled window below a widget.
@@ -1164,6 +1231,7 @@ fn build_active_report_widget(
     report_attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     query_names: &[String],
+    query_uuids: &[uuid::Uuid],
     report_title: &str,
     active_query_index: usize,
     query_views: &[TableQueryView<'_>],
@@ -1206,6 +1274,7 @@ fn build_active_report_widget(
                 report_file_path,
                 report_title,
                 query_names,
+                query_uuids,
                 &query_views
                     .iter()
                     .map(|query_view| query_view.result)
@@ -1785,7 +1854,12 @@ fn build_empty_workspace_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewDimensions, scaled_preview_dimensions};
+    use std::sync::Arc;
+
+    use super::{
+        PreviewDimensions, changed_query_names_for_query_result_update, scaled_preview_dimensions,
+    };
+    use crate::state::{QueryResult, ResultColumn};
 
     #[test]
     fn preview_dimensions_preserve_aspect_ratio_within_the_maximum_bound() {
@@ -1823,6 +1897,58 @@ mod tests {
                 height: 200,
             },
             "Preview sizing should avoid enlarging already-small report widgets."
+        );
+    }
+
+    /// Confirms query-result pointer changes are tracked in query order.
+    #[test]
+    fn query_result_updates_return_changed_query_names_in_order() {
+        let query_names = vec!["Sales".to_string(), "Inventory".to_string()];
+        let existing = Arc::new(QueryResult {
+            columns: vec![ResultColumn {
+                name: "amount".to_string(),
+            }],
+            rows: Vec::new(),
+            row_count: 0,
+        });
+        let next = Arc::new(QueryResult {
+            columns: vec![ResultColumn {
+                name: "amount".to_string(),
+            }],
+            rows: Vec::new(),
+            row_count: 0,
+        });
+
+        let changed = changed_query_names_for_query_result_update(
+            &query_names,
+            &[Some(existing.clone()), None],
+            &[Some(next), None],
+        )
+        .expect("Query-result pointer updates should be reported.");
+
+        assert_eq!(changed, vec!["Sales".to_string()]);
+    }
+
+    /// Confirms unchanged query-result pointers do not trigger refresh work.
+    #[test]
+    fn query_result_updates_skip_unchanged_inputs() {
+        let query_names = vec!["Sales".to_string()];
+        let result = Arc::new(QueryResult {
+            columns: vec![ResultColumn {
+                name: "amount".to_string(),
+            }],
+            rows: Vec::new(),
+            row_count: 0,
+        });
+
+        assert!(
+            changed_query_names_for_query_result_update(
+                &query_names,
+                &[Some(result.clone())],
+                &[Some(result)],
+            )
+            .is_none(),
+            "Reusing the same query-result pointer should not retrigger the invalidation hook."
         );
     }
 }

@@ -7,7 +7,9 @@ use relm4::gtk::prelude::*;
 use super::browser::{build as build_page_set_browser, install_edit_handler};
 use crate::state::{PageLayoutV1, PageObjectV1};
 use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    recompute_page_count_for_page_set, PageSetSummary,
+};
 use crate::ui::workspace::page_layout::editor::{self, EditorBehaviorState, EditorInputProfile};
 
 /// Shows the page-set browser and makes the breadcrumb represent the top-level view.
@@ -124,6 +126,7 @@ fn update_page_set_objects(
         .find(|page_set| page_set.page_id == page_id)
     {
         page_set.objects = objects;
+        recompute_page_count_for_page_set(page_set);
     }
 }
 

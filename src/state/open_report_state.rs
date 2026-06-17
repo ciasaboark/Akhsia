@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{
-    EditHistory, ExecutionState, QueryResult, ReportAttachmentsV1, ReportDefinition, ReportEdit,
-    ReportPreview, ReportSelection,
+    EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
+    ReportAttachmentsV1, ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
 
@@ -82,6 +82,8 @@ pub(crate) struct OpenReportState {
     pub(crate) can_undo: bool,
     /// Mirrors whether the active report view currently has a redoable edit.
     pub(crate) can_redo: bool,
+    /// Stores the result of the last page-set reconciliation for debugging/testing.
+    pub(crate) query_page_set_reconciliation_result: Option<QueryPageSetReconciliationResultV1>,
 }
 
 impl OpenReportState {
@@ -117,6 +119,7 @@ impl OpenReportState {
             edit_history: EditHistory::default(),
             can_undo: false,
             can_redo: false,
+            query_page_set_reconciliation_result: None,
         }
     }
 
@@ -265,6 +268,7 @@ mod tests {
     fn report_with_query_count(query_count: usize) -> ReportDefinition {
         let queries = (0..query_count)
             .map(|index| ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
                 name: format!("Query {}", index + 1),
                 sql_variant: String::from("Generic SQL"),
                 query_text: format!("select {index}"),

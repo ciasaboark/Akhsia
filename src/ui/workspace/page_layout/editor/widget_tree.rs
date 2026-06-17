@@ -730,6 +730,7 @@ mod tests {
             1,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table,
             }),
         )];
@@ -792,6 +793,7 @@ mod tests {
             1,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table: QueryTableObjectV1::new(),
             }),
         )];

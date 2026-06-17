@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+
 use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use crate::image_support::{
     decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
-    PageObjectV1, RectV1, ReportAssetsV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1,
-    TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
+    PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextAlignmentV1,
+    TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1,
+    length_to_points,
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
@@ -20,13 +23,64 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
+use crate::ui::workspace::page_layout::renderer::page_renderer::render_page_layout_target;
+use crate::ui::workspace::page_layout::renderer::pdf::render_page_result_to_pdf_bytes;
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
+use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
+use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
+    clear_legacy_render_date_texts, install_legacy_render_date_texts,
+    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1,
+};
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
+use uuid::Uuid;
 use pangocairo::functions as pangocairo;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
+
+/// Snapshot of one browser tile render request.
+#[derive(Clone, Debug)]
+pub(crate) struct PageThumbnailRenderRequestV1 {
+    /// Page-set identifier used for stale-job matching.
+    pub(crate) page_set_id: String,
+    /// Page-set display name used for error reporting.
+    pub(crate) page_set_name: String,
+    /// Query name used to build the render plan.
+    pub(crate) query_name: String,
+    /// Stable query UUID used for failure logging.
+    pub(crate) query_uuid: Uuid,
+    /// Report title used to build the render plan.
+    pub(crate) report_title: String,
+    /// Page layout snapshot for the page set.
+    pub(crate) page_layout: PageLayoutV1,
+    /// Embedded image assets.
+    pub(crate) assets: ReportAssetsV1,
+    /// Embedded image attachments.
+    pub(crate) attachments: ReportAttachmentsV1,
+    /// Report file path used to resolve relative image links.
+    pub(crate) report_file_path: Option<std::path::PathBuf>,
+    /// Live query result for the page set, if available.
+    pub(crate) query_result: Option<QueryResult>,
+    /// Generated-date text captured on the GTK thread for legacy renderers.
+    pub(crate) generated_date_text: String,
+    /// Current-date text captured on the GTK thread for legacy renderers.
+    pub(crate) current_date_texts_by_format: HashMap<Option<String>, String>,
+    /// Zero-based page index within the page set.
+    pub(crate) page_index: usize,
+}
+
+/// Rasterized thumbnail image produced by the async renderer.
+#[derive(Clone, Debug)]
+pub(crate) struct ThumbnailBitmapV1 {
+    /// Pixel width of the image.
+    pub(crate) width: i32,
+    /// Pixel height of the image.
+    pub(crate) height: i32,
+    /// Raw RGBA bytes in row-major order.
+    pub(crate) rgba: Vec<u8>,
+}
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
 pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
@@ -35,6 +89,179 @@ pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> 
     }
 
     build_fallback_thumbnail(page_set, report_title)
+}
+
+/// Builds a sendable render request snapshot for one browser page tile.
+pub(crate) fn build_page_thumbnail_request(
+    page_set: &PageSetSummary,
+    report_title: &str,
+    page_index: usize,
+) -> PageThumbnailRenderRequestV1 {
+    let legacy_date_texts = build_legacy_render_date_texts(page_set);
+
+    PageThumbnailRenderRequestV1 {
+        page_set_id: page_set.page_id.clone(),
+        page_set_name: page_set.name.clone(),
+        query_name: page_set.query_name.clone(),
+        query_uuid: page_set.query_uuid,
+        report_title: report_title.to_string(),
+        page_layout: PageLayoutV1 {
+            page_setup: page_set.setup.clone(),
+            page_definitions: vec![page_set.page.clone()],
+            objects: page_set.objects.clone(),
+            ..PageLayoutV1::default()
+        },
+        assets: page_set.assets.borrow().clone(),
+        attachments: page_set.attachments.borrow().clone(),
+        report_file_path: page_set.report_file_path.clone(),
+        query_result: page_set.query_result.clone(),
+        generated_date_text: legacy_date_texts.generated_date_text,
+        current_date_texts_by_format: legacy_date_texts.current_date_texts_by_format,
+        page_index,
+    }
+}
+
+/// Renders one browser page tile into a shared page render result.
+pub(crate) fn render_page_thumbnail_result(
+    request: &PageThumbnailRenderRequestV1,
+) -> Result<PageRenderResultV1, String> {
+    let query_results = [request.query_result.as_ref()];
+    let plan = derive_page_render_plan(
+        request.report_title.as_str(),
+        &[request.query_name.clone()],
+        &request.page_layout,
+        &request.assets,
+        &request.attachments,
+        request.report_file_path.as_deref(),
+        &query_results,
+    )
+    .map_err(|error| error.to_string())?;
+
+    install_legacy_render_date_texts(LegacyRenderDateTextsV1 {
+        generated_date_text: request.generated_date_text.clone(),
+        current_date_texts_by_format: request.current_date_texts_by_format.clone(),
+    });
+
+    let render_result = {
+        let targets = page_render_targets_for_plan(&plan);
+        let Some(target) = targets.get(request.page_index).cloned() else {
+            clear_legacy_render_date_texts();
+            return Err(format!(
+                "page index {} is out of range for page set '{}'",
+                request.page_index, request.page_set_name
+            ));
+        };
+
+        let mut sink = PageRenderDrawSinkRecordingV1::new();
+        let registry = PageRenderableWidgetRegistryV1::new();
+        render_page_layout_target(&plan, target, &registry, &mut sink)
+            .map_err(|error| error.to_string())
+    };
+
+    clear_legacy_render_date_texts();
+    render_result
+}
+
+/// Captures the legacy date text needed by background thumbnail rendering.
+fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDateTextsV1 {
+    let generated_date_text = legacy_generated_date_text_for_gtk();
+    let mut current_date_texts_by_format = HashMap::new();
+
+    for object in &page_set.objects {
+        let PageObjectKindV1::CurrentDate(current_date) = &object.kind else {
+            continue;
+        };
+
+        current_date_texts_by_format.entry(current_date.format.clone()).or_insert_with(|| {
+            legacy_current_date_text_for_gtk(&current_date.format)
+        });
+    }
+
+    LegacyRenderDateTextsV1 {
+        generated_date_text,
+        current_date_texts_by_format,
+    }
+}
+
+/// Formats the legacy generated date text on the GTK thread.
+fn legacy_generated_date_text_for_gtk() -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    now.format("%Y-%m-%d %H:%M")
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Formats a legacy current-date value on the GTK thread.
+fn legacy_current_date_text_for_gtk(format: &Option<String>) -> String {
+    let Ok(now) = gtk::glib::DateTime::now_local() else {
+        return String::new();
+    };
+    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
+    now.format(format)
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Converts one shared render result into a rasterized thumbnail bitmap.
+pub(crate) fn render_page_result_to_thumbnail_bitmap(
+    result: &PageRenderResultV1,
+) -> Result<ThumbnailBitmapV1, String> {
+    let pango_context = pango::Context::new();
+    let pdf_bytes = render_page_result_to_pdf_bytes(result, &pango_context)
+        .map_err(|error| format!("{error:?}"))?;
+    let pdfium = Pdfium::new(
+        Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?,
+    );
+    let document = pdfium
+        .load_pdf_from_byte_vec(pdf_bytes, None)
+        .map_err(|error| format!("{error:?}"))?;
+    let page = document
+        .pages()
+        .get(0)
+        .map_err(|error| format!("{error:?}"))?;
+    let image = page
+        .render_with_config(
+            &PdfRenderConfig::new()
+                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
+                .set_maximum_height(1024),
+        )
+        .map_err(|error| format!("{error:?}"))?
+        .as_image();
+    let rgba = image.to_rgba8();
+
+    Ok(ThumbnailBitmapV1 {
+        width: rgba.width() as i32,
+        height: rgba.height() as i32,
+        rgba: rgba.into_raw(),
+    })
+}
+
+/// Converts rasterized thumbnail data into a GTK widget.
+pub(crate) fn thumbnail_bitmap_to_widget(bitmap: ThumbnailBitmapV1) -> gtk::Widget {
+    let width = bitmap.width;
+    let height = bitmap.height;
+    let stride = width.saturating_mul(4);
+    let bytes = gtk::glib::Bytes::from_owned(bitmap.rgba);
+    let texture = gtk::gdk::MemoryTexture::new(
+        width,
+        height,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride as usize,
+    );
+
+    let picture = gtk::Picture::for_paintable(&texture);
+    picture.add_css_class("page-layout-thumbnail");
+    picture.set_can_shrink(false);
+    picture.set_width_request(width);
+    picture.set_height_request(height);
+
+    let frame = gtk::Frame::new(None);
+    frame.add_css_class("page-layout-thumbnail-frame");
+    frame.set_child(Some(&picture));
+    frame.upcast()
 }
 
 /// Builds a preview widget from one shared render result.
@@ -676,13 +903,39 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 mod tests {
     use super::*;
     use crate::state::{
-        LengthUnitV1, RectV1, TextAlignmentV1, TextOverflowModeV1, TextStyleV1, WatermarkPresetV1,
+        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextOverflowModeV1,
+        TextStyleV1, WatermarkPresetV1,
     };
     use relm4::gtk;
     use relm4::gtk::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn make_length(value: f64, unit: LengthUnitV1) -> crate::state::LengthV1 {
         crate::state::LengthV1 { value, unit }
+    }
+
+    fn sample_page_set_summary() -> PageSetSummary {
+        PageSetSummary {
+            index: 0,
+            page_id: "page-1".to_string(),
+            name: "Page Set 1".to_string(),
+            query_name: "query1".to_string(),
+            query_uuid: uuid::Uuid::new_v4(),
+            page: crate::state::PageDefinitionV1::new_default(
+                "page-1".to_string(),
+                "Page 1".to_string(),
+            ),
+            setup: crate::state::PageSetupV1::default_letter_portrait(),
+            objects: Vec::new(),
+            assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
+            attachments: Rc::new(RefCell::new(ReportAttachmentsV1::default())),
+            report_file_path: None,
+            query_result_column_names: Vec::new(),
+            query_result_column_names_by_query_name: Default::default(),
+            query_result: None,
+            page_count: 1,
+        }
     }
 
     #[test]
@@ -819,5 +1072,28 @@ mod tests {
 
         assert_eq!(scaled.width, 100.0);
         assert_eq!(scaled.height, 100.0);
+    }
+
+    #[test]
+    fn build_page_thumbnail_request_preserves_page_identity() {
+        let page_set = sample_page_set_summary();
+        let request = build_page_thumbnail_request(&page_set, "Sample Report", 2);
+
+        assert_eq!(request.page_set_id, page_set.page_id);
+        assert_eq!(request.page_set_name, page_set.name);
+        assert_eq!(request.query_name, page_set.query_name);
+        assert_eq!(request.page_index, 2);
+        assert_eq!(request.report_title, "Sample Report");
+    }
+
+    #[test]
+    fn render_page_thumbnail_result_rejects_out_of_range_page_indices() {
+        let page_set = sample_page_set_summary();
+        let request = build_page_thumbnail_request(&page_set, "Sample Report", 7);
+
+        let error = render_page_thumbnail_result(&request).unwrap_err();
+
+        assert!(error.contains("out of range"));
+        assert!(error.contains(&page_set.name));
     }
 }

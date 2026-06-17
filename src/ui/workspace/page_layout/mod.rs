@@ -42,6 +42,7 @@ pub(crate) fn build_page_layout_widget(
     report_file_path: Option<&Path>,
     report_title: &str,
     query_names: &[String],
+    query_uuids: &[uuid::Uuid],
     query_results: &[Option<&QueryResult>],
     _zoom_percent: f64,
     input_sender: relm4::Sender<WorkspaceInput>,
@@ -52,6 +53,7 @@ pub(crate) fn build_page_layout_widget(
             layout_adapter::page_sets_from_layout(
                 page_layout,
                 query_names,
+                query_uuids,
                 &runtime,
                 report_assets,
                 report_attachments,
@@ -60,6 +62,7 @@ pub(crate) fn build_page_layout_widget(
         }
         None => layout_adapter::generated_page_sets_for_queries(
             query_names,
+            query_uuids,
             query_results,
             report_assets,
             report_attachments,

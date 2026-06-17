@@ -1,9 +1,69 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::state::{
     ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1, QueryResult,
     QueryTableFrameObjectV1, reconcile_query_table_columns,
 };
+
+/// Reasons a page-set browser preview may need to refresh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PageSetRefreshReasonV1 {
+    /// The report query list changed after an editor apply action.
+    QueryDelta,
+    /// A query result changed after a rerun or refresh.
+    QueryResultUpdate,
+    /// A thumbnail request should be retried after an earlier failure.
+    ThumbnailRetry,
+}
+
+/// Payload published when page-set rendering needs to be invalidated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReportRefreshInvalidationV1 {
+    /// Stable report identifier used to route the invalidation to the active workspace.
+    pub(crate) report_id: u64,
+    /// Ordered query names that were affected by the invalidation.
+    pub(crate) changed_query_names: Vec<String>,
+    /// Why the refresh was requested.
+    pub(crate) reason: PageSetRefreshReasonV1,
+}
+
+thread_local! {
+    /// Stores the currently installed report refresh invalidation hook.
+    static REPORT_REFRESH_INVALIDATION_HOOK: RefCell<Option<Rc<dyn Fn(ReportRefreshInvalidationV1)>>> =
+        const { RefCell::new(None) };
+}
+
+/// Installs the callback used to publish report refresh invalidations.
+pub(crate) fn install_report_refresh_invalidation_hooks(
+    on_invalidate: Rc<dyn Fn(ReportRefreshInvalidationV1)>,
+) {
+    REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
+        hook.replace(Some(on_invalidate));
+    });
+}
+
+/// Clears the current report refresh invalidation hook.
+pub(crate) fn clear_report_refresh_invalidation_hooks() {
+    REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
+        hook.replace(None);
+    });
+}
+
+/// Publishes one report refresh invalidation event if a hook has been installed.
+pub(crate) fn publish_report_refresh_invalidation(
+    invalidation: ReportRefreshInvalidationV1,
+) -> bool {
+    REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
+        if let Some(callback) = hook.borrow().as_ref() {
+            callback(invalidation);
+            true
+        } else {
+            false
+        }
+    })
+}
 
 /// Captures the live query-result metadata needed to build page-layout previews.
 #[derive(Clone, Debug, Default)]
@@ -122,7 +182,15 @@ fn query_table_frame_object_mut(object: &mut PageObjectV1) -> Option<&mut QueryT
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::PageLayoutQueryRuntime;
+    use super::{
+        clear_report_refresh_invalidation_hooks, install_report_refresh_invalidation_hooks,
+        publish_report_refresh_invalidation, PageSetRefreshReasonV1,
+        ReportRefreshInvalidationV1,
+    };
     use crate::state::{
         LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
         PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
@@ -194,6 +262,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table: {
                     let mut table = QueryTableObjectV1::new();
                     table.columns.push(QueryTableColumnV1::field(
@@ -213,5 +282,46 @@ mod tests {
         assert_eq!(query_table.table.columns.len(), 2);
         assert_eq!(query_table.table.columns[0].label, "First");
         assert_eq!(query_table.table.columns[1].label, "second");
+    }
+
+    /// Confirms the report refresh invalidation hook receives the published payload.
+    #[test]
+    fn report_refresh_invalidation_hook_receives_query_result_updates() {
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let captured_for_hook = captured.clone();
+        install_report_refresh_invalidation_hooks(Rc::new(move |invalidation| {
+            captured_for_hook.borrow_mut().push(invalidation);
+        }));
+
+        let published = publish_report_refresh_invalidation(ReportRefreshInvalidationV1 {
+            report_id: 17,
+            changed_query_names: vec!["Sales".to_string()],
+            reason: PageSetRefreshReasonV1::QueryResultUpdate,
+        });
+
+        clear_report_refresh_invalidation_hooks();
+
+        assert!(published);
+        assert_eq!(captured.borrow().len(), 1);
+        assert_eq!(captured.borrow()[0].report_id, 17);
+        assert_eq!(captured.borrow()[0].changed_query_names, vec!["Sales"]);
+        assert!(matches!(
+            captured.borrow()[0].reason,
+            PageSetRefreshReasonV1::QueryResultUpdate
+        ));
+    }
+
+    /// Confirms publish returns false when no invalidation hook has been installed.
+    #[test]
+    fn report_refresh_invalidation_publish_without_hook_is_noop() {
+        clear_report_refresh_invalidation_hooks();
+
+        let published = publish_report_refresh_invalidation(ReportRefreshInvalidationV1 {
+            report_id: 1,
+            changed_query_names: vec![],
+            reason: PageSetRefreshReasonV1::QueryDelta,
+        });
+
+        assert!(!published);
     }
 }

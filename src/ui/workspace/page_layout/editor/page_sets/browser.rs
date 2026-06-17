@@ -9,7 +9,9 @@ use crate::state::{
     PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    recompute_page_count_for_page_set, PageSetSummary,
+};
 use crate::ui::workspace::page_layout::editor::page_set_card;
 
 thread_local! {
@@ -77,6 +79,7 @@ pub(crate) fn build(
             if let Some(existing) = page_sets.borrow_mut().get_mut(page_set.index) {
                 *existing = page_set.clone();
                 existing.index = page_set.index;
+                recompute_page_count_for_page_set(existing);
             }
             let details_for_refresh = details_holder.borrow().as_ref().cloned();
             rebuild_cards(
@@ -210,6 +213,7 @@ pub(crate) fn append_new_page_set(page_sets: &Rc<RefCell<Vec<PageSetSummary>>>) 
         query_result_column_names: Vec::new(),
         query_result_column_names_by_query_name: Default::default(),
         query_result: None,
+        query_uuid: uuid::Uuid::nil(),
         page_count: 1,
     });
 }

@@ -42,17 +42,22 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAttachmentsV1, ReportDefinition,
-    ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
-    next_select_all_target, selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPageSetReconciliationResultV1, QueryPart, QueryResult,
+    ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPreview,
+    ReportPrompt, ReportQuery, ReportSelection, PageLayoutV1, next_select_all_target,
+    selection_to_clipboard_text,
 };
+use crate::ui::workspace::page_layout::common::layout_adapter;
+use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+use crate::ui::reconcile_query_page_sets;
+use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
 use crate::ui::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ShellCommand, ShellComponent,
-    ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
-    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
-    show_prompt_runner_window, unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
+    ShellCommand, ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider,
+    action_state_for_state, show_about_window, show_desktop_integration_prompt,
+    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
+    show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -434,6 +439,7 @@ mod tests {
         ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
         ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
+    use crate::ui::compute_report_editor_query_diff;
     use std::collections::HashMap;
 
     /// Builds a minimal report with the supplied query list.
@@ -470,6 +476,7 @@ mod tests {
     /// Builds one named report query for unsafe-review tests.
     fn report_query(name: &str, sql: &str) -> ReportQuery {
         ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
             name: name.to_string(),
             sql_variant: String::from("Generic SQL"),
             query_text: sql.to_string(),
@@ -681,6 +688,51 @@ mod tests {
                 .contains_key("image-hash"),
             "Saving should preserve the embedded attachment map."
         );
+    }
+
+    /// Regression test: Verify query diff payload captures changes correctly.
+    #[test]
+    fn query_diff_payload_captures_changes() {
+        let original = vec![
+            report_query("Query 1", "select 1"),
+            report_query("Query 2", "select 2"),
+        ];
+        let current = vec![
+            report_query("Query 1", "select 1"),
+            report_query("Query 3", "select 3"),
+        ];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert_eq!(diff.added_query_names, vec!["Query 3"]);
+        assert_eq!(diff.removed_query_names, vec!["Query 2"]);
+        assert!(diff.edited_query_names.is_empty());
+    }
+
+    /// Regression test: Verify edited-only queries produce correct diff.
+    #[test]
+    fn query_diff_edited_only() {
+        let original = vec![report_query("Query 1", "select 1")];
+        let current = vec![report_query("Query 1", "select 1 edited")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(diff.added_query_names.is_empty());
+        assert!(diff.removed_query_names.is_empty());
+        assert_eq!(diff.edited_query_names, vec!["Query 1"]);
+    }
+
+    /// Regression test: Verify empty diff when no changes.
+    #[test]
+    fn query_diff_no_changes() {
+        let original = vec![report_query("Query 1", "select 1")];
+        let current = vec![report_query("Query 1", "select 1")];
+
+        let diff = compute_report_editor_query_diff(&original, &current);
+
+        assert!(diff.added_query_names.is_empty());
+        assert!(diff.removed_query_names.is_empty());
+        assert!(diff.edited_query_names.is_empty());
     }
 }
 
@@ -1591,6 +1643,7 @@ impl AppModel {
                 safe_mode: active_report.report.safe_mode,
                 connection_name: active_report.active_connection_name.clone(),
                 selected_schema: active_report.active_schema_name.clone(),
+                query_diff: None,
             },
             active_report.report.prompts.clone(),
             initial_tab,
@@ -1936,6 +1989,7 @@ impl AppModel {
          * saved file remains untouched until the user explicitly saves. The
          * fetched data, however, should immediately reflect the edited query.
          */
+        let old_queries = report.report.queries.clone();
         report.report.title = draft.title;
         report.report.description = draft.description;
         report.report.author = draft.author;
@@ -1968,9 +2022,114 @@ impl AppModel {
         report.prompt_validation = validate_report_prompts(&report.report).prompts;
         report.sync_query_states_to_report();
         report.mark_model_dirty();
+
+        // Reconcile page sets if query diff is present
+        if let Some(query_diff) = draft.query_diff {
+            // Collect the data needed for reconciliation before calling the function
+            // This avoids borrowing *self mutably twice
+            let report_assets = report.report.assets.clone();
+            let report_attachments = report.report.attachments.clone();
+            let report_file_path = report.file_path.clone();
+            let new_queries = report.report.queries.clone();
+
+            // Drop the mutable borrow before calling the reconciliation function
+            drop(report);
+
+            self.reconcile_page_sets_for_query_changes(
+                report_id,
+                &old_queries,
+                &new_queries,
+                &query_diff,
+                &report_assets,
+                &report_attachments,
+                report_file_path.as_deref(),
+            );
+        }
+
         self.sync_shell_state();
         self.sync_accelerators();
         self.start_report_execution(report_id, sender);
+    }
+
+    /// Reconciles page sets with report queries after editor changes.
+    ///
+    /// This function:
+    /// - Converts the current page layout to page set summaries
+    /// - Reconciles page sets with the query diff
+    /// - Persists the reconciled page sets back to the report's page layout
+    /// - Refreshes shell state to reflect the updated layout
+    fn reconcile_page_sets_for_query_changes(
+        &mut self,
+        report_id: u64,
+        old_queries: &[ReportQuery],
+        new_queries: &[ReportQuery],
+        diff: &ReportEditorQueryDiffV2,
+        assets: &ReportAssetsV1,
+        attachments: &ReportAttachmentsV1,
+        report_file_path: Option<&Path>,
+    ) {
+        // Get current page sets from the report's page layout
+        let mut page_sets = {
+            let Some(report) = self
+                .state
+                .loaded_reports
+                .iter_mut()
+                .find(|report| report.id == report_id)
+            else {
+                return;
+            };
+
+            match &report.report.page_layout {
+                Some(layout) => {
+                    // Convert the layout to page sets for reconciliation
+                    let query_names: Vec<String> = new_queries.iter().map(|q| q.name.clone()).collect();
+                    let query_uuids: Vec<uuid::Uuid> =
+                        new_queries.iter().map(|query| query.query_uuid).collect();
+                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
+                    layout_adapter::page_sets_from_layout(
+                        layout,
+                        &query_names,
+                        &query_uuids,
+                        &runtime,
+                        assets,
+                        attachments,
+                        report_file_path,
+                    )
+                }
+                None => Vec::new(),
+            }
+        };
+
+        // Reconcile page sets with the query diff
+        let result = reconcile_query_page_sets(
+            &mut page_sets,
+            old_queries,
+            new_queries,
+            diff,
+            assets,
+            attachments,
+            report_file_path,
+        );
+
+        // Convert reconciled page sets back to a concrete layout
+        let Some(report) = self
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+        else {
+            return;
+        };
+
+        let new_layout = page_layout_from_page_sets(&page_sets, report.report.page_layout.as_ref());
+        report.report.page_layout = Some(new_layout);
+
+        // Store reconciliation result for debugging/testing
+        report.query_page_set_reconciliation_result = Some(result);
+
+        // Refresh shell state to reflect the updated layout
+        drop(report);
+        self.sync_shell_state();
     }
 
     /// Stores one freshly captured runtime preview for an open report.

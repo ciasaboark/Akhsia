@@ -226,6 +226,7 @@ mod tests {
                 query_result_column_names: Vec::new(),
                 query_result_column_names_by_query_name: std::collections::HashMap::new(),
                 query_result: None,
+                query_uuid: uuid::Uuid::nil(),
                 page_count: 1,
             },
             PageSetSummary {
@@ -245,6 +246,7 @@ mod tests {
                 query_result_column_names: Vec::new(),
                 query_result_column_names_by_query_name: std::collections::HashMap::new(),
                 query_result: None,
+                query_uuid: uuid::Uuid::nil(),
                 page_count: 1,
             },
         ];

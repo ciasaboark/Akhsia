@@ -944,6 +944,7 @@ mod tests {
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                 query_name: "Query 1".to_string(),
+                query_uuid: None,
                 table,
             }),
         ));
@@ -1022,6 +1023,7 @@ mod tests {
                     editable: true,
                     source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                         query_name: "Query 1".to_string(),
+                        query_uuid: None,
                         table: crate::state::QueryTableObjectV1::new(),
                     }),
                     page_count: 2,
