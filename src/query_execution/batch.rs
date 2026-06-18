@@ -48,6 +48,22 @@ pub(crate) struct QueryExecutionQueryRowV1 {
     pub(crate) status: QueryExecutionQueryStatusV1,
 }
 
+/// Default maximum concurrent queries per connection.
+pub(crate) const DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION: usize = 3;
+
+/// The complete data needed to render the multi-query execution card.
+#[derive(Debug, Clone)]
+pub(crate) struct QueryExecutionBatchViewModelV1 {
+    /// Headline shown at the top of the popup card.
+    pub(crate) headline: String,
+    /// Current status message shown below the headline.
+    pub(crate) status_message: String,
+    /// Connection status sections for each connection being executed.
+    pub(crate) connection_sections: Vec<QueryExecutionConnectionSectionV1>,
+    /// Query rows for all queries being executed.
+    pub(crate) query_rows: Vec<QueryExecutionQueryRowV1>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +96,41 @@ mod tests {
         assert_eq!(cloned.connection_name, row.connection_name);
         assert_eq!(cloned.query_name, row.query_name);
         assert_eq!(cloned.status, row.status);
+    }
+
+    #[test]
+    fn batch_view_model_clones_cleanly_and_exports_the_default_limit() {
+        let batch = QueryExecutionBatchViewModelV1 {
+            headline: String::from("Running queries"),
+            status_message: String::from("Executing"),
+            connection_sections: vec![QueryExecutionConnectionSectionV1 {
+                connection_name: String::from("Production DB"),
+                status_text: String::from("Connected"),
+                status: QueryExecutionConnectionStatusV1::Open,
+            }],
+            query_rows: vec![QueryExecutionQueryRowV1 {
+                connection_name: String::from("Production DB"),
+                query_name: String::from("sales_report"),
+                status: QueryExecutionQueryStatusV1::Running,
+            }],
+        };
+
+        let cloned = batch.clone();
+
+        assert_eq!(cloned.headline, batch.headline);
+        assert_eq!(cloned.status_message, batch.status_message);
+        assert_eq!(cloned.connection_sections.len(), batch.connection_sections.len());
+        assert_eq!(cloned.query_rows.len(), batch.query_rows.len());
+        assert_eq!(
+            cloned.connection_sections[0].connection_name,
+            batch.connection_sections[0].connection_name
+        );
+        assert_eq!(cloned.query_rows[0].query_name, batch.query_rows[0].query_name);
+
+        assert_eq!(
+            DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            3,
+            "Default concurrency limit should be 3"
+        );
     }
 }

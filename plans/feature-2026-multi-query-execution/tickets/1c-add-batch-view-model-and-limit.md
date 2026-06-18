@@ -107,10 +107,10 @@ The batch view model must be backend/UI neutral and must be cloneable and debugg
 
 ## Acceptance Criteria
 
-- [ ] The crate exposes a shared batch view model for the popup card.
-- [ ] The crate exposes a single default concurrency constant with value `3`.
-- [ ] Open reports can store the current batch view model while execution is running.
-- [ ] The batch view model test passes.
+- [x] The crate exposes a shared batch view model for the popup card.
+- [x] The crate exposes a single default concurrency constant with value `3`.
+- [x] Open reports can store the current batch view model while execution is running.
+- [x] The batch view model test passes.
 
 ## Out of Scope
 

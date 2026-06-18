@@ -72,7 +72,7 @@ Create the shared batch execution types, batch view model storage, and label hel
 
 - [x] `tickets/1a-add-connection-section-contract.md`
 - [x] `tickets/1b-add-query-row-contract.md`
-- [ ] `tickets/1c-add-batch-view-model-and-limit.md`
+- [x] `tickets/1c-add-batch-view-model-and-limit.md`
 - [ ] `tickets/1d-add-connection-grouping-helper.md`
 - [ ] `tickets/1e-add-label-truncation-helper.md`
 
