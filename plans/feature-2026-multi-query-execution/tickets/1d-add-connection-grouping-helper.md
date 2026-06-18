@@ -90,10 +90,10 @@ The helper must:
 
 ## Acceptance Criteria
 
-- [ ] Queries can be grouped by connection without reordering the scheduler's execution order.
-- [ ] The grouping helper preserves the first-seen connection order.
-- [ ] The grouping helper is deterministic.
-- [ ] The grouping helper test passes.
+- [x] Queries can be grouped by connection without reordering the scheduler's execution order.
+- [x] The grouping helper preserves the first-seen connection order.
+- [x] The grouping helper is deterministic.
+- [x] The grouping helper test passes.
 
 ## Out of Scope
 

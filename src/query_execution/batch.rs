@@ -64,6 +64,55 @@ pub(crate) struct QueryExecutionBatchViewModelV1 {
     pub(crate) query_rows: Vec<QueryExecutionQueryRowV1>,
 }
 
+/// One connection-local execution group in the same order the queries will run.
+#[derive(Debug, Clone)]
+pub(crate) struct QueryExecutionConnectionGroupV1 {
+    /// Name of the connection for this group.
+    pub(crate) connection_name: String,
+    /// Indices of queries in the report's query list, in execution order.
+    pub(crate) query_indices: Vec<usize>,
+}
+
+/// Groups ordered report queries by database connection while preserving execution order.
+pub(crate) fn group_queries_by_connection(
+    queries: &[crate::state::ReportQuery],
+    execution_order: &[usize],
+) -> Vec<QueryExecutionConnectionGroupV1> {
+    use std::collections::HashMap;
+
+    // Track connection groups in first-seen order
+    let mut connection_groups: Vec<QueryExecutionConnectionGroupV1> = Vec::new();
+    // Map connection name to its index in connection_groups
+    let mut connection_index_map: HashMap<String, usize> = HashMap::new();
+
+    for &query_index in execution_order {
+        if query_index >= queries.len() {
+            continue; // Skip invalid indices
+        }
+
+        let query = &queries[query_index];
+        let connection_name = query.connection_name.clone();
+
+        if let Some(conn_name) = connection_name {
+            // Check if we already have a group for this connection
+            if let Some(&group_idx) = connection_index_map.get(&conn_name) {
+                // Add to existing group
+                connection_groups[group_idx].query_indices.push(query_index);
+            } else {
+                // Create new group
+                let new_group = QueryExecutionConnectionGroupV1 {
+                    connection_name: conn_name.clone(),
+                    query_indices: vec![query_index],
+                };
+                connection_groups.push(new_group);
+                connection_index_map.insert(conn_name, connection_groups.len() - 1);
+            }
+        }
+    }
+
+    connection_groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +181,68 @@ mod tests {
             3,
             "Default concurrency limit should be 3"
         );
+    }
+
+    #[test]
+    fn group_queries_by_connection_preserves_query_order_within_each_connection() {
+        // Create a report with 5 queries using 2 connections
+        let queries = vec![
+            crate::state::ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
+                name: String::from("q1"),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("SELECT 1"),
+                query_parts: Vec::new(),
+                connection_name: Some(String::from("conn_a")),
+            },
+            crate::state::ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
+                name: String::from("q2"),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("SELECT 2"),
+                query_parts: Vec::new(),
+                connection_name: Some(String::from("conn_b")),
+            },
+            crate::state::ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
+                name: String::from("q3"),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("SELECT 3"),
+                query_parts: Vec::new(),
+                connection_name: Some(String::from("conn_a")),
+            },
+            crate::state::ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
+                name: String::from("q4"),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("SELECT 4"),
+                query_parts: Vec::new(),
+                connection_name: Some(String::from("conn_b")),
+            },
+            crate::state::ReportQuery {
+                query_uuid: crate::state::ReportQuery::new_uuid(),
+                name: String::from("q5"),
+                sql_variant: String::from("Generic SQL"),
+                query_text: String::from("SELECT 5"),
+                query_parts: Vec::new(),
+                connection_name: Some(String::from("conn_a")),
+            },
+        ];
+
+        // Execution order: 0, 2, 4 (conn_a), then 1, 3 (conn_b)
+        let execution_order = vec![0, 2, 4, 1, 3];
+
+        let groups = group_queries_by_connection(&queries, &execution_order);
+
+        // Should have 2 groups: conn_a first, then conn_b
+        assert_eq!(groups.len(), 2, "Should have 2 connection groups");
+
+        // First group: conn_a with queries 0, 2, 4 in that order
+        assert_eq!(groups[0].connection_name, "conn_a");
+        assert_eq!(groups[0].query_indices, vec![0, 2, 4]);
+
+        // Second group: conn_b with queries 1, 3 in that order
+        assert_eq!(groups[1].connection_name, "conn_b");
+        assert_eq!(groups[1].query_indices, vec![1, 3]);
     }
 }
