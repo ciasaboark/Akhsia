@@ -74,7 +74,7 @@ Create the shared batch execution types, batch view model storage, and label hel
 - [x] `tickets/1b-add-query-row-contract.md`
 - [x] `tickets/1c-add-batch-view-model-and-limit.md`
 - [x] `tickets/1d-add-connection-grouping-helper.md`
-- [ ] `tickets/1e-add-label-truncation-helper.md`
+- [x] `tickets/1e-add-label-truncation-helper.md`
 
 ### Milestone 2: Backend concurrent execution per connection
 
