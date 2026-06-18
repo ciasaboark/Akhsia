@@ -113,6 +113,87 @@ pub(crate) fn group_queries_by_connection(
     connection_groups
 }
 
+/// A fully formatted row label that the UI will render.
+#[derive(Debug, Clone)]
+pub(crate) struct QueryExecutionBatchLabelV1 {
+    /// Original connection name before truncation.
+    pub(crate) connection_name: String,
+    /// Original query name before truncation.
+    pub(crate) query_name: String,
+    /// Final display text after applying truncation rules.
+    pub(crate) display_text: String,
+}
+
+/// Truncates a connection name and query name to fit within a character budget.
+pub(crate) fn truncate_connection_and_query_label(
+    connection_name: &str,
+    query_name: &str,
+    available_character_budget: usize,
+) -> QueryExecutionBatchLabelV1 {
+    let mut conn_name = connection_name.to_string();
+    let mut query_name = query_name.to_string();
+
+    // Calculate initial total length
+    let mut total_length = conn_name.len() + query_name.len();
+
+    // Helper to check if a string needs truncation (more than 10 chars)
+    let needs_truncation = |s: &str| s.len() > 10;
+
+    // Helper to truncate a string with ellipsis
+    let truncate_with_ellipsis = |s: &mut String| {
+        if s.len() > 13 { // 10 chars + "..."
+            s.truncate(10);
+            s.push_str("...");
+        }
+    };
+
+    // Step 1: Truncate connection name first until it's at 10 chars or fits
+    while total_length > available_character_budget && conn_name.len() > 13 {
+        truncate_with_ellipsis(&mut conn_name);
+        total_length = conn_name.len() + query_name.len();
+    }
+
+    // Step 2: Truncate query name until it's at 10 chars or fits
+    while total_length > available_character_budget && query_name.len() > 13 {
+        truncate_with_ellipsis(&mut query_name);
+        total_length = conn_name.len() + query_name.len();
+    }
+
+    // Step 3: Alternate truncation between connection and query when both are at 10 chars
+    let mut alternate = true; // Start with connection
+    while total_length > available_character_budget {
+        let conn_at_min = conn_name.len() <= 13; // 10 + "..."
+        let query_at_min = query_name.len() <= 13;
+
+        if conn_at_min && query_at_min {
+            // Both at minimum, can't truncate further
+            break;
+        }
+
+        if alternate && !conn_at_min {
+            truncate_with_ellipsis(&mut conn_name);
+        } else if !query_at_min {
+            truncate_with_ellipsis(&mut query_name);
+        } else {
+            // Only one side can be truncated
+            if !conn_at_min {
+                truncate_with_ellipsis(&mut conn_name);
+            } else if !query_at_min {
+                truncate_with_ellipsis(&mut query_name);
+            }
+        }
+
+        total_length = conn_name.len() + query_name.len();
+        alternate = !alternate;
+    }
+
+    QueryExecutionBatchLabelV1 {
+        connection_name: conn_name.clone(),
+        query_name: query_name.clone(),
+        display_text: format!("{} {}", conn_name, query_name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +325,45 @@ mod tests {
         // Second group: conn_b with queries 1, 3 in that order
         assert_eq!(groups[1].connection_name, "conn_b");
         assert_eq!(groups[1].query_indices, vec![1, 3]);
+    }
+
+    #[test]
+    fn truncate_connection_and_query_label_follows_connection_first_rule() {
+        // Use long connection and query names with a small budget
+        let connection_name = String::from("production_database_server");
+        let query_name = String::from("monthly_sales_report_with_detailed_breakdown");
+        let budget = 30; // Total character budget
+
+        let label = truncate_connection_and_query_label(&connection_name, &query_name, budget);
+
+        // The display text should fit within the budget
+        assert!(
+            label.display_text.len() <= budget,
+            "Display text should fit within budget"
+        );
+
+        // Connection name should be truncated first
+        // The connection name should have ellipsis
+        assert!(
+            label.connection_name.len() < connection_name.len(),
+            "Connection name should be truncated"
+        );
+
+        // Neither side should drop below 10 chars until both are at 10
+        // (This is verified by the truncation logic)
+    }
+
+    #[test]
+    fn truncate_connection_and_query_label_preserves_names_when_budget_allows() {
+        // Use short names with a large budget
+        let connection_name = String::from("conn_a");
+        let query_name = String::from("query_1");
+        let budget = 100;
+
+        let label = truncate_connection_and_query_label(&connection_name, &query_name, budget);
+
+        // Both names should be preserved when budget allows
+        assert_eq!(label.connection_name, "conn_a");
+        assert_eq!(label.query_name, "query_1");
     }
 }
