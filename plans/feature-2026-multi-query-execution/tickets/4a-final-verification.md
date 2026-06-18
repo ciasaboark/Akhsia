@@ -1,0 +1,80 @@
+# Ticket: Final verification for multi-query execution
+
+Depends on: `tickets/1a-add-connection-section-contract.md`, `tickets/1b-add-query-row-contract.md`, `tickets/1c-add-batch-view-model-and-limit.md`, `tickets/1d-add-connection-grouping-helper.md`, `tickets/1e-add-label-truncation-helper.md`, `tickets/2a-partition-execution-into-batches.md`, `tickets/2b-add-connection-batch-queue.md`, `tickets/2c-add-failure-policy-contract.md`, `tickets/2d-apply-batch-failure-policy.md`, `tickets/3a-build-batch-card-shell.md`, `tickets/3b-build-batch-query-rows.md`, `tickets/3c-wire-batch-card-into-overlay.md`
+
+## Summary
+
+Run the repository-wide verification pass after the multi-query execution contracts, backend scheduling, and popup UI tickets are complete. This ticket must not add new product behavior.
+
+## Current Behavior
+
+The milestone implementation tickets will have introduced the new shared contracts, connection-local batching, failure-policy handling, and the batch execution popup. The completed work still needs a broad verification pass to make sure the pieces fit together.
+
+## Desired Behavior
+
+After this ticket lands:
+
+- the full `cargo test` suite must pass
+- the project must build successfully
+- a manual UI check must confirm the new batch popup shows the title, connection lines, query rows, and row status icons
+
+This ticket should not change product behavior. It only runs the broader verification pass for the completed plan.
+
+## Implementation Inventory
+
+### Files to Change
+
+None expected.
+
+### Types, Classes, and Functions
+
+None.
+
+### Tests
+
+None expected. This ticket runs existing tests and verification commands only.
+
+## Implementation Instructions
+
+1. Do not change runtime behavior in this ticket.
+2. Do not change tests unless this ticket explicitly lists the exact test to update.
+3. Run the verification commands listed below.
+4. If verification fails, only fix failures that are explicitly within the already completed ticket scope. If the fix would require new product behavior, stop and notify the user instead of expanding the plan.
+
+## Acceptance Criteria
+
+- [ ] `cargo test` passes.
+- [ ] `cargo build` passes.
+- [ ] The manual batch-popup UI check passes.
+
+## Out of Scope
+
+- Do not add new product behavior.
+- Do not change backend scheduling.
+- Do not redesign the popup UI.
+- Do not add caching or optimization work.
+
+# Verification
+
+Run these checks after all prior tickets in the plan are complete:
+
+1. Run the full test suite:
+   `cargo test`
+   - Expect the command to exit successfully.
+
+2. Run the project build:
+   `cargo build`
+   - Expect the command to exit successfully.
+
+3. Perform the manual UI check:
+   - Start the application with `cargo run`.
+   - Open a report that uses at least two saved database connections.
+   - Trigger report execution.
+   - Confirm the popup shows the `Fetching Data` title.
+   - Confirm the popup shows one status line per connection.
+   - Confirm the popup shows one row per query.
+   - Confirm long connection names are truncated before long query names.
+   - Confirm queued and running rows show a spinner, succeeded rows show a green checkmark icon, and failed rows show a red x icon.
+   - Expect the popup to match the batch-card layout described in the earlier tickets.
+
+If any verification step fails, only fix failures using changes explicitly allowed by this ticket. If the fix appears to require changing files, behavior, tests, or configuration outside this ticket, stop and notify the user instead of expanding the scope.

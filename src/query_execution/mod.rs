@@ -7,7 +7,10 @@ mod parameters;
 mod schedule;
 pub(crate) mod sqlite;
 
-pub(crate) use batch::{QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1};
+pub(crate) use batch::{
+    QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1,
+    QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
+};
 pub(crate) use connection_manager::ConnectionManager;
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
