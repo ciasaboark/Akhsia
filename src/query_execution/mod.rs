@@ -1,11 +1,13 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
+mod batch;
 mod connection_manager;
 pub(crate) mod odbc;
 mod parameters;
 mod schedule;
 pub(crate) mod sqlite;
 
+pub(crate) use batch::{QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1};
 pub(crate) use connection_manager::ConnectionManager;
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
