@@ -7,6 +7,7 @@ use super::{
     EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
     ReportAttachmentsV1, ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
 };
+use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::prompt_validation::PromptValidationStatus;
 
 /// Default runtime zoom applied when an open report has not been adjusted.
@@ -84,6 +85,8 @@ pub(crate) struct OpenReportState {
     pub(crate) can_redo: bool,
     /// Stores the result of the last page-set reconciliation for debugging/testing.
     pub(crate) query_page_set_reconciliation_result: Option<QueryPageSetReconciliationResultV1>,
+    /// Stores the batch view model while a multi-query execution is running.
+    pub(crate) query_execution_batch_state: Option<QueryExecutionBatchViewModelV1>,
 }
 
 impl OpenReportState {
@@ -120,6 +123,7 @@ impl OpenReportState {
             can_undo: false,
             can_redo: false,
             query_page_set_reconciliation_result: None,
+            query_execution_batch_state: None,
         }
     }
 

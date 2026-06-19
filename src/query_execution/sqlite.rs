@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, params_from_iter};
 
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
-use super::{ExecutableQuery, QueryParameter};
+use super::{ExecutableQuery, QueryExecutionFailurePolicyV1, QueryParameter};
 use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
@@ -18,9 +18,19 @@ pub(crate) fn execute_query(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     let connection = connect(connection_profile)?;
-    execute_query_on_connection(&connection, query, sender, report_id, execution_token)
+    execute_query_on_connection(
+        &connection,
+        query,
+        sender,
+        report_id,
+        execution_token,
+        connection_name,
+        query_index,
+    )
 }
 
 /// Opens a read-only SQLite connection for a saved connection profile.
@@ -42,6 +52,8 @@ pub(crate) fn execute_query_on_connection(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     let mut statement = connection
         .prepare(&query.sql)
@@ -59,6 +71,8 @@ pub(crate) fn execute_query_on_connection(
     let _ = sender.send(ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::Started {
             columns: columns.clone(),
         },
@@ -95,6 +109,8 @@ pub(crate) fn execute_query_on_connection(
             let _ = sender.send(ReportExecutionEvent {
                 report_id,
                 execution_token,
+                connection_name: connection_name.to_string(),
+                query_index,
                 update: ReportExecutionUpdate::RowsChunk {
                     rows: std::mem::take(&mut pending_rows),
                     rows_read,
@@ -107,6 +123,8 @@ pub(crate) fn execute_query_on_connection(
         let _ = sender.send(ReportExecutionEvent {
             report_id,
             execution_token,
+            connection_name: connection_name.to_string(),
+            query_index,
             update: ReportExecutionUpdate::RowsChunk {
                 rows: pending_rows,
                 rows_read,
@@ -115,6 +133,11 @@ pub(crate) fn execute_query_on_connection(
     }
 
     Ok(rows_read)
+}
+
+/// Returns the fallback policy used for SQLite query failures.
+pub(crate) fn sqlite_failure_policy() -> QueryExecutionFailurePolicyV1 {
+    QueryExecutionFailurePolicyV1::FailBatch
 }
 
 /// Converts generic prompt parameters into rusqlite values for positional binding.
@@ -234,9 +257,12 @@ fn sqlite_value_to_cell(value: ValueRef<'_>) -> ResultCell {
 #[cfg(test)]
 mod tests {
     use super::{
-        execute_query, inspect_metadata, sqlite_number_parameter_value, sqlite_value_to_cell,
+        execute_query, inspect_metadata, sqlite_failure_policy, sqlite_number_parameter_value,
+        sqlite_value_to_cell,
     };
-    use crate::query_execution::{ExecutableQuery, QueryParameter, ReportExecutionUpdate};
+    use crate::query_execution::{
+        ExecutableQuery, QueryExecutionFailurePolicyV1, QueryParameter, ReportExecutionUpdate,
+    };
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType, ResultCell};
     use rusqlite::Connection;
     use rusqlite::types::{Value, ValueRef};
@@ -416,7 +442,7 @@ mod tests {
         };
         let (sender, receiver) = mpsc::channel();
 
-        let row_count = execute_query(&profile, &query, &sender, 7, 11)
+        let row_count = execute_query(&profile, &query, &sender, 7, 11, "SQLite Test", 0)
             .expect("SQLite execution should bind prompt parameters and fetch the matching row.");
 
         assert_eq!(
@@ -438,5 +464,14 @@ mod tests {
         );
 
         fs::remove_file(database_path).expect("Test should clean up temporary SQLite database.");
+    }
+
+    #[test]
+    fn sqlite_failure_policy_is_batch_fatal() {
+        assert_eq!(
+            sqlite_failure_policy(),
+            QueryExecutionFailurePolicyV1::FailBatch,
+            "SQLite failures should default to the batch-fatal policy so later queued queries in the same batch stop."
+        );
     }
 }

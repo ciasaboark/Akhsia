@@ -1,16 +1,36 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
+mod batch;
 mod connection_manager;
 pub(crate) mod odbc;
 mod parameters;
 mod schedule;
 pub(crate) mod sqlite;
 
-pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use batch::{
+    QueryExecutionBatchLabelV1, QueryExecutionBatchViewModelV1,
+    QueryExecutionConnectionGroupV1, QueryExecutionConnectionSectionV1,
+    QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
+    QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
+    DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, group_queries_by_connection,
+};
+pub(crate) use connection_manager::{
+    ConnectionBatchGateStateV1, ConnectionManager, ConnectionQueryBatchQueueV1,
+    ConnectionQueryWorkItemV1,
+};
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
 };
 pub(crate) use schedule::{initial_query_execution_order, refresh_query_execution_order};
+
+/// Describes whether one query failure should stop only the current query or the rest of its batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryExecutionFailurePolicyV1 {
+    /// Fail only the current query and allow later queries in the same batch to continue.
+    FailOnlyThisQuery,
+    /// Fail the remainder of the current batch.
+    FailBatch,
+}
 
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]
@@ -19,6 +39,10 @@ pub(crate) struct ReportExecutionEvent {
     pub(crate) report_id: u64,
     /// Execution token used to discard stale background results.
     pub(crate) execution_token: u64,
+    /// Database connection name for this query.
+    pub(crate) connection_name: String,
+    /// Query index within the report.
+    pub(crate) query_index: usize,
     /// Concrete update payload produced by the worker.
     pub(crate) update: ReportExecutionUpdate,
 }
@@ -58,6 +82,8 @@ pub(crate) enum ReportExecutionUpdate {
         host: String,
         /// User-facing failure text.
         message: String,
+        /// Policy telling the app whether later queued queries in this batch must fail too.
+        failure_policy: QueryExecutionFailurePolicyV1,
     },
     /// Reports that the query was cancelled without treating it as a report error.
     QueryCancelled,

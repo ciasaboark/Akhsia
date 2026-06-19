@@ -2484,9 +2484,8 @@ use crate::ui::workspace::page_layout::renderer::widget_slice_context as widget_
         }
 
         /// Confirms the preview and PDF adapters both accept the same shared result fixture.
-        #[test]
+        #[gtk::test]
         fn parity_tests_render_shared_results_through_preview_and_pdf_adapters() {
-            gtk::init().expect("GTK should initialize for preview parity tests");
             let result = sample_parity_result();
             let pango_context = gtk::pango::Context::new();
 

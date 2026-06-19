@@ -1,16 +1,27 @@
 use std::sync::OnceLock;
 use std::sync::mpsc;
 
+use odbc_api::Error as OdbcError;
 use odbc_api::buffers::TextRowSet;
 use odbc_api::parameter::InputParameter;
 use odbc_api::{ConnectionOptions, Cursor, Environment, IntoParameter};
 
+use super::QueryExecutionFailurePolicyV1;
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{ExecutableQuery, QueryParameter};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 static ODBC_ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
+
+/// Describes a query failure reported by the ODBC layer.
+#[derive(Debug)]
+pub(crate) struct OdbcExecutionFailureV1 {
+    /// Human-readable error message shown to the user.
+    pub(crate) message: String,
+    /// Policy describing whether later queries in the current batch should fail too.
+    pub(crate) failure_policy: QueryExecutionFailurePolicyV1,
+}
 
 /// Builds a DSN-less ODBC connection string from the saved connection profile.
 pub(crate) fn build_connection_string(
@@ -102,20 +113,49 @@ pub(crate) fn execute_query_on_connection(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
-) -> Result<usize, String> {
+    connection_name: &str,
+    query_index: usize,
+) -> Result<usize, OdbcExecutionFailureV1> {
     if query.params.is_empty() {
         return match connection.execute(&query.sql, ()) {
-            Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+            Ok(Some(cursor)) => read_result_set(
+                cursor,
+                sender,
+                report_id,
+                execution_token,
+                connection_name,
+                query_index,
+            ),
             Ok(None) => Ok(0),
-            Err(error) => Err(format!("Unable to execute query: {error}")),
+            Err(error) => Err(odbc_failure_from_error(error)),
         };
     }
 
-    let parameters = odbc_parameter_values(&query.params)?;
+    let parameters = odbc_parameter_values(&query.params).map_err(|message| OdbcExecutionFailureV1 {
+        message,
+        failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+    })?;
     match connection.execute(&query.sql, parameters.as_slice()) {
-        Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+        Ok(Some(cursor)) => read_result_set(
+            cursor,
+            sender,
+            report_id,
+            execution_token,
+            connection_name,
+            query_index,
+        ),
         Ok(None) => Ok(0),
-        Err(error) => Err(format!("Unable to execute query: {error}")),
+        Err(error) => Err(odbc_failure_from_error(error)),
+    }
+}
+
+/// Classifies an ODBC error as query-local or batch-fatal.
+pub(crate) fn classify_odbc_failure_policy(error: &OdbcError) -> QueryExecutionFailurePolicyV1 {
+    match error {
+        OdbcError::Diagnostics { record, .. } if record.state.as_str().starts_with("42") => {
+            QueryExecutionFailurePolicyV1::FailOnlyThisQuery
+        }
+        _ => QueryExecutionFailurePolicyV1::FailBatch,
     }
 }
 
@@ -181,38 +221,45 @@ fn read_result_set(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
-) -> Result<usize, String> {
+    connection_name: &str,
+    query_index: usize,
+) -> Result<usize, OdbcExecutionFailureV1> {
     let batch_size = 100;
     let max_cell_width = 4096;
     let column_names = cursor
         .column_names()
-        .map_err(|error| format!("Unable to read result columns: {error}"))?;
+        .map_err(odbc_failure_from_error)?;
     let columns = column_names
         .into_iter()
         .map(|name| {
             name.map(|value| ResultColumn { name: value })
                 .map_err(|error| {
-                    format!("Unable to decode a result column name from ODBC: {error}")
+                    OdbcExecutionFailureV1 {
+                        message: format!("Unable to decode a result column name from ODBC: {error}"),
+                        failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                    }
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let _ = sender.send(ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::Started {
             columns: columns.clone(),
         },
     });
     let mut row_set = TextRowSet::for_cursor(batch_size, &mut cursor, Some(max_cell_width))
-        .map_err(|error| format!("Unable to allocate the query result buffer: {error}"))?;
+        .map_err(odbc_failure_from_error)?;
     let mut row_set_cursor = cursor
         .bind_buffer(&mut row_set)
-        .map_err(|error| format!("Unable to bind the query result buffer: {error}"))?;
+        .map_err(odbc_failure_from_error)?;
     let mut rows_read = 0usize;
 
     while let Some(batch) = row_set_cursor
         .fetch()
-        .map_err(|error| format!("Unable to fetch query rows: {error}"))?
+        .map_err(odbc_failure_from_error)?
     {
         let mut rows = Vec::with_capacity(batch.num_rows());
         for row_index in 0..batch.num_rows() {
@@ -238,6 +285,8 @@ fn read_result_set(
         let _ = sender.send(ReportExecutionEvent {
             report_id,
             execution_token,
+            connection_name: connection_name.to_string(),
+            query_index,
             update: ReportExecutionUpdate::RowsChunk { rows, rows_read },
         });
     }
@@ -308,10 +357,31 @@ fn connection_keyword_for_field(key: &str) -> &'static str {
     }
 }
 
+/// Wraps an ODBC error into the failure structure expected by the query runner.
+fn odbc_failure_from_error(error: OdbcError) -> OdbcExecutionFailureV1 {
+    OdbcExecutionFailureV1 {
+        message: format!("Unable to execute query: {error}"),
+        failure_policy: classify_odbc_failure_policy(&error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_connection_string;
+    use super::{build_connection_string, classify_odbc_failure_policy};
+    use crate::query_execution::QueryExecutionFailurePolicyV1;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+    use odbc_api::Error as OdbcError;
+    use odbc_api::handles::{Record, State};
+
+    #[cfg(not(feature = "narrow"))]
+    fn to_vec_sql_char(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[cfg(feature = "narrow")]
+    fn to_vec_sql_char(text: &str) -> Vec<u8> {
+        text.bytes().collect()
+    }
 
     /// Builds a representative Snowflake profile that includes common fields.
     fn snowflake_profile() -> ConnectionProfile {
@@ -366,6 +436,40 @@ mod tests {
         assert!(
             connection_string.contains("Authenticator=externalbrowser"),
             "Expected the generated ODBC connection string to include the Snowflake authenticator mode."
+        );
+    }
+
+    /// Builds a synthetic ODBC diagnostics error for helper tests.
+    fn diagnostic_error(state: [u8; 5], message: &str) -> OdbcError {
+        OdbcError::Diagnostics {
+            record: Record {
+                state: State(state),
+                native_error: 0,
+                message: to_vec_sql_char(message),
+            },
+            function: "SQLExecDirect",
+        }
+    }
+
+    #[test]
+    fn classify_odbc_failure_policy_fails_closed_when_severity_is_unknown() {
+        let error = diagnostic_error(*b"HY000", "General failure");
+
+        assert_eq!(
+            classify_odbc_failure_policy(&error),
+            QueryExecutionFailurePolicyV1::FailBatch,
+            "Ambiguous ODBC diagnostics should fail closed so the rest of the batch does not keep running on an unknown failure."
+        );
+    }
+
+    #[test]
+    fn classify_odbc_failure_policy_treats_syntax_errors_as_query_local() {
+        let error = diagnostic_error(*b"42000", "Syntax error");
+
+        assert_eq!(
+            classify_odbc_failure_policy(&error),
+            QueryExecutionFailurePolicyV1::FailOnlyThisQuery,
+            "SQL syntax errors should stay query-local so later statements in the same batch can continue."
         );
     }
 }
