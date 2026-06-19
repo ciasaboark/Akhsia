@@ -8,6 +8,7 @@ use relm4::gtk::prelude::*;
 use serde::Deserialize;
 
 use crate::i18n::trc;
+use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
 const ABOUT_WINDOW_WIDTH: i32 = 400;
@@ -566,6 +567,7 @@ fn wrapped_label(text: &str) -> gtk::Label {
 
 /// Shows a small error dialog for About-window actions.
 fn show_about_error(parent: &gtk::Window, message: &str) {
+    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title(trc("about.window.title", "About Akhsia"))
@@ -575,6 +577,7 @@ fn show_about_error(parent: &gtk::Window, message: &str) {
         .transient_for(parent)
         .build();
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(12);

@@ -1,14 +1,14 @@
 # Ticket: Final verification for multi-query execution
 
-Depends on: `tickets/1a-add-connection-section-contract.md`, `tickets/1b-add-query-row-contract.md`, `tickets/1c-add-batch-view-model-and-limit.md`, `tickets/1d-add-connection-grouping-helper.md`, `tickets/1e-add-label-truncation-helper.md`, `tickets/2a-partition-execution-into-batches.md`, `tickets/2b-add-connection-batch-queue.md`, `tickets/2c-add-failure-policy-contract.md`, `tickets/2d-apply-batch-failure-policy.md`, `tickets/3a-build-batch-card-shell.md`, `tickets/3b-build-batch-query-rows.md`, `tickets/3c-wire-batch-card-into-overlay.md`, `tickets/3d-convert-gtk-tests-to-gtk-test.md`, `tickets/4a-fix-mixed-connection-execution-and-opaque-error-card.md`, `tickets/4b-mark-completed-query-rows-as-succeeded.md`, `tickets/4c-update-batch-progress-status-text.md`
+Depends on: `tickets/1a-add-connection-section-contract.md`, `tickets/1b-add-query-row-contract.md`, `tickets/1c-add-batch-view-model-and-limit.md`, `tickets/1d-add-connection-grouping-helper.md`, `tickets/1e-add-label-truncation-helper.md`, `tickets/2a-partition-execution-into-batches.md`, `tickets/2b-add-connection-batch-queue.md`, `tickets/2c-add-failure-policy-contract.md`, `tickets/2d-apply-batch-failure-policy.md`, `tickets/3a-build-batch-card-shell.md`, `tickets/3b-build-batch-query-rows.md`, `tickets/3c-wire-batch-card-into-overlay.md`, `tickets/3d-convert-gtk-tests-to-gtk-test.md`, `tickets/4a-fix-mixed-connection-execution-and-opaque-error-card.md`, `tickets/4b-mark-completed-query-rows-as-succeeded.md`, `tickets/4c-update-batch-progress-status-text.md`, `tickets/5a-shared-error-dialog-background-helper.md`, `tickets/5b-apply-error-dialog-background-to-manage-and-about-windows.md`, `tickets/5c-apply-error-dialog-background-to-sql-validation-popup.md`, `tickets/5d-make-batch-error-overlay-opaque.md`
 
 ## Summary
 
-Run the repository-wide verification pass after the multi-query execution contracts, backend scheduling, popup UI, and mixed-connection routing fix are complete. This ticket must not add new product behavior.
+Run the repository-wide verification pass after the multi-query execution contracts, backend scheduling, popup UI, mixed-connection routing fix, and error-dialog background cleanup are complete. This ticket must not add new product behavior.
 
 ## Current Behavior
 
-The plan implementation tickets should have introduced the shared batch contracts, connection-local batching, failure-policy handling, the batch execution popup, and the mixed-connection execution fix. The completed work still needs a broad verification pass to make sure the pieces fit together.
+The plan implementation tickets should have introduced the shared batch contracts, connection-local batching, failure-policy handling, the batch execution popup, the mixed-connection execution fix, and the shared opaque error surfaces. The completed work still needs a broad verification pass to make sure the pieces fit together.
 
 ## Desired Behavior
 

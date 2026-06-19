@@ -20,6 +20,7 @@ use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
+use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 use super::manage_prompts::build_prompt_manager_panel;
 use super::report_editor::query_tab::{
@@ -3260,6 +3261,7 @@ fn show_validation_choice_dialog(
     mode: &ReportDialogMode,
     close_allowed: Rc<Cell<bool>>,
 ) {
+    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("SQL Validation Error")
@@ -3270,6 +3272,7 @@ fn show_validation_choice_dialog(
         .build();
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(12);

@@ -102,11 +102,20 @@ Keep mixed-connection reports routed to their saved backends, make the failure o
 - [x] `tickets/4b-mark-completed-query-rows-as-succeeded.md`
 - [x] `tickets/4c-update-batch-progress-status-text.md`
 
-### Milestone 5: Final verification
+### Milestone 5: Solid error dialog backgrounds
 
-Run the broad verification pass after the batch execution, UI, and mixed-connection cleanup tickets are complete.
+Make the remaining query-related error dialogs and the batch error overlay use a solid opaque background so they do not show report content through the window chrome.
 
-- [ ] `tickets/5a-final-verification.md`
+- [x] `tickets/5a-shared-error-dialog-background-helper.md`
+- [x] `tickets/5b-apply-error-dialog-background-to-manage-and-about-windows.md`
+- [x] `tickets/5c-apply-error-dialog-background-to-sql-validation-popup.md`
+- [x] `tickets/5d-make-batch-error-overlay-opaque.md`
+
+### Milestone 6: Final verification
+
+Run the broad verification pass after the batch execution, UI, mixed-connection cleanup, and error dialog background tickets are complete.
+
+- [ ] `tickets/6a-final-verification.md`
 
 ## Notes
 

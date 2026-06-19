@@ -15,6 +15,7 @@ use crate::connection_storage::{
     normalize_connection_export_path,
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
+use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 mod schemas;
 mod sqlite;
@@ -2046,6 +2047,7 @@ fn update_file_path_display(label: &gtk::Label, path: &str) {
 
 /// Shows a simple error dialog for import/export failures.
 fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
+    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title(title)
@@ -2056,6 +2058,7 @@ fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
         .build();
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(12);

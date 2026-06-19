@@ -61,6 +61,7 @@ use crate::ui::{
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
     show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
+    ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -4820,6 +4821,7 @@ fn unsafe_statement_text_or_examples(unsafe_statements: &[String]) -> String {
 
 /// Shows a simple error dialog for report-open failures.
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
+    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title(title)
@@ -4830,6 +4832,7 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str
         .build();
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(12);

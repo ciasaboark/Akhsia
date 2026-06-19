@@ -1509,7 +1509,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         #workspace-overlay-card.workspace-overlay-card-error,
         box.workspace-overlay-card.workspace-overlay-card-error {
             background-image: none;
-            background-color: @error_bg_color;
+            background-color: alpha(@error_bg_color, 1);
             border: 1px solid alpha(@error_fg_color, 0.28);
             box-shadow: 0 10px 28px alpha(@error_fg_color, 0.16);
         }

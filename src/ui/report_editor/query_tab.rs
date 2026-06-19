@@ -10,6 +10,7 @@ use crate::state::{
     QueryMoveDirection, QueryPart, ReportQuery, can_add_report_query, delete_report_query,
     move_report_query, rename_report_query, unique_report_query_name,
 };
+use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 /// Stores query-list editor state shared by the Query tab controls.
 #[derive(Clone)]
@@ -795,6 +796,7 @@ fn install_escape_to_close(dialog: &gtk::Window) {
 
 /// Shows a small error dialog for query-list actions.
 fn show_query_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
+    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title(title)
@@ -805,6 +807,7 @@ fn show_query_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
         .build();
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(12);
