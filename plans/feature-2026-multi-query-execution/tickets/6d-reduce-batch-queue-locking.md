@@ -63,9 +63,9 @@ None. Existing `connection_manager` queue tests already cover the concurrency an
 
 ## Acceptance Criteria
 
-- [ ] The pump function no longer locks the same batch queue repeatedly in one drain pass.
-- [ ] Ready work items still start in the same order.
-- [ ] Batch isolation and concurrency limits remain unchanged.
+- [x] The pump function no longer locks the same batch queue repeatedly in one drain pass.
+- [x] Ready work items still start in the same order.
+- [x] Batch isolation and concurrency limits remain unchanged.
 
 ## Out of Scope
 

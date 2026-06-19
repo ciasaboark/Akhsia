@@ -522,27 +522,23 @@ impl ConnectionManager {
         connection_profile: ConnectionProfile,
         batch_queue: Arc<Mutex<ConnectionQueryBatchQueueV1>>,
     ) {
-        loop {
-            let next_work_item = {
-                let mut queue = batch_queue
-                    .lock()
-                    .expect("connection batch queue mutex should not be poisoned");
-                queue.pop_ready_work_item()
-            };
+        let (ready_work_items, is_drained) = {
+            let mut queue = batch_queue
+                .lock()
+                .expect("connection batch queue mutex should not be poisoned");
+            let ready_work_items = queue.drain_ready_work_items();
+            let is_drained = queue.is_drained();
+            (ready_work_items, is_drained)
+        };
 
-            let Some(work_item) = next_work_item else {
-                let is_drained = {
-                    let queue = batch_queue
-                        .lock()
-                        .expect("connection batch queue mutex should not be poisoned");
-                    queue.is_drained()
-                };
-                if is_drained {
-                    self.remove_batch_queue(connection_profile.id);
-                }
-                return;
-            };
+        if ready_work_items.is_empty() {
+            if is_drained {
+                self.remove_batch_queue(connection_profile.id);
+            }
+            return;
+        }
 
+        for work_item in ready_work_items {
             self.spawn_connection_batch_query_worker(
                 connection_profile.clone(),
                 batch_queue.clone(),
