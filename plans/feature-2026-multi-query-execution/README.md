@@ -81,7 +81,7 @@ Create the shared batch execution types, batch view model storage, and label hel
 Split report execution into connection-local batches, enforce the per-connection concurrency limit, and keep the gate/reconnect behavior intact.
 
 - [x] `tickets/2a-partition-execution-into-batches.md`
-- [ ] `tickets/2b-add-connection-batch-queue.md`
+- [x] `tickets/2b-add-connection-batch-queue.md`
 - [ ] `tickets/2c-add-failure-policy-contract.md`
 - [ ] `tickets/2d-apply-batch-failure-policy.md`
 

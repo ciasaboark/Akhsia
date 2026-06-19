@@ -40,7 +40,7 @@ After this ticket lands:
 - `ConnectionQueryBatchQueueV1` in `src/query_execution/connection_manager.rs`
   - Kind: struct
   - Signature: `struct ConnectionQueryBatchQueueV1 { ... }`
-  - Visibility/export: private to the module
+  - Visibility/export: `pub(crate)` so `src/query_execution/mod.rs` can re-export the contract for later tickets.
   - Fields:
     - `queued_queries: VecDeque<ConnectionQueryWorkItemV1>`
     - `active_queries: usize`
@@ -52,7 +52,7 @@ After this ticket lands:
 - `ConnectionQueryWorkItemV1` in `src/query_execution/connection_manager.rs`
   - Kind: struct
   - Signature: `struct ConnectionQueryWorkItemV1 { ... }`
-  - Visibility/export: private to the module
+  - Visibility/export: `pub(crate)` so `src/query_execution/mod.rs` can re-export the contract for later tickets.
   - Fields:
     - `report_id: u64`
     - `execution_token: u64`
@@ -66,7 +66,7 @@ After this ticket lands:
 - `ConnectionBatchGateStateV1` in `src/query_execution/connection_manager.rs`
   - Kind: enum
   - Signature: `enum ConnectionBatchGateStateV1 { ... }`
-  - Visibility/export: private to the module
+  - Visibility/export: `pub(crate)` so `src/query_execution/mod.rs` can re-export the contract for later tickets.
   - Variants:
     - `Closed`
     - `Opening`
@@ -138,10 +138,10 @@ After this ticket lands:
 
 ## Acceptance Criteria
 
-- [ ] ConnectionManager owns a connection-local batch queue.
-- [ ] The queue launches at most the default number of active queries per connection.
-- [ ] Separate connection batches remain isolated from each other.
-- [ ] The connection-manager queue tests pass.
+- [x] ConnectionManager owns a connection-local batch queue.
+- [x] The queue launches at most the default number of active queries per connection.
+- [x] Separate connection batches remain isolated from each other.
+- [x] The connection-manager queue tests pass.
 
 ## Out of Scope
 

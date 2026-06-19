@@ -13,7 +13,10 @@ pub(crate) use batch::{
     QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
     DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, group_queries_by_connection,
 };
-pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use connection_manager::{
+    ConnectionBatchGateStateV1, ConnectionManager, ConnectionQueryBatchQueueV1,
+    ConnectionQueryWorkItemV1,
+};
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
 };

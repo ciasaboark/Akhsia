@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,8 @@ struct ConnectionManagerInner {
     workers: HashMap<u64, ManagedConnectionWorker>,
     /// Removed connection ids that delayed UI work may still reference.
     removed_connection_ids: HashSet<u64>,
+    /// Connection-local batch queues keyed by connection profile id.
+    batch_queues: HashMap<u64, Arc<Mutex<ConnectionQueryBatchQueueV1>>>,
 }
 
 /// Stores the command sender and profile fingerprint for one worker thread.
@@ -73,6 +75,109 @@ struct QueryWorkItem {
     query: ExecutableQuery,
     /// Channel receiving the per-report execution events.
     response_sender: Sender<ReportExecutionEvent>,
+}
+
+/// Represents one queued query inside a connection-local batch.
+#[derive(Debug)]
+pub(crate) struct ConnectionQueryWorkItemV1 {
+    /// Report id that should receive execution updates.
+    report_id: u64,
+    /// Report execution token used by the UI to discard stale updates.
+    execution_token: u64,
+    /// Connection name for the current batch queue.
+    connection_name: String,
+    /// Query index inside the report definition.
+    query_index: usize,
+    /// Query text and bind parameters to execute.
+    query: ExecutableQuery,
+    /// Channel receiving the per-report execution events.
+    response_sender: Sender<ReportExecutionEvent>,
+}
+
+/// Tracks whether a connection batch is open for queued work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionBatchGateStateV1 {
+    /// The queue is closed and must reconnect before work begins.
+    Closed,
+    /// The queue is opening its gate and waiting on the connection handshake.
+    Opening,
+    /// The gate is open and work can be dispatched.
+    Open,
+}
+
+/// Stores the queued and active work for one connection batch.
+#[derive(Debug)]
+pub(crate) struct ConnectionQueryBatchQueueV1 {
+    /// Queued work items waiting to become active.
+    queued_queries: VecDeque<ConnectionQueryWorkItemV1>,
+    /// Number of work items currently active for this connection.
+    active_queries: usize,
+    /// Maximum number of active queries allowed for this connection.
+    max_concurrent_queries: usize,
+    /// Current gate state for the connection batch.
+    gate_state: ConnectionBatchGateStateV1,
+}
+
+impl ConnectionQueryBatchQueueV1 {
+    /// Creates an empty batch queue with the supplied concurrency cap.
+    fn new(max_concurrent_queries: usize) -> Self {
+        Self {
+            queued_queries: VecDeque::new(),
+            active_queries: 0,
+            max_concurrent_queries,
+            gate_state: ConnectionBatchGateStateV1::Closed,
+        }
+    }
+
+    /// Adds one work item to the tail of the connection-local queue.
+    fn enqueue(&mut self, work_item: ConnectionQueryWorkItemV1) {
+        self.queued_queries.push_back(work_item);
+    }
+
+    /// Marks the batch gate as opening before the connection handshake resolves.
+    fn mark_opening(&mut self) {
+        self.gate_state = ConnectionBatchGateStateV1::Opening;
+    }
+
+    /// Marks the batch gate as open so queued work can drain.
+    fn mark_open(&mut self) {
+        self.gate_state = ConnectionBatchGateStateV1::Open;
+    }
+
+    /// Returns whether the queue has no queued or active work left.
+    fn is_drained(&self) -> bool {
+        self.queued_queries.is_empty() && self.active_queries == 0
+    }
+
+    /// Pops one queued item when the gate is open and a slot is available.
+    fn pop_ready_work_item(&mut self) -> Option<ConnectionQueryWorkItemV1> {
+        if !matches!(self.gate_state, ConnectionBatchGateStateV1::Open) {
+            return None;
+        }
+        if self.active_queries >= self.max_concurrent_queries {
+            return None;
+        }
+
+        let work_item = self.queued_queries.pop_front()?;
+        self.active_queries += 1;
+        Some(work_item)
+    }
+
+    /// Marks one active work item as complete.
+    fn finish_active_work_item(&mut self) {
+        if self.active_queries > 0 {
+            self.active_queries -= 1;
+        }
+    }
+
+    /// Drains every queued item that can start right now.
+    fn drain_ready_work_items(&mut self) -> Vec<ConnectionQueryWorkItemV1> {
+        let mut work_items = Vec::new();
+        while let Some(work_item) = self.pop_ready_work_item() {
+            work_items.push(work_item);
+        }
+        work_items
+    }
 }
 
 /// Runtime backend state owned by one worker thread.
@@ -165,6 +270,91 @@ impl ConnectionManager {
         response_receiver
     }
 
+    /// Enqueues a connection-local batch of report work items.
+    pub(crate) fn enqueue_report_execution_batch(
+        &self,
+        report_id: u64,
+        execution_token: u64,
+        connection_profile: ConnectionProfile,
+        work_items: Vec<ConnectionQueryWorkItemV1>,
+    ) -> Receiver<ReportExecutionEvent> {
+        let (response_sender, response_receiver) = mpsc::channel();
+        if self.is_removed(connection_profile.id) {
+            for work_item in work_items {
+                let _ = response_sender.send(cancelled_event(
+                    work_item.report_id,
+                    work_item.execution_token,
+                    &work_item.connection_name,
+                    work_item.query_index,
+                ));
+            }
+            return response_receiver;
+        }
+
+        let batch_queue = self.batch_queue_for_profile(connection_profile.id);
+        let should_open_gate = {
+            let mut queue = batch_queue
+                .lock()
+                .expect("connection batch queue mutex should not be poisoned");
+            for mut work_item in work_items {
+                work_item.response_sender = response_sender.clone();
+                queue.enqueue(work_item);
+            }
+            match queue.gate_state {
+                ConnectionBatchGateStateV1::Closed => {
+                    queue.mark_opening();
+                    true
+                }
+                ConnectionBatchGateStateV1::Opening => false,
+                ConnectionBatchGateStateV1::Open => false,
+            }
+        };
+
+        if should_open_gate {
+            let connection_manager = self.clone();
+            let batch_queue = batch_queue.clone();
+            let connection_profile_for_gate = connection_profile.clone();
+            let connect_receiver = self.connect(connection_profile.clone());
+            thread::spawn(move || {
+                let gate_result = connect_receiver.recv();
+                match gate_result {
+                    Ok(Ok(())) => {
+                        {
+                            let mut queue = batch_queue
+                                .lock()
+                                .expect("connection batch queue mutex should not be poisoned");
+                            queue.mark_open();
+                        }
+                        connection_manager.pump_connection_batch_queue(
+                            connection_profile_for_gate,
+                            batch_queue,
+                        );
+                    }
+                    Ok(Err(message)) => {
+                        connection_manager.fail_connection_batch_queue(
+                            connection_profile_for_gate,
+                            batch_queue,
+                            message,
+                        );
+                    }
+                    Err(_) => {
+                        connection_manager.fail_connection_batch_queue(
+                            connection_profile_for_gate,
+                            batch_queue,
+                            String::from(
+                                "Connection worker stopped before opening the batch gate.",
+                            ),
+                        );
+                    }
+                }
+            });
+        } else {
+            self.pump_connection_batch_queue(connection_profile, batch_queue);
+        }
+
+        response_receiver
+    }
+
     /// Requests that a connection worker establish its backend connection.
     pub(crate) fn connect(
         &self,
@@ -211,6 +401,7 @@ impl ConnectionManager {
             .expect("connection manager mutex should not be poisoned");
         inner.removed_connection_ids.insert(connection_id);
         let worker = inner.workers.remove(&connection_id);
+        inner.batch_queues.remove(&connection_id);
 
         if let Some(worker) = worker {
             worker.retired.store(true, Ordering::SeqCst);
@@ -248,6 +439,7 @@ impl ConnectionManager {
                 worker.retired.store(true, Ordering::SeqCst);
                 let _ = worker.sender.send(ConnectionCommand::Retire);
             }
+            inner.batch_queues.remove(&id);
         }
     }
 
@@ -300,6 +492,210 @@ impl ConnectionManager {
             .expect("connection manager mutex should not be poisoned")
             .removed_connection_ids
             .contains(&connection_id)
+    }
+
+    /// Returns the shared batch queue for one connection profile id.
+    fn batch_queue_for_profile(
+        &self,
+        connection_id: u64,
+    ) -> Arc<Mutex<ConnectionQueryBatchQueueV1>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("connection manager mutex should not be poisoned");
+        inner
+            .batch_queues
+            .entry(connection_id)
+            .or_insert_with(|| {
+                Arc::new(Mutex::new(ConnectionQueryBatchQueueV1::new(
+                    super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+                )))
+            })
+            .clone()
+    }
+
+    /// Drains the next ready work items for one open connection batch.
+    fn pump_connection_batch_queue(
+        &self,
+        connection_profile: ConnectionProfile,
+        batch_queue: Arc<Mutex<ConnectionQueryBatchQueueV1>>,
+    ) {
+        loop {
+            let next_work_item = {
+                let mut queue = batch_queue
+                    .lock()
+                    .expect("connection batch queue mutex should not be poisoned");
+                queue.pop_ready_work_item()
+            };
+
+            let Some(work_item) = next_work_item else {
+                let is_drained = {
+                    let queue = batch_queue
+                        .lock()
+                        .expect("connection batch queue mutex should not be poisoned");
+                    queue.is_drained()
+                };
+                if is_drained {
+                    self.remove_batch_queue(connection_profile.id);
+                }
+                return;
+            };
+
+            self.spawn_connection_batch_query_worker(
+                connection_profile.clone(),
+                batch_queue.clone(),
+                work_item,
+            );
+        }
+    }
+
+    /// Runs one batch query on a background thread.
+    fn spawn_connection_batch_query_worker(
+        &self,
+        connection_profile: ConnectionProfile,
+        batch_queue: Arc<Mutex<ConnectionQueryBatchQueueV1>>,
+        work_item: ConnectionQueryWorkItemV1,
+    ) {
+        let connection_manager = self.clone();
+        thread::spawn(move || {
+            connection_manager.execute_connection_batch_work_item(
+                &connection_profile,
+                &work_item,
+            );
+            connection_manager.finish_connection_batch_work_item(
+                connection_profile,
+                batch_queue,
+            );
+        });
+    }
+
+    /// Executes one queued batch work item and emits the matching report events.
+    fn execute_connection_batch_work_item(
+        &self,
+        connection_profile: &ConnectionProfile,
+        work_item: &ConnectionQueryWorkItemV1,
+    ) {
+        let host = super::connection_target_label(connection_profile);
+        let _ = work_item.response_sender.send(ReportExecutionEvent {
+            report_id: work_item.report_id,
+            execution_token: work_item.execution_token,
+            connection_name: work_item.connection_name.clone(),
+            query_index: work_item.query_index,
+            update: ReportExecutionUpdate::Connecting { host: host.clone() },
+        });
+
+        match connection_profile.connection_type {
+            ConnectionType::Sqlite => match sqlite::connect(connection_profile) {
+                Ok(connection) => {
+                    let result = sqlite::execute_query_on_connection(
+                        &connection,
+                        &work_item.query,
+                        &work_item.response_sender,
+                        work_item.report_id,
+                        work_item.execution_token,
+                        &work_item.connection_name,
+                        work_item.query_index,
+                    );
+                    if let Err(message) = result {
+                        self.send_batch_failure_event(work_item, host, message);
+                    }
+                }
+                Err(message) => {
+                    self.send_batch_failure_event(work_item, host, message);
+                }
+            },
+            ConnectionType::Odbc => match odbc::connect(connection_profile) {
+                Ok(connection) => {
+                    let result = odbc::execute_query_on_connection(
+                        &connection,
+                        &work_item.query,
+                        &work_item.response_sender,
+                        work_item.report_id,
+                        work_item.execution_token,
+                        &work_item.connection_name,
+                        work_item.query_index,
+                    );
+                    if let Err(message) = result {
+                        self.send_batch_failure_event(work_item, host, message);
+                    }
+                }
+                Err(message) => {
+                    self.send_batch_failure_event(work_item, host, message);
+                }
+            },
+        }
+    }
+
+    /// Emits a batch failure event for one work item.
+    fn send_batch_failure_event(
+        &self,
+        work_item: &ConnectionQueryWorkItemV1,
+        host: String,
+        message: String,
+    ) {
+        let _ = work_item.response_sender.send(ReportExecutionEvent {
+            report_id: work_item.report_id,
+            execution_token: work_item.execution_token,
+            connection_name: work_item.connection_name.clone(),
+            query_index: work_item.query_index,
+            update: ReportExecutionUpdate::Failed { host, message },
+        });
+    }
+
+    /// Marks one batch work item finished and drains the next queued items.
+    fn finish_connection_batch_work_item(
+        &self,
+        connection_profile: ConnectionProfile,
+        batch_queue: Arc<Mutex<ConnectionQueryBatchQueueV1>>,
+    ) {
+        {
+            let mut queue = batch_queue
+                .lock()
+                .expect("connection batch queue mutex should not be poisoned");
+            queue.finish_active_work_item();
+        }
+        self.pump_connection_batch_queue(connection_profile, batch_queue);
+    }
+
+    /// Fails every queued item in one batch when the gate never opens.
+    fn fail_connection_batch_queue(
+        &self,
+        connection_profile: ConnectionProfile,
+        batch_queue: Arc<Mutex<ConnectionQueryBatchQueueV1>>,
+        message: String,
+    ) {
+        let queued_work_items = {
+            let mut queue = batch_queue
+                .lock()
+                .expect("connection batch queue mutex should not be poisoned");
+            queue.gate_state = ConnectionBatchGateStateV1::Closed;
+            queue.active_queries = 0;
+            queue.queued_queries.drain(..).collect::<Vec<_>>()
+        };
+
+        let host = super::connection_target_label(&connection_profile);
+        for work_item in queued_work_items {
+            let _ = work_item.response_sender.send(ReportExecutionEvent {
+                report_id: work_item.report_id,
+                execution_token: work_item.execution_token,
+                connection_name: work_item.connection_name.clone(),
+                query_index: work_item.query_index,
+                update: ReportExecutionUpdate::Failed {
+                    host: host.clone(),
+                    message: message.clone(),
+                },
+            });
+        }
+        self.remove_batch_queue(connection_profile.id);
+    }
+
+    /// Removes a batch queue after it has drained or failed.
+    fn remove_batch_queue(&self, connection_id: u64) {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("connection manager mutex should not be poisoned");
+        inner.batch_queues.remove(&connection_id);
     }
 }
 
@@ -630,9 +1026,13 @@ fn profile_fingerprint(connection_profile: &ConnectionProfile) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionManager, profile_fingerprint};
+    use super::{
+        ConnectionBatchGateStateV1, ConnectionManager, ConnectionQueryBatchQueueV1,
+        ConnectionQueryWorkItemV1, profile_fingerprint,
+    };
     use crate::query_execution::{ExecutableQuery, ReportExecutionUpdate};
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     /// Creates a SQLite profile pointing at a non-existent file for manager tests.
@@ -654,6 +1054,22 @@ mod tests {
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
+        }
+    }
+
+    /// Builds one in-memory batch work item for queue-level tests.
+    fn batch_work_item(index: usize, connection_name: &str) -> ConnectionQueryWorkItemV1 {
+        let (response_sender, _response_receiver) = mpsc::channel();
+        ConnectionQueryWorkItemV1 {
+            report_id: 44,
+            execution_token: 55,
+            connection_name: connection_name.to_string(),
+            query_index: index,
+            query: ExecutableQuery {
+                sql: format!("select {index}"),
+                params: Vec::new(),
+            },
+            response_sender,
         }
     }
 
@@ -734,5 +1150,96 @@ mod tests {
             matches!(event.update, ReportExecutionUpdate::QueryCancelled),
             "Removed connections should report query cancellation, not an execution failure."
         );
+    }
+
+    #[test]
+    fn enqueue_report_execution_batch_enforces_the_default_concurrency_limit() {
+        /*
+         * The batch queue should only expose as many active slots as the
+         * shared default limit allows. Anything past that limit must remain
+         * queued until one of the active jobs finishes.
+         */
+        let mut queue = ConnectionQueryBatchQueueV1::new(
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+        );
+        queue.mark_open();
+        for index in 0..(super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION + 2) {
+            queue.enqueue(batch_work_item(index, "Warehouse A"));
+        }
+
+        let started_work_items = queue.drain_ready_work_items();
+
+        assert_eq!(
+            started_work_items.len(),
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The queue should only start the configured number of queries at once."
+        );
+        assert_eq!(
+            queue.active_queries,
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The active query count should match the configured concurrency cap."
+        );
+        assert_eq!(
+            queue.queued_queries.len(),
+            2,
+            "The remaining queries should stay queued until a slot opens up."
+        );
+    }
+
+    #[test]
+    fn enqueue_report_execution_batch_keeps_batches_isolated_by_connection() {
+        /*
+         * Each connection needs its own batch queue. A busy queue for one
+         * connection must not consume the active slots of another connection.
+         */
+        let mut warehouse_a = ConnectionQueryBatchQueueV1::new(
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+        );
+        let mut warehouse_b = ConnectionQueryBatchQueueV1::new(
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+        );
+        warehouse_a.mark_open();
+        warehouse_b.mark_open();
+
+        for index in 0..(super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION + 1) {
+            warehouse_a.enqueue(batch_work_item(index, "Warehouse A"));
+            warehouse_b.enqueue(batch_work_item(index, "Warehouse B"));
+        }
+
+        let started_a = warehouse_a.drain_ready_work_items();
+        let started_b = warehouse_b.drain_ready_work_items();
+
+        assert_eq!(
+            started_a.len(),
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The first connection batch should start up to its own limit."
+        );
+        assert_eq!(
+            started_b.len(),
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The second connection batch should start up to its own limit."
+        );
+        assert_eq!(
+            warehouse_a.active_queries,
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The first batch should keep its own active count."
+        );
+        assert_eq!(
+            warehouse_b.active_queries,
+            super::super::DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+            "The second batch should keep its own active count."
+        );
+        assert_eq!(
+            warehouse_a.queued_queries.len(),
+            1,
+            "The first batch should keep one query queued after filling its own slots."
+        );
+        assert_eq!(
+            warehouse_b.queued_queries.len(),
+            1,
+            "The second batch should keep one query queued after filling its own slots."
+        );
+        assert!(matches!(warehouse_a.gate_state, ConnectionBatchGateStateV1::Open));
+        assert!(matches!(warehouse_b.gate_state, ConnectionBatchGateStateV1::Open));
     }
 }
