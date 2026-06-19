@@ -2426,52 +2426,67 @@ impl AppModel {
          * saved file remains untouched until the user explicitly saves. The
          * fetched data, however, should immediately reflect the edited query.
          */
-        let old_queries = report.report.queries.clone();
-        report.report.title = draft.title;
-        report.report.description = draft.description;
-        report.report.author = draft.author;
-        report.report.queries = if draft.queries.is_empty() {
-            vec![ReportQuery::default_from_legacy(
-                draft.sql_variant,
-                draft.query_text.clone(),
-                draft.query_parts,
-                draft.connection_name.clone(),
-            )]
-        } else {
-            draft.queries
+        let reconciliation_inputs = {
+            let old_queries = report.report.queries.clone();
+            report.report.title = draft.title;
+            report.report.description = draft.description;
+            report.report.author = draft.author;
+            report.report.queries = if draft.queries.is_empty() {
+                vec![ReportQuery::default_from_legacy(
+                    draft.sql_variant,
+                    draft.query_text.clone(),
+                    draft.query_parts,
+                    draft.connection_name.clone(),
+                )]
+            } else {
+                draft.queries
+            };
+            report.report.sync_legacy_query_fields_from_first_query();
+            report.report.prompts = draft.prompts;
+            let prompt_names = report
+                .report
+                .prompts
+                .iter()
+                .map(|prompt| prompt.variable_name.clone())
+                .collect::<HashSet<_>>();
+            report
+                .prompt_values
+                .retain(|name, _| prompt_names.contains(name));
+            report.report.safe_mode = draft.safe_mode;
+            report.active_connection_name = report.report.connection_name.clone();
+            report.active_schema_name = active_schema_name.clone();
+            report.report.selected_schema = active_schema_name;
+            report.prompt_values.clear();
+            report.prompt_validation = validate_report_prompts(&report.report).prompts;
+            report.sync_query_states_to_report();
+            report.mark_model_dirty();
+
+            draft.query_diff.map(|query_diff| {
+                let report_assets = report.report.assets.clone();
+                let report_attachments = report.report.attachments.clone();
+                let report_file_path = report.file_path.clone();
+                let new_queries = report.report.queries.clone();
+                (
+                    query_diff,
+                    old_queries,
+                    report_assets,
+                    report_attachments,
+                    report_file_path,
+                    new_queries,
+                )
+            })
         };
-        report.report.sync_legacy_query_fields_from_first_query();
-        report.report.prompts = draft.prompts;
-        let prompt_names = report
-            .report
-            .prompts
-            .iter()
-            .map(|prompt| prompt.variable_name.clone())
-            .collect::<HashSet<_>>();
-        report
-            .prompt_values
-            .retain(|name, _| prompt_names.contains(name));
-        report.report.safe_mode = draft.safe_mode;
-        report.active_connection_name = report.report.connection_name.clone();
-        report.active_schema_name = active_schema_name.clone();
-        report.report.selected_schema = active_schema_name;
-        report.prompt_values.clear();
-        report.prompt_validation = validate_report_prompts(&report.report).prompts;
-        report.sync_query_states_to_report();
-        report.mark_model_dirty();
 
-        // Reconcile page sets if query diff is present
-        if let Some(query_diff) = draft.query_diff {
-            // Collect the data needed for reconciliation before calling the function
-            // This avoids borrowing *self mutably twice
-            let report_assets = report.report.assets.clone();
-            let report_attachments = report.report.attachments.clone();
-            let report_file_path = report.file_path.clone();
-            let new_queries = report.report.queries.clone();
-
-            // Drop the mutable borrow before calling the reconciliation function
-            drop(report);
-
+        // Reconcile page sets if query diff is present.
+        if let Some((
+            query_diff,
+            old_queries,
+            report_assets,
+            report_attachments,
+            report_file_path,
+            new_queries,
+        )) = reconciliation_inputs
+        {
             self.reconcile_page_sets_for_query_changes(
                 report_id,
                 &old_queries,
@@ -2564,8 +2579,7 @@ impl AppModel {
         // Store reconciliation result for debugging/testing
         report.query_page_set_reconciliation_result = Some(result);
 
-        // Refresh shell state to reflect the updated layout
-        drop(report);
+        // Refresh shell state to reflect the updated layout.
         self.sync_shell_state();
     }
 

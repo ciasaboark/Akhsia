@@ -69,9 +69,9 @@ None. Existing `app::tests` already cover the save and reconciliation behavior t
 
 ## Acceptance Criteria
 
-- [ ] The compiler warning about dropping a mutable reference in `app.rs` is gone.
-- [ ] Query reconciliation still runs with the same data and behavior.
-- [ ] Shell state still refreshes after page-set reconciliation.
+- [x] The compiler warning about dropping a mutable reference in `app.rs` is gone.
+- [x] Query reconciliation still runs with the same data and behavior.
+- [x] Shell state still refreshes after page-set reconciliation.
 
 ## Out of Scope
 

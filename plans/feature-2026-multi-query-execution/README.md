@@ -116,7 +116,7 @@ Make the remaining query-related error dialogs and the batch error overlay use a
 Tighten the remaining implementation details called out during code review without changing user-facing behavior.
 
 - [x] `tickets/6a-simplify-label-truncation-helper.md`
-- [ ] `tickets/6b-remove-noop-report-borrows.md`
+- [x] `tickets/6b-remove-noop-report-borrows.md`
 - [ ] `tickets/6c-flatten-batch-failure-policy-flow.md`
 - [ ] `tickets/6d-reduce-batch-queue-locking.md`
 
