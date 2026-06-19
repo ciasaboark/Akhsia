@@ -91,7 +91,8 @@ Replace the single-query execution card with one batch card that shows per-conne
 
 - [x] `tickets/3a-build-batch-card-shell.md`
 - [x] `tickets/3b-build-batch-query-rows.md`
-- [ ] `tickets/3c-wire-batch-card-into-overlay.md`
+- [x] `tickets/3c-wire-batch-card-into-overlay.md`
+- [x] `tickets/3d-convert-gtk-tests-to-gtk-test.md`
 
 ### Milestone 4: Final verification
 

@@ -148,7 +148,6 @@ mod tests {
         build_query_execution_card, build_query_execution_query_row,
         QUERY_ROW_LABEL_CHARACTER_BUDGET, truncate_connection_and_query_label,
     };
-    use std::sync::OnceLock;
     use relm4::gtk;
     use relm4::gtk::prelude::*;
     use crate::query_execution::{
@@ -201,17 +200,8 @@ mod tests {
         false
     }
 
-    /// Initializes GTK once for the widget tests in this module.
-    fn ensure_gtk_initialized() {
-        static GTK_INIT: OnceLock<()> = OnceLock::new();
-        GTK_INIT.get_or_init(|| {
-            gtk::init().expect("GTK should initialize for query execution card tests");
-        });
-    }
-
-    #[test]
+    #[gtk::test]
     fn build_query_execution_card_renders_the_title_and_connection_rows() {
-        ensure_gtk_initialized();
         let batch = QueryExecutionBatchViewModelV1 {
             headline: String::from("Fetching Data"),
             status_message: String::from("Running queries..."),

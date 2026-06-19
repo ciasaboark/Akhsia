@@ -14,10 +14,12 @@ mod query_execution_card;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
+use self::query_execution_card::build_query_execution_card;
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
+use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
     ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
@@ -126,8 +128,6 @@ pub(crate) struct WorkspaceHostComponent {
     overlay_box: gtk::Box,
     overlay_headline_label: gtk::Label,
     overlay_progress_row: gtk::Box,
-    overlay_spinner: gtk::Spinner,
-    overlay_detail_label: gtk::Label,
     overlay_footer: gtk::Box,
     edit_query_button: gtk::Button,
     manage_prompts_button: gtk::Button,
@@ -306,19 +306,6 @@ impl SimpleComponent for WorkspaceHostComponent {
         let overlay_progress_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         overlay_progress_row.set_halign(gtk::Align::Center);
 
-        let overlay_spinner = gtk::Spinner::new();
-        overlay_spinner.set_spinning(true);
-        overlay_progress_row.append(&overlay_spinner);
-
-        let overlay_detail_label = gtk::Label::new(None);
-        overlay_detail_label.add_css_class("workspace-overlay-detail");
-        overlay_detail_label.set_wrap(true);
-        overlay_detail_label.set_justify(gtk::Justification::Left);
-        overlay_detail_label.set_selectable(true);
-        overlay_detail_label.set_xalign(0.0);
-        overlay_detail_label.set_halign(gtk::Align::Start);
-        overlay_detail_label.set_max_width_chars(100);
-        overlay_progress_row.append(&overlay_detail_label);
         overlay_box.append(&overlay_progress_row);
 
         let overlay_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -410,8 +397,6 @@ impl SimpleComponent for WorkspaceHostComponent {
             overlay_box,
             overlay_headline_label,
             overlay_progress_row,
-            overlay_spinner,
-            overlay_detail_label,
             overlay_footer,
             edit_query_button,
             manage_prompts_button,
@@ -607,14 +592,13 @@ impl WorkspaceHostComponent {
         }
         self.overlay_headline_label
             .set_label(&overlay_headline(&self.state));
-        self.overlay_detail_label
-            .set_label(overlay_detail(&self.state));
+        self.overlay_headline_label
+            .set_visible(overlay_headline_visible(&self.state));
+        clear_children(&self.overlay_progress_row);
+        self.overlay_progress_row
+            .append(&build_active_overlay_progress_content(&self.state));
         self.overlay_progress_row
             .set_visible(active_overlay_shows_progress(&self.state));
-        self.overlay_spinner
-            .set_visible(active_overlay_shows_spinner(&self.state));
-        self.overlay_spinner
-            .set_spinning(active_overlay_shows_spinner(&self.state));
         self.overlay_footer
             .set_visible(active_overlay_shows_footer(&self.state));
         self.edit_query_button
@@ -1127,14 +1111,6 @@ fn active_overlay_shows_progress(state: &AppState) -> bool {
     )
 }
 
-/// Returns whether the active overlay should show a busy spinner.
-fn active_overlay_shows_spinner(state: &AppState) -> bool {
-    matches!(
-        state.active_report().map(|report| &report.execution_state),
-        Some(ExecutionState::Running { .. })
-    )
-}
-
 /// Returns whether the active overlay should show the footer at all.
 fn active_overlay_shows_footer(state: &AppState) -> bool {
     state
@@ -1143,8 +1119,13 @@ fn active_overlay_shows_footer(state: &AppState) -> bool {
             ExecutionState::Running { .. } => true,
             ExecutionState::Failed { actions, .. } => !actions.is_empty(),
             _ => false,
-        })
-        .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
+/// Returns whether the overlay headline should remain visible outside the batch card.
+fn overlay_headline_visible(state: &AppState) -> bool {
+    active_overlay_batch_view_model(state).is_none() && active_overlay_shows_progress(state)
 }
 
 /// Returns whether the active overlay should show the Cancel button.
@@ -1157,6 +1138,10 @@ fn active_overlay_shows_cancel(state: &AppState) -> bool {
 
 /// Returns the active overlay headline for progress or failure rendering.
 fn overlay_headline(state: &AppState) -> String {
+    if let Some(batch_state) = active_overlay_batch_view_model(state) {
+        return batch_state.headline.clone();
+    }
+
     match state.active_report().map(|report| &report.execution_state) {
         Some(ExecutionState::Running { headline, .. }) => headline.clone(),
         Some(ExecutionState::Failed { headline, .. }) => headline.clone(),
@@ -1166,11 +1151,58 @@ fn overlay_headline(state: &AppState) -> String {
 
 /// Returns the active overlay detail line.
 fn overlay_detail(state: &AppState) -> &str {
+    if let Some(batch_state) = active_overlay_batch_view_model(state) {
+        return batch_state.status_message.as_str();
+    }
+
     match state.active_report().map(|report| &report.execution_state) {
         Some(ExecutionState::Running { detail, .. }) => detail.as_str(),
         Some(ExecutionState::Failed { message, .. }) => message.as_str(),
         _ => "",
     }
+}
+
+/// Returns the batch view model shown in the execution overlay, if available.
+fn active_overlay_batch_view_model(
+    state: &AppState,
+) -> Option<&QueryExecutionBatchViewModelV1> {
+    state
+        .active_report()
+        .and_then(|report| report.query_execution_batch_state.as_ref())
+}
+
+/// Builds the overlay progress body for the current execution state.
+fn build_active_overlay_progress_content(state: &AppState) -> gtk::Widget {
+    if let Some(batch_state) = active_overlay_batch_view_model(state) {
+        return build_query_execution_card(batch_state);
+    }
+
+    let progress_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    progress_row.set_halign(gtk::Align::Center);
+
+    let spinner = gtk::Spinner::new();
+    spinner.set_spinning(active_overlay_shows_spinner_for_legacy_overlay(state));
+    progress_row.append(&spinner);
+
+    let detail_label = gtk::Label::new(Some(overlay_detail(state)));
+    detail_label.add_css_class("workspace-overlay-detail");
+    detail_label.set_wrap(true);
+    detail_label.set_justify(gtk::Justification::Left);
+    detail_label.set_selectable(true);
+    detail_label.set_xalign(0.0);
+    detail_label.set_halign(gtk::Align::Start);
+    detail_label.set_max_width_chars(100);
+    progress_row.append(&detail_label);
+
+    progress_row.upcast()
+}
+
+/// Returns whether the legacy overlay row should show a spinner.
+fn active_overlay_shows_spinner_for_legacy_overlay(state: &AppState) -> bool {
+    matches!(
+        state.active_report().map(|report| &report.execution_state),
+        Some(ExecutionState::Running { .. })
+    )
 }
 
 /// Returns whether the active overlay should use the error-card styling.
@@ -1858,9 +1890,78 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        PreviewDimensions, changed_query_names_for_query_result_update, scaled_preview_dimensions,
+        PreviewDimensions, changed_query_names_for_query_result_update, overlay_detail,
+        overlay_headline, overlay_headline_visible, scaled_preview_dimensions,
     };
-    use crate::state::{QueryResult, ResultColumn};
+    use crate::query_execution::{
+        QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
+        QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
+        QueryExecutionQueryStatusV1,
+    };
+    use crate::state::{
+        AppState, ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1,
+        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery, ResultColumn,
+    };
+
+    /// Builds one open report with a batch execution state for overlay assertions.
+    fn app_state_with_batch_overlay() -> AppState {
+        let report = ReportDefinition {
+            title: String::from("Workspace Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: Some(String::from("Production DB")),
+            queries: vec![ReportQuery::default_from_legacy(
+                String::from("Generic SQL"),
+                String::from("select 1"),
+                QueryPart::from_query_text(String::from("select 1")),
+                Some(String::from("Production DB")),
+            )],
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let mut open_report = OpenReportState::new(
+            1,
+            report,
+            Some(String::from("Production DB")),
+            None,
+            None,
+            false,
+            std::collections::HashMap::new(),
+        );
+        open_report.execution_state = ExecutionState::Running {
+            headline: String::from("Fetching Data"),
+            detail: String::from("Preparing query batch"),
+        };
+        open_report.query_execution_batch_state = Some(QueryExecutionBatchViewModelV1 {
+            headline: String::from("Fetching Data"),
+            status_message: String::from("Preparing query batch"),
+            connection_sections: vec![QueryExecutionConnectionSectionV1 {
+                connection_name: String::from("Production DB"),
+                status_text: String::from("Connecting to warehouse"),
+                status: QueryExecutionConnectionStatusV1::Opening,
+            }],
+            query_rows: vec![QueryExecutionQueryRowV1 {
+                connection_name: String::from("Production DB"),
+                query_name: String::from("sales_report"),
+                status: QueryExecutionQueryStatusV1::Queued,
+            }],
+        });
+
+        let mut state = AppState::default();
+        state.loaded_reports.push(open_report);
+        state.active_report_id = Some(1);
+        state
+    }
 
     #[test]
     fn preview_dimensions_preserve_aspect_ratio_within_the_maximum_bound() {
@@ -1950,6 +2051,35 @@ mod tests {
             )
             .is_none(),
             "Reusing the same query-result pointer should not retrigger the invalidation hook."
+        );
+    }
+
+    /// Confirms the overlay body swaps to the batch card when a batch view model is present.
+    #[test]
+    fn active_overlay_progress_content_uses_batch_card_when_batch_state_is_present() {
+        /*
+         * The workspace overlay now pulls its status headline and detail text
+         * from the batch view model rather than the old single-query detail
+         * string. That keeps the visible popup state aligned with the new
+         * multi-query execution flow without requiring GTK in this test.
+         */
+        let state = app_state_with_batch_overlay();
+
+        assert!(
+            !overlay_headline_visible(&state),
+            "The batch overlay headline should be hidden because the batch card renders the visible title."
+        );
+        assert!(
+            overlay_headline(&state) == "Fetching Data",
+            "The overlay headline helper should read from the batch view model."
+        );
+        assert!(
+            overlay_detail(&state) == "Preparing query batch",
+            "The overlay detail helper should read the batch status message."
+        );
+        assert!(
+            super::active_overlay_shows_progress(&state),
+            "The execution overlay should still be considered visible while the batch is active."
         );
     }
 }

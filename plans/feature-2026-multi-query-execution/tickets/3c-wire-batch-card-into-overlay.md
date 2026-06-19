@@ -101,10 +101,10 @@ The batch card should come from `OpenReportState.query_execution_batch_state`.
 
 ## Acceptance Criteria
 
-- [ ] The execution popup renders the batch card from `OpenReportState.query_execution_batch_state`.
-- [ ] The popup keeps the same centered overlay placement and footer buttons.
-- [ ] The popup still uses the error-card styling for failures.
-- [ ] The overlay integration test passes.
+- [x] The execution popup renders the batch card from `OpenReportState.query_execution_batch_state`.
+- [x] The popup keeps the same centered overlay placement and footer buttons.
+- [x] The popup still uses the error-card styling for failures.
+- [x] The overlay integration test passes.
 
 ## Out of Scope
 
