@@ -603,7 +603,7 @@ impl ConnectionManager {
                             work_item,
                             host,
                             message,
-                            QueryExecutionFailurePolicyV1::FailBatch,
+                            sqlite::sqlite_failure_policy(),
                         );
                     }
                 }
@@ -612,7 +612,7 @@ impl ConnectionManager {
                         work_item,
                         host,
                         message,
-                        QueryExecutionFailurePolicyV1::FailBatch,
+                        sqlite::sqlite_failure_policy(),
                     );
                 }
             },

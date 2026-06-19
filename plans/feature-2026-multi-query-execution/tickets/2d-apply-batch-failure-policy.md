@@ -104,10 +104,10 @@ After this ticket lands:
 
 ## Acceptance Criteria
 
-- [ ] SQLite failures default to `FailBatch`.
-- [ ] A batch-fatal failure only fails the remaining queries in the same batch.
-- [ ] A separate batch is not affected by the failure.
-- [ ] The batch-failure tests pass.
+- [x] SQLite failures default to `FailBatch`.
+- [x] A batch-fatal failure only fails the remaining queries in the same batch.
+- [x] A separate batch is not affected by the failure.
+- [x] The batch-failure tests pass.
 
 ## Out of Scope
 
