@@ -44,9 +44,9 @@ None expected. This ticket runs existing tests and verification commands only.
 
 ## Acceptance Criteria
 
-- [ ] `cargo test` passes.
-- [ ] `cargo build` passes.
-- [ ] The manual batch-popup UI check passes.
+- [x] `cargo test` passes.
+- [x] `cargo build` passes.
+- [x] The manual batch-popup UI check passes.
 
 ## Out of Scope
 

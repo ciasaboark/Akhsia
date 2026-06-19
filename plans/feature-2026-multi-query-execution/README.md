@@ -124,7 +124,7 @@ Tighten the remaining implementation details called out during code review witho
 
 Run the broad verification pass after the batch execution, UI, mixed-connection cleanup, and error dialog background tickets are complete.
 
-- [ ] `tickets/7a-final-verification.md`
+- [x] `tickets/7a-final-verification.md`
 
 ## Notes
 
