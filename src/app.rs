@@ -445,8 +445,9 @@ mod tests {
         ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
     use crate::query_execution::{
+        QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
         QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1,
-        QueryExecutionQueryStatusV1,
+        QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
     };
     use crate::ui::compute_report_editor_query_diff;
     use std::collections::HashMap;
@@ -614,6 +615,41 @@ mod tests {
         );
     }
 
+    /// Checks that mixed-connection reports keep each query on its saved backend.
+    #[test]
+    fn execution_connection_name_prefers_saved_query_connections_for_mixed_reports() {
+        /*
+         * A report with more than one saved connection must not flatten all
+         * queries onto the footer-selected connection. Each query should keep
+         * the backend it was authored against so mixed Snowflake/SQLite
+         * reports can actually execute both sides.
+         */
+        let report_definition = report_with_queries(vec![
+            connected_report_query("Query 1", "select 1", "Warehouse A"),
+            connected_report_query("Archive", "select 2", "Warehouse B"),
+        ]);
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        assert_eq!(
+            execution_connection_name(&open_report, 0).as_deref(),
+            Some("Warehouse A"),
+            "The first mixed-connection query should still execute on its saved backend."
+        );
+        assert_eq!(
+            execution_connection_name(&open_report, 1).as_deref(),
+            Some("Warehouse B"),
+            "The later mixed-connection query should also execute on its saved backend."
+        );
+    }
+
     /// Checks that saving persists the runtime connection override into queries.
     #[test]
     fn report_definition_for_save_applies_runtime_connection_to_query_entries() {
@@ -650,6 +686,47 @@ mod tests {
                 .iter()
                 .all(|query| query.connection_name.as_deref() == Some("Local")),
             "Every query should persist the runtime footer connection override."
+        );
+    }
+
+    /// Checks that saving preserves mixed per-query connection names.
+    #[test]
+    fn report_definition_for_save_preserves_mixed_query_connections() {
+        /*
+         * Mixed-connection reports must remain mixed on disk. If the save path
+         * blindly rewrites every query to the footer-selected connection, the
+         * next reopen would collapse the Snowflake and SQLite batches into one
+         * backend and the new query batch UI would be misleading.
+         */
+        let report_definition = report_with_queries(vec![
+            connected_report_query("Query 1", "select 1", "Warehouse A"),
+            connected_report_query("Archive", "select 2", "Warehouse B"),
+        ]);
+        let open_report = OpenReportState::new(
+            1,
+            report_definition,
+            Some(String::from("Local")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        let saved_report = report_definition_for_save(&open_report);
+
+        assert!(
+            saved_report.connection_name.is_none(),
+            "Mixed-connection reports should not save a single top-level connection override."
+        );
+        assert_eq!(
+            saved_report.queries[0].connection_name.as_deref(),
+            Some("Warehouse A"),
+            "The first query should keep its saved backend when the report mixes connections."
+        );
+        assert_eq!(
+            saved_report.queries[1].connection_name.as_deref(),
+            Some("Warehouse B"),
+            "The second query should keep its saved backend when the report mixes connections."
         );
     }
 
@@ -922,6 +999,174 @@ mod tests {
                 QueryExecutionConnectionStatusV1::Failed { .. }
             ),
             "The failed connection section should reflect that the batch stopped."
+        );
+    }
+
+    /// Regression test: the popup should surface live progress for a running batch.
+    #[test]
+    fn update_batch_progress_status_updates_the_matching_connection_section() {
+        /*
+         * The batch popup has to look live while the executor is still
+         * working. The headline alone is not enough because the user needs to
+         * see which connection is opening and which one is already running.
+         */
+        let mut batch_state = Some(QueryExecutionBatchViewModelV1 {
+            headline: String::from("Fetching Data"),
+            status_message: String::from("Preparing query batch"),
+            connection_sections: vec![
+                QueryExecutionConnectionSectionV1 {
+                    connection_name: String::from("Warehouse A"),
+                    status_text: String::from("Queued"),
+                    status: QueryExecutionConnectionStatusV1::Closed,
+                },
+                QueryExecutionConnectionSectionV1 {
+                    connection_name: String::from("Warehouse B"),
+                    status_text: String::from("Queued"),
+                    status: QueryExecutionConnectionStatusV1::Closed,
+                },
+            ],
+            query_rows: vec![QueryExecutionQueryRowV1 {
+                connection_name: String::from("Warehouse A"),
+                query_name: String::from("Alpha"),
+                status: QueryExecutionQueryStatusV1::Queued,
+            }],
+        });
+
+        assert!(
+            super::update_batch_progress_status(
+                &mut batch_state,
+                "Warehouse A",
+                String::from("Connecting to warehouse.example.com"),
+                String::from("Connecting to warehouse.example.com"),
+                QueryExecutionConnectionStatusV1::Opening,
+            ),
+            "The connecting update should find the matching connection section."
+        );
+        assert!(
+            super::update_batch_progress_status(
+                &mut batch_state,
+                "Warehouse A",
+                String::from("Running queries..."),
+                String::from("Running queries..."),
+                QueryExecutionConnectionStatusV1::Open,
+            ),
+            "The running update should keep the same connection section in sync."
+        );
+
+        let batch_state = batch_state.expect("The batch popup state should still exist.");
+        assert_eq!(
+            batch_state.status_message,
+            "Running queries...",
+            "The popup-wide status line should follow the latest execution phase."
+        );
+
+        let warehouse_a_section = batch_state
+            .connection_sections
+            .iter()
+            .find(|section| section.connection_name == "Warehouse A")
+            .expect("The matching connection section should still be present.");
+        assert_eq!(
+            warehouse_a_section.status_text,
+            "Running queries...",
+            "The matching connection section should show the active phase text."
+        );
+        assert!(
+            matches!(warehouse_a_section.status, QueryExecutionConnectionStatusV1::Open),
+            "The matching connection section should be marked open while work is still running."
+        );
+
+        let warehouse_b_section = batch_state
+            .connection_sections
+            .iter()
+            .find(|section| section.connection_name == "Warehouse B")
+            .expect("The unrelated connection section should still be present.");
+        assert_eq!(
+            warehouse_b_section.status_text,
+            "Queued",
+            "Other connections in the popup should remain unchanged."
+        );
+        assert!(
+            matches!(warehouse_b_section.status, QueryExecutionConnectionStatusV1::Closed),
+            "Other connections in the popup should remain untouched."
+        );
+    }
+
+    /// Regression test: a successful query should flip only its matching popup row to succeeded.
+    #[test]
+    fn mark_batch_query_row_succeeded_updates_only_the_matching_row() {
+        /*
+         * The popup needs to show one checkmark per completed query while the
+         * rest of the batch keeps spinning. That makes mixed-duration batches
+         * readable when one query finishes before another connection drains.
+         */
+        let mut batch_state = Some(QueryExecutionBatchViewModelV1 {
+            headline: String::from("Fetching Data"),
+            status_message: String::from("Running queries..."),
+            connection_sections: vec![
+                QueryExecutionConnectionSectionV1 {
+                    connection_name: String::from("Warehouse A"),
+                    status_text: String::from("Connecting to warehouse"),
+                    status: QueryExecutionConnectionStatusV1::Opening,
+                },
+                QueryExecutionConnectionSectionV1 {
+                    connection_name: String::from("Warehouse B"),
+                    status_text: String::from("Queued"),
+                    status: QueryExecutionConnectionStatusV1::Closed,
+                },
+            ],
+            query_rows: vec![
+                QueryExecutionQueryRowV1 {
+                    connection_name: String::from("Warehouse A"),
+                    query_name: String::from("Alpha"),
+                    status: QueryExecutionQueryStatusV1::Running,
+                },
+                QueryExecutionQueryRowV1 {
+                    connection_name: String::from("Warehouse A"),
+                    query_name: String::from("Beta"),
+                    status: QueryExecutionQueryStatusV1::Queued,
+                },
+                QueryExecutionQueryRowV1 {
+                    connection_name: String::from("Warehouse B"),
+                    query_name: String::from("Gamma"),
+                    status: QueryExecutionQueryStatusV1::Queued,
+                },
+            ],
+        });
+
+        assert!(
+            super::mark_batch_query_row_succeeded(&mut batch_state, "Warehouse A", "Alpha"),
+            "The matching query row should be found and updated."
+        );
+
+        let batch_state = batch_state.expect("The batch popup state should still exist.");
+        let alpha_row = batch_state
+            .query_rows
+            .iter()
+            .find(|row| row.connection_name == "Warehouse A" && row.query_name == "Alpha")
+            .expect("The matching row should still be present after the update.");
+        assert!(
+            matches!(alpha_row.status, QueryExecutionQueryStatusV1::Succeeded),
+            "The matching row should switch to the succeeded state."
+        );
+
+        let beta_row = batch_state
+            .query_rows
+            .iter()
+            .find(|row| row.connection_name == "Warehouse A" && row.query_name == "Beta")
+            .expect("The later row in the same connection batch should still be present.");
+        assert!(
+            matches!(beta_row.status, QueryExecutionQueryStatusV1::Queued),
+            "The helper should not change unrelated rows in the same connection batch."
+        );
+
+        let gamma_row = batch_state
+            .query_rows
+            .iter()
+            .find(|row| row.connection_name == "Warehouse B" && row.query_name == "Gamma")
+            .expect("The later row in a separate connection batch should still be present.");
+        assert!(
+            matches!(gamma_row.status, QueryExecutionQueryStatusV1::Queued),
+            "The helper should leave other connection batches unchanged."
         );
     }
 }
@@ -3306,6 +3551,13 @@ impl AppModel {
         let mut enqueue_next_query = false;
         match event.update {
             ReportExecutionUpdate::Connecting { host } => {
+                update_batch_progress_status(
+                    &mut report.query_execution_batch_state,
+                    &event.connection_name,
+                    format!("Connecting to {host}"),
+                    format!("Connecting to {host}"),
+                    QueryExecutionConnectionStatusV1::Opening,
+                );
                 report.execution_state = ExecutionState::Running {
                     headline: String::from("Fetching Data"),
                     detail: format!("Connecting to {host} for query \"{query_name}\""),
@@ -3315,6 +3567,13 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::Started { columns } => {
+                update_batch_progress_status(
+                    &mut report.query_execution_batch_state,
+                    &event.connection_name,
+                    String::from("Running queries..."),
+                    String::from("Running queries..."),
+                    QueryExecutionConnectionStatusV1::Open,
+                );
                 self.inflight_results.insert(
                     result_key,
                     QueryResult {
@@ -3329,6 +3588,13 @@ impl AppModel {
                     result.row_count = rows_read;
                     result.rows.extend(rows);
                 }
+                update_batch_progress_status(
+                    &mut report.query_execution_batch_state,
+                    &event.connection_name,
+                    String::from("Running queries..."),
+                    String::from("Running queries..."),
+                    QueryExecutionConnectionStatusV1::Open,
+                );
                 report.execution_state = ExecutionState::Running {
                     headline: String::from("Fetching Data"),
                     detail: format!("Query \"{query_name}\" fetched {rows_read} rows"),
@@ -3358,6 +3624,11 @@ impl AppModel {
                         duration_ms,
                     };
                 }
+                mark_batch_query_row_succeeded(
+                    &mut report.query_execution_batch_state,
+                    &event.connection_name,
+                    &query_name,
+                );
                 report.last_refreshed_at = Some(SystemTime::now());
                 self.inflight_query_indices.remove(&event_key);
                 if self
@@ -3369,12 +3640,26 @@ impl AppModel {
                             && !pending.is_empty()
                     })
                 {
+                    update_batch_progress_status(
+                        &mut report.query_execution_batch_state,
+                        &event.connection_name,
+                        String::from("Fetching remaining queries"),
+                        String::from("Running remaining queries"),
+                        QueryExecutionConnectionStatusV1::Open,
+                    );
                     report.execution_state = ExecutionState::Running {
                         headline: String::from("Fetching Data"),
                         detail: String::from("Fetching remaining queries"),
                     };
                     enqueue_next_query = true;
                 } else {
+                    update_batch_progress_status(
+                        &mut report.query_execution_batch_state,
+                        &event.connection_name,
+                        String::from("Connected"),
+                        String::from("Connected"),
+                        QueryExecutionConnectionStatusV1::Open,
+                    );
                     clear_pending_execution_batches(
                         &mut self.pending_execution_batches,
                         &mut self.pending_execution_connection_order,
@@ -3507,13 +3792,22 @@ fn execution_connection_name(report: &OpenReportState, query_index: usize) -> Op
      * opened, but they must not trap execution on a stale connection after the
      * user has selected a different footer connection.
      */
-    report.active_connection_name.clone().or_else(|| {
-        report
-            .report
-            .queries
-            .get(query_index)
-            .and_then(|query| query.connection_name.clone())
-    })
+    let query_connection_name = report
+        .report
+        .queries
+        .get(query_index)
+        .and_then(|query| query.connection_name.clone())
+        .filter(|connection_name| !connection_name.trim().is_empty());
+
+    if report_has_multiple_query_connections(&report.report) {
+        return query_connection_name.or_else(|| report.report.connection_name.clone());
+    }
+
+    report
+        .active_connection_name
+        .clone()
+        .or(query_connection_name)
+        .or_else(|| report.report.connection_name.clone())
 }
 
 /// Returns the connection label used to group one query into a batch queue.
@@ -3683,6 +3977,54 @@ fn apply_batch_failure_policy_to_view_model(
     })
 }
 
+/// Marks one finished query row as succeeded in the popup view model.
+fn mark_batch_query_row_succeeded(
+    batch_state: &mut Option<QueryExecutionBatchViewModelV1>,
+    connection_name: &str,
+    query_name: &str,
+) -> bool {
+    let Some(batch_state) = batch_state.as_mut() else {
+        return false;
+    };
+
+    let Some(row) = batch_state
+        .query_rows
+        .iter_mut()
+        .find(|row| row.connection_name == connection_name && row.query_name == query_name)
+    else {
+        return false;
+    };
+
+    row.status = QueryExecutionQueryStatusV1::Succeeded;
+    true
+}
+
+/// Updates the batch popup's status line and one matching connection section.
+fn update_batch_progress_status(
+    batch_state: &mut Option<QueryExecutionBatchViewModelV1>,
+    connection_name: &str,
+    status_message: String,
+    section_status_text: String,
+    section_status: QueryExecutionConnectionStatusV1,
+) -> bool {
+    let Some(batch_state) = batch_state.as_mut() else {
+        return false;
+    };
+
+    batch_state.status_message = status_message;
+    let Some(section) = batch_state
+        .connection_sections
+        .iter_mut()
+        .find(|section| section.connection_name == connection_name)
+    else {
+        return false;
+    };
+
+    section.status_text = section_status_text;
+    section.status = section_status;
+    true
+}
+
 /// Returns the saved connection that should initialize one open report session.
 fn initial_report_connection_name(report: &ReportDefinition) -> Option<String> {
     report
@@ -3715,7 +4057,9 @@ fn report_has_known_initial_connection(
 /// Applies the runtime connection override to report fields before saving.
 fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
     let mut report_definition = report.report.clone();
-    if let Some(active_connection_name) = report.active_connection_name.clone() {
+    if report_has_multiple_query_connections(&report.report) {
+        report_definition.connection_name = None;
+    } else if let Some(active_connection_name) = report.active_connection_name.clone() {
         report_definition.connection_name = Some(active_connection_name.clone());
         for query in &mut report_definition.queries {
             query.connection_name = Some(active_connection_name.clone());
@@ -3729,7 +4073,33 @@ fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
         None
     };
     report_definition.sync_legacy_query_fields_from_first_query();
+    if report_has_multiple_query_connections(&report.report) {
+        report_definition.connection_name = None;
+    }
     report_definition
+}
+
+/// Returns whether the report mixes more than one saved query connection.
+fn report_has_multiple_query_connections(report: &ReportDefinition) -> bool {
+    let mut connection_names = HashSet::new();
+
+    for query in &report.queries {
+        let Some(connection_name) = query
+            .connection_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+
+        connection_names.insert(connection_name.to_string());
+        if connection_names.len() > 1 {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Applies saved runtime compatibility fields back to the open report state.

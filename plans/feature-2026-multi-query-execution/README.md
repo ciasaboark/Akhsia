@@ -94,11 +94,19 @@ Replace the single-query execution card with one batch card that shows per-conne
 - [x] `tickets/3c-wire-batch-card-into-overlay.md`
 - [x] `tickets/3d-convert-gtk-tests-to-gtk-test.md`
 
-### Milestone 4: Final verification
+### Milestone 4: Mixed-connection routing and progress cleanup
 
-Run the broad verification pass after the batch execution and UI tickets are complete.
+Keep mixed-connection reports routed to their saved backends, make the failure overlay background opaque, and advance completed query rows to success in the batch popup.
 
-- [ ] `tickets/4a-final-verification.md`
+- [x] `tickets/4a-fix-mixed-connection-execution-and-opaque-error-card.md`
+- [x] `tickets/4b-mark-completed-query-rows-as-succeeded.md`
+- [x] `tickets/4c-update-batch-progress-status-text.md`
+
+### Milestone 5: Final verification
+
+Run the broad verification pass after the batch execution, UI, and mixed-connection cleanup tickets are complete.
+
+- [ ] `tickets/5a-final-verification.md`
 
 ## Notes
 

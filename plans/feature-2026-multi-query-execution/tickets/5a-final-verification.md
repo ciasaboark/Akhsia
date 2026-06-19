@@ -1,14 +1,14 @@
 # Ticket: Final verification for multi-query execution
 
-Depends on: `tickets/1a-add-connection-section-contract.md`, `tickets/1b-add-query-row-contract.md`, `tickets/1c-add-batch-view-model-and-limit.md`, `tickets/1d-add-connection-grouping-helper.md`, `tickets/1e-add-label-truncation-helper.md`, `tickets/2a-partition-execution-into-batches.md`, `tickets/2b-add-connection-batch-queue.md`, `tickets/2c-add-failure-policy-contract.md`, `tickets/2d-apply-batch-failure-policy.md`, `tickets/3a-build-batch-card-shell.md`, `tickets/3b-build-batch-query-rows.md`, `tickets/3c-wire-batch-card-into-overlay.md`
+Depends on: `tickets/1a-add-connection-section-contract.md`, `tickets/1b-add-query-row-contract.md`, `tickets/1c-add-batch-view-model-and-limit.md`, `tickets/1d-add-connection-grouping-helper.md`, `tickets/1e-add-label-truncation-helper.md`, `tickets/2a-partition-execution-into-batches.md`, `tickets/2b-add-connection-batch-queue.md`, `tickets/2c-add-failure-policy-contract.md`, `tickets/2d-apply-batch-failure-policy.md`, `tickets/3a-build-batch-card-shell.md`, `tickets/3b-build-batch-query-rows.md`, `tickets/3c-wire-batch-card-into-overlay.md`, `tickets/3d-convert-gtk-tests-to-gtk-test.md`, `tickets/4a-fix-mixed-connection-execution-and-opaque-error-card.md`, `tickets/4b-mark-completed-query-rows-as-succeeded.md`, `tickets/4c-update-batch-progress-status-text.md`
 
 ## Summary
 
-Run the repository-wide verification pass after the multi-query execution contracts, backend scheduling, and popup UI tickets are complete. This ticket must not add new product behavior.
+Run the repository-wide verification pass after the multi-query execution contracts, backend scheduling, popup UI, and mixed-connection routing fix are complete. This ticket must not add new product behavior.
 
 ## Current Behavior
 
-The milestone implementation tickets will have introduced the new shared contracts, connection-local batching, failure-policy handling, and the batch execution popup. The completed work still needs a broad verification pass to make sure the pieces fit together.
+The plan implementation tickets should have introduced the shared batch contracts, connection-local batching, failure-policy handling, the batch execution popup, and the mixed-connection execution fix. The completed work still needs a broad verification pass to make sure the pieces fit together.
 
 ## Desired Behavior
 
@@ -17,6 +17,7 @@ After this ticket lands:
 - the full `cargo test` suite must pass
 - the project must build successfully
 - a manual UI check must confirm the new batch popup shows the title, connection lines, query rows, and row status icons
+- a mixed-connection report must execute each query against its own saved backend connection
 
 This ticket should not change product behavior. It only runs the broader verification pass for the completed plan.
 
@@ -67,7 +68,7 @@ Run these checks after all prior tickets in the plan are complete:
    - Expect the command to exit successfully.
 
 3. Perform the manual UI check:
-   - Start the application with `cargo run`.
+   - Start the application with `cargo run --bin akhsia`.
    - Open a report that uses at least two saved database connections.
    - Trigger report execution.
    - Confirm the popup shows the `Fetching Data` title.
@@ -75,6 +76,7 @@ Run these checks after all prior tickets in the plan are complete:
    - Confirm the popup shows one row per query.
    - Confirm long connection names are truncated before long query names.
    - Confirm queued and running rows show a spinner, succeeded rows show a green checkmark icon, and failed rows show a red x icon.
+   - Confirm mixed-connection reports execute each query on its own backend connection.
    - Expect the popup to match the batch-card layout described in the earlier tickets.
 
 If any verification step fails, only fix failures using changes explicitly allowed by this ticket. If the fix appears to require changing files, behavior, tests, or configuration outside this ticket, stop and notify the user instead of expanding the scope.
