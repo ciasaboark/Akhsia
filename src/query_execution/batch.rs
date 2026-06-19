@@ -133,40 +133,31 @@ pub(crate) fn truncate_connection_and_query_label(
     let mut conn_name = connection_name.to_string();
     let mut query_name = query_name.to_string();
 
-    // Calculate initial total length
     let mut total_length = conn_name.len() + query_name.len();
 
-    // Helper to check if a string needs truncation (more than 10 chars)
-    let needs_truncation = |s: &str| s.len() > 10;
-
-    // Helper to truncate a string with ellipsis
     let truncate_with_ellipsis = |s: &mut String| {
-        if s.len() > 13 { // 10 chars + "..."
+        if s.len() > 13 {
             s.truncate(10);
             s.push_str("...");
         }
     };
 
-    // Step 1: Truncate connection name first until it's at 10 chars or fits
     while total_length > available_character_budget && conn_name.len() > 13 {
         truncate_with_ellipsis(&mut conn_name);
         total_length = conn_name.len() + query_name.len();
     }
 
-    // Step 2: Truncate query name until it's at 10 chars or fits
     while total_length > available_character_budget && query_name.len() > 13 {
         truncate_with_ellipsis(&mut query_name);
         total_length = conn_name.len() + query_name.len();
     }
 
-    // Step 3: Alternate truncation between connection and query when both are at 10 chars
-    let mut alternate = true; // Start with connection
+    let mut alternate = true;
     while total_length > available_character_budget {
-        let conn_at_min = conn_name.len() <= 13; // 10 + "..."
+        let conn_at_min = conn_name.len() <= 13;
         let query_at_min = query_name.len() <= 13;
 
         if conn_at_min && query_at_min {
-            // Both at minimum, can't truncate further
             break;
         }
 
@@ -175,7 +166,6 @@ pub(crate) fn truncate_connection_and_query_label(
         } else if !query_at_min {
             truncate_with_ellipsis(&mut query_name);
         } else {
-            // Only one side can be truncated
             if !conn_at_min {
                 truncate_with_ellipsis(&mut conn_name);
             } else if !query_at_min {
@@ -187,10 +177,12 @@ pub(crate) fn truncate_connection_and_query_label(
         alternate = !alternate;
     }
 
+    let display_text = format!("{} {}", conn_name, query_name);
+
     QueryExecutionBatchLabelV1 {
-        connection_name: conn_name.clone(),
-        query_name: query_name.clone(),
-        display_text: format!("{} {}", conn_name, query_name),
+        connection_name: conn_name,
+        query_name,
+        display_text,
     }
 }
 

@@ -55,9 +55,9 @@ None. Existing unit tests in `src/query_execution/batch.rs` already cover the he
 
 ## Acceptance Criteria
 
-- [ ] The helper no longer clones the truncated strings when building the return value.
-- [ ] The helper still truncates connection names before query names.
-- [ ] The existing label formatting behavior remains unchanged.
+- [x] The helper no longer clones the truncated strings when building the return value.
+- [x] The helper still truncates connection names before query names.
+- [x] The existing label formatting behavior remains unchanged.
 
 ## Out of Scope
 
