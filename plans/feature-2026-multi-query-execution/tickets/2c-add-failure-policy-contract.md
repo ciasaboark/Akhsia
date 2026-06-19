@@ -4,13 +4,13 @@ Depends on: `tickets/1c-add-batch-view-model-and-limit.md`
 
 ## Summary
 
-Add the shared failure-policy contract that lets the backend tell the app whether one query failure should fail only the current query or the rest of the current batch. This ticket also adds the ODBC classification helper that fails closed when the driver does not provide enough severity information.
+Add the shared failure-policy contract that lets the backend tell the app whether one query failure should fail only the current query or the rest of the current batch. This ticket also adds the ODBC classification helper and the private ODBC failure wrapper used to carry both the failure message and the policy.
 
 The current codebase still reports failures without a shared batch-scope policy. Later backend and app tickets need a concrete failure-policy enum so they can keep one connection batch isolated from the rest of the report execution.
 
 ## Current Behavior
 
-`ReportExecutionUpdate::Failed` still carries only a host and message. The app cannot distinguish between a query-local failure and a batch-fatal failure. The ODBC layer also does not expose a shared helper that turns driver diagnostics into a batch failure policy.
+`ReportExecutionUpdate::Failed` still carries only a host and message. The app cannot distinguish between a query-local failure and a batch-fatal failure. The ODBC layer also does not expose a shared helper that turns driver diagnostics into a batch failure policy, and it does not yet return a structured failure wrapper containing that policy.
 
 ## Desired Behavior
 
@@ -32,7 +32,8 @@ After this ticket lands:
 - `src/query_execution/odbc.rs`
   1. Add `classify_odbc_failure_policy`.
   2. Make the helper fail closed to `FailBatch` when severity is unavailable or unclear.
-  3. Add a targeted unit test for the classification helper.
+  3. Add the private `OdbcExecutionFailureV1` wrapper used to carry the message and policy together.
+  4. Add targeted unit tests for the classification helper.
 
 ### Types, Classes, and Functions
 
@@ -59,6 +60,16 @@ After this ticket lands:
     - `FailBatch` when the severity is missing, unclear, or connection-level.
   - Behavior:
     - Fail closed when the driver cannot classify the error precisely.
+
+- `OdbcExecutionFailureV1` in `src/query_execution/odbc.rs`
+  - Kind: struct
+  - Signature: `struct OdbcExecutionFailureV1 { ... }`
+  - Visibility/export: private to the module
+  - Fields:
+    - `message: String`
+    - `failure_policy: QueryExecutionFailurePolicyV1`
+  - Behavior:
+    - Carries an ODBC failure message together with the policy needed by later batch-failure propagation.
 
 #### Update
 
@@ -91,6 +102,20 @@ After this ticket lands:
   - Existing behavior to preserve:
     - Existing ODBC success and row streaming behavior stays intact.
 
+- Test file: `src/query_execution/odbc.rs`
+  - Test name: `classify_odbc_failure_policy_treats_syntax_errors_as_query_local`
+  - Test type: unit
+  - Setup:
+    - Build or stub one driver error case with a query syntax SQLSTATE such as `42000`.
+  - Action:
+    - Call `classify_odbc_failure_policy`.
+  - Expect:
+    - The helper returns `QueryExecutionFailurePolicyV1::FailOnlyThisQuery`.
+  - Mocks/fixtures:
+    - A minimal ODBC diagnostic fixture or a deterministic test double.
+  - Existing behavior to preserve:
+    - Existing ODBC success and row streaming behavior stays intact.
+
 ## Implementation Instructions
 
 1. Add the batch failure-policy enum to the shared query-execution contract.
@@ -100,10 +125,10 @@ After this ticket lands:
 
 ## Acceptance Criteria
 
-- [ ] Failure updates carry an explicit batch failure policy.
-- [ ] Unknown ODBC failure severity defaults to `FailBatch`.
-- [ ] The policy enum is shared across the backend and app layers.
-- [ ] The ODBC policy-classification test passes.
+- [x] Failure updates carry an explicit batch failure policy.
+- [x] Unknown ODBC failure severity defaults to `FailBatch`.
+- [x] The policy enum is shared across the backend and app layers.
+- [x] The ODBC policy-classification test passes.
 
 ## Out of Scope
 

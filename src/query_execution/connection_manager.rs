@@ -9,7 +9,9 @@ use crate::state::{ConnectionProfile, ConnectionType};
 
 use super::odbc;
 use super::sqlite;
-use super::{ExecutableQuery, ReportExecutionEvent, ReportExecutionUpdate};
+use super::{
+    ExecutableQuery, QueryExecutionFailurePolicyV1, ReportExecutionEvent, ReportExecutionUpdate,
+};
 
 const CONNECT_RETRY_LIMIT: u32 = 2;
 const CONNECT_RETRY_BACKOFF: Duration = Duration::from_millis(150);
@@ -597,11 +599,21 @@ impl ConnectionManager {
                         work_item.query_index,
                     );
                     if let Err(message) = result {
-                        self.send_batch_failure_event(work_item, host, message);
+                        self.send_batch_failure_event(
+                            work_item,
+                            host,
+                            message,
+                            QueryExecutionFailurePolicyV1::FailBatch,
+                        );
                     }
                 }
                 Err(message) => {
-                    self.send_batch_failure_event(work_item, host, message);
+                    self.send_batch_failure_event(
+                        work_item,
+                        host,
+                        message,
+                        QueryExecutionFailurePolicyV1::FailBatch,
+                    );
                 }
             },
             ConnectionType::Odbc => match odbc::connect(connection_profile) {
@@ -615,12 +627,22 @@ impl ConnectionManager {
                         &work_item.connection_name,
                         work_item.query_index,
                     );
-                    if let Err(message) = result {
-                        self.send_batch_failure_event(work_item, host, message);
+                    if let Err(error) = result {
+                        self.send_batch_failure_event(
+                            work_item,
+                            host,
+                            error.message,
+                            error.failure_policy,
+                        );
                     }
                 }
                 Err(message) => {
-                    self.send_batch_failure_event(work_item, host, message);
+                    self.send_batch_failure_event(
+                        work_item,
+                        host,
+                        message,
+                        QueryExecutionFailurePolicyV1::FailBatch,
+                    );
                 }
             },
         }
@@ -632,13 +654,18 @@ impl ConnectionManager {
         work_item: &ConnectionQueryWorkItemV1,
         host: String,
         message: String,
+        failure_policy: QueryExecutionFailurePolicyV1,
     ) {
         let _ = work_item.response_sender.send(ReportExecutionEvent {
             report_id: work_item.report_id,
             execution_token: work_item.execution_token,
             connection_name: work_item.connection_name.clone(),
             query_index: work_item.query_index,
-            update: ReportExecutionUpdate::Failed { host, message },
+            update: ReportExecutionUpdate::Failed {
+                host,
+                message,
+                failure_policy,
+            },
         });
     }
 
@@ -683,6 +710,7 @@ impl ConnectionManager {
                 update: ReportExecutionUpdate::Failed {
                     host: host.clone(),
                     message: message.clone(),
+                    failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
                 },
             });
         }
@@ -793,7 +821,11 @@ impl StatefulBackend {
                 execution_token: work_item.execution_token,
                 connection_name: work_item.connection_name.clone(),
                 query_index: work_item.query_index,
-                update: ReportExecutionUpdate::Failed { host, message },
+                update: ReportExecutionUpdate::Failed {
+                    host,
+                    message,
+                    failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                },
             });
             return;
         }
@@ -842,7 +874,11 @@ impl StatefulBackend {
                     execution_token: work_item.execution_token,
                     connection_name: work_item.connection_name.clone(),
                     query_index: work_item.query_index,
-                    update: ReportExecutionUpdate::Failed { host, message },
+                    update: ReportExecutionUpdate::Failed {
+                        host,
+                        message,
+                        failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                    },
                 });
             }
         }
@@ -905,6 +941,7 @@ impl StatefulBackend {
         connection_name: &str,
         query_index: usize,
     ) -> Result<usize, String> {
+        let target = super::connection_target_label(connection_profile);
         match self {
             StatefulBackend::Sqlite { connection } => sqlite::execute_query_on_connection(
                 connection
@@ -916,23 +953,23 @@ impl StatefulBackend {
                 execution_token,
                 connection_name,
                 query_index,
-            ),
-            StatefulBackend::Odbc { connection } => odbc::execute_query_on_connection(
-                connection
-                    .as_ref()
-                    .ok_or_else(|| String::from("ODBC connection is not established."))?,
-                query,
-                sender,
-                report_id,
-                execution_token,
-                connection_name,
-                query_index,
-            ),
+            )
+            .map_err(|error| format!("{error} ({target})")),
+            StatefulBackend::Odbc { connection } => {
+                odbc::execute_query_on_connection(
+                    connection
+                        .as_ref()
+                        .ok_or_else(|| String::from("ODBC connection is not established."))?,
+                    query,
+                    sender,
+                    report_id,
+                    execution_token,
+                    connection_name,
+                    query_index,
+                )
+                .map_err(|error| format!("{} ({target})", error.message))
+            }
         }
-        .map_err(|error| {
-            let target = super::connection_target_label(connection_profile);
-            format!("{error} ({target})")
-        })
     }
 
     /// Drops any live backend handle so the next query reconnects.
@@ -1003,6 +1040,7 @@ fn timeout_event(
         update: ReportExecutionUpdate::Failed {
             host: super::connection_target_label(connection_profile),
             message: String::from("Query timed out before it could complete."),
+            failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
         },
     }
 }

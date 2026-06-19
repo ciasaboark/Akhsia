@@ -82,7 +82,7 @@ Split report execution into connection-local batches, enforce the per-connection
 
 - [x] `tickets/2a-partition-execution-into-batches.md`
 - [x] `tickets/2b-add-connection-batch-queue.md`
-- [ ] `tickets/2c-add-failure-policy-contract.md`
+- [x] `tickets/2c-add-failure-policy-contract.md`
 - [ ] `tickets/2d-apply-batch-failure-policy.md`
 
 ### Milestone 3: Batch progress popup UI

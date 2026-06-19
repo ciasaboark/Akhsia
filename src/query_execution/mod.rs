@@ -22,6 +22,15 @@ pub(crate) use parameters::{
 };
 pub(crate) use schedule::{initial_query_execution_order, refresh_query_execution_order};
 
+/// Describes whether one query failure should stop only the current query or the rest of its batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryExecutionFailurePolicyV1 {
+    /// Fail only the current query and allow later queries in the same batch to continue.
+    FailOnlyThisQuery,
+    /// Fail the remainder of the current batch.
+    FailBatch,
+}
+
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]
 pub(crate) struct ReportExecutionEvent {
@@ -72,6 +81,8 @@ pub(crate) enum ReportExecutionUpdate {
         host: String,
         /// User-facing failure text.
         message: String,
+        /// Policy telling the app whether later queued queries in this batch must fail too.
+        failure_policy: QueryExecutionFailurePolicyV1,
     },
     /// Reports that the query was cancelled without treating it as a report error.
     QueryCancelled,
