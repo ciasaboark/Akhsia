@@ -8,9 +8,10 @@ mod schedule;
 pub(crate) mod sqlite;
 
 pub(crate) use batch::{
-    QueryExecutionBatchViewModelV1, QueryExecutionConnectionGroupV1,
-    QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1,
-    QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
+    QueryExecutionBatchLabelV1, QueryExecutionBatchViewModelV1,
+    QueryExecutionConnectionGroupV1, QueryExecutionConnectionSectionV1,
+    QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
+    QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
     DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, group_queries_by_connection,
 };
 pub(crate) use connection_manager::{

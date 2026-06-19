@@ -103,12 +103,12 @@ The row builder must use the shared label truncation helper instead of re-implem
 
 ## Acceptance Criteria
 
-- [ ] The batch card shows one query row per query.
-- [ ] Query labels are truncated before they collide with the status icon.
-- [ ] Queued and running rows show a spinner.
-- [ ] Successful rows show a green checkmark icon.
-- [ ] Failed rows show a red x icon.
-- [ ] The row icon tests pass.
+- [x] The batch card shows one query row per query.
+- [x] Query labels are truncated before they collide with the status icon.
+- [x] Queued and running rows show a spinner.
+- [x] Successful rows show a green checkmark icon.
+- [x] Failed rows show a red x icon.
+- [x] The row icon tests pass.
 
 ## Out of Scope
 
