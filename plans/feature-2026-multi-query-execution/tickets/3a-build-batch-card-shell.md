@@ -89,9 +89,9 @@ This ticket only covers the card shell and the connection rows. It must not add 
 
 ## Acceptance Criteria
 
-- [ ] The batch card shows the title `Fetching Data`.
-- [ ] The batch card shows one connection line per connection section.
-- [ ] The card shell test passes.
+- [x] The batch card shows the title `Fetching Data`.
+- [x] The batch card shows one connection line per connection section.
+- [x] The card shell test passes.
 
 ## Out of Scope
 

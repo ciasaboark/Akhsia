@@ -10,6 +10,7 @@ use relm4::prelude::*;
 
 mod common;
 pub(crate) mod page_layout;
+mod query_execution_card;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};

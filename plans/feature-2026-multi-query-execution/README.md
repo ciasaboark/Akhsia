@@ -89,7 +89,7 @@ Split report execution into connection-local batches, enforce the per-connection
 
 Replace the single-query execution card with one batch card that shows per-connection status lines and per-query status rows.
 
-- [ ] `tickets/3a-build-batch-card-shell.md`
+- [x] `tickets/3a-build-batch-card-shell.md`
 - [ ] `tickets/3b-build-batch-query-rows.md`
 - [ ] `tickets/3c-wire-batch-card-into-overlay.md`
 
