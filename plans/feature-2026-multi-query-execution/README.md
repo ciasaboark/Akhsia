@@ -111,11 +111,20 @@ Make the remaining query-related error dialogs and the batch error overlay use a
 - [x] `tickets/5c-apply-error-dialog-background-to-sql-validation-popup.md`
 - [x] `tickets/5d-make-batch-error-overlay-opaque.md`
 
-### Milestone 6: Final verification
+### Milestone 6: Cleanup and polish
+
+Tighten the remaining implementation details called out during code review without changing user-facing behavior.
+
+- [ ] `tickets/6a-simplify-label-truncation-helper.md`
+- [ ] `tickets/6b-remove-noop-report-borrows.md`
+- [ ] `tickets/6c-flatten-batch-failure-policy-flow.md`
+- [ ] `tickets/6d-reduce-batch-queue-locking.md`
+
+### Milestone 7: Final verification
 
 Run the broad verification pass after the batch execution, UI, mixed-connection cleanup, and error dialog background tickets are complete.
 
-- [ ] `tickets/6a-final-verification.md`
+- [ ] `tickets/7a-final-verification.md`
 
 ## Notes
 
