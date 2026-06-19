@@ -35,6 +35,8 @@ use crate::prompt_validation::{
 use crate::query_execution::{
     ConnectionManager, ReportExecutionEvent, ReportExecutionUpdate, build_executable_query,
     build_executable_query_for_query, initial_query_execution_order, refresh_query_execution_order,
+    QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
+    QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
 };
 use crate::report_storage::{
     PersistedReportPreview, import_report, normalize_report_path, save_report,
@@ -277,7 +279,8 @@ pub(crate) struct AppModel {
     mouse_zoom_scroll_accumulator: f64,
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
     inflight_query_indices: HashMap<(u64, u64), usize>,
-    pending_execution_batches: HashMap<(u64, u64), VecDeque<usize>>,
+    pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
+    pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
 }
 
@@ -432,13 +435,15 @@ enum UnsafeReportReason {
 #[cfg(test)]
 mod tests {
     use super::{
-        execution_connection_name, missing_query_connection_for_report, report_definition_for_save,
-        report_sql_text_for_review, unsafe_statement_names_for_report,
+        execution_connection_name, missing_query_connection_for_report,
+        partition_report_execution_batches, report_definition_for_save, report_sql_text_for_review,
+        unsafe_statement_names_for_report,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
         ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
     };
+    use crate::query_execution::QueryExecutionQueryStatusV1;
     use crate::ui::compute_report_editor_query_diff;
     use std::collections::HashMap;
 
@@ -734,6 +739,71 @@ mod tests {
         assert!(diff.removed_query_names.is_empty());
         assert!(diff.edited_query_names.is_empty());
     }
+
+    /// Regression test: Verify report execution partitions queries by connection before dispatch.
+    #[test]
+    fn start_report_execution_partitions_queries_by_connection_before_dispatch() {
+        /*
+         * The scheduler still computes one linear execution order, but the
+         * runtime must hand the worker layer connection-local batches so the
+         * later concurrency work can run safely per database.
+         */
+        let report = report_with_queries(vec![
+            connected_report_query("Alpha", "select 1", "Warehouse B"),
+            connected_report_query("Beta", "select 2", "Warehouse A"),
+            connected_report_query("Gamma", "select 3", "Warehouse B"),
+        ]);
+        let open_report = OpenReportState::new(
+            1,
+            report,
+            None,
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+
+        let (connection_order, pending_batches, batch_view_model) =
+            partition_report_execution_batches(&open_report, &[0, 1, 2]);
+
+        assert_eq!(
+            connection_order.into_iter().collect::<Vec<_>>(),
+            vec![String::from("Warehouse B"), String::from("Warehouse A")],
+            "Connections should keep the first-seen order from the scheduler output."
+        );
+        assert_eq!(
+            pending_batches
+                .get("Warehouse B")
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![0, 2],
+            "The first connection batch should preserve the scheduler order within that connection."
+        );
+        assert_eq!(
+            pending_batches
+                .get("Warehouse A")
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![1],
+            "The second connection batch should preserve its query order."
+        );
+        assert_eq!(
+            batch_view_model.connection_sections.len(),
+            2,
+            "The seeded batch view model should include one status section per connection."
+        );
+        assert!(
+            batch_view_model
+                .query_rows
+                .iter()
+                .all(|row| matches!(row.status, QueryExecutionQueryStatusV1::Queued)),
+            "All seeded batch rows should begin in the queued state before the first worker update."
+        );
+    }
 }
 
 #[relm4::component(pub(crate))]
@@ -805,6 +875,7 @@ impl SimpleComponent for AppModel {
             inflight_results: HashMap::new(),
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
+            pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
         };
         let widgets = view_output!();
@@ -2154,11 +2225,11 @@ impl AppModel {
 
     /// Cancels one in-flight execution logically so later worker updates are ignored.
     fn cancel_report_execution(&mut self, report_id: u64) {
-        let Some(report) = self
+        let Some(report_index) = self
             .state
             .loaded_reports
-            .iter_mut()
-            .find(|report| report.id == report_id)
+            .iter()
+            .position(|report| report.id == report_id)
         else {
             return;
         };
@@ -2168,13 +2239,19 @@ impl AppModel {
          * The worker may continue briefly, but any later updates will no longer
          * match the active token and will therefore be ignored.
          */
-        report.active_execution_token = None;
         self.inflight_results
             .retain(|(existing_report_id, _, _), _| *existing_report_id != report_id);
         self.inflight_query_indices
             .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
-        self.pending_execution_batches
-            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
+        clear_pending_execution_batches(
+            &mut self.pending_execution_batches,
+            &mut self.pending_execution_connection_order,
+            &mut self.state.loaded_reports[report_index].query_execution_batch_state,
+            report_id,
+            None,
+        );
+        let report = &mut self.state.loaded_reports[report_index];
+        report.active_execution_token = None;
         report.execution_state = if let Some(result) = report.active_query_result() {
             ExecutionState::Succeeded {
                 row_count: result.row_count,
@@ -2742,22 +2819,37 @@ impl AppModel {
             initial_query_execution_order(query_count)
         };
 
+        let (connection_order, connection_batches, batch_view_model) = {
+            let report = &self.state.loaded_reports[report_index];
+            partition_report_execution_batches(report, &execution_order)
+        };
+
         self.inflight_results
             .retain(|(existing_report_id, _, _), _| *existing_report_id != report_id);
         self.inflight_query_indices
             .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
-        self.pending_execution_batches
-            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
-        self.pending_execution_batches.insert(
-            (report_id, execution_token),
-            execution_order.into_iter().collect(),
+        clear_pending_execution_batches(
+            &mut self.pending_execution_batches,
+            &mut self.pending_execution_connection_order,
+            &mut self.state.loaded_reports[report_index].query_execution_batch_state,
+            report_id,
+            Some(execution_token),
         );
+        self.pending_execution_connection_order
+            .insert((report_id, execution_token), connection_order);
+        for (connection_name, connection_queue) in connection_batches {
+            self.pending_execution_batches.insert(
+                (report_id, execution_token, connection_name),
+                connection_queue,
+            );
+        }
 
         self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
         self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
             headline: String::from("Fetching Data"),
             detail: String::from("Preparing query batch"),
         };
+        self.state.loaded_reports[report_index].query_execution_batch_state = Some(batch_view_model);
         self.sync_shell_state();
         self.sync_accelerators();
 
@@ -2771,9 +2863,37 @@ impl AppModel {
         execution_token: u64,
         sender: &ComponentSender<Self>,
     ) -> bool {
+        let connection_name = {
+            let Some(connection_order) = self
+                .pending_execution_connection_order
+                .get_mut(&(report_id, execution_token))
+            else {
+                return false;
+            };
+
+            loop {
+                let Some(connection_name) = connection_order.front().cloned() else {
+                    return false;
+                };
+                let queue_key = (report_id, execution_token, connection_name.clone());
+                let queue_is_empty = self
+                    .pending_execution_batches
+                    .get(&queue_key)
+                    .is_none_or(VecDeque::is_empty);
+                if queue_is_empty {
+                    connection_order.pop_front();
+                    self.pending_execution_batches.remove(&queue_key);
+                    continue;
+                }
+
+                break connection_name;
+            }
+        };
+
+        let queue_key = (report_id, execution_token, connection_name.clone());
         let Some(query_index) = self
             .pending_execution_batches
-            .get_mut(&(report_id, execution_token))
+            .get_mut(&queue_key)
             .and_then(VecDeque::pop_front)
         else {
             return false;
@@ -2793,19 +2913,6 @@ impl AppModel {
         }
 
         let query_name = report_query_name(&self.state.loaded_reports[report_index], query_index);
-        let Some(connection_name) =
-            execution_connection_name(&self.state.loaded_reports[report_index], query_index)
-        else {
-            self.fail_report_execution_before_enqueue(
-                report_index,
-                execution_token,
-                query_name,
-                String::from("No connection is selected."),
-            );
-            self.sync_shell_state();
-            self.sync_accelerators();
-            return false;
-        };
 
         let Some(connection_profile) = self
             .state
@@ -2865,12 +2972,15 @@ impl AppModel {
 
         let input_sender = sender.input_sender().clone();
         let connection_manager = self.connection_manager.clone();
+        let connection_name_for_sender = connection_name.clone();
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(EXECUTION_START_DELAY_MS),
             move || {
                 let receiver = connection_manager.enqueue_report_execution(
                     report_id,
                     execution_token,
+                    connection_name_for_sender.clone(),
+                    query_index,
                     connection_profile,
                     query,
                 );
@@ -2910,8 +3020,13 @@ impl AppModel {
         message: String,
     ) {
         let report_id = self.state.loaded_reports[report_index].id;
-        self.pending_execution_batches
-            .remove(&(report_id, execution_token));
+        clear_pending_execution_batches(
+            &mut self.pending_execution_batches,
+            &mut self.pending_execution_connection_order,
+            &mut self.state.loaded_reports[report_index].query_execution_batch_state,
+            report_id,
+            Some(execution_token),
+        );
         self.inflight_query_indices
             .remove(&(report_id, execution_token));
         self.inflight_results
@@ -3048,18 +3163,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let event_key = (event.report_id, event.execution_token);
-        let query_index = self
-            .inflight_query_indices
-            .get(&event_key)
-            .copied()
-            .unwrap_or_else(|| {
-                self.state
-                    .loaded_reports
-                    .iter()
-                    .find(|report| report.id == event.report_id)
-                    .map(|report| report.active_query_index)
-                    .unwrap_or(0)
-            });
+        let query_index = event.query_index;
         let result_key = (event.report_id, event.execution_token, query_index);
         let Some(report_index) = self
             .state
@@ -3138,8 +3242,12 @@ impl AppModel {
                 self.inflight_query_indices.remove(&event_key);
                 if self
                     .pending_execution_batches
-                    .get(&event_key)
-                    .is_some_and(|pending| !pending.is_empty())
+                    .iter()
+                    .any(|((existing_report_id, existing_token, _), pending)| {
+                        *existing_report_id == event.report_id
+                            && *existing_token == event.execution_token
+                            && !pending.is_empty()
+                    })
                 {
                     report.execution_state = ExecutionState::Running {
                         headline: String::from("Fetching Data"),
@@ -3147,7 +3255,13 @@ impl AppModel {
                     };
                     enqueue_next_query = true;
                 } else {
-                    self.pending_execution_batches.remove(&event_key);
+                    clear_pending_execution_batches(
+                        &mut self.pending_execution_batches,
+                        &mut self.pending_execution_connection_order,
+                        &mut report.query_execution_batch_state,
+                        event.report_id,
+                        Some(event.execution_token),
+                    );
                     report.active_execution_token = None;
                     report.execution_state = ExecutionState::Succeeded {
                         row_count,
@@ -3163,7 +3277,13 @@ impl AppModel {
             ReportExecutionUpdate::Failed { message, .. } => {
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
-                self.pending_execution_batches.remove(&event_key);
+                clear_pending_execution_batches(
+                    &mut self.pending_execution_batches,
+                    &mut self.pending_execution_connection_order,
+                    &mut report.query_execution_batch_state,
+                    event.report_id,
+                    Some(event.execution_token),
+                );
                 report.active_execution_token = None;
                 report.execution_state = ExecutionState::Failed {
                     headline: String::from("Error Fetching Data"),
@@ -3185,7 +3305,13 @@ impl AppModel {
             ReportExecutionUpdate::QueryCancelled => {
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
-                self.pending_execution_batches.remove(&event_key);
+                clear_pending_execution_batches(
+                    &mut self.pending_execution_batches,
+                    &mut self.pending_execution_connection_order,
+                    &mut report.query_execution_batch_state,
+                    event.report_id,
+                    Some(event.execution_token),
+                );
                 report.active_execution_token = None;
                 report.execution_state = ExecutionState::Idle;
                 if let Some(query_state) = report.query_states.get_mut(query_index) {
@@ -3233,6 +3359,91 @@ fn execution_connection_name(report: &OpenReportState, query_index: usize) -> Op
             .get(query_index)
             .and_then(|query| query.connection_name.clone())
     })
+}
+
+/// Returns the connection label used to group one query into a batch queue.
+fn execution_connection_name_for_batch(report: &OpenReportState, query_index: usize) -> String {
+    execution_connection_name(report, query_index)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| String::from("No connection is selected."))
+}
+
+/// Partitions one report's execution order into connection-local batch queues.
+fn partition_report_execution_batches(
+    report: &OpenReportState,
+    execution_order: &[usize],
+) -> (
+    VecDeque<String>,
+    HashMap<String, VecDeque<usize>>,
+    QueryExecutionBatchViewModelV1,
+) {
+    let mut connection_groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut connection_indices: HashMap<String, usize> = HashMap::new();
+    let mut query_rows = Vec::with_capacity(execution_order.len());
+
+    for &query_index in execution_order {
+        let connection_name = execution_connection_name_for_batch(report, query_index);
+        let connection_group_index = *connection_indices.entry(connection_name.clone()).or_insert_with(|| {
+            connection_groups.push((connection_name.clone(), Vec::new()));
+            connection_groups.len() - 1
+        });
+        connection_groups[connection_group_index]
+            .1
+            .push(query_index);
+        query_rows.push(QueryExecutionQueryRowV1 {
+            connection_name: connection_name.clone(),
+            query_name: report_query_name(report, query_index),
+            status: QueryExecutionQueryStatusV1::Queued,
+        });
+    }
+
+    let mut connection_order = VecDeque::new();
+    let mut pending_batches = HashMap::new();
+    let mut connection_sections = Vec::with_capacity(connection_groups.len());
+
+    for (connection_name, query_indices) in connection_groups {
+        connection_order.push_back(connection_name.clone());
+        pending_batches.insert(connection_name.clone(), query_indices.into_iter().collect());
+        connection_sections.push(QueryExecutionConnectionSectionV1 {
+            connection_name: connection_name.clone(),
+            status_text: String::from("Queued"),
+            status: QueryExecutionConnectionStatusV1::Closed,
+        });
+    }
+
+    (
+        connection_order,
+        pending_batches,
+        QueryExecutionBatchViewModelV1 {
+            headline: String::from("Fetching Data"),
+            status_message: String::from("Preparing query batch"),
+            connection_sections,
+            query_rows,
+        },
+    )
+}
+
+/// Removes all pending queues and batch state for one report execution token.
+fn clear_pending_execution_batches(
+    pending_execution_batches: &mut HashMap<(u64, u64, String), VecDeque<usize>>,
+    pending_execution_connection_order: &mut HashMap<(u64, u64), VecDeque<String>>,
+    query_execution_batch_state: &mut Option<QueryExecutionBatchViewModelV1>,
+    report_id: u64,
+    execution_token: Option<u64>,
+) {
+    pending_execution_batches
+        .retain(|(existing_report_id, existing_token, _), _| {
+            *existing_report_id != report_id
+                || execution_token.is_some_and(|token| *existing_token != token)
+        });
+    if let Some(execution_token) = execution_token {
+        pending_execution_connection_order.remove(&(report_id, execution_token));
+    } else {
+        pending_execution_connection_order.retain(|(existing_report_id, _), _| {
+            *existing_report_id != report_id
+        });
+    }
+    query_execution_batch_state.take();
 }
 
 /// Returns the saved connection that should initialize one open report session.

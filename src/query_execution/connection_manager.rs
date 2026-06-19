@@ -63,6 +63,10 @@ struct QueryWorkItem {
     report_id: u64,
     /// Report execution token used by the UI to discard stale updates.
     execution_token: u64,
+    /// Connection name for the current batch queue.
+    connection_name: String,
+    /// Query index inside the report definition.
+    query_index: usize,
     /// Absolute deadline measured from the original enqueue time.
     deadline: Instant,
     /// Query text and bind parameters to execute.
@@ -91,12 +95,16 @@ impl ConnectionManager {
         &self,
         report_id: u64,
         execution_token: u64,
+        connection_name: String,
+        query_index: usize,
         connection_profile: ConnectionProfile,
         query: ExecutableQuery,
     ) -> Receiver<ReportExecutionEvent> {
         self.enqueue_report_execution_with_timeout(
             report_id,
             execution_token,
+            connection_name,
+            query_index,
             connection_profile,
             query,
             DEFAULT_QUERY_TIMEOUT,
@@ -108,21 +116,32 @@ impl ConnectionManager {
         &self,
         report_id: u64,
         execution_token: u64,
+        connection_name: String,
+        query_index: usize,
         connection_profile: ConnectionProfile,
         query: ExecutableQuery,
         timeout: Duration,
     ) -> Receiver<ReportExecutionEvent> {
         let (response_sender, response_receiver) = mpsc::channel();
         if self.is_removed(connection_profile.id) {
-            let _ = response_sender.send(cancelled_event(report_id, execution_token));
+            let _ = response_sender.send(cancelled_event(
+                report_id,
+                execution_token,
+                &connection_name,
+                query_index,
+            ));
             return response_receiver;
         }
 
         let deadline = Instant::now() + timeout;
         let command_sender = self.worker_sender_for_profile(connection_profile);
+        let fallback_connection_name = connection_name.clone();
+        let fallback_query_index = query_index;
         let work_item = QueryWorkItem {
             report_id,
             execution_token,
+            connection_name,
+            query_index,
             deadline,
             query,
             response_sender,
@@ -134,7 +153,12 @@ impl ConnectionManager {
         {
             // A dead worker is equivalent to a cancelled query from the report's perspective.
             let (fallback_sender, fallback_receiver) = mpsc::channel();
-            let _ = fallback_sender.send(cancelled_event(report_id, execution_token));
+            let _ = fallback_sender.send(cancelled_event(
+                report_id,
+                execution_token,
+                &fallback_connection_name,
+                fallback_query_index,
+            ));
             return fallback_receiver;
         }
 
@@ -307,6 +331,8 @@ fn spawn_connection_worker(
                         let _ = work_item.response_sender.send(cancelled_event(
                             work_item.report_id,
                             work_item.execution_token,
+                            &work_item.connection_name,
+                            work_item.query_index,
                         ));
                     } else {
                         backend.execute(
@@ -346,6 +372,8 @@ impl StatefulBackend {
             let _ = work_item.response_sender.send(timeout_event(
                 work_item.report_id,
                 work_item.execution_token,
+                &work_item.connection_name,
+                work_item.query_index,
                 connection_profile,
             ));
             return;
@@ -355,6 +383,8 @@ impl StatefulBackend {
         let _ = work_item.response_sender.send(ReportExecutionEvent {
             report_id: work_item.report_id,
             execution_token: work_item.execution_token,
+            connection_name: work_item.connection_name.clone(),
+            query_index: work_item.query_index,
             update: ReportExecutionUpdate::Connecting { host: host.clone() },
         });
 
@@ -365,6 +395,8 @@ impl StatefulBackend {
             let _ = work_item.response_sender.send(ReportExecutionEvent {
                 report_id: work_item.report_id,
                 execution_token: work_item.execution_token,
+                connection_name: work_item.connection_name.clone(),
+                query_index: work_item.query_index,
                 update: ReportExecutionUpdate::Failed { host, message },
             });
             return;
@@ -375,6 +407,8 @@ impl StatefulBackend {
             let _ = work_item.response_sender.send(timeout_event(
                 work_item.report_id,
                 work_item.execution_token,
+                &work_item.connection_name,
+                work_item.query_index,
                 connection_profile,
             ));
             return;
@@ -386,6 +420,8 @@ impl StatefulBackend {
             &work_item.response_sender,
             work_item.report_id,
             work_item.execution_token,
+            &work_item.connection_name,
+            work_item.query_index,
         );
         let duration_ms = started_at.elapsed().as_millis() as u64;
 
@@ -394,6 +430,8 @@ impl StatefulBackend {
                 let _ = work_item.response_sender.send(ReportExecutionEvent {
                     report_id: work_item.report_id,
                     execution_token: work_item.execution_token,
+                    connection_name: work_item.connection_name.clone(),
+                    query_index: work_item.query_index,
                     update: ReportExecutionUpdate::Succeeded {
                         host,
                         row_count,
@@ -406,6 +444,8 @@ impl StatefulBackend {
                 let _ = work_item.response_sender.send(ReportExecutionEvent {
                     report_id: work_item.report_id,
                     execution_token: work_item.execution_token,
+                    connection_name: work_item.connection_name.clone(),
+                    query_index: work_item.query_index,
                     update: ReportExecutionUpdate::Failed { host, message },
                 });
             }
@@ -466,6 +506,8 @@ impl StatefulBackend {
         sender: &Sender<ReportExecutionEvent>,
         report_id: u64,
         execution_token: u64,
+        connection_name: &str,
+        query_index: usize,
     ) -> Result<usize, String> {
         match self {
             StatefulBackend::Sqlite { connection } => sqlite::execute_query_on_connection(
@@ -476,6 +518,8 @@ impl StatefulBackend {
                 sender,
                 report_id,
                 execution_token,
+                connection_name,
+                query_index,
             ),
             StatefulBackend::Odbc { connection } => odbc::execute_query_on_connection(
                 connection
@@ -485,6 +529,8 @@ impl StatefulBackend {
                 sender,
                 report_id,
                 execution_token,
+                connection_name,
+                query_index,
             ),
         }
         .map_err(|error| {
@@ -515,6 +561,8 @@ fn drain_cancelled_work(receiver: &Receiver<ConnectionCommand>) {
                 let _ = work_item.response_sender.send(cancelled_event(
                     work_item.report_id,
                     work_item.execution_token,
+                    &work_item.connection_name,
+                    work_item.query_index,
                 ));
             }
             Ok(ConnectionCommand::Connect(response_sender)) => {
@@ -528,10 +576,17 @@ fn drain_cancelled_work(receiver: &Receiver<ConnectionCommand>) {
 }
 
 /// Builds the report-facing event used for query cancellation.
-fn cancelled_event(report_id: u64, execution_token: u64) -> ReportExecutionEvent {
+fn cancelled_event(
+    report_id: u64,
+    execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
+) -> ReportExecutionEvent {
     ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::QueryCancelled,
     }
 }
@@ -540,11 +595,15 @@ fn cancelled_event(report_id: u64, execution_token: u64) -> ReportExecutionEvent
 fn timeout_event(
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
     connection_profile: &ConnectionProfile,
 ) -> ReportExecutionEvent {
     ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::Failed {
             host: super::connection_target_label(connection_profile),
             message: String::from("Query timed out before it could complete."),
@@ -626,6 +685,8 @@ mod tests {
         let receiver = manager.enqueue_report_execution_with_timeout(
             12,
             34,
+            String::from("SQLite 1"),
+            0,
             sqlite_profile(1, "/path/that/should/not/be/opened.sqlite"),
             ExecutableQuery {
                 sql: String::from("select 1"),
@@ -657,6 +718,8 @@ mod tests {
         let receiver = manager.enqueue_report_execution(
             12,
             34,
+            String::from("SQLite 7"),
+            0,
             profile,
             ExecutableQuery {
                 sql: String::from("select 1"),

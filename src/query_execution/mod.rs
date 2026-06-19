@@ -8,9 +8,10 @@ mod schedule;
 pub(crate) mod sqlite;
 
 pub(crate) use batch::{
-    QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
-    QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
-    DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
+    QueryExecutionBatchViewModelV1, QueryExecutionConnectionGroupV1,
+    QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1,
+    QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
+    DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, group_queries_by_connection,
 };
 pub(crate) use connection_manager::ConnectionManager;
 pub(crate) use parameters::{
@@ -25,6 +26,10 @@ pub(crate) struct ReportExecutionEvent {
     pub(crate) report_id: u64,
     /// Execution token used to discard stale background results.
     pub(crate) execution_token: u64,
+    /// Database connection name for this query.
+    pub(crate) connection_name: String,
+    /// Query index within the report.
+    pub(crate) query_index: usize,
     /// Concrete update payload produced by the worker.
     pub(crate) update: ReportExecutionUpdate,
 }

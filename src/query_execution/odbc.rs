@@ -102,10 +102,19 @@ pub(crate) fn execute_query_on_connection(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     if query.params.is_empty() {
         return match connection.execute(&query.sql, ()) {
-            Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+            Ok(Some(cursor)) => read_result_set(
+                cursor,
+                sender,
+                report_id,
+                execution_token,
+                connection_name,
+                query_index,
+            ),
             Ok(None) => Ok(0),
             Err(error) => Err(format!("Unable to execute query: {error}")),
         };
@@ -113,7 +122,14 @@ pub(crate) fn execute_query_on_connection(
 
     let parameters = odbc_parameter_values(&query.params)?;
     match connection.execute(&query.sql, parameters.as_slice()) {
-        Ok(Some(cursor)) => read_result_set(cursor, sender, report_id, execution_token),
+        Ok(Some(cursor)) => read_result_set(
+            cursor,
+            sender,
+            report_id,
+            execution_token,
+            connection_name,
+            query_index,
+        ),
         Ok(None) => Ok(0),
         Err(error) => Err(format!("Unable to execute query: {error}")),
     }
@@ -181,6 +197,8 @@ fn read_result_set(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     let batch_size = 100;
     let max_cell_width = 4096;
@@ -199,6 +217,8 @@ fn read_result_set(
     let _ = sender.send(ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::Started {
             columns: columns.clone(),
         },
@@ -238,6 +258,8 @@ fn read_result_set(
         let _ = sender.send(ReportExecutionEvent {
             report_id,
             execution_token,
+            connection_name: connection_name.to_string(),
+            query_index,
             update: ReportExecutionUpdate::RowsChunk { rows, rows_read },
         });
     }

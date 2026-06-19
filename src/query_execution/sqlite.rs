@@ -18,9 +18,19 @@ pub(crate) fn execute_query(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     let connection = connect(connection_profile)?;
-    execute_query_on_connection(&connection, query, sender, report_id, execution_token)
+    execute_query_on_connection(
+        &connection,
+        query,
+        sender,
+        report_id,
+        execution_token,
+        connection_name,
+        query_index,
+    )
 }
 
 /// Opens a read-only SQLite connection for a saved connection profile.
@@ -42,6 +52,8 @@ pub(crate) fn execute_query_on_connection(
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
 ) -> Result<usize, String> {
     let mut statement = connection
         .prepare(&query.sql)
@@ -59,6 +71,8 @@ pub(crate) fn execute_query_on_connection(
     let _ = sender.send(ReportExecutionEvent {
         report_id,
         execution_token,
+        connection_name: connection_name.to_string(),
+        query_index,
         update: ReportExecutionUpdate::Started {
             columns: columns.clone(),
         },
@@ -95,6 +109,8 @@ pub(crate) fn execute_query_on_connection(
             let _ = sender.send(ReportExecutionEvent {
                 report_id,
                 execution_token,
+                connection_name: connection_name.to_string(),
+                query_index,
                 update: ReportExecutionUpdate::RowsChunk {
                     rows: std::mem::take(&mut pending_rows),
                     rows_read,
@@ -107,6 +123,8 @@ pub(crate) fn execute_query_on_connection(
         let _ = sender.send(ReportExecutionEvent {
             report_id,
             execution_token,
+            connection_name: connection_name.to_string(),
+            query_index,
             update: ReportExecutionUpdate::RowsChunk {
                 rows: pending_rows,
                 rows_read,
@@ -416,7 +434,7 @@ mod tests {
         };
         let (sender, receiver) = mpsc::channel();
 
-        let row_count = execute_query(&profile, &query, &sender, 7, 11)
+        let row_count = execute_query(&profile, &query, &sender, 7, 11, "SQLite Test", 0)
             .expect("SQLite execution should bind prompt parameters and fetch the matching row.");
 
         assert_eq!(
