@@ -117,7 +117,7 @@ Tighten the remaining implementation details called out during code review witho
 
 - [x] `tickets/6a-simplify-label-truncation-helper.md`
 - [x] `tickets/6b-remove-noop-report-borrows.md`
-- [ ] `tickets/6c-flatten-batch-failure-policy-flow.md`
+- [x] `tickets/6c-flatten-batch-failure-policy-flow.md`
 - [ ] `tickets/6d-reduce-batch-queue-locking.md`
 
 ### Milestone 7: Final verification

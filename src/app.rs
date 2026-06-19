@@ -3910,46 +3910,13 @@ fn clear_pending_execution_batches(
     query_execution_batch_state.take();
 }
 
-/// Applies one failure to the batch popup state without changing unrelated connection batches.
-fn apply_batch_failure_policy_to_view_model(
-    report_queries: &[ReportQuery],
-    pending_execution_batches: &mut HashMap<(u64, u64, String), VecDeque<usize>>,
-    query_execution_batch_state: &mut Option<QueryExecutionBatchViewModelV1>,
-    report_id: u64,
-    execution_token: u64,
+/// Updates the connection-section state for one batch failure.
+fn update_batch_failure_connection_section(
+    batch_state: &mut QueryExecutionBatchViewModelV1,
     connection_name: &str,
-    query_name: &str,
     failure_policy: QueryExecutionFailurePolicyV1,
     message: &str,
-) -> bool {
-    let remaining_query_names = if matches!(failure_policy, QueryExecutionFailurePolicyV1::FailBatch)
-    {
-        pending_execution_batches
-            .get(&(report_id, execution_token, connection_name.to_string()))
-            .map(|queue| {
-                queue
-                    .iter()
-                    .filter_map(|query_index| report_queries.get(*query_index))
-                    .map(|query| query.name.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    if matches!(failure_policy, QueryExecutionFailurePolicyV1::FailBatch) {
-        pending_execution_batches.remove(&(report_id, execution_token, connection_name.to_string()));
-    }
-
-    let Some(batch_state) = query_execution_batch_state.as_mut() else {
-        return pending_execution_batches.iter().any(|((existing_report_id, existing_token, _), pending)| {
-            *existing_report_id == report_id
-                && *existing_token == execution_token
-                && !pending.is_empty()
-        });
-    };
-
+) {
     if let Some(section) = batch_state
         .connection_sections
         .iter_mut()
@@ -3968,7 +3935,16 @@ fn apply_batch_failure_policy_to_view_model(
             }
         }
     }
+}
 
+/// Updates the query-row state for one batch failure.
+fn update_batch_failure_query_rows(
+    batch_state: &mut QueryExecutionBatchViewModelV1,
+    connection_name: &str,
+    query_name: &str,
+    is_batch_fatal: bool,
+    remaining_query_names: &[String],
+) {
     for row in &mut batch_state.query_rows {
         if row.connection_name != connection_name {
             continue;
@@ -3976,9 +3952,9 @@ fn apply_batch_failure_policy_to_view_model(
 
         if row.query_name == query_name {
             row.status = QueryExecutionQueryStatusV1::Failed {
-                non_recoverable: matches!(failure_policy, QueryExecutionFailurePolicyV1::FailBatch),
+                non_recoverable: is_batch_fatal,
             };
-        } else if matches!(failure_policy, QueryExecutionFailurePolicyV1::FailBatch)
+        } else if is_batch_fatal
             && remaining_query_names
                 .iter()
                 .any(|remaining_name| remaining_name == &row.query_name)
@@ -3986,6 +3962,57 @@ fn apply_batch_failure_policy_to_view_model(
             row.status = QueryExecutionQueryStatusV1::Skipped;
         }
     }
+}
+
+/// Applies one failure to the batch popup state without changing unrelated connection batches.
+fn apply_batch_failure_policy_to_view_model(
+    report_queries: &[ReportQuery],
+    pending_execution_batches: &mut HashMap<(u64, u64, String), VecDeque<usize>>,
+    query_execution_batch_state: &mut Option<QueryExecutionBatchViewModelV1>,
+    report_id: u64,
+    execution_token: u64,
+    connection_name: &str,
+    query_name: &str,
+    failure_policy: QueryExecutionFailurePolicyV1,
+    message: &str,
+) -> bool {
+    let is_batch_fatal = matches!(failure_policy, QueryExecutionFailurePolicyV1::FailBatch);
+    let batch_key = (report_id, execution_token, connection_name.to_string());
+    let remaining_query_names = if is_batch_fatal {
+        pending_execution_batches
+            .get(&batch_key)
+            .map(|queue| {
+                queue
+                    .iter()
+                    .filter_map(|query_index| report_queries.get(*query_index))
+                    .map(|query| query.name.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if is_batch_fatal {
+        pending_execution_batches.remove(&batch_key);
+    }
+
+    let Some(batch_state) = query_execution_batch_state.as_mut() else {
+        return pending_execution_batches.iter().any(|((existing_report_id, existing_token, _), pending)| {
+            *existing_report_id == report_id
+                && *existing_token == execution_token
+                && !pending.is_empty()
+        });
+    };
+
+    update_batch_failure_connection_section(batch_state, connection_name, failure_policy, message);
+    update_batch_failure_query_rows(
+        batch_state,
+        connection_name,
+        query_name,
+        is_batch_fatal,
+        &remaining_query_names,
+    );
 
     pending_execution_batches.iter().any(|((existing_report_id, existing_token, _), pending)| {
         *existing_report_id == report_id && *existing_token == execution_token && !pending.is_empty()

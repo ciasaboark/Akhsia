@@ -65,9 +65,9 @@ None. Existing `app::tests` already cover the batch-failure behavior and should 
 
 ## Acceptance Criteria
 
-- [ ] The batch failure policy logic is easier to read without changing behavior.
-- [ ] Batch-fatal failures still mark the remainder of the current connection batch as skipped.
-- [ ] Query-specific failures still leave later queries eligible to run.
+- [x] The batch failure policy logic is easier to read without changing behavior.
+- [x] Batch-fatal failures still mark the remainder of the current connection batch as skipped.
+- [x] Query-specific failures still leave later queries eligible to run.
 
 ## Out of Scope
 
