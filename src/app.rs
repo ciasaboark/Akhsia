@@ -61,7 +61,7 @@ use crate::ui::{
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
     show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
-    ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css,
+    blueprint::error_dialog::AkhErrorDialog,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -4862,49 +4862,10 @@ fn unsafe_statement_text_or_examples(unsafe_statements: &[String]) -> String {
 
 /// Shows a simple error dialog for report-open failures.
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
-    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(title)
-        .default_width(460)
-        .default_height(160)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let body = gtk::Label::new(Some(message));
-    body.set_xalign(0.0);
-    body.set_wrap(true);
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let ok_button = gtk::Button::with_label(&trc("dialog.error.ok", "OK"));
-    footer.append(&ok_button);
-
-    root.append(&body);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        ok_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+    AkhErrorDialog::new(message)
+        .with_title(title)
+        .with_button_label(trc("dialog.error.ok", "OK"))
+        .show_modal(parent);
 }
 
 /// Opens the preset/custom zoom dialog used by the View menu.
