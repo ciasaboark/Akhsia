@@ -37,7 +37,19 @@ Use this plan's Blueprint-backed widget pattern as the shared reference for ever
 - Import template children with `gtk::TemplateChild`.
 - Bind templates with `klass.bind_template()` and initialize them with `obj.init_template()`.
 - Keep the widget logic in `mod.rs`, the template in `.blp`, and optional component-local styles in `styles.css`.
+- Write `.blp` files in Blueprint DSL syntax, not XML template markup.
+- Make the Blueprint `template` class name and the `#[template_child]` field ids match exactly.
 - Do not add a custom build.rs pipeline just to compile `.blp` files; the GTK Blueprint feature path handles template compilation for this plan.
+- For GTK-using unit tests in this plan, use `#[gtk::test]` instead of calling `gtk::init()` manually inside the test body.
+- For the smoke-test widget, verify the `.blp` file is actually referenced by the widget implementation; a Relm4 `widget_template` example is not sufficient for this plan.
+
+## Blueprint Widget Organization
+
+Keep Blueprint-backed widgets separate from legacy widgets until this plan explicitly says to flip the directory layout.
+
+- New Blueprint widgets for this plan live under `src/ui/blueprint/`.
+- Legacy widgets stay in their existing locations for now.
+- Later plans may move legacy widgets into `src/ui/legacy/` after enough of the UI has been converted.
 
 ## Instructions for Implementing Agent
 
@@ -84,3 +96,11 @@ Set up the build-time and runtime plumbing needed for Blueprint-backed widgets. 
 
 - [x] `tickets/1a-enable-blueprint-template-pipeline.md`
 - [x] `tickets/1b-blueprint-template-smoke-test.md`
+- [ ] `tickets/1c-correct-blueprint-smoke-test.md`
+
+### Milestone 2: Convert the first reusable dialog widget
+
+Add the first production Blueprint-backed dialog widget and route one existing runtime error dialog through it so the app uses the new layout path during normal execution.
+
+- [x] `tickets/2a-create-akh-error-dialog-widget.md`
+- [x] `tickets/2b-adjust-akh-error-dialog-layout.md`

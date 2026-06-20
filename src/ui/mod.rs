@@ -1,4 +1,5 @@
 mod about_window;
+pub(crate) mod blueprint;
 mod blueprint_pipeline;
 mod blueprint_smoke_test;
 mod desktop_integration;

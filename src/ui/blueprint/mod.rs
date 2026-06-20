@@ -1,0 +1,6 @@
+//! Blueprint-backed UI components used by Akhsia.
+//!
+//! This module is the staging area for production widgets that are being moved
+//! off the legacy imperative GTK layout code and onto Blueprint templates.
+
+pub(crate) mod error_dialog;

@@ -1,0 +1,65 @@
+using Gtk 4.0;
+
+template $AkhErrorDialogContent: Box {
+    orientation: vertical;
+    spacing: 10;
+    margin-top: 16;
+    margin-bottom: 12;
+    margin-start: 16;
+    margin-end: 16;
+
+    Box body_row {
+        orientation: horizontal;
+        spacing: 12;
+        valign: start;
+
+        Image icon_image {
+            visible: false;
+            pixel-size: 48;
+            valign: start;
+            halign: start;
+        }
+
+        Box body_text {
+            orientation: vertical;
+            spacing: 6;
+            hexpand: true;
+            valign: start;
+
+            Label subtitle_label {
+                label: _("Error");
+                visible: false;
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+            }
+
+            Label message_label {
+                label: _("Error message");
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+            }
+        }
+    }
+
+    Box {
+        vexpand: true;
+    }
+
+    Separator {}
+
+    Box button_bar {
+        orientation: horizontal;
+        spacing: 8;
+
+        Box {
+            hexpand: true;
+        }
+
+        Button action_button {
+            label: _("OK");
+            halign: end;
+        }
+    }
+}
