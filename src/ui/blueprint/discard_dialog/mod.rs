@@ -72,7 +72,19 @@ glib::wrapper! {
 impl AkhDiscardDialogContent {
     /// Creates a new dialog content widget backed by the Blueprint template.
     pub(crate) fn new() -> Self {
-        glib::Object::new()
+        let obj: AkhDiscardDialogContent = glib::Object::new();
+        // Add key controller to handle Escape key
+        let cancel_button = obj.cancel_button().clone();
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                cancel_button.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        obj.add_controller(key_controller);
+        obj
     }
 
     /// Sets the optional subtitle shown above the description and message.
@@ -178,6 +190,11 @@ impl AkhDiscardDialogContent {
         &self.imp().extra_content
     }
 
+    /// Emits the cancel clicked signal (used for Escape key handling).
+    pub(crate) fn emit_cancel_clicked(&self) {
+        self.cancel_button().emit_clicked();
+    }
+
     /// Connects the cancel button to the provided callback.
     pub(crate) fn connect_cancel_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.imp().cancel_button.connect_clicked(move |_| callback());
@@ -194,10 +211,9 @@ impl AkhDiscardDialogContent {
     }
 
     /// Connects the Escape key to the cancel callback.
-    pub(crate) fn connect_escape_to_cancel<F: Fn() + 'static>(&self, callback: F) {
-        // For now, just connect the cancel button to the callback
-        // GTK handles Escape key for modal dialogs automatically
-        self.connect_cancel_clicked(callback);
+    pub(crate) fn connect_escape_to_cancel<F: Fn() + 'static>(&self, _callback: F) {
+        // Escape key is handled by the content widget's key controller
+        // This method exists for API compatibility but doesn't need to do anything
     }
 }
 
@@ -226,7 +242,6 @@ impl AkhDiscardDialog {
         window.set_child(Some(&content));
 
         let dialog = Self { window, content };
-        dialog.install_close_handler();
         dialog
     }
 
@@ -344,14 +359,6 @@ impl AkhDiscardDialog {
         self.window.set_modal(true);
         self.window.set_transient_for(Some(parent));
         self.window.present();
-    }
-
-    /// Connects the Escape key to close the dialog.
-    fn install_close_handler(&self) {
-        let window = self.window.clone();
-        self.content.connect_escape_to_cancel(move || {
-            window.close();
-        });
     }
 }
 
