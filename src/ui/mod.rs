@@ -1,4 +1,5 @@
 mod about_window;
+mod blueprint_pipeline;
 mod desktop_integration;
 mod error_dialog;
 mod font_selector;
@@ -41,6 +42,8 @@ pub(crate) use workspace::{
     WorkspaceOutput, action_state_for_state, capabilities_for_state,
 };
 pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
+
+pub(crate) use blueprint_pipeline::init as init_blueprint_pipeline;
 
 /// Identifies shell actions that are already wired in the UI even when they are still stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]
