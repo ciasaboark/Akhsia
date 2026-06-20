@@ -6,6 +6,8 @@ Depends on: `tickets/2d-convert-manage-connections-error-dialog.md`
 
 Add a reusable Blueprint-backed rename dialog widget named `AkhRenameItemDialog` under `src/ui/blueprint/rename_item_dialog/`. This dialog should handle only the generic rename UI shell: optional subtitle, optional description, one text entry prefilled with the current name, and the Cancel/Rename footer buttons.
 
+The public API should use a fluent builder pattern so callers can chain callback hooks like `on_cancel(...)` and `on_rename(...)` before presenting the dialog.
+
 This ticket should not implement duplicate-name validation or any query-specific behavior. The dialog should only collect a replacement name and return it to the caller.
 
 ## Current Behavior
@@ -26,6 +28,7 @@ Required behavior:
 - The dialog must show one text entry prefilled with the current name.
 - The dialog must select all text in the entry when shown.
 - The dialog must show a `Cancel` button and a primary `Rename` button.
+- The dialog must expose fluent callback setters for cancel and rename actions.
 - Pressing `Enter` in the entry must activate the same rename action as clicking the `Rename` button.
 - Clicking `Cancel` must close the dialog without returning a value.
 - Clicking `Rename` must return the current entry text to the caller and then close the dialog.
@@ -64,6 +67,7 @@ Do not route the query rename flow through this widget yet if doing so would req
     - select all entry text after the dialog is shown
     - close on cancel without callback
     - close on rename after callback
+    - expose fluent `on_cancel(...)` and `on_rename(...)` methods that return `Self`
   - Errors/exceptions:
     - Must not throw
   - Usage:
@@ -112,8 +116,9 @@ Do not route the query rename flow through this widget yet if doing so would req
 1. Create a new Blueprint-backed dialog module under `src/ui/blueprint/rename_item_dialog/`.
 2. Keep the widget reusable and generic: title, optional subtitle, optional description, current name, and footer callbacks only.
 3. Use a single text entry, prefilled with the current name, and select all text when the dialog is shown.
-4. Wire the Cancel and Rename buttons so Cancel closes the dialog and Rename returns the entry text to the caller.
-5. Do not change `src/ui/report_editor/query_tab.rs` yet unless the new widget requires a tiny compile fix that is directly part of this dialog module.
+4. Provide fluent `on_cancel(...)` and `on_rename(...)` builder methods so callers can wire the footer actions before showing the dialog.
+5. Wire the Cancel and Rename buttons so Cancel closes the dialog and Rename returns the entry text to the caller.
+6. Do not change `src/ui/report_editor/query_tab.rs` yet unless the new widget requires a tiny compile fix that is directly part of this dialog module.
 
 ## Acceptance Criteria
 

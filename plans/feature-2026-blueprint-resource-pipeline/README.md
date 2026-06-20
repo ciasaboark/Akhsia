@@ -112,3 +112,4 @@ Add the first production Blueprint-backed dialog widget and route one existing r
 Add a reusable Blueprint-backed rename dialog and route the query rename flow through it.
 
 - [x] `tickets/3a-create-akh-rename-item-dialog.md`
+- [x] `tickets/3b-wire-query-rename-dialog.md`
