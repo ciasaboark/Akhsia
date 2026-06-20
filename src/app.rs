@@ -61,6 +61,7 @@ use crate::ui::{
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
     show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
+    blueprint::discard_dialog::AkhDiscardDialog,
     blueprint::error_dialog::AkhErrorDialog,
 };
 
@@ -5044,96 +5045,49 @@ fn show_dirty_report_dialog(
     final_action: PostCloseAction,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Unsaved Changes")
-        .default_width(460)
-        .default_height(170)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let prompt = match &final_action {
-        PostCloseAction::CloseReport(_) => {
-            format!(
-                "The report \"{report_title}\" has unsaved changes. Do you want to save the report before closing it?"
-            )
-        }
-        PostCloseAction::ExitApplication => {
-            format!(
-                "The report \"{report_title}\" has unsaved changes. Do you want to save the report before closing the application?"
-            )
-        }
-    };
-    let message = gtk::Label::new(Some(&prompt));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let discard_button = gtk::Button::with_label("Discard Changes");
-    let save_button = gtk::Button::with_label("Save Changes");
-    footer.append(&cancel_button);
-    footer.append(&discard_button);
-    footer.append(&save_button);
-
-    root.append(&message);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        let input_sender = input_sender.clone();
-        let final_action = final_action.clone();
-        cancel_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveCloseDirtyReport {
+    use std::sync::Arc;
+    
+    let parent_for_closure = parent.clone();
+    let parent_for_show = parent.clone();
+    let report_title = report_title.to_string();
+    let input_sender_cancel = Arc::new(input_sender.clone());
+    let input_sender_discard = Arc::new(input_sender.clone());
+    let input_sender_save = Arc::new(input_sender);
+    let final_action_cancel = Arc::new(final_action.clone());
+    let final_action_discard = Arc::new(final_action.clone());
+    let final_action_save = Arc::new(final_action);
+    
+    AkhDiscardDialog::new("")
+        .with_title("Unsaved Changes")
+        .with_cancel_label("Cancel")
+        .with_discard_label("Discard Changes")
+        .with_save_label("Save Changes")
+        .with_save_button_visible(true)
+        .on_cancel(move || {
+            let final_action = (*final_action_cancel).clone();
+            input_sender_cancel.emit(AppInput::ResolveCloseDirtyReport {
                 report_id,
                 decision: DirtyReportDecision::Cancel,
-                final_action: final_action.clone(),
+                final_action,
             });
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let input_sender = input_sender.clone();
-        let final_action = final_action.clone();
-        discard_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveCloseDirtyReport {
+        })
+        .on_discard(move || {
+            let final_action = (*final_action_discard).clone();
+            input_sender_discard.emit(AppInput::ResolveCloseDirtyReport {
                 report_id,
                 decision: DirtyReportDecision::DiscardChanges,
-                final_action: final_action.clone(),
+                final_action,
             });
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        save_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveCloseDirtyReport {
+        })
+        .on_save(move || {
+            let final_action = (*final_action_save).clone();
+            input_sender_save.emit(AppInput::ResolveCloseDirtyReport {
                 report_id,
                 decision: DirtyReportDecision::SaveChanges,
-                final_action: final_action.clone(),
+                final_action,
             });
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+        })
+        .show_modal(&parent_for_show);
 }
 
 /// Shows the multi-report dirty prompt used when the whole app is closing.
