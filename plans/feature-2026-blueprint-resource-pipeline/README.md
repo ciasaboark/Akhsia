@@ -113,3 +113,12 @@ Add a reusable Blueprint-backed rename dialog and route the query rename flow th
 
 - [x] `tickets/3a-create-akh-rename-item-dialog.md`
 - [x] `tickets/3b-wire-query-rename-dialog.md`
+
+### Milestone 4: Convert the reusable discard dialog family
+
+Add a reusable Blueprint-backed discard dialog and route each existing unsaved-changes flow through it.
+
+- [x] `tickets/4a-create-akh-discard-dialog.md`
+- [ ] `tickets/4b-wire-report-editor-discard-dialog.md`
+- [ ] `tickets/4c-wire-single-report-dirty-dialog.md`
+- [ ] `tickets/4d-wire-exit-dirty-dialog.md`

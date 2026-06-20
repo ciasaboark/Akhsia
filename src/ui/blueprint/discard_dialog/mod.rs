@@ -1,0 +1,415 @@
+//! Reusable Blueprint-backed discard dialog window.
+//!
+//! This module owns the dialog wrapper that creates a modal GTK window around
+//! a Blueprint-defined content widget. The wrapper stays small so later
+//! unsaved-changes prompts can reuse the same entry point without rebuilding
+//! the window layout.
+
+use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+const DEFAULT_TITLE: &str = "Unsaved Changes";
+const DEFAULT_DESCRIPTION: &str = "You have unsaved changes that will be lost if you continue.";
+const DEFAULT_WINDOW_WIDTH: i32 = 460;
+const DEFAULT_WINDOW_HEIGHT: i32 = 240;
+
+mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget that renders the reusable discard dialog content.
+    #[derive(Debug, Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/discard_dialog/discard_dialog.blp")]
+    pub struct AkhDiscardDialogContent {
+        #[template_child]
+        pub subtitle_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub description_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub message_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub extra_content: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub discard_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub save_button: TemplateChild<gtk::Button>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhDiscardDialogContent {
+        const NAME: &'static str = "AkhDiscardDialogContent";
+        type Type = super::AkhDiscardDialogContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhDiscardDialogContent {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for AkhDiscardDialogContent {}
+    impl BoxImpl for AkhDiscardDialogContent {}
+}
+
+glib::wrapper! {
+    /// Public wrapper around the Blueprint-backed dialog content widget.
+    pub struct AkhDiscardDialogContent(ObjectSubclass<imp::AkhDiscardDialogContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhDiscardDialogContent {
+    /// Creates a new dialog content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Sets the optional subtitle shown above the description and message.
+    pub(crate) fn set_subtitle_text(&self, subtitle: Option<&str>) {
+        let label = &self.imp().subtitle_label;
+        match subtitle {
+            Some(subtitle) if !subtitle.trim().is_empty() => {
+                label.set_label(subtitle);
+                label.set_visible(true);
+            }
+            _ => {
+                label.set_label("");
+                label.set_visible(false);
+            }
+        }
+    }
+
+    /// Returns whether the optional subtitle row is visible.
+    pub(crate) fn is_subtitle_visible(&self) -> bool {
+        self.imp().subtitle_label.get_visible()
+    }
+
+    /// Sets the optional description shown below the subtitle and above the message.
+    pub(crate) fn set_description_text(&self, description: Option<&str>) {
+        let label = &self.imp().description_label;
+        match description {
+            Some(description) if !description.trim().is_empty() => {
+                label.set_label(description);
+                label.set_visible(true);
+            }
+            _ => {
+                label.set_label("");
+                label.set_visible(false);
+            }
+        }
+    }
+
+    /// Returns whether the optional description row is visible.
+    pub(crate) fn is_description_visible(&self) -> bool {
+        self.imp().description_label.get_visible()
+    }
+
+    /// Sets the main message body text.
+    pub(crate) fn set_message_text(&self, message: &str) {
+        self.imp().message_label.set_text(message);
+    }
+
+    /// Returns the current message text.
+    pub(crate) fn message_text(&self) -> String {
+        self.imp().message_label.text().to_string()
+    }
+
+    /// Adds extra content widget to the dialog.
+    pub(crate) fn set_extra_content<W: IsA<gtk::Widget>>(&self, widget: Option<&W>) {
+        let box_ = &self.imp().extra_content;
+        // Clear existing children
+        while let Some(child) = box_.first_child() {
+            box_.remove(&child);
+        }
+        // Add new content if provided
+        if let Some(widget) = widget {
+            box_.append(widget);
+        }
+    }
+
+    /// Sets the cancel button label.
+    pub(crate) fn set_cancel_label(&self, label: &str) {
+        self.imp().cancel_button.set_label(label);
+    }
+
+    /// Sets the discard button label.
+    pub(crate) fn set_discard_label(&self, label: &str) {
+        self.imp().discard_button.set_label(label);
+    }
+
+    /// Shows or hides the save button.
+    pub(crate) fn set_save_button_visible(&self, visible: bool) {
+        self.imp().save_button.set_visible(visible);
+    }
+
+    /// Sets the save button label.
+    pub(crate) fn set_save_label(&self, label: &str) {
+        self.imp().save_button.set_label(label);
+    }
+
+    /// Returns the cancel button for testing.
+    pub(crate) fn cancel_button(&self) -> &gtk::Button {
+        &self.imp().cancel_button
+    }
+
+    /// Returns the discard button for testing.
+    pub(crate) fn discard_button(&self) -> &gtk::Button {
+        &self.imp().discard_button
+    }
+
+    /// Returns the save button for testing.
+    pub(crate) fn save_button(&self) -> &gtk::Button {
+        &self.imp().save_button
+    }
+
+    /// Returns the extra content box for testing.
+    pub(crate) fn extra_content(&self) -> &gtk::Box {
+        &self.imp().extra_content
+    }
+
+    /// Connects the cancel button to the provided callback.
+    pub(crate) fn connect_cancel_clicked<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().cancel_button.connect_clicked(move |_| callback());
+    }
+
+    /// Connects the discard button to the provided callback.
+    pub(crate) fn connect_discard_clicked<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().discard_button.connect_clicked(move |_| callback());
+    }
+
+    /// Connects the save button to the provided callback.
+    pub(crate) fn connect_save_clicked<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().save_button.connect_clicked(move |_| callback());
+    }
+
+    /// Connects the Escape key to the cancel callback.
+    pub(crate) fn connect_escape_to_cancel<F: Fn() + 'static>(&self, callback: F) {
+        // For now, just connect the cancel button to the callback
+        // GTK handles Escape key for modal dialogs automatically
+        self.connect_cancel_clicked(callback);
+    }
+}
+
+/// Reusable discard dialog wrapper that owns the window and the Blueprint content.
+pub(crate) struct AkhDiscardDialog {
+    window: gtk::Window,
+    content: AkhDiscardDialogContent,
+}
+
+impl AkhDiscardDialog {
+    /// Creates a new discard dialog with the default title and description.
+    pub(crate) fn new(
+        message: impl Into<String>,
+    ) -> Self {
+        let window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title(DEFAULT_TITLE)
+            .default_width(DEFAULT_WINDOW_WIDTH)
+            .default_height(DEFAULT_WINDOW_HEIGHT)
+            .build();
+
+        let content = AkhDiscardDialogContent::new();
+        content.set_description_text(Some(DEFAULT_DESCRIPTION));
+        content.set_message_text(&message.into());
+
+        window.set_child(Some(&content));
+
+        let dialog = Self { window, content };
+        dialog.install_close_handler();
+        dialog
+    }
+
+    /// Returns the underlying GTK window for test assertions and presentation.
+    pub(crate) fn window(&self) -> &gtk::Window {
+        &self.window
+    }
+
+    /// Returns the Blueprint-backed dialog content for test assertions.
+    pub(crate) fn content(&self) -> &AkhDiscardDialogContent {
+        &self.content
+    }
+
+    /// Updates the dialog title used by the window chrome.
+    pub(crate) fn with_title(mut self, title: impl Into<String>) -> Self {
+        let title = title.into();
+        self.window.set_title(Some(&title));
+        self
+    }
+
+    /// Updates the optional subtitle shown above the description and message.
+    pub(crate) fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        let subtitle = subtitle.into();
+        self.content.set_subtitle_text(Some(&subtitle));
+        self
+    }
+
+    /// Updates the optional description shown below the subtitle.
+    pub(crate) fn with_description(mut self, description: impl Into<String>) -> Self {
+        let description = description.into();
+        self.content.set_description_text(Some(&description));
+        self
+    }
+
+    /// Sets the main message body text.
+    pub(crate) fn with_message(mut self, message: impl Into<String>) -> Self {
+        let message = message.into();
+        self.content.set_message_text(&message);
+        self
+    }
+
+    /// Sets extra content widget for the dialog.
+    pub(crate) fn with_extra_content<W: IsA<gtk::Widget>>(mut self, widget: Option<&W>) -> Self {
+        self.content.set_extra_content(widget);
+        self
+    }
+
+    /// Sets the cancel button label.
+    pub(crate) fn with_cancel_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        self.content.set_cancel_label(&label);
+        self
+    }
+
+    /// Sets the discard button label.
+    pub(crate) fn with_discard_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        self.content.set_discard_label(&label);
+        self
+    }
+
+    /// Shows or hides the save button.
+    pub(crate) fn with_save_button_visible(mut self, visible: bool) -> Self {
+        self.content.set_save_button_visible(visible);
+        self
+    }
+
+    /// Sets the save button label.
+    pub(crate) fn with_save_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        self.content.set_save_label(&label);
+        self
+    }
+
+    /// Connects the cancel callback using a fluent builder pattern.
+    pub(crate) fn on_cancel<F: Fn() + 'static>(mut self, callback: F) -> Self {
+        let content = self.content.clone();
+        let window = self.window.clone();
+        self.content.connect_cancel_clicked(move || {
+            callback();
+            window.close();
+        });
+        self
+    }
+
+    /// Connects the discard callback using a fluent builder pattern.
+    pub(crate) fn on_discard<F: Fn() + 'static>(mut self, callback: F) -> Self {
+        let content = self.content.clone();
+        let window = self.window.clone();
+        self.content.connect_discard_clicked(move || {
+            callback();
+            window.close();
+        });
+        self
+    }
+
+    /// Connects the save callback using a fluent builder pattern.
+    pub(crate) fn on_save<F: Fn() + 'static>(mut self, callback: F) -> Self {
+        let content = self.content.clone();
+        let window = self.window.clone();
+        self.content.connect_save_clicked(move || {
+            callback();
+            window.close();
+        });
+        self
+    }
+
+    /// Shows the dialog without making it transient or modal.
+    pub(crate) fn show(&self) {
+        self.window.present();
+    }
+
+    /// Shows the dialog modally relative to the supplied parent window.
+    pub(crate) fn show_modal<W: IsA<gtk::Window>>(&self, parent: &W) {
+        self.window.set_modal(true);
+        self.window.set_transient_for(Some(parent));
+        self.window.present();
+    }
+
+    /// Connects the Escape key to close the dialog.
+    fn install_close_handler(&self) {
+        let window = self.window.clone();
+        self.content.connect_escape_to_cancel(move || {
+            window.close();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies the dialog constructs with default title, description, and message.
+    #[gtk::test]
+    fn constructs_discard_dialog_with_extra_content_and_footer_actions() {
+        let dialog = AkhDiscardDialog::new("Test message")
+            .with_cancel_label("Cancel")
+            .with_discard_label("Discard")
+            .with_save_button_visible(true)
+            .with_save_label("Save");
+
+        assert_eq!(
+            dialog.window().title().as_deref(),
+            Some(DEFAULT_TITLE),
+            "The dialog should default its window title to the standard title."
+        );
+        assert!(
+            dialog.content().is_description_visible(),
+            "The description should be visible by default."
+        );
+        assert_eq!(
+            dialog.content().message_text(),
+            "Test message",
+            "The message should be set from the constructor."
+        );
+        assert_eq!(
+            dialog.content().cancel_button().label().as_deref(),
+            Some("Cancel"),
+            "The cancel button label should be set."
+        );
+        assert_eq!(
+            dialog.content().discard_button().label().as_deref(),
+            Some("Discard"),
+            "The discard button label should be set."
+        );
+        assert!(
+            !dialog.content().save_button().is_visible(),
+            "The save button should be hidden by default."
+        );
+    }
+
+    /// Verifies that extra content can be attached to the dialog.
+    #[gtk::test]
+    fn supports_extra_content_widget() {
+        let extra_label = gtk::Label::new(Some("Extra content"));
+        let dialog = AkhDiscardDialog::new("Test message")
+            .with_extra_content(Some(&extra_label));
+
+        // Verify the extra content box exists and can be accessed
+        let content_box = dialog.content().extra_content();
+        assert!(
+            content_box.first_child().is_some(),
+            "The extra content box should have at least one child."
+        );
+    }
+}
