@@ -96,7 +96,7 @@ Set up the build-time and runtime plumbing needed for Blueprint-backed widgets. 
 
 - [x] `tickets/1a-enable-blueprint-template-pipeline.md`
 - [x] `tickets/1b-blueprint-template-smoke-test.md`
-- [ ] `tickets/1c-correct-blueprint-smoke-test.md`
+- [x] `tickets/1c-correct-blueprint-smoke-test.md`
 
 ### Milestone 2: Convert the first reusable dialog widget
 
