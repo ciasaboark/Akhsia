@@ -183,10 +183,6 @@ impl AkhErrorDialog {
         let content = AkhErrorDialogContent::new();
         content.add_css_class(ERROR_DIALOG_STYLE_CLASS);
         content.imp().subtitle_label.add_css_class("heading");
-        content
-            .imp()
-            .action_button
-            .add_css_class("suggested-action");
         content.set_subtitle_text(None);
         content.set_message_plain(&message_text.into());
         content.set_button_label(DEFAULT_BUTTON_LABEL);

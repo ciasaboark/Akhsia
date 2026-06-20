@@ -60,11 +60,13 @@ template $AkhDiscardDialogContent: Box {
         Button cancel_button {
             label: _("Cancel");
             halign: end;
+            styles ["suggested-action"]
         }
 
         Button discard_button {
             label: _("Discard Changes");
             halign: end;
+            styles ["destructive-action"]
         }
 
         Button save_button {
