@@ -1,5 +1,6 @@
 mod about_window;
 mod blueprint_pipeline;
+mod blueprint_smoke_test;
 mod desktop_integration;
 mod error_dialog;
 mod font_selector;

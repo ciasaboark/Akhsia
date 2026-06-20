@@ -27,6 +27,18 @@ Started from: main
 - Main source directory: `src/`
 - Test file convention: in-module `#[cfg(test)]` unit tests, plus any needed integration tests under `tests/`
 
+## Blueprint-backed Widget Convention
+
+Use this plan's Blueprint-backed widget pattern as the shared reference for every later ticket that introduces a `.blp` file.
+
+- Define Blueprint-backed widgets with GTK composite templates, not with `relm4::view!`.
+- Use `#[derive(gtk::CompositeTemplate)]` on the GTK subclass implementation.
+- Reference Blueprint files with `#[template(file = "...")]`, using a path relative to the crate root (`CARGO_MANIFEST_DIR`).
+- Import template children with `gtk::TemplateChild`.
+- Bind templates with `klass.bind_template()` and initialize them with `obj.init_template()`.
+- Keep the widget logic in `mod.rs`, the template in `.blp`, and optional component-local styles in `styles.css`.
+- Do not add a custom build.rs pipeline just to compile `.blp` files; the GTK Blueprint feature path handles template compilation for this plan.
+
 ## Instructions for Implementing Agent
 
 Implement this plan one ticket at a time.
@@ -71,5 +83,4 @@ If verification cannot be made to pass without going beyond the current ticket, 
 Set up the build-time and runtime plumbing needed for Blueprint-backed widgets. This milestone only establishes the template pipeline and a smoke test; later plans will convert the actual UI sections.
 
 - [x] `tickets/1a-enable-blueprint-template-pipeline.md`
-- [ ] `tickets/1b-blueprint-template-smoke-test.md`
-
+- [x] `tickets/1b-blueprint-template-smoke-test.md`

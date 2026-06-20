@@ -87,9 +87,9 @@ After this ticket lands:
 
 ## Acceptance Criteria
 
-- [ ] The smoke-test widget is compiled from a Blueprint template.
-- [ ] The smoke-test widget can be instantiated in a unit test.
-- [ ] The smoke test does not change the visible application UI.
+- [x] The smoke-test widget is compiled from a Blueprint template.
+- [x] The smoke-test widget can be instantiated in a unit test.
+- [x] The smoke test does not change the visible application UI.
 
 ## Out of Scope
 
