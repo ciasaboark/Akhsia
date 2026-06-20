@@ -121,4 +121,4 @@ Add a reusable Blueprint-backed discard dialog and route each existing unsaved-c
 - [x] `tickets/4a-create-akh-discard-dialog.md`
 - [x] `tickets/4b-wire-report-editor-discard-dialog.md`
 - [x] `tickets/4c-wire-single-report-dirty-dialog.md`
-- [ ] `tickets/4d-wire-exit-dirty-dialog.md`
+- [x] `tickets/4d-wire-exit-dirty-dialog.md`

@@ -5096,87 +5096,44 @@ fn show_dirty_reports_exit_dialog(
     report_titles: &[String],
     input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Unsaved Changes")
-        .default_width(500)
-        .default_height(280)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let intro = gtk::Label::new(Some(
-        "The following reports have unsaved changes. Do you want to save them before closing the application?",
-    ));
-    intro.set_xalign(0.0);
-    intro.set_wrap(true);
-
-    let list_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    for report_title in report_titles {
-        let item = gtk::Label::new(Some(&format!("• {report_title}")));
-        item.set_xalign(0.0);
-        item.set_wrap(true);
-        list_box.append(&item);
-    }
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let discard_button = gtk::Button::with_label("Discard All");
-    let save_button = gtk::Button::with_label("Save All");
-    footer.append(&cancel_button);
-    footer.append(&discard_button);
-    footer.append(&save_button);
-
-    root.append(&intro);
-    root.append(&list_box);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        let input_sender = input_sender.clone();
-        cancel_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveExitDirtyReports {
+    use std::sync::Arc;
+    
+    let parent_for_closure = parent.clone();
+    let parent_for_show = parent.clone();
+    let input_sender_cancel = Arc::new(input_sender.clone());
+    let input_sender_discard = Arc::new(input_sender.clone());
+    let input_sender_save = Arc::new(input_sender);
+    
+    // Build the list of report titles for the description
+    let report_list: String = report_titles
+        .iter()
+        .map(|title| format!("• {title}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    
+    AkhDiscardDialog::new("")
+        .with_title("Unsaved Changes")
+        .with_description(&report_list)
+        .with_cancel_label("Cancel")
+        .with_discard_label("Discard All")
+        .with_save_label("Save All")
+        .with_save_button_visible(true)
+        .on_cancel(move || {
+            input_sender_cancel.emit(AppInput::ResolveExitDirtyReports {
                 decision: DirtyReportsExitDecision::Cancel,
             });
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let input_sender = input_sender.clone();
-        discard_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveExitDirtyReports {
+        })
+        .on_discard(move || {
+            input_sender_discard.emit(AppInput::ResolveExitDirtyReports {
                 decision: DirtyReportsExitDecision::DiscardAll,
             });
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        save_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ResolveExitDirtyReports {
+        })
+        .on_save(move || {
+            input_sender_save.emit(AppInput::ResolveExitDirtyReports {
                 decision: DirtyReportsExitDecision::SaveAll,
             });
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+        })
+        .show_modal(&parent_for_show);
 }
 
 /// Builds the shared file filter used for `.akh` open and save dialogs.
