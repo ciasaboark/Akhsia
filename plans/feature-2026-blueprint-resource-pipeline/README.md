@@ -122,3 +122,13 @@ Add a reusable Blueprint-backed discard dialog and route each existing unsaved-c
 - [x] `tickets/4b-wire-report-editor-discard-dialog.md`
 - [x] `tickets/4c-wire-single-report-dirty-dialog.md`
 - [x] `tickets/4d-wire-exit-dirty-dialog.md`
+
+## Plan completion
+
+All tickets in this plan are complete. The plan has successfully:
+- Set up the Blueprint template pipeline foundation
+- Created the first production Blueprint-backed dialog widget (AkhErrorDialog)
+- Created the first interactive Blueprint dialog (AkhRenameItemDialog)
+- Created the reusable discard dialog family (AkhDiscardDialog) and wired all unsaved-changes flows through it
+
+The `feature/2026-blueprint-resource-pipeline` branch is ready for review and merge.
