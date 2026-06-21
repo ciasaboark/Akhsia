@@ -31,6 +31,7 @@ mod imp {
         pub action_button: TemplateChild<gtk::Button>,
         pub esc_closable: std::cell::Cell<bool>,
         pub close_callback: std::cell::RefCell<Option<Box<dyn Fn()>>>,
+        pub escape_controller: std::cell::RefCell<Option<gtk::EventControllerKey>>,
     }
 
     #[glib::object_subclass]
@@ -201,6 +202,7 @@ impl AkhErrorDialog {
         let content = AkhErrorDialogContent::new();
         content.add_css_class(ERROR_DIALOG_STYLE_CLASS);
         content.imp().subtitle_label.add_css_class("heading");
+        content.set_esc_closable(true);
         content.set_subtitle_text(None);
         content.set_message_plain(&message_text.into());
         content.set_button_label(DEFAULT_BUTTON_LABEL);
@@ -211,7 +213,7 @@ impl AkhErrorDialog {
         let dialog = Self { 
             window, 
             content, 
-            close_callback: std::rc::Rc::new(std::cell::RefCell::new(None)) 
+            close_callback: std::rc::Rc::new(std::cell::RefCell::new(None))
         };
         dialog.install_close_handler();
         dialog.install_escape_handler();
@@ -226,6 +228,11 @@ impl AkhErrorDialog {
     /// Returns the Blueprint-backed dialog content for test assertions.
     pub(crate) fn content(&self) -> &AkhErrorDialogContent {
         &self.content
+    }
+
+    /// Returns the escape controller for testing.
+    pub(crate) fn escape_controller(&self) -> Option<gtk::EventControllerKey> {
+        self.content.imp().escape_controller.borrow().clone()
     }
 
     /// Updates the dialog title used by the window chrome.
@@ -324,7 +331,11 @@ impl AkhErrorDialog {
                     glib::Propagation::Proceed
                 }
             });
-            window.add_controller(key_controller);
+            window.add_controller(key_controller.clone());
+            self.content
+                .imp()
+                .escape_controller
+                .replace(Some(key_controller));
         }
     }
 }
@@ -437,8 +448,46 @@ mod tests {
 
         dialog.window().present();
 
+        // Verify the escape controller is installed and attached to the window
         let window = dialog.window().clone();
+        
+        // The controller should be attached to the window
+        // We can't directly trigger the key press handler, but we can verify
+        // the controller exists and is of the correct type
+        let controller = dialog.escape_controller().expect("Escape controller should be installed");
+        let controller_is_key = controller.is::<gtk::EventControllerKey>();
+        assert!(
+            controller_is_key,
+            "The escape controller should be an EventControllerKey."
+        );
+        
+        // Close the window to clean up
         window.close();
+        
+        // Give GTK a moment to process the close
+        glib::MainContext::default().iteration(false);
+    }
+
+    /// Verifies escape closing is enabled by default when with_esc_closable() is not called.
+    #[gtk::test]
+    fn escape_closing_is_enabled_by_default() {
+        let dialog = AkhErrorDialog::new("Test message");
+
+        assert!(
+            dialog.content().is_esc_closable(),
+            "Escape closing should be enabled by default."
+        );
+    }
+
+    /// Verifies escape closing can be disabled.
+    #[gtk::test]
+    fn escape_closing_can_be_disabled() {
+        let dialog = AkhErrorDialog::new("Test message").with_esc_closable(false);
+
+        assert!(
+            !dialog.content().is_esc_closable(),
+            "Escape closing should be disabled when explicitly set to false."
+        );
     }
 
     /// Verifies the close callback runs when the dialog closes.
