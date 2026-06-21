@@ -28,6 +28,7 @@ mod imp {
         pub cancel_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub rename_button: TemplateChild<gtk::Button>,
+        pub original_name: std::cell::RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -68,6 +69,26 @@ impl AkhRenameItemDialogContent {
     /// Creates a new dialog content widget backed by the Blueprint template.
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// Sets the original name value used for dirty-state comparison.
+    pub(crate) fn set_original_name(&self, name: impl Into<String>) {
+        let name = name.into();
+        self.imp().original_name.replace(name.clone());
+        self.update_rename_button_sensitivity();
+        self.set_current_name(&name);
+    }
+
+    /// Returns the original name value used for dirty-state comparison.
+    pub(crate) fn original_name(&self) -> String {
+        self.imp().original_name.borrow().clone()
+    }
+
+    /// Updates the Rename button sensitivity based on whether entry text differs from original.
+    pub(crate) fn update_rename_button_sensitivity(&self) {
+        let current = self.current_name();
+        let original = self.original_name();
+        self.imp().rename_button.set_sensitive(current != original);
     }
 
     /// Sets the optional subtitle shown above the description and entry.
@@ -131,6 +152,7 @@ impl AkhRenameItemDialogContent {
     /// Sets the current name in the entry field.
     pub(crate) fn set_current_name(&self, name: &str) {
         self.imp().name_entry.set_text(name);
+        self.update_rename_button_sensitivity();
     }
 
     /// Returns the current name from the entry field.
@@ -151,6 +173,12 @@ impl AkhRenameItemDialogContent {
     /// Connects the rename button to the provided callback.
     pub(crate) fn connect_rename_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.imp().rename_button.connect_clicked(move |_| callback());
+    }
+
+    /// Connects entry text changes to update the rename button sensitivity.
+    pub(crate) fn connect_entry_text_changed<F: Fn() + 'static>(&self, callback: F) {
+        let entry = self.imp().name_entry.clone();
+        entry.connect_changed(move |_| callback());
     }
 
     /// Connects the Enter key in the entry to the rename callback.
@@ -181,7 +209,7 @@ impl AkhRenameItemDialog {
 
         let content = AkhRenameItemDialogContent::new();
         content.set_description_text(Some(DEFAULT_DESCRIPTION));
-        content.set_current_name(&current_name.into());
+        content.set_original_name(&current_name.into());
         content.select_all_name();
         content.imp().rename_button.add_css_class("suggested-action");
 
@@ -190,6 +218,7 @@ impl AkhRenameItemDialog {
         let dialog = Self { window, content };
         dialog.install_close_handler();
         dialog.connect_rename_callback(on_rename);
+        dialog.connect_entry_text_changed();
         dialog
     }
 
@@ -236,17 +265,53 @@ impl AkhRenameItemDialog {
         self.window.present();
     }
 
+    /// Connects entry text changes to update the rename button sensitivity.
+    fn connect_entry_text_changed(&self) {
+        let content = self.content.clone();
+        let update_sensitivity = {
+            let content = content.clone();
+            move || {
+                content.update_rename_button_sensitivity();
+            }
+        };
+        content.connect_entry_text_changed(update_sensitivity);
+    }
+
     /// Connects the rename button so the wrapper invokes the callback.
     fn connect_rename_callback<F: Fn(String) + 'static>(&self, on_rename: F) {
         let content = self.content.clone();
         let window = self.window.clone();
         let on_rename = std::rc::Rc::new(std::cell::RefCell::new(on_rename));
-        self.content.connect_rename_clicked(move || {
-            let name = content.current_name();
-            let callback = on_rename.borrow_mut();
-            callback(name);
-            window.close();
-        });
+        
+        let activate_closure = {
+            let content = content.clone();
+            let window = window.clone();
+            let on_rename = on_rename.clone();
+            move || {
+                if content.imp().rename_button.is_sensitive() {
+                    let name = content.current_name();
+                    let callback = on_rename.borrow_mut();
+                    callback(name);
+                    window.close();
+                }
+            }
+        };
+        content.connect_entry_activate_rename(activate_closure);
+        
+        let clicked_closure = {
+            let content = content.clone();
+            let window = window.clone();
+            let on_rename = on_rename.clone();
+            move || {
+                if content.imp().rename_button.is_sensitive() {
+                    let name = content.current_name();
+                    let callback = on_rename.borrow_mut();
+                    callback(name);
+                    window.close();
+                }
+            }
+        };
+        self.content.connect_rename_clicked(clicked_closure);
     }
 
     /// Connects the cancel button so the wrapper closes its owned window.
@@ -347,6 +412,69 @@ mod tests {
             dialog.content().current_name(),
             "New Name",
             "The entry should contain the updated name."
+        );
+    }
+
+    /// Verifies the Rename button is disabled when text matches the original.
+    #[gtk::test]
+    fn rename_button_disabled_when_text_matches_original() {
+        let dialog = AkhRenameItemDialog::new("Initial Name", |_| {});
+
+        assert!(
+            !dialog.content().imp().rename_button.is_sensitive(),
+            "The Rename button should be disabled when entry text matches the original name."
+        );
+    }
+
+    /// Verifies the Rename button becomes enabled after text changes.
+    #[gtk::test]
+    fn rename_button_enabled_when_text_changes() {
+        let dialog = AkhRenameItemDialog::new("Initial Name", |_| {});
+
+        dialog.content().set_current_name("Changed Name");
+
+        assert!(
+            dialog.content().imp().rename_button.is_sensitive(),
+            "The Rename button should be enabled when entry text differs from the original name."
+        );
+    }
+
+    /// Verifies Rename button is activated when text differs from original.
+    #[gtk::test]
+    fn rename_button_activated_when_text_changes() {
+        let received_name = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let received_name_clone = received_name.clone();
+
+        let dialog = AkhRenameItemDialog::new("Initial Name", move |name| {
+            *received_name_clone.borrow_mut() = name;
+        });
+
+        dialog.content().set_current_name("Changed Name");
+
+        dialog.content().imp().rename_button.emit_clicked();
+
+        assert_eq!(
+            *received_name.borrow(),
+            "Changed Name",
+            "The rename callback should be invoked when Rename button is clicked after text changes."
+        );
+    }
+
+    /// Verifies Rename button does nothing when disabled.
+    #[gtk::test]
+    fn rename_button_does_nothing_when_disabled() {
+        let received_name = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let received_name_clone = received_name.clone();
+
+        let dialog = AkhRenameItemDialog::new("Initial Name", move |name| {
+            *received_name_clone.borrow_mut() = name;
+        });
+
+        dialog.content().imp().rename_button.emit_clicked();
+
+        assert!(
+            received_name.borrow().is_empty(),
+            "The rename callback should not be invoked when Rename button is clicked while disabled."
         );
     }
 }
