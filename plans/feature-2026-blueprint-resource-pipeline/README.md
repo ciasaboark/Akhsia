@@ -125,12 +125,20 @@ Add a reusable Blueprint-backed discard dialog and route each existing unsaved-c
 - [x] `tickets/4c-wire-single-report-dirty-dialog.md`
 - [x] `tickets/4d-wire-exit-dirty-dialog.md`
 
+### Milestone 5: Review remediation follow-up
+
+The implementation is functionally complete, but these review follow-up tickets are required before the plan can be closed out cleanly.
+
+- [x] `tickets/4e-restore-dirty-report-prompt-text.md`
+- [x] `tickets/4f-move-discard-dialog-escape-handler-to-window.md`
+- [x] `tickets/4g-reject-empty-rename-strings-in-dialog.md`
+
 ## Plan completion
 
-All tickets in this plan are complete. The plan has successfully:
-- Set up the Blueprint template pipeline foundation
-- Created the first production Blueprint-backed dialog widget (AkhErrorDialog)
-- Created the first interactive Blueprint dialog (AkhRenameItemDialog)
-- Created the reusable discard dialog family (AkhDiscardDialog) and wired all unsaved-changes flows through it
+All review remediation tickets have been completed:
 
-The `feature/2026-blueprint-resource-pipeline` branch is ready for review and merge.
+- Restored the report-specific dirty prompt text in `show_dirty_report_dialog`
+- Moved discard-dialog Escape handling to the dialog window
+- Rejected empty rename strings in the rename dialog
+
+The `feature/2026-blueprint-resource-pipeline` branch is ready for final merge.

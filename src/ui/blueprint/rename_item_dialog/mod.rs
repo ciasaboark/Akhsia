@@ -88,7 +88,12 @@ impl AkhRenameItemDialogContent {
     pub(crate) fn update_rename_button_sensitivity(&self) {
         let current = self.current_name();
         let original = self.original_name();
-        self.imp().rename_button.set_sensitive(current != original);
+        // Rename button is enabled only when:
+        // 1. Current text is non-empty (after trimming whitespace)
+        // 2. Current text differs from original
+        let is_non_empty = !current.trim().is_empty();
+        let is_different = current != original;
+        self.imp().rename_button.set_sensitive(is_non_empty && is_different);
     }
 
     /// Sets the optional subtitle shown above the description and entry.
@@ -475,6 +480,54 @@ mod tests {
         assert!(
             received_name.borrow().is_empty(),
             "The rename callback should not be invoked when Rename button is clicked while disabled."
+        );
+    }
+
+    /// Verifies Rename button stays disabled for blank entry text.
+    #[gtk::test]
+    fn rename_button_stays_disabled_for_blank_entry_text() {
+        let dialog = AkhRenameItemDialog::new("Initial Name", |_| {});
+
+        // Set the entry to a blank string
+        dialog.content().set_current_name("");
+
+        assert!(
+            !dialog.content().imp().rename_button.is_sensitive(),
+            "The Rename button should be disabled when entry is blank."
+        );
+    }
+
+    /// Verifies Rename button stays disabled for whitespace-only entry text.
+    #[gtk::test]
+    fn rename_button_stays_disabled_for_whitespace_entry_text() {
+        let dialog = AkhRenameItemDialog::new("Initial Name", |_| {});
+
+        // Set the entry to whitespace-only text
+        dialog.content().set_current_name("   ");
+
+        assert!(
+            !dialog.content().imp().rename_button.is_sensitive(),
+            "The Rename button should be disabled when entry is whitespace-only."
+        );
+    }
+
+    /// Verifies rename callback is not invoked for blank entry text.
+    #[gtk::test]
+    fn rename_callback_is_not_invoked_for_blank_entry_text() {
+        let received_name = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let received_name_clone = received_name.clone();
+
+        let dialog = AkhRenameItemDialog::new("Initial Name", move |name| {
+            *received_name_clone.borrow_mut() = name;
+        });
+
+        // Set the entry to blank and try to trigger the rename button
+        dialog.content().set_current_name("");
+        dialog.content().imp().rename_button.emit_clicked();
+
+        assert!(
+            received_name.borrow().is_empty(),
+            "The rename callback should not be invoked when entry is blank."
         );
     }
 }

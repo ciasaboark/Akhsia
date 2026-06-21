@@ -417,6 +417,21 @@ pub(crate) enum PostCloseAction {
     ExitApplication,
 }
 
+/// Builds the prompt message for a single dirty report dialog.
+/// 
+/// Returns text that includes the report title and appropriate wording based on
+/// whether the final action is closing the report or exiting the application.
+fn dirty_report_prompt_text(report_title: &str, final_action: &PostCloseAction) -> String {
+    let action_text = match final_action {
+        PostCloseAction::CloseReport(_) => "close the report",
+        PostCloseAction::ExitApplication => "close the application",
+    };
+    format!(
+        "Report '{}' has unsaved changes.\n\nSaving will preserve your changes before {}.",
+        report_title, action_text
+    )
+}
+
 /// Tracks one in-progress "save before close/exit" workflow.
 #[derive(Clone, Debug)]
 struct PendingSaveFlow {
@@ -438,9 +453,9 @@ enum UnsafeReportReason {
 #[cfg(test)]
 mod tests {
     use super::{
-        execution_connection_name, missing_query_connection_for_report,
-        partition_report_execution_batches, report_definition_for_save, report_sql_text_for_review,
-        unsafe_statement_names_for_report,
+        dirty_report_prompt_text, execution_connection_name, missing_query_connection_for_report,
+        partition_report_execution_batches, PostCloseAction, report_definition_for_save,
+        report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
@@ -1169,6 +1184,48 @@ mod tests {
         assert!(
             matches!(gamma_row.status, QueryExecutionQueryStatusV1::Queued),
             "The helper should leave other connection batches unchanged."
+        );
+    }
+
+    /// Verifies the dirty-report prompt text includes the report title and correct action wording.
+    #[test]
+    fn dirty_report_prompt_text_matches_close_and_exit_copy() {
+        let report_title = "My Report";
+        
+        // Test report-closing wording
+        let close_prompt = dirty_report_prompt_text(
+            report_title,
+            &PostCloseAction::CloseReport(1),
+        );
+        assert!(
+            close_prompt.contains(report_title),
+            "The prompt should include the report title."
+        );
+        assert!(
+            close_prompt.contains("close the report"),
+            "The prompt should mention closing the report."
+        );
+        assert!(
+            close_prompt.contains("Saving will preserve your changes before close the report"),
+            "The prompt should include the full save + close message."
+        );
+        
+        // Test application-closing wording
+        let exit_prompt = dirty_report_prompt_text(
+            report_title,
+            &PostCloseAction::ExitApplication,
+        );
+        assert!(
+            exit_prompt.contains(report_title),
+            "The prompt should include the report title."
+        );
+        assert!(
+            exit_prompt.contains("close the application"),
+            "The prompt should mention closing the application."
+        );
+        assert!(
+            exit_prompt.contains("Saving will preserve your changes before close the application"),
+            "The prompt should include the full save + exit message."
         );
     }
 }
@@ -5050,6 +5107,10 @@ fn show_dirty_report_dialog(
     let parent_for_closure = parent.clone();
     let parent_for_show = parent.clone();
     let report_title = report_title.to_string();
+    
+    // Generate the prompt text before moving final_action into Arc
+    let prompt_text = dirty_report_prompt_text(&report_title, &final_action);
+    
     let input_sender_cancel = Arc::new(input_sender.clone());
     let input_sender_discard = Arc::new(input_sender.clone());
     let input_sender_save = Arc::new(input_sender);
@@ -5057,7 +5118,7 @@ fn show_dirty_report_dialog(
     let final_action_discard = Arc::new(final_action.clone());
     let final_action_save = Arc::new(final_action);
     
-    AkhDiscardDialog::new("")
+    AkhDiscardDialog::new(prompt_text)
         .with_title("Unsaved Changes")
         .with_cancel_label("Cancel")
         .with_discard_label("Discard Changes")

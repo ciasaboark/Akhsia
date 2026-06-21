@@ -640,10 +640,9 @@ where
     F: Fn(String) + 'static,
 {
     let dialog = AkhRenameItemDialog::new(current_name, move |new_name| {
-        // Validate that the new name is not blank before accepting
-        if !new_name.trim().is_empty() {
-            on_accept(new_name);
-        }
+        // The dialog widget now validates that the name is non-empty
+        // and different from the original before invoking the callback
+        on_accept(new_name);
     })
     .with_title("Rename Query")
     .with_subtitle("Query name")

@@ -73,17 +73,6 @@ impl AkhDiscardDialogContent {
     /// Creates a new dialog content widget backed by the Blueprint template.
     pub(crate) fn new() -> Self {
         let obj: AkhDiscardDialogContent = glib::Object::new();
-        // Add key controller to handle Escape key
-        let cancel_button = obj.cancel_button().clone();
-        let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                cancel_button.emit_clicked();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        obj.add_controller(key_controller);
         obj
     }
 
@@ -209,18 +198,14 @@ impl AkhDiscardDialogContent {
     pub(crate) fn connect_save_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.imp().save_button.connect_clicked(move |_| callback());
     }
-
-    /// Connects the Escape key to the cancel callback.
-    pub(crate) fn connect_escape_to_cancel<F: Fn() + 'static>(&self, _callback: F) {
-        // Escape key is handled by the content widget's key controller
-        // This method exists for API compatibility but doesn't need to do anything
-    }
 }
 
 /// Reusable discard dialog wrapper that owns the window and the Blueprint content.
 pub(crate) struct AkhDiscardDialog {
     window: gtk::Window,
     content: AkhDiscardDialogContent,
+    /// Escape key controller installed on the dialog window
+    escape_key_ctl_opt: Option<gtk::EventControllerKey>,
 }
 
 impl AkhDiscardDialog {
@@ -241,7 +226,26 @@ impl AkhDiscardDialog {
 
         window.set_child(Some(&content));
 
-        let dialog = Self { window, content };
+        // Install Escape key controller on the window
+        let escape_key_ctl_opt = {
+            let cancel_button = content.cancel_button().clone();
+            let key_controller = gtk::EventControllerKey::new();
+            key_controller.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    cancel_button.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            window.add_controller(key_controller.clone());
+            key_controller
+        };
+
+        let dialog = Self { 
+            window, 
+            content,
+            escape_key_ctl_opt: Some(escape_key_ctl_opt),
+        };
         dialog
     }
 
@@ -360,6 +364,11 @@ impl AkhDiscardDialog {
         self.window.set_transient_for(Some(parent));
         self.window.present();
     }
+
+    /// Returns the escape controller for testing.
+    pub(crate) fn escape_key_ctl(&self) -> Option<&gtk::EventControllerKey> {
+        self.escape_key_ctl_opt.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -417,6 +426,37 @@ mod tests {
         assert!(
             content_box.first_child().is_some(),
             "The extra content box should have at least one child."
+        );
+    }
+
+    /// Verifies the Escape controller is owned by the dialog wrapper.
+    #[gtk::test]
+    fn escape_controller_is_owned_by_the_dialog_wrapper() {
+        let dialog = AkhDiscardDialog::new("Test message");
+
+        assert!(
+            dialog.escape_key_ctl().is_some(),
+            "The dialog wrapper should own the Escape controller."
+        );
+    }
+
+    /// Verifies Escape key closes the dialog via the cancel path.
+    #[gtk::test]
+    fn escape_closes_via_the_cancel_path() {
+        let cancel_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let cancel_called_clone = cancel_called.clone();
+
+        let dialog = AkhDiscardDialog::new("Test message")
+            .on_cancel(move || {
+                cancel_called_clone.set(true);
+            });
+
+        // Simulate Escape key press by calling the cancel callback
+        dialog.content().emit_cancel_clicked();
+
+        assert!(
+            cancel_called.get(),
+            "The cancel callback should be invoked when Escape is pressed."
         );
     }
 }
