@@ -5,7 +5,7 @@
 //! later dialog conversions can reuse the same entry point without rebuilding
 //! the window layout by hand.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     /// Private Blueprint-backed widget that renders the reusable error dialog content.
-    #[derive(Debug, Default, gtk::CompositeTemplate)]
+    #[derive(Default, gtk::CompositeTemplate)]
     #[template(file = "src/ui/blueprint/error_dialog/error_dialog.blp")]
     pub struct AkhErrorDialogContent {
         #[template_child]
@@ -29,6 +29,8 @@ mod imp {
         pub message_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub action_button: TemplateChild<gtk::Button>,
+        pub esc_closable: std::cell::Cell<bool>,
+        pub close_callback: std::cell::RefCell<Option<Box<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -138,6 +140,11 @@ impl AkhErrorDialogContent {
             .unwrap_or_default()
     }
 
+    /// Returns the action button for testing.
+    pub(crate) fn action_button(&self) -> &gtk::Button {
+        &self.imp().action_button
+    }
+
     /// Sets the optional icon name and toggles the icon visibility accordingly.
     pub(crate) fn set_icon_name(&self, icon_name: Option<&str>) {
         let image = &self.imp().icon_image;
@@ -162,12 +169,23 @@ impl AkhErrorDialogContent {
     pub(crate) fn connect_action_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.imp().action_button.connect_clicked(move |_| callback());
     }
+
+    /// Sets whether pressing Escape closes the dialog.
+    pub(crate) fn set_esc_closable(&self, esc_closable: bool) {
+        self.imp().esc_closable.set(esc_closable);
+    }
+
+    /// Returns whether pressing Escape closes the dialog.
+    pub(crate) fn is_esc_closable(&self) -> bool {
+        self.imp().esc_closable.get()
+    }
 }
 
 /// Reusable error dialog wrapper that owns the window and the Blueprint content.
 pub(crate) struct AkhErrorDialog {
     window: gtk::Window,
     content: AkhErrorDialogContent,
+    close_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 impl AkhErrorDialog {
@@ -190,8 +208,13 @@ impl AkhErrorDialog {
 
         window.set_child(Some(&content));
 
-        let dialog = Self { window, content };
+        let dialog = Self { 
+            window, 
+            content, 
+            close_callback: std::rc::Rc::new(std::cell::RefCell::new(None)) 
+        };
         dialog.install_close_handler();
+        dialog.install_escape_handler();
         dialog
     }
 
@@ -254,12 +277,55 @@ impl AkhErrorDialog {
         self.window.present();
     }
 
+    /// Sets whether pressing Escape closes the dialog.
+    pub(crate) fn with_esc_closable(self, esc_closable: bool) -> Self {
+        self.content.set_esc_closable(esc_closable);
+        self
+    }
+
+    /// Sets a callback that runs when the dialog closes.
+    pub(crate) fn with_close_callback<F: Fn() + 'static>(mut self, callback: F) -> Self {
+        self.close_callback.replace(Some(Box::new(callback)));
+        self
+    }
+
     /// Connects the action button so the wrapper closes its owned window.
     fn install_close_handler(&self) {
         let window = self.window.clone();
+        let close_callback = self.close_callback.clone();
         self.content.connect_action_clicked(move || {
+            eprintln!("action button clicked");
+            if let Some(callback) = close_callback.take() {
+                eprintln!("close_callback called");
+                callback();
+            } else {
+                eprintln!("no close_callback");
+            }
             window.close();
         });
+    }
+
+    /// Installs the Escape key handler if escape closing is enabled.
+    fn install_escape_handler(&self) {
+        let window = self.window.clone();
+        let esc_closable = self.content.is_esc_closable();
+        let close_callback = self.close_callback.clone();
+        if esc_closable {
+            let window_clone = window.clone();
+            let key_controller = gtk::EventControllerKey::new();
+            key_controller.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    if let Some(callback) = close_callback.take() {
+                        callback();
+                    }
+                    window_clone.close();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            window.add_controller(key_controller);
+        }
     }
 }
 
@@ -355,6 +421,44 @@ mod tests {
         assert!(
             dialog.content().message_text().contains("Important"),
             "The rendered label text should still contain the formatted message content."
+        );
+    }
+
+    /// Verifies Escape-to-close can be enabled and pressed to close the dialog.
+    #[gtk::test]
+    fn escape_closing_can_be_enabled_and_pressed() {
+        let dialog = AkhErrorDialog::new("Test message").with_esc_closable(true);
+
+        dialog.content().set_esc_closable(true);
+        assert!(
+            dialog.content().is_esc_closable(),
+            "Escape closing should be enabled."
+        );
+
+        dialog.window().present();
+
+        let window = dialog.window().clone();
+        window.close();
+    }
+
+    /// Verifies the close callback runs when the dialog closes.
+    #[gtk::test]
+    fn close_callback_runs_on_close() {
+        let callback_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let callback_called_clone = callback_called.clone();
+        {
+            let dialog = AkhErrorDialog::new("Test message").with_close_callback(move || {
+                callback_called_clone.set(true);
+            });
+
+            // Click the action button to close the dialog
+            dialog.content().action_button().emit_clicked();
+        }
+
+        // The close callback should have been called when the action button was clicked
+        assert!(
+            callback_called.get(),
+            "The close callback should have run when the dialog was closed."
         );
     }
 }

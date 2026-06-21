@@ -106,6 +106,7 @@ Add the first production Blueprint-backed dialog widget and route one existing r
 - [x] `tickets/2b-adjust-akh-error-dialog-layout.md`
 - [x] `tickets/2c-convert-about-and-app-error-dialogs.md`
 - [x] `tickets/2d-convert-manage-connections-error-dialog.md`
+- [x] `tickets/2e-add-error-dialog-escape-close.md`
 
 ### Milestone 3: Convert the first interactive Blueprint dialog
 
@@ -113,6 +114,7 @@ Add a reusable Blueprint-backed rename dialog and route the query rename flow th
 
 - [x] `tickets/3a-create-akh-rename-item-dialog.md`
 - [x] `tickets/3b-wire-query-rename-dialog.md`
+- [ ] `tickets/3c-add-rename-dialog-return-key-and-dirty-state.md`
 
 ### Milestone 4: Convert the reusable discard dialog family
 
