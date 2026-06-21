@@ -36,7 +36,9 @@ cargo install cargo-packager
 cargo install cargo-about --features cli
 ```
 
-### Ubuntu / Debian
+### Distros
+
+#### Debian / Ubuntu
 
 Install system build dependencies:
 
@@ -50,39 +52,13 @@ sudo apt install \
   libgtksourceview-5-dev \
   libssl-dev \
   pkg-config \
-  unixodbc-dev
+  unixodbc-dev \
+  blueprint-compiler
 ```
 
-Build a development binary:
+#### Red Hat / Fedora
 
-```bash
-cargo build --bin akhsia
-```
-
-Run tests:
-
-```bash
-cargo test --bin akhsia
-cargo test --bin generate_about_credits
-```
-
-Build the AppImage:
-
-```bash
-cargo packager --formats appimage
-```
-
-Output is written to:
-
-```text
-dist/
-```
-
-### Red Hat / Fedora
-
-Stub. The package names still need to be verified on the target distribution.
-
-Expected dependencies:
+Install system build dependencies:
 
 ```bash
 sudo dnf install \
@@ -92,26 +68,29 @@ sudo dnf install \
   gtksourceview5-devel \
   openssl-devel \
   pkgconf-pkg-config \
-  unixODBC-devel
+  unixODBC-devel \
+  blueprint-compiler
 ```
 
-Expected development build:
+#### openSUSE
+
+Install system build dependencies:
 
 ```bash
-cargo build --bin akhsia
+sudo zypper install \
+  gcc \
+  gcc-c++ \
+  gtk4-devel \
+  gtksourceview5-devel \
+  libopenssl-devel \
+  pkgconf-pkg-config \
+  unixODBC-devel \
+  blueprint-compiler
 ```
 
-Expected AppImage build:
+#### Arch Linux
 
-```bash
-cargo packager --formats appimage
-```
-
-### Arch Linux
-
-Stub. The package names still need to be verified on a clean Arch environment.
-
-Expected dependencies:
+Install system build dependencies:
 
 ```bash
 sudo pacman -S --needed \
@@ -121,19 +100,53 @@ sudo pacman -S --needed \
   gtksourceview5 \
   openssl \
   pkgconf \
-  unixodbc
+  unixodbc \
+  blueprint-compiler
 ```
 
-Expected development build:
+### Building
+
+Build the desktop app:
 
 ```bash
 cargo build --bin akhsia
 ```
 
-Expected AppImage build:
+Run the desktop app:
+
+```bash
+cargo run --bin akhsia
+```
+
+Run the About-credits generator:
+
+```bash
+cargo run --bin generate_about_credits
+```
+
+Run the ODBC proof-of-concept helper:
+
+```bash
+cargo run --bin odbc_poc -- <odbc-connection-string> <sql>
+```
+
+### Testing
+
+```bash
+cargo test --bin akhsia
+cargo test --bin generate_about_credits
+```
+
+### Bundling
 
 ```bash
 cargo packager --formats appimage
+```
+
+Output is written to:
+
+```bash
+dist/
 ```
 
 ## Windows

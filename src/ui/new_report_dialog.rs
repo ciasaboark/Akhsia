@@ -20,6 +20,7 @@ use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
+use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 use super::manage_prompts::build_prompt_manager_panel;
@@ -969,70 +970,21 @@ fn install_report_dialog_close_handlers(
 
 /// Confirms discarding unsaved edits made in the report editor.
 fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Cell<bool>>) {
-    let warning = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Discard Changes")
-        .default_width(460)
-        .default_height(150)
-        .modal(true)
-        .transient_for(dialog)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let message = gtk::Label::new(Some(
-        "This report has been changed. Are you sure you want to discard the changes?",
-    ));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-
-    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_row.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let discard_button = gtk::Button::with_label("Discard Changes");
-    discard_button.add_css_class("destructive-action");
-
-    {
-        let warning = warning.clone();
-        cancel_button.connect_clicked(move |_| {
-            warning.close();
-        });
-    }
-
-    {
-        let warning = warning.clone();
-        let dialog = dialog.clone();
-        discard_button.connect_clicked(move |_| {
+    let dialog_for_closure = dialog.clone();
+    let dialog_for_show = dialog.clone();
+    AkhDiscardDialog::new("This report has been changed. Are you sure you want to discard the changes?")
+        .with_title("Discard Changes")
+        .with_cancel_label("Cancel")
+        .with_discard_label("Discard Changes")
+        .with_save_button_visible(false)
+        .on_cancel(move || {
+            // Just close the discard prompt
+        })
+        .on_discard(move || {
             close_allowed.set(true);
-            warning.close();
-            dialog.close();
-        });
-    }
-
-    let key_controller = gtk::EventControllerKey::new();
-    {
-        let warning = warning.clone();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                warning.close();
-                return glib::Propagation::Stop;
-            }
-
-            glib::Propagation::Proceed
-        });
-    }
-    warning.add_controller(key_controller);
-
-    button_row.append(&cancel_button);
-    button_row.append(&discard_button);
-    root.append(&message);
-    root.append(&button_row);
-    warning.set_child(Some(&root));
-    warning.present();
+            dialog_for_closure.close();
+        })
+        .show_modal(&dialog_for_show);
 }
 
 /// Places the SQL editor cursor at the beginning and focuses the editor widget.

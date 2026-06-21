@@ -15,7 +15,7 @@ use crate::connection_storage::{
     normalize_connection_export_path,
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
-use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
+use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 
 mod schemas;
 mod sqlite;
@@ -2047,47 +2047,8 @@ fn update_file_path_display(label: &gtk::Label, path: &str) {
 
 /// Shows a simple error dialog for import/export failures.
 fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
-    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(title)
-        .default_width(460)
-        .default_height(160)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let body = gtk::Label::new(Some(message));
-    body.set_xalign(0.0);
-    body.set_wrap(true);
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let ok_button = gtk::Button::with_label("OK");
-    footer.append(&ok_button);
-
-    root.append(&body);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        ok_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+    AkhErrorDialog::new(message)
+        .with_title(title)
+        .with_button_label("OK")
+        .show_modal(parent);
 }

@@ -1,0 +1,63 @@
+using Gtk 4.0;
+
+template $AkhRenameItemDialogContent: Box {
+    orientation: vertical;
+    spacing: 10;
+    margin-top: 16;
+    margin-bottom: 12;
+    margin-start: 16;
+    margin-end: 16;
+
+    Box body_row {
+        orientation: vertical;
+        spacing: 6;
+        hexpand: true;
+        valign: start;
+
+        Label subtitle_label {
+            label: _("Rename Item");
+            visible: false;
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+        }
+
+        Label description_label {
+            label: _("Enter a new name for the item.");
+            visible: false;
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+        }
+
+        Entry name_entry {
+            hexpand: true;
+            xalign: 0.0;
+        }
+    }
+
+    Box {
+        vexpand: true;
+    }
+
+    Separator {}
+
+    Box button_bar {
+        orientation: horizontal;
+        spacing: 8;
+
+        Box {
+            hexpand: true;
+        }
+
+        Button cancel_button {
+            label: _("Cancel");
+            halign: end;
+        }
+
+        Button rename_button {
+            label: _("Rename");
+            halign: end;
+        }
+    }
+}

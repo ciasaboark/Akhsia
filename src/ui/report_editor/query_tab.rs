@@ -10,7 +10,8 @@ use crate::state::{
     QueryMoveDirection, QueryPart, ReportQuery, can_add_report_query, delete_report_query,
     move_report_query, rename_report_query, unique_report_query_name,
 };
-use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
+use crate::ui::blueprint::error_dialog::AkhErrorDialog;
+use crate::ui::blueprint::rename_item_dialog::AkhRenameItemDialog;
 
 /// Stores query-list editor state shared by the Query tab controls.
 #[derive(Clone)]
@@ -519,7 +520,11 @@ fn build_query_row_actions(
                         index,
                         &new_name,
                     ) {
-                        show_query_error_dialog(&parent_for_error, "Rename Query", &error);
+                        show_query_error_dialog(
+                            &parent_for_error,
+                            "Unable to rename query",
+                            &error,
+                        );
                         return;
                     }
                     if let (Some(on_rename), Some(on_delete)) =
@@ -568,7 +573,11 @@ fn build_query_row_actions(
                     if let Err(error) =
                         delete_report_query(&mut query_editor_state.queries.borrow_mut(), index)
                     {
-                        show_query_error_dialog(&parent_for_error, "Delete Query", &error);
+                        show_query_error_dialog(
+                            &parent_for_error,
+                            "Unable to delete query",
+                            &error,
+                        );
                         return;
                     }
 
@@ -630,91 +639,15 @@ fn show_rename_query_dialog<F>(parent: &gtk::Window, current_name: &str, on_acce
 where
     F: Fn(String) + 'static,
 {
-    let on_accept = Rc::new(on_accept);
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Rename Query")
-        .default_width(420)
-        .default_height(140)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-    install_escape_to_close(&dialog);
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let label = gtk::Label::new(Some("Query name"));
-    label.set_xalign(0.0);
-    let entry = gtk::Entry::new();
-    entry.set_text(current_name);
-    entry.select_region(0, -1);
-
-    let error_label = gtk::Label::new(None);
-    error_label.add_css_class("report-required-message");
-    error_label.set_xalign(0.0);
-    error_label.set_visible(false);
-
-    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_row.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let rename_button = gtk::Button::with_label("Rename");
-    rename_button.add_css_class("suggested-action");
-
-    {
-        let rename_button = rename_button.clone();
-        let error_label = error_label.clone();
-        entry.connect_changed(move |entry| {
-            let is_blank = entry.text().trim().is_empty();
-            rename_button.set_sensitive(!is_blank);
-            error_label.set_visible(is_blank);
-            if is_blank {
-                error_label.set_text("Required");
-            }
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let entry = entry.clone();
-        let on_accept = on_accept.clone();
-        rename_button.connect_clicked(move |_| {
-            on_accept(entry.text().to_string());
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let rename_button = rename_button.clone();
-        let on_accept = on_accept.clone();
-        entry.connect_activate(move |entry| {
-            if rename_button.is_sensitive() {
-                on_accept(entry.text().to_string());
-                dialog.close();
-            }
-        });
-    }
-
-    button_row.append(&cancel_button);
-    button_row.append(&rename_button);
-    root.append(&label);
-    root.append(&entry);
-    root.append(&error_label);
-    root.append(&button_row);
-    dialog.set_child(Some(&root));
-    dialog.present();
-    entry.grab_focus();
+    let dialog = AkhRenameItemDialog::new(current_name, move |new_name| {
+        // The dialog widget now validates that the name is non-empty
+        // and different from the original before invoking the callback
+        on_accept(new_name);
+    })
+    .with_title("Rename Query")
+    .with_subtitle("Query name")
+    .with_description("Enter a new name for the query.")
+    .show_modal(parent);
 }
 
 /// Confirms deletion of a named query before mutating the draft list.
@@ -794,42 +727,68 @@ fn install_escape_to_close(dialog: &gtk::Window) {
     dialog.add_controller(key_controller);
 }
 
+/// Builds the reusable error dialog used by query-list actions.
+fn build_query_error_dialog(subtitle: &str, message: &str) -> AkhErrorDialog {
+    AkhErrorDialog::new(message)
+        .with_title("Error")
+        .with_subtitle(subtitle)
+}
+
 /// Shows a small error dialog for query-list actions.
-fn show_query_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
-    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(title)
-        .default_width(420)
-        .default_height(140)
-        .modal(true)
-        .transient_for(parent)
-        .build();
+fn show_query_error_dialog(parent: &gtk::Window, subtitle: &str, message: &str) {
+    build_query_error_dialog(subtitle, message).show_modal(parent);
+}
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
+#[cfg(test)]
+mod tests {
+    use super::build_query_error_dialog;
+    use relm4::gtk;
+    use relm4::gtk::prelude::GtkWindowExt;
 
-    let label = gtk::Label::new(Some(message));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
+    /// Verifies query-tab errors build the shared Blueprint-backed dialog with the expected text.
+    #[gtk::test]
+    fn show_query_error_dialog_uses_akh_error_dialog() {
+        let parent = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .build();
+        let dialog = build_query_error_dialog(
+            "Unable to rename query",
+            "A query named 'Query 1' already exists.",
+        );
 
-    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_row.set_halign(gtk::Align::End);
-    let ok_button = gtk::Button::with_label("OK");
-    {
-        let dialog = dialog.clone();
-        ok_button.connect_clicked(move |_| {
-            dialog.close();
-        });
+        assert_eq!(
+            dialog.window().title().as_deref(),
+            Some("Error"),
+            "The query-list dialog should keep the shared error window title."
+        );
+        assert_eq!(
+            dialog.content().subtitle_text().as_deref(),
+            Some("Unable to rename query"),
+            "The Blueprint dialog subtitle should explain the action that failed."
+        );
+        assert!(
+            dialog.content().is_subtitle_visible(),
+            "The subtitle row should be visible when the caller provides text."
+        );
+        assert_eq!(
+            dialog.content().message_text(),
+            "A query named 'Query 1' already exists.",
+            "The shared Blueprint dialog should preserve the original error text."
+        );
+        assert_eq!(
+            dialog.content().button_label(),
+            "OK",
+            "The query error dialog should keep the default confirmation copy."
+        );
+
+        dialog.show_modal(&parent);
+        assert!(
+            dialog.window().is_modal(),
+            "The query error dialog should still open modally."
+        );
+        assert!(
+            dialog.window().transient_for().is_some(),
+            "The query error dialog should remain transient for the supplied parent."
+        );
     }
-
-    button_row.append(&ok_button);
-    root.append(&label);
-    root.append(&button_row);
-    dialog.set_child(Some(&root));
-    dialog.present();
 }

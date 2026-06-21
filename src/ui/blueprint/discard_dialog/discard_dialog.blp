@@ -1,0 +1,78 @@
+using Gtk 4.0;
+
+template $AkhDiscardDialogContent: Box {
+    orientation: vertical;
+    spacing: 10;
+    margin-top: 16;
+    margin-bottom: 12;
+    margin-start: 16;
+    margin-end: 16;
+
+    Box body_row {
+        orientation: vertical;
+        spacing: 6;
+        hexpand: true;
+        valign: start;
+
+        Label subtitle_label {
+            label: _("Unsaved Changes");
+            visible: false;
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+        }
+
+        Label description_label {
+            label: _("You have unsaved changes that will be lost if you continue.");
+            visible: false;
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+        }
+
+        Label message_label {
+            label: _("Message");
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+        }
+
+        Box extra_content {
+            vexpand: true;
+            valign: start;
+        }
+    }
+
+    Box {
+        vexpand: true;
+    }
+
+    Separator {}
+
+    Box button_bar {
+        orientation: horizontal;
+        spacing: 8;
+
+        Box {
+            hexpand: true;
+        }
+
+        Button cancel_button {
+            label: _("Cancel");
+            halign: end;
+            styles ["suggested-action"]
+        }
+
+        Button discard_button {
+            label: _("Discard Changes");
+            halign: end;
+            styles ["destructive-action"]
+        }
+
+        Button save_button {
+            label: _("Save Changes");
+            halign: end;
+            visible: false;
+        }
+    }
+}

@@ -18,7 +18,9 @@ log = "0.4"
 blake3 = "1"
 odbc-api = "7"
 regex = "1"
-relm4 = "0.10"
+relm4 = { version = "0.10", features = ["macros"] }
+relm4-macros = "0.10"
+gtk4 = { version = "0.10", features = ["blueprint"] }
 pdf-writer = "0.12"
 pdfium-render = "0.8"
 image = "0.25"
