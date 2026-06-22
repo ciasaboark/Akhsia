@@ -113,7 +113,7 @@ Create the Blueprint-backed sidebar that lists connections and exposes import/ad
 
 Create the Blueprint-backed shell for editing an existing connection.
 
-- [ ] `tickets/8a-akh-edit-connection-dialog.md`
+- [x] `tickets/8a-akh-edit-connection-dialog.md`
 
 ### Milestone 9: Build the create connection dialog shell
 

@@ -6,6 +6,7 @@
 pub(crate) mod schema_editor;
 pub(crate) mod connection_list_row;
 pub(crate) mod sidebar;
+pub(crate) mod edit_connection_dialog;
 pub(crate) mod odbc_connection_display;
 pub(crate) mod sqlite_connection_display;
 pub(crate) mod odbc_connection_editor;

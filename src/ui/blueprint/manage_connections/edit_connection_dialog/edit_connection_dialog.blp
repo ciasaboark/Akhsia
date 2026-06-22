@@ -1,0 +1,46 @@
+using Gtk 4.0;
+
+template $AkhEditConnectionDialogContent: Box {
+    orientation: vertical;
+    spacing: 10;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+    hexpand: true;
+    vexpand: true;
+
+    Box notebook_host {
+        hexpand: true;
+        vexpand: true;
+    }
+
+    Label status_label {
+        xalign: 0.0;
+        visible: false;
+        wrap: true;
+    }
+
+    Separator {}
+
+    Box button_bar {
+        orientation: horizontal;
+        spacing: 8;
+        hexpand: true;
+
+        Box {
+            hexpand: true;
+        }
+
+        Button cancel_button {
+            label: _("Cancel");
+        }
+
+        Button save_button {
+            label: _("Save");
+            styles [
+                "suggested-action",
+            ]
+        }
+    }
+}

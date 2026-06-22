@@ -16,6 +16,7 @@ use crate::connection_storage::{
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
+use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
 use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
     build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
@@ -567,12 +568,216 @@ fn show_connection_editor_dialog(
     list_box: gtk::Box,
     detail_panel: gtk::Box,
 ) {
-    let application = relm4::main_application();
     let is_editing = matches!(mode, ConnectionEditorMode::Edit(_));
     let editing_profile = match &mode {
         ConnectionEditorMode::Add => None,
         ConnectionEditorMode::Edit(profile) => Some(profile.clone()),
     };
+
+    if is_editing {
+        let Some(existing_profile) = editing_profile else {
+            return;
+        };
+
+        let dialog = AkhEditConnectionDialog::new(parent, &existing_profile);
+        let dialog_content = dialog.content().clone();
+        let status_label = dialog_content.status_label().clone();
+        let dialog_window = dialog.window().clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let list_box = list_box.clone();
+        let detail_panel = detail_panel.clone();
+        let profile_id = existing_profile.id;
+
+        dialog_content.connect_cancel_clicked({
+            let dialog_window = dialog_window.clone();
+            move || {
+                dialog_window.close();
+            }
+        });
+
+        dialog_content.connect_save_clicked({
+            let dialog_content = dialog_content.clone();
+            let status_label = status_label.clone();
+            let connection_profiles = connection_profiles.clone();
+            let next_connection_id = next_connection_id.clone();
+            let on_changed = on_changed.clone();
+            let selected_connection_id = selected_connection_id.clone();
+            let list_box = list_box.clone();
+            let detail_panel = detail_panel.clone();
+            let dialog_window = dialog_window.clone();
+            move || {
+                status_label.set_label("");
+                status_label.set_visible(false);
+
+                let duplicate_name_exists = match dialog_content
+                    .sqlite_editor()
+                    .map(|editor| editor.name_entry().text().trim().to_string())
+                    .or_else(|| {
+                        dialog_content.odbc_editor().map(|editor| {
+                            editor.name_entry().text().trim().to_string()
+                        })
+                    }) {
+                    Some(name) if !name.is_empty() => connection_profiles
+                        .borrow()
+                        .iter()
+                        .any(|connection| {
+                            connection.name == name && connection.id != profile_id
+                        }),
+                    Some(_) => false,
+                    None => {
+                        status_label.set_label("No editable connection widget was found.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+                };
+
+                let Some(schema_state) = dialog_content.schema_draft_profile() else {
+                    status_label.set_label("The schema editor is missing its draft profile.");
+                    status_label.set_visible(true);
+                    return;
+                };
+
+                if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
+                    let name = sqlite_editor.name_entry().text().trim().to_string();
+                    if name.is_empty() {
+                        status_label.set_label("Name is required.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+                    if duplicate_name_exists {
+                        status_label.set_label("Connection names must be unique.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+
+                    let Some(database_file) = sqlite_editor.file_path() else {
+                        status_label.set_label("Database File is required.");
+                        status_label.set_visible(true);
+                        return;
+                    };
+
+                    let mut fields = Vec::new();
+                    fields.push(ConnectionFieldValue {
+                        key: String::from("database_file"),
+                        label: String::from("Database File"),
+                        value: database_file,
+                        required: true,
+                        mask_in_ui: false,
+                        exclude_from_export: false,
+                    });
+
+                    let mut updated_profile = ConnectionProfile {
+                        id: profile_id,
+                        name,
+                        description: optional_text(sqlite_editor.description_entry().text().trim()),
+                        connection_type: crate::state::ConnectionType::Sqlite,
+                        driver_name: String::from("SQLite"),
+                        fields,
+                        supports_schemas: false,
+                        schemas: schema_state.schemas.clone(),
+                        schemas_fetched: schema_state.schemas_fetched,
+                    };
+
+                    if let Some(connection) = connection_profiles
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|candidate| candidate.id == profile_id)
+                    {
+                        *connection = updated_profile.clone();
+                    }
+
+                    persist_connection_profiles(&connection_profiles);
+                    on_changed(connection_profiles.borrow().clone());
+                    *selected_connection_id.borrow_mut() = Some(profile_id);
+
+                    refresh_connections_ui(
+                        &list_box,
+                        &detail_panel,
+                        connection_profiles.clone(),
+                        next_connection_id.clone(),
+                        on_changed.clone(),
+                        selected_connection_id.clone(),
+                        &dialog_window,
+                    );
+                    dialog_window.close();
+                    return;
+                }
+
+                let Some(odbc_editor) = dialog_content.odbc_editor() else {
+                    status_label.set_label("No editable connection widget was found.");
+                    status_label.set_visible(true);
+                    return;
+                };
+
+                let name = odbc_editor.name_entry().text().trim().to_string();
+                if name.is_empty() {
+                    status_label.set_label("Name is required.");
+                    status_label.set_visible(true);
+                    return;
+                }
+                if duplicate_name_exists {
+                    status_label.set_label("Connection names must be unique.");
+                    status_label.set_visible(true);
+                    return;
+                }
+
+                let field_widgets = odbc_editor.field_widgets();
+                for widget in field_widgets.borrow().iter() {
+                    let template = widget.template().clone();
+                    let value = widget.value();
+                    if template.required && value.trim().is_empty() {
+                        status_label.set_label(&format!("{} is required.", template.display_label()));
+                        status_label.set_visible(true);
+                        return;
+                    }
+                }
+
+                let mut updated_profile = build_odbc_editor_profile_from_controls(
+                    profile_id,
+                    odbc_editor.driver_selector(),
+                    odbc_editor.name_entry(),
+                    odbc_editor.description_entry(),
+                    odbc_editor.supports_schemas_check(),
+                    &field_widgets,
+                    Some(&existing_profile),
+                );
+                updated_profile.id = profile_id;
+                updated_profile.schemas = schema_state.schemas.clone();
+                updated_profile.schemas_fetched = schema_state.schemas_fetched;
+
+                if let Some(connection) = connection_profiles
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|candidate| candidate.id == profile_id)
+                {
+                    *connection = updated_profile.clone();
+                }
+
+                persist_connection_profiles(&connection_profiles);
+                on_changed(connection_profiles.borrow().clone());
+                *selected_connection_id.borrow_mut() = Some(profile_id);
+
+                refresh_connections_ui(
+                    &list_box,
+                    &detail_panel,
+                    connection_profiles.clone(),
+                    next_connection_id.clone(),
+                    on_changed.clone(),
+                    selected_connection_id.clone(),
+                    &dialog_window,
+                );
+                dialog_window.close();
+            }
+        });
+
+        dialog.present();
+        return;
+    }
+
+    let application = relm4::main_application();
     let dialog = gtk::Window::builder()
         .application(&application)
         .title(if is_editing {

@@ -110,10 +110,10 @@ Add a reusable `AkhEditConnectionDialog` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhEditConnectionDialog` exists as a Blueprint-backed dialog shell.
-- [ ] The dialog contains `Connection` and `Schema` tabs.
-- [ ] The edit-mode save flow still updates the existing profile.
-- [ ] The dialog can be instantiated in a GTK unit test.
+- [x] `AkhEditConnectionDialog` exists as a Blueprint-backed dialog shell.
+- [x] The dialog contains `Connection` and `Schema` tabs.
+- [x] The edit-mode save flow still updates the existing profile.
+- [x] The dialog can be instantiated in a GTK unit test.
 
 ## Out of Scope
 
