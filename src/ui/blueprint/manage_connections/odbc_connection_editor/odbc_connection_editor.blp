@@ -1,0 +1,110 @@
+using Gtk 4.0;
+
+template $AkhOdbcConnectionEditor: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+    hexpand: true;
+    vexpand: true;
+
+    ListBox editor_list {
+        selection-mode: none;
+
+        styles [
+            "boxed-list",
+        ]
+
+        ListBoxRow driver_row {
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 12;
+                margin-end: 12;
+
+                Label {
+                    label: _("Driver *");
+                    xalign: 0.0;
+                    width-chars: 12;
+                }
+
+                ComboBox driver_selector {
+                    hexpand: true;
+                }
+            };
+        }
+
+        ListBoxRow name_row {
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 12;
+                margin-end: 12;
+
+                Label {
+                    label: _("Name *");
+                    xalign: 0.0;
+                    width-chars: 12;
+                }
+
+                Entry name_entry {
+                    hexpand: true;
+                    placeholder-text: _("Connection name");
+                }
+            };
+        }
+
+        ListBoxRow description_row {
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 12;
+                margin-end: 12;
+
+                Label {
+                    label: _("Description");
+                    xalign: 0.0;
+                    width-chars: 12;
+                }
+
+                Entry description_entry {
+                    hexpand: true;
+                    placeholder-text: _("Optional description");
+                }
+            };
+        }
+
+        ListBoxRow schemas_row {
+            child: Box {
+                orientation: vertical;
+                spacing: 6;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 12;
+                margin-end: 12;
+
+                CheckButton supports_schemas_check {
+                    label: _("This database supports schemas");
+                    tooltip-text: _("Enable when this connection has a real schema namespace between database/catalog and table.");
+                }
+            };
+        }
+    }
+
+    Separator {}
+
+    Box dynamic_fields_host {
+        orientation: vertical;
+        spacing: 8;
+        hexpand: true;
+        vexpand: true;
+    }
+}

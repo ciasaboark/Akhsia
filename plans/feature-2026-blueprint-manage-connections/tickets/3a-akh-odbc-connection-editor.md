@@ -89,10 +89,10 @@ The current dynamic field behavior should remain available through the existing 
 
 ## Acceptance Criteria
 
-- [ ] `AkhOdbcConnectionEditor` exists as a Blueprint-backed widget.
-- [ ] The widget shows the driver selector, schema toggle, and static control rows.
-- [ ] The widget provides a host for the dynamic field rows.
-- [ ] The widget can be instantiated in a GTK unit test.
+- [x] `AkhOdbcConnectionEditor` exists as a Blueprint-backed widget.
+- [x] The widget shows the driver selector, schema toggle, and static control rows.
+- [x] The widget provides a host for the dynamic field rows.
+- [x] The widget can be instantiated in a GTK unit test.
 
 ## Out of Scope
 
