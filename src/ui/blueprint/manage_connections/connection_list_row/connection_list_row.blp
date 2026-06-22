@@ -1,0 +1,46 @@
+using Gtk 4.0;
+
+template $AkhConnectionListRow: Button {
+    styles [
+        "flat",
+        "connection-list-row",
+    ]
+    hexpand: true;
+    halign: fill;
+
+    Box row_content {
+        orientation: vertical;
+        spacing: 4;
+        margin-top: 8;
+        margin-bottom: 8;
+        margin-start: 12;
+        margin-end: 12;
+        hexpand: true;
+        halign: fill;
+
+        Label name_value {
+            xalign: 0.0;
+            halign: start;
+            styles [
+                "heading",
+            ]
+        }
+
+        Label description_value {
+            xalign: 0.0;
+            wrap: true;
+            halign: start;
+            styles [
+                "dim-label",
+            ]
+        }
+
+        Label driver_value {
+            xalign: 0.0;
+            halign: start;
+            styles [
+                "caption",
+            ]
+        }
+    }
+}

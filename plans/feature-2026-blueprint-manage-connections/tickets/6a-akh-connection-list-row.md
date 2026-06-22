@@ -87,10 +87,10 @@ Add a reusable `AkhConnectionListRow` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhConnectionListRow` exists as a Blueprint-backed widget.
-- [ ] The widget shows the current connection summary labels.
-- [ ] The widget applies the selected styling when selected.
-- [ ] The widget can be instantiated in a GTK unit test.
+- [x] `AkhConnectionListRow` exists as a Blueprint-backed widget.
+- [x] The widget shows the current connection summary labels.
+- [x] The widget applies the selected styling when selected.
+- [x] The widget can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

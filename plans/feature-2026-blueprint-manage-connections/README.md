@@ -101,7 +101,7 @@ Create the Blueprint-backed read-only display widget for ODBC connections.
 
 Create the reusable list row widget used in the manage-connections sidebar.
 
-- [ ] `tickets/6a-akh-connection-list-row.md`
+- [x] `tickets/6a-akh-connection-list-row.md`
 
 ### Milestone 7: Build the connection sidebar
 
