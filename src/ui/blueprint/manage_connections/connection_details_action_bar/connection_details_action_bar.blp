@@ -1,0 +1,63 @@
+using Gtk 4.0;
+
+template $AkhConnectionDetailsActionBar: Box {
+    orientation: horizontal;
+    spacing: 8;
+    hexpand: true;
+
+    Button export_button {
+        styles [
+            "flat",
+        ]
+        tooltip-text: _("Export connection");
+        child: Image {
+            icon-name: "media-floppy-symbolic";
+        };
+    }
+
+    Button clone_button {
+        styles [
+            "flat",
+        ]
+        tooltip-text: _("Clone connection");
+        child: Image {
+            icon-name: "edit-copy-symbolic";
+        };
+    }
+
+    Box {
+        hexpand: true;
+    }
+
+    Button edit_button {
+        styles [
+            "flat",
+        ]
+        tooltip-text: _("Edit connection");
+        child: Image {
+            icon-name: "document-edit-symbolic";
+        };
+    }
+
+    Button delete_button {
+        styles [
+            "destructive-action",
+        ]
+        tooltip-text: _("Delete connection");
+        child: Box {
+            orientation: horizontal;
+            spacing: 6;
+            halign: center;
+            valign: center;
+
+            Image {
+                icon-name: "user-trash-symbolic";
+            }
+
+            Label {
+                label: _("Delete");
+                halign: start;
+            }
+        };
+    }
+}

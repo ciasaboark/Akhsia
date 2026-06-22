@@ -1,6 +1,6 @@
 # Ticket: Extract a reusable SQLite table list widget
 
-Depends on: `tickets/14g-sqlite-table-size-grid-layout.md`
+Depends on: `tickets/14h-sqlite-table-size-grid-layout.md`
 
 ## Summary
 

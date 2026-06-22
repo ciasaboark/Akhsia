@@ -1,6 +1,6 @@
 # Ticket: Reuse the SQLite table list widget in the display and editor
 
-Depends on: `tickets/14h-extract-sqlite-table-list-widget.md`
+Depends on: `tickets/14i-extract-sqlite-table-list-widget.md`
 
 ## Summary
 

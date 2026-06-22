@@ -11,7 +11,7 @@ use std::rc::Rc;
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::ConnectionProfile;
-use crate::ui::blueprint::manage_connections::action_bar::AkhConnectionActionBar;
+use crate::ui::blueprint::manage_connections::connection_list_action_bar::AkhConnectionListActionBar;
 use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
 
 mod imp {
@@ -40,7 +40,7 @@ mod imp {
         /// Callback for the add button.
         pub on_add_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Reusable import/add action bar embedded in the sidebar.
-        pub action_bar: RefCell<Option<AkhConnectionActionBar>>,
+        pub action_bar: RefCell<Option<AkhConnectionListActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -170,7 +170,7 @@ impl AkhConnectionSidebar {
 
     /// Configures the icon-only toolbar buttons used by the sidebar.
     fn configure_action_buttons(&self) {
-        let action_bar = AkhConnectionActionBar::new();
+        let action_bar = AkhConnectionListActionBar::new();
         self.imp().action_bar_host.append(&action_bar);
 
         {

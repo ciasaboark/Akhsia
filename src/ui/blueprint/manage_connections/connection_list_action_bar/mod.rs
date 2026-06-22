@@ -1,8 +1,8 @@
-//! Blueprint-backed manage-connections action bar widget.
+//! Blueprint-backed manage-connections list action bar widget.
 //!
 //! This module provides the reusable import/add button row used by the
-//! manage-connections sidebar and any other shell that needs the same action
-//! affordances.
+//! manage-connections sidebar and any other shell that needs the same list
+//! action affordances.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,10 +12,10 @@ use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 mod imp {
     use super::*;
 
-    /// Private GTK subclass backing the Blueprint action bar widget.
+    /// Private GTK subclass backing the Blueprint connection list action bar widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/action_bar/action_bar.blp")]
-    pub struct AkhConnectionActionBar {
+    #[template(file = "src/ui/blueprint/manage_connections/connection_list_action_bar/connection_list_action_bar.blp")]
+    pub struct AkhConnectionListActionBar {
         #[template_child]
         pub import_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -27,9 +27,9 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for AkhConnectionActionBar {
-        const NAME: &'static str = "AkhConnectionActionBar";
-        type Type = super::AkhConnectionActionBar;
+    impl ObjectSubclass for AkhConnectionListActionBar {
+        const NAME: &'static str = "AkhConnectionListActionBar";
+        type Type = super::AkhConnectionListActionBar;
         type ParentType = gtk::Box;
 
         fn class_init(klass: &mut Self::Class) {
@@ -41,22 +41,22 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for AkhConnectionActionBar {}
-    impl WidgetImpl for AkhConnectionActionBar {}
-    impl BoxImpl for AkhConnectionActionBar {}
+    impl ObjectImpl for AkhConnectionListActionBar {}
+    impl WidgetImpl for AkhConnectionListActionBar {}
+    impl BoxImpl for AkhConnectionListActionBar {}
 }
 
 glib::wrapper! {
-    /// Public wrapper around the Blueprint-backed manage-connections action bar.
-    pub struct AkhConnectionActionBar(ObjectSubclass<imp::AkhConnectionActionBar>)
+    /// Public wrapper around the Blueprint-backed manage-connections list action bar.
+    pub struct AkhConnectionListActionBar(ObjectSubclass<imp::AkhConnectionListActionBar>)
         @extends gtk::Widget, gtk::Box,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-impl AkhConnectionActionBar {
+impl AkhConnectionListActionBar {
     /// Creates a new action bar widget backed by the Blueprint template.
     pub(crate) fn new() -> Self {
-        let obj: AkhConnectionActionBar = glib::Object::new();
+        let obj: AkhConnectionListActionBar = glib::Object::new();
         obj.configure_button_callbacks();
         obj
     }
@@ -111,10 +111,10 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// Verifies the action bar renders the import/add buttons and forwards clicks.
+    /// Verifies the connection list action bar renders the import/add buttons and forwards clicks.
     #[gtk::test]
-    fn constructs_action_bar_with_import_and_add_buttons() {
-        let action_bar = AkhConnectionActionBar::new();
+    fn constructs_connection_list_action_bar_with_import_and_add_buttons() {
+        let action_bar = AkhConnectionListActionBar::new();
         let import_clicked = Rc::new(Cell::new(0));
         let add_clicked = Rc::new(Cell::new(0));
 

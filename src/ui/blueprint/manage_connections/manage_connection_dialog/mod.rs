@@ -11,6 +11,7 @@ use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::{ConnectionProfile, ConnectionType};
+use crate::ui::blueprint::manage_connections::connection_details_action_bar::AkhConnectionDetailsActionBar;
 use crate::ui::blueprint::manage_connections::odbc_connection_display::AkhOdbcConnectionDisplay;
 use crate::ui::blueprint::manage_connections::sidebar::AkhConnectionSidebar;
 use crate::ui::blueprint::manage_connections::sqlite_connection_display::AkhSqliteConnectionDisplay;
@@ -50,14 +51,8 @@ mod imp {
         pub on_edit_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete action button.
         pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
-        /// Export button shown in the content action footer.
-        pub export_button: RefCell<Option<gtk::Button>>,
-        /// Clone button shown in the content action footer.
-        pub clone_button: RefCell<Option<gtk::Button>>,
-        /// Edit button shown in the content action footer.
-        pub edit_button: RefCell<Option<gtk::Button>>,
-        /// Delete button shown in the content action footer.
-        pub delete_button: RefCell<Option<gtk::Button>>,
+        /// Reusable footer action bar shown below the selected connection details.
+        pub details_action_bar: RefCell<Option<AkhConnectionDetailsActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -205,22 +200,43 @@ impl AkhManageConnectionDialogContent {
 
     /// Returns the edit button when the selected connection summary is visible.
     pub(crate) fn edit_button(&self) -> Option<gtk::Button> {
-        self.imp().edit_button.borrow().as_ref().cloned()
+        self.imp()
+            .details_action_bar
+            .borrow()
+            .as_ref()
+            .map(|action_bar| action_bar.edit_button().clone())
     }
 
     /// Returns the clone button when the selected connection summary is visible.
     pub(crate) fn clone_button(&self) -> Option<gtk::Button> {
-        self.imp().clone_button.borrow().as_ref().cloned()
+        self.imp()
+            .details_action_bar
+            .borrow()
+            .as_ref()
+            .map(|action_bar| action_bar.clone_button().clone())
     }
 
     /// Returns the delete button when the selected connection summary is visible.
     pub(crate) fn delete_button(&self) -> Option<gtk::Button> {
-        self.imp().delete_button.borrow().as_ref().cloned()
+        self.imp()
+            .details_action_bar
+            .borrow()
+            .as_ref()
+            .map(|action_bar| action_bar.delete_button().clone())
     }
 
     /// Returns the export button when the selected connection summary is visible.
     pub(crate) fn export_button(&self) -> Option<gtk::Button> {
-        self.imp().export_button.borrow().as_ref().cloned()
+        self.imp()
+            .details_action_bar
+            .borrow()
+            .as_ref()
+            .map(|action_bar| action_bar.export_button().clone())
+    }
+
+    /// Returns the footer action bar when the selected connection summary is visible.
+    pub(crate) fn details_action_bar(&self) -> Option<AkhConnectionDetailsActionBar> {
+        self.imp().details_action_bar.borrow().as_ref().cloned()
     }
 
     /// Replaces the connection profiles shown in the shell.
@@ -251,7 +267,7 @@ impl AkhManageConnectionDialogContent {
         let selected_profile = self.selected_profile();
         let content_host = self.content_host().clone();
         clear_children(&content_host);
-        self.clear_content_action_buttons();
+        self.clear_content_action_bar();
 
         match selected_profile {
             Some(profile) => {
@@ -263,7 +279,48 @@ impl AkhManageConnectionDialogContent {
                 let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 footer_spacer.set_vexpand(true);
                 content_host.append(&footer_spacer);
-                content_host.append(&self.build_content_action_footer(&profile));
+
+                let action_bar = AkhConnectionDetailsActionBar::new(&profile);
+                {
+                    let on_export_clicked = self.imp().on_export_clicked.clone();
+                    action_bar.connect_export_clicked(move |profile| {
+                        if let Some(callback) = on_export_clicked.borrow().as_ref() {
+                            callback(profile);
+                        }
+                    });
+                }
+
+                {
+                    let on_clone_clicked = self.imp().on_clone_clicked.clone();
+                    action_bar.connect_clone_clicked(move |profile| {
+                        if let Some(callback) = on_clone_clicked.borrow().as_ref() {
+                            callback(profile);
+                        }
+                    });
+                }
+
+                {
+                    let on_edit_clicked = self.imp().on_edit_clicked.clone();
+                    action_bar.connect_edit_clicked(move |profile| {
+                        if let Some(callback) = on_edit_clicked.borrow().as_ref() {
+                            callback(profile);
+                        }
+                    });
+                }
+
+                {
+                    let on_delete_clicked = self.imp().on_delete_clicked.clone();
+                    action_bar.connect_delete_clicked(move |profile| {
+                        if let Some(callback) = on_delete_clicked.borrow().as_ref() {
+                            callback(profile);
+                        }
+                    });
+                }
+
+                self.imp()
+                    .details_action_bar
+                    .replace(Some(action_bar.clone()));
+                content_host.append(&action_bar);
             }
             None => {
                 let placeholder = gtk::Label::new(Some("No connection selected."));
@@ -277,79 +334,9 @@ impl AkhManageConnectionDialogContent {
         }
     }
 
-    /// Builds the action footer for the selected connection summary.
-    fn build_content_action_footer(&self, profile: &ConnectionProfile) -> gtk::Box {
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        footer.set_halign(gtk::Align::Fill);
-        footer.set_hexpand(true);
-
-        let export_button = build_icon_button("media-floppy-symbolic", "Export connection");
-        let clone_button = build_icon_button("edit-copy-symbolic", "Clone connection");
-        let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        footer_spacer.set_hexpand(true);
-        let edit_button = build_icon_button("document-edit-symbolic", "Edit connection");
-        let delete_button =
-            build_destructive_icon_text_button("user-trash-symbolic", "Delete", "Delete connection");
-
-        {
-            let on_export_clicked = self.imp().on_export_clicked.clone();
-            let profile = profile.clone();
-            export_button.connect_clicked(move |_| {
-                if let Some(callback) = on_export_clicked.borrow().as_ref() {
-                    callback(profile.clone());
-                }
-            });
-        }
-
-        {
-            let on_clone_clicked = self.imp().on_clone_clicked.clone();
-            let profile = profile.clone();
-            clone_button.connect_clicked(move |_| {
-                if let Some(callback) = on_clone_clicked.borrow().as_ref() {
-                    callback(profile.clone());
-                }
-            });
-        }
-
-        {
-            let on_edit_clicked = self.imp().on_edit_clicked.clone();
-            let profile = profile.clone();
-            edit_button.connect_clicked(move |_| {
-                if let Some(callback) = on_edit_clicked.borrow().as_ref() {
-                    callback(profile.clone());
-                }
-            });
-        }
-
-        {
-            let on_delete_clicked = self.imp().on_delete_clicked.clone();
-            let profile = profile.clone();
-            delete_button.connect_clicked(move |_| {
-                if let Some(callback) = on_delete_clicked.borrow().as_ref() {
-                    callback(profile.clone());
-                }
-            });
-        }
-
-        self.imp().export_button.replace(Some(export_button.clone()));
-        self.imp().clone_button.replace(Some(clone_button.clone()));
-        self.imp().edit_button.replace(Some(edit_button.clone()));
-        self.imp().delete_button.replace(Some(delete_button.clone()));
-
-        footer.append(&export_button);
-        footer.append(&clone_button);
-        footer.append(&footer_spacer);
-        footer.append(&edit_button);
-        footer.append(&delete_button);
-        footer
-    }
-
-    /// Clears the cached content action buttons when no profile is selected.
-    fn clear_content_action_buttons(&self) {
-        self.imp().export_button.replace(None);
-        self.imp().clone_button.replace(None);
-        self.imp().edit_button.replace(None);
-        self.imp().delete_button.replace(None);
+    /// Clears the cached content action bar when no profile is selected.
+    fn clear_content_action_bar(&self) {
+        self.imp().details_action_bar.replace(None);
     }
 
     /// Returns the profile currently selected in the shell, if any.
@@ -488,40 +475,6 @@ fn resolve_selected_connection_id(
     connection_profiles.first().map(|profile| profile.id)
 }
 
-/// Builds a compact icon-only action button for the content footer.
-fn build_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::new();
-    button.add_css_class("flat");
-    button.set_tooltip_text(Some(tooltip));
-    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
-    button
-}
-
-/// Builds a destructive footer button with an icon and visible text label.
-fn build_destructive_icon_text_button(
-    icon_name: &str,
-    label: &str,
-    tooltip: &str,
-) -> gtk::Button {
-    let button = gtk::Button::new();
-    button.add_css_class("flat");
-    button.add_css_class("destructive-action");
-    button.set_tooltip_text(Some(tooltip));
-
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    content.set_halign(gtk::Align::Center);
-    content.set_valign(gtk::Align::Center);
-
-    let icon = gtk::Image::from_icon_name(icon_name);
-    let label = gtk::Label::new(Some(label));
-    label.set_halign(gtk::Align::Start);
-
-    content.append(&icon);
-    content.append(&label);
-    button.set_child(Some(&content));
-    button
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,16 +533,12 @@ mod tests {
         if !gtk_initialized {
             let source = include_str!("mod.rs");
             assert!(
-                source.contains("build_destructive_icon_text_button"),
-                "The manage dialog should use a dedicated helper for the delete footer button."
+                source.contains("AkhConnectionDetailsActionBar"),
+                "The manage dialog should use a dedicated details footer widget."
             );
             assert!(
-                source.contains("Delete connection"),
-                "The manage dialog should keep the delete tooltip text."
-            );
-            assert!(
-                source.contains("destructive-action"),
-                "The manage dialog should keep the delete button styled as destructive."
+                source.contains("details_action_bar"),
+                "The manage dialog should store the reusable details footer widget."
             );
             return;
         }
@@ -734,6 +683,11 @@ mod tests {
                 .expect("The content pane should remain populated after selecting another profile.")
                 .is::<AkhOdbcConnectionDisplay>(),
             "Selecting the ODBC profile should replace the content pane with the ODBC summary widget."
+        );
+
+        assert!(
+            dialog.content().details_action_bar().is_some(),
+            "The manage dialog should append the reusable details action bar widget for the selected profile."
         );
 
         let edit_button = dialog

@@ -1,6 +1,6 @@
 # Ticket: Add database-size header states to the SQLite display and editor
 
-Depends on: `tickets/14i-reuse-sqlite-table-list-widget.md`
+Depends on: `tickets/14j-reuse-sqlite-table-list-widget.md`
 
 ## Summary
 
