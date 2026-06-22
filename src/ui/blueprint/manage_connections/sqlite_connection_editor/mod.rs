@@ -1,0 +1,324 @@
+//! Blueprint-backed SQLite connection editor widget for connection management.
+//!
+//! This module provides a reusable widget that renders the SQLite connection
+//! form using a Blueprint template. The widget preserves the existing SQLite
+//! file chooser and metadata behavior from `sqlite.rs` while moving the
+//! visible layout into a declarative template.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+use crate::state::ConnectionProfile;
+use crate::ui::manage_connections::sqlite::{show_file_picker, update_metadata_label};
+use crate::ui::manage_connections::update_file_path_display;
+
+mod imp {
+    use super::*;
+
+    /// Private GTK subclass backing the Blueprint SQLite connection editor widget.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/manage_connections/sqlite_connection_editor/sqlite_connection_editor.blp")]
+    pub struct AkhSqliteConnectionEditor {
+        #[template_child]
+        pub editor_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub name_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub description_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub driver_value: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub file_path_display: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub browse_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub metadata_summary: TemplateChild<gtk::Label>,
+        /// Current database file path value.
+        pub file_path: Rc<RefCell<String>>,
+        /// Parent window for file picker dialog.
+        pub parent_window: RefCell<Option<gtk::Window>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhSqliteConnectionEditor {
+        const NAME: &'static str = "AkhSqliteConnectionEditor";
+        type Type = super::AkhSqliteConnectionEditor;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhSqliteConnectionEditor {
+        fn dispose(&self) {
+            // Template children are automatically disposed by GTK
+            // Just clear any remaining children
+            let obj = self.obj();
+            while let Some(child) = obj.first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for AkhSqliteConnectionEditor {}
+    impl BoxImpl for AkhSqliteConnectionEditor {}
+}
+
+impl Default for AkhSqliteConnectionEditor {
+    fn default() -> Self {
+        panic!("AkhSqliteConnectionEditor should not be created with Default");
+    }
+}
+
+glib::wrapper! {
+    /// Public wrapper around the Blueprint-backed SQLite connection editor widget.
+    pub struct AkhSqliteConnectionEditor(ObjectSubclass<imp::AkhSqliteConnectionEditor>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhSqliteConnectionEditor {
+    /// Creates a new SQLite connection editor widget backed by the Blueprint template.
+    ///
+    /// The widget preserves the existing SQLite file chooser and metadata behavior
+    /// from `sqlite.rs` while using a Blueprint template for the visible layout.
+    pub(crate) fn new(parent_window: &gtk::Window, existing_profile: Option<&ConnectionProfile>) -> Self {
+        let obj: AkhSqliteConnectionEditor = glib::Object::new();
+        let imp = obj.imp();
+
+        imp.parent_window.replace(Some(parent_window.clone()));
+
+        if let Some(profile) = existing_profile {
+            obj.set_name_text(&profile.name);
+            obj.set_description_text(profile.description.as_deref().unwrap_or_default());
+            if let Some(file_path) = profile
+                .fields
+                .iter()
+                .find(|field| field.key == "database_file")
+                .map(|field| field.value.clone())
+                .filter(|value| !value.trim().is_empty())
+            {
+                obj.set_file_path(Some(file_path));
+            }
+        } else {
+            imp.file_path_display.set_text("");
+            imp.metadata_summary.set_text("");
+        }
+
+        {
+            let parent_window = imp.parent_window.clone();
+            let file_path = imp.file_path.clone();
+            let file_path_display = imp.file_path_display.clone();
+            let metadata_summary = imp.metadata_summary.clone();
+
+            imp.browse_button.connect_clicked(move |_| {
+                let parent_window_borrow = parent_window.borrow();
+                let Some(window_ref) = parent_window_borrow.as_ref() else {
+                    return;
+                };
+
+                show_file_picker(
+                    window_ref,
+                    file_path.clone(),
+                    file_path_display.clone(),
+                    metadata_summary.clone(),
+                    None,
+                );
+            });
+        }
+
+        obj
+    }
+
+    /// Sets the name field text.
+    pub(crate) fn set_name_text(&self, text: &str) {
+        self.imp().name_entry.set_text(text);
+    }
+
+    /// Sets the description field text.
+    pub(crate) fn set_description_text(&self, text: &str) {
+        self.imp().description_entry.set_text(text);
+    }
+
+    /// Returns the name entry field for testing.
+    pub(crate) fn name_entry(&self) -> &gtk::Entry {
+        &self.imp().name_entry
+    }
+
+    /// Returns the description entry field for testing.
+    pub(crate) fn description_entry(&self) -> &gtk::Entry {
+        &self.imp().description_entry
+    }
+
+    /// Returns the boxed-list widget for testing.
+    pub(crate) fn editor_list(&self) -> &gtk::ListBox {
+        &self.imp().editor_list
+    }
+
+    /// Returns the driver label for testing.
+    pub(crate) fn driver_value(&self) -> &gtk::Label {
+        &self.imp().driver_value
+    }
+
+    /// Returns the file path display label for testing.
+    pub(crate) fn file_path_display(&self) -> &gtk::Label {
+        &self.imp().file_path_display
+    }
+
+    /// Returns the browse button for testing.
+    pub(crate) fn browse_button(&self) -> &gtk::Button {
+        &self.imp().browse_button
+    }
+
+    /// Returns the metadata summary label for testing.
+    pub(crate) fn metadata_summary(&self) -> &gtk::Label {
+        &self.imp().metadata_summary
+    }
+
+    /// Returns the current file path value.
+    pub(crate) fn file_path(&self) -> Option<String> {
+        let file_path = self.imp().file_path.borrow().clone();
+        if file_path.trim().is_empty() {
+            None
+        } else {
+            Some(file_path)
+        }
+    }
+
+    /// Sets the file path and updates the display.
+    pub(crate) fn set_file_path(&self, path: Option<String>) {
+        let imp = self.imp();
+        let path = path.unwrap_or_default();
+        *imp.file_path.borrow_mut() = path.clone();
+        if !path.trim().is_empty() {
+            let p = path.as_str();
+            update_file_path_display(imp.file_path_display.upcast_ref(), p);
+            update_metadata_label(imp.metadata_summary.upcast_ref(), p);
+        } else {
+            imp.file_path_display.set_text("");
+            imp.metadata_summary.set_text("");
+        }
+    }
+
+    /// Updates the file path display label with the given path.
+    pub(crate) fn update_file_path_display(&self, path: &str) {
+        update_file_path_display(self.imp().file_path_display.upcast_ref(), path);
+    }
+
+    /// Updates the metadata summary label with the given path.
+    pub(crate) fn update_metadata_label(&self, path: &str) {
+        update_metadata_label(self.imp().metadata_summary.upcast_ref(), path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+
+    fn sample_sqlite_profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: 42,
+            name: String::from("Sample SQLite"),
+            description: Some(String::from("Profile used to verify initialization")),
+            connection_type: ConnectionType::Sqlite,
+            driver_name: String::from("SQLite"),
+            fields: vec![ConnectionFieldValue {
+                key: String::from("database_file"),
+                label: String::from("Database File"),
+                value: String::from("/tmp/sample.sqlite"),
+                required: true,
+                mask_in_ui: false,
+                exclude_from_export: false,
+            }],
+            supports_schemas: false,
+            schemas: Vec::new(),
+            schemas_fetched: false,
+        }
+    }
+
+    #[gtk::test]
+    fn constructs_sqlite_connection_editor_with_file_row_and_metadata_summary() {
+        // Create a test window for the file picker
+        let application = relm4::main_application();
+        let test_window = gtk::Window::builder()
+            .application(&application)
+            .title("Test Window")
+            .build();
+        let profile = sample_sqlite_profile();
+
+        // Construct the widget
+        let widget = AkhSqliteConnectionEditor::new(&test_window, Some(&profile));
+
+        // Verify the widget was created successfully
+        // The Blueprint template children are automatically created by GTK
+        // We just verify the widget can be instantiated without panicking
+        let _ = widget.name_entry();
+        let _ = widget.description_entry();
+        let _ = widget.editor_list();
+        let _ = widget.driver_value();
+        let _ = widget.file_path_display();
+        let _ = widget.browse_button();
+        let _ = widget.metadata_summary();
+
+        // Verify initial state
+        assert!(
+            widget.editor_list().has_css_class("boxed-list"),
+            "Connection editor list should use the boxed-list style"
+        );
+        assert_eq!(
+            widget.driver_value().text().to_string(),
+            "SQLite",
+            "Driver row should display SQLite"
+        );
+        assert_eq!(
+            widget.name_entry().text().to_string(),
+            profile.name,
+            "The name entry should be populated from the existing profile"
+        );
+        assert_eq!(
+            widget.description_entry().text().to_string(),
+            profile.description.as_deref().unwrap_or_default(),
+            "The description entry should be populated from the existing profile"
+        );
+        assert_eq!(
+            widget.file_path_display().text().to_string(),
+            "/tmp/sample.sqlite",
+            "Initial file path display should show the profile's SQLite database path"
+        );
+        assert!(
+            !widget.metadata_summary().text().to_string().is_empty(),
+            "Initial metadata summary should be populated for the existing database path"
+        );
+    }
+
+    #[gtk::test]
+    fn sqlite_connection_editor_can_set_file_path() {
+        // Create a test window for the file picker
+        let application = relm4::main_application();
+        let test_window = gtk::Window::builder()
+            .application(&application)
+            .title("Test Window")
+            .build();
+
+        // Construct the widget
+        let widget = AkhSqliteConnectionEditor::new(&test_window, None);
+
+        // Set a file path
+        let test_path = "/tmp/test.sqlite";
+        widget.set_file_path(Some(test_path.to_string()));
+
+        // Verify the file path was set
+        assert_eq!(widget.file_path(), Some(test_path.to_string()), "File path should be set correctly");
+
+        // Verify the display was updated
+        assert_eq!(widget.file_path_display().text().to_string(), test_path, "File path display should be updated");
+    }
+}

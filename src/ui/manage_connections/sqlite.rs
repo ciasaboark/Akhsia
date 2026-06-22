@@ -149,7 +149,7 @@ pub(super) fn build_detail_section(profile: &ConnectionProfile) -> Option<gtk::B
 }
 
 /// Refreshes the SQLite validation and metadata text shown below a selected path.
-pub(super) fn update_metadata_label(label: &gtk::Label, database_path: &str) {
+pub fn update_metadata_label(label: &gtk::Label, database_path: &str) {
     label.remove_css_class("error");
     label.remove_css_class("dim-label");
 
@@ -168,7 +168,7 @@ pub(super) fn update_metadata_label(label: &gtk::Label, database_path: &str) {
 }
 
 /// Builds the SQLite-specific database file filter shown by the browse dialog.
-pub(super) fn database_file_filter() -> gtk::FileFilter {
+pub fn database_file_filter() -> gtk::FileFilter {
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("SQLite Databases"));
     for pattern in ["*.db", "*.sqlite", "*.sqlite3", "*.db3", "*.s3db"] {
@@ -178,7 +178,7 @@ pub(super) fn database_file_filter() -> gtk::FileFilter {
 }
 
 /// Opens the SQLite file chooser and stores the selected path back into the field state.
-fn show_file_picker(
+pub fn show_file_picker(
     parent: &gtk::Window,
     value: Rc<RefCell<String>>,
     display: gtk::Label,

@@ -5,4 +5,5 @@
 
 pub(crate) mod discard_dialog;
 pub(crate) mod error_dialog;
+pub(crate) mod manage_connections;
 pub(crate) mod rename_item_dialog;

@@ -76,7 +76,7 @@ Create a Blueprint-backed schema editor widget that can be embedded in later edi
 
 Create the Blueprint-backed SQLite editor variant for the connection tab.
 
-- [ ] `tickets/2a-akh-sqlite-connection-editor.md`
+- [x] `tickets/2a-akh-sqlite-connection-editor.md`
 
 ### Milestone 3: Build the ODBC connection editor
 

@@ -16,9 +16,10 @@ use crate::connection_storage::{
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
+use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 
-mod schemas;
-mod sqlite;
+pub(super) mod schemas;
+pub mod sqlite;
 
 /// Human-readable driver label used for the built-in SQLite connection type.
 const SQLITE_DRIVER_NAME: &str = "SQLite";
@@ -724,10 +725,10 @@ fn show_connection_editor_dialog(
         persist_immediately: false,
     };
     let schema_panel = schemas::build_manager_panel(schema_draft_profile_id, schema_context);
-    notebook.append_page(&schema_panel.root, Some(&gtk::Label::new(Some("Schemas"))));
+    notebook.append_page(&schema_panel, Some(&gtk::Label::new(Some("Schemas"))));
     update_schema_tab_visibility(
         &notebook,
-        &schema_panel.root,
+        &schema_panel,
         supports_schemas_check.is_active(),
     );
     name_entry.connect_changed({
@@ -763,7 +764,7 @@ fn show_connection_editor_dialog(
                 .set_active(!is_sqlite && schemas::driver_is_known_schema_capable(&driver_name));
             update_schema_tab_visibility(
                 &notebook,
-                &schema_panel.root,
+                &schema_panel,
                 supports_schemas_check.is_active(),
             );
             update_create_button();
@@ -774,7 +775,7 @@ fn show_connection_editor_dialog(
         let notebook = notebook.clone();
         let schema_panel = schema_panel.clone();
         supports_schemas_check.connect_toggled(move |checkbox| {
-            update_schema_tab_visibility(&notebook, &schema_panel.root, checkbox.is_active());
+            update_schema_tab_visibility(&notebook, &schema_panel, checkbox.is_active());
         });
     }
 
@@ -792,7 +793,7 @@ fn show_connection_editor_dialog(
             let Some(active_page) = notebook_for_signal.nth_page(Some(page_num)) else {
                 return;
             };
-            if active_page != schema_panel.root {
+            if active_page != schema_panel {
                 return;
             }
 
@@ -1778,13 +1779,14 @@ fn reset_discovered_schema_draft(
 /// Shows or removes the schema tab based on the editor checkbox state.
 fn update_schema_tab_visibility(
     notebook: &gtk::Notebook,
-    schema_page: &gtk::Box,
+    schema_page: &AkhConnectionSchemaEditor,
     supports_schemas: bool,
 ) {
-    let page_num = notebook.page_num(schema_page);
+    let widget: &gtk::Widget = schema_page.upcast_ref();
+    let page_num = notebook.page_num(widget);
     if supports_schemas {
         if page_num.is_none() {
-            notebook.append_page(schema_page, Some(&gtk::Label::new(Some("Schemas"))));
+            notebook.append_page(widget, Some(&gtk::Label::new(Some("Schemas"))));
         }
     } else if let Some(page_num) = page_num {
         notebook.remove_page(Some(page_num));
@@ -2032,7 +2034,7 @@ fn optional_text(value: &str) -> Option<String> {
 }
 
 /// Updates the read-only file path display, keeping the full path in the tooltip.
-fn update_file_path_display(label: &gtk::Label, path: &str) {
+pub fn update_file_path_display(label: &gtk::Label, path: &str) {
     if path.trim().is_empty() {
         label.set_text("No file selected");
         label.add_css_class("dim-label");

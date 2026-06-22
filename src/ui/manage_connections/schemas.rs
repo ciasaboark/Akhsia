@@ -8,6 +8,8 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
+
 use crate::query_execution;
 use crate::state::{ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
@@ -17,30 +19,9 @@ const SCHEMA_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Number of enabled schema names shown inline in the connection detail pane.
 const DETAIL_SCHEMA_PREVIEW_LIMIT: usize = 3;
 
-/// Owns the reusable schema-management panel embedded in the connection editor.
-#[derive(Clone)]
-pub(super) struct SchemaManagerPanel {
-    /// Root widget containing the schema toolbar, list, and status message.
-    pub(super) root: gtk::Box,
-    /// Connection profile id represented by this panel.
-    profile_id: u64,
-    /// Shared schema editing context.
-    context: SchemaUiContext,
-    /// List container rebuilt as schemas are edited or refreshed.
-    list_box: gtk::Box,
-    /// Bottom status label used when refresh errors should not replace the list.
-    status_label: gtk::Label,
-    /// Refresh action button.
-    refresh_button: gtk::Button,
-    /// Select-all action button.
-    select_all_button: gtk::Button,
-    /// Select-none action button.
-    select_none_button: gtk::Button,
-}
-
 /// Tracks whether the schema manager list should show data, loading, or an inline error.
 #[derive(Clone, Debug, Default)]
-enum SchemaListState {
+pub enum SchemaListState {
     /// Shows the saved user and found schemas.
     #[default]
     Ready,
@@ -52,23 +33,23 @@ enum SchemaListState {
 
 /// Carries the shared manage-connections state needed by the schema manager.
 #[derive(Clone)]
-pub(super) struct SchemaUiContext {
+pub struct SchemaUiContext {
     /// Parent manage-connections window used for modal children.
-    pub(super) window: gtk::Window,
+    pub window: gtk::Window,
     /// Mutable list of app connection profiles.
-    pub(super) connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
+    pub connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
     /// Next available connection id, forwarded for full-pane refreshes.
-    pub(super) next_connection_id: Rc<Cell<u64>>,
+    pub next_connection_id: Rc<Cell<u64>>,
     /// Callback used to notify the app when connection settings change.
-    pub(super) on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
+    pub on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
     /// Currently selected connection id.
-    pub(super) selected_connection_id: Rc<RefCell<Option<u64>>>,
+    pub selected_connection_id: Rc<RefCell<Option<u64>>>,
     /// Left-side connection list container.
-    pub(super) list_box: gtk::Box,
+    pub list_box: gtk::Box,
     /// Right-side connection detail container.
-    pub(super) detail_panel: gtk::Box,
+    pub detail_panel: gtk::Box,
     /// Whether edits should be written to app settings immediately.
-    pub(super) persist_immediately: bool,
+    pub persist_immediately: bool,
 }
 
 /// Builds the schemas detail section shown in the connection detail pane.
@@ -156,144 +137,15 @@ fn compact_schema_summary(names: &[String], preview_limit: usize) -> String {
 }
 
 /// Builds the reusable schema manager panel for a connection profile.
-pub(super) fn build_manager_panel(profile_id: u64, context: SchemaUiContext) -> SchemaManagerPanel {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    root.set_margin_top(10);
-    root.set_margin_bottom(10);
-    root.set_margin_start(10);
-    root.set_margin_end(10);
-    root.set_hexpand(true);
-    root.set_vexpand(true);
-
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let title = gtk::Label::new(Some("Schemas"));
-    title.add_css_class("title-4");
-    title.set_xalign(0.0);
-    let toolbar_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    toolbar_spacer.set_hexpand(true);
-    let select_all_button =
-        super::build_icon_button("checkbox-checked-symbolic", "Select all schemas");
-    let select_none_button = super::build_icon_button("checkbox-symbolic", "Select no schemas");
-    let refresh_button = super::build_icon_button("view-refresh-symbolic", "Refresh schemas");
-    let add_button = super::build_icon_button("list-add-symbolic", "Add schema");
-    toolbar.append(&title);
-    toolbar.append(&toolbar_spacer);
-    toolbar.append(&select_all_button);
-    toolbar.append(&select_none_button);
-    toolbar.append(&refresh_button);
-    toolbar.append(&add_button);
-
-    let status_label = gtk::Label::new(None);
-    status_label.set_xalign(0.0);
-    status_label.add_css_class("error");
-
-    let scroller = gtk::ScrolledWindow::new();
-    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-    scroller.set_hexpand(true);
-    scroller.set_vexpand(true);
-    let list_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    list_box.set_hexpand(true);
-    scroller.set_child(Some(&list_box));
-
-    root.append(&toolbar);
-    root.append(&scroller);
-    root.append(&status_label);
-    rebuild_schema_list(profile_id, &list_box, &context, SchemaListState::Ready);
-
-    {
-        let context = context.clone();
-        let list_box = list_box.clone();
-        select_all_button.connect_clicked(move |_| {
-            set_all_schema_entries_enabled(profile_id, true, &context);
-            rebuild_schema_list(profile_id, &list_box, &context, SchemaListState::Ready);
-            refresh_parent_panes(&context);
-        });
-    }
-
-    {
-        let context = context.clone();
-        let list_box = list_box.clone();
-        select_none_button.connect_clicked(move |_| {
-            set_all_schema_entries_enabled(profile_id, false, &context);
-            rebuild_schema_list(profile_id, &list_box, &context, SchemaListState::Ready);
-            refresh_parent_panes(&context);
-        });
-    }
-
-    {
-        let context = context.clone();
-        let list_box = list_box.clone();
-        add_button.connect_clicked(move |_| {
-            show_add_schema_dialog(profile_id, context.clone(), list_box.clone());
-        });
-    }
-
-    {
-        let context = context.clone();
-        let list_box = list_box.clone();
-        let status_label = status_label.clone();
-        let refresh_button_for_click = refresh_button.clone();
-        let select_all_button_for_click = select_all_button.clone();
-        let select_none_button_for_click = select_none_button.clone();
-        refresh_button.connect_clicked(move |_| {
-            refresh_found_schemas(
-                profile_id,
-                context.clone(),
-                list_box.clone(),
-                status_label.clone(),
-                refresh_button_for_click.clone(),
-                select_all_button_for_click.clone(),
-                select_none_button_for_click.clone(),
-            );
-        });
-    }
-
-    SchemaManagerPanel {
-        root,
-        profile_id,
-        context,
-        list_box,
-        status_label,
-        refresh_button,
-        select_all_button,
-        select_none_button,
-    }
-}
-
-impl SchemaManagerPanel {
-    /// Starts lazy schema discovery when it has not already been attempted.
-    pub(super) fn refresh_if_needed(&self) {
-        if should_auto_fetch_schemas(self.profile_id, &self.context) {
-            self.refresh();
-        }
-    }
-
-    /// Starts schema discovery immediately.
-    pub(super) fn refresh(&self) {
-        refresh_found_schemas(
-            self.profile_id,
-            self.context.clone(),
-            self.list_box.clone(),
-            self.status_label.clone(),
-            self.refresh_button.clone(),
-            self.select_all_button.clone(),
-            self.select_none_button.clone(),
-        );
-    }
-
-    /// Rebuilds the schema rows from the current profile state.
-    pub(super) fn rebuild(&self) {
-        rebuild_schema_list(
-            self.profile_id,
-            &self.list_box,
-            &self.context,
-            SchemaListState::Ready,
-        );
-    }
+/// 
+/// This function returns a Blueprint-backed widget that contains the schema
+/// management UI. The Blueprint widget internally manages the schema panel.
+pub(super) fn build_manager_panel(profile_id: u64, context: SchemaUiContext) -> AkhConnectionSchemaEditor {
+    AkhConnectionSchemaEditor::new(profile_id, context)
 }
 
 /// Returns whether opening the manager should start the first schema discovery run.
-fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
+pub fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
     context
         .connection_profiles
         .borrow()
@@ -303,7 +155,7 @@ fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> bool
 }
 
 /// Rebuilds the manager list from the current profile schema entries.
-fn rebuild_schema_list(
+pub fn rebuild_schema_list(
     profile_id: u64,
     list_box: &gtk::Box,
     context: &SchemaUiContext,
@@ -451,7 +303,7 @@ fn append_loading_state(list_box: &gtk::Box) {
 }
 
 /// Shows a small dialog for manually adding a schema name.
-fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_box: gtk::Box) {
+pub fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_box: gtk::Box) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("Add Schema")
@@ -521,7 +373,7 @@ fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_box: g
 }
 
 /// Adds a manually entered schema with enabled=true.
-fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext) {
+pub fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -538,7 +390,7 @@ fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext) {
 }
 
 /// Removes a schema entry by its current profile-local index.
-fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &SchemaUiContext) {
+pub fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &SchemaUiContext) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -553,7 +405,7 @@ fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &SchemaUiC
 }
 
 /// Updates one schema checkbox state.
-fn set_schema_entry_enabled(
+pub fn set_schema_entry_enabled(
     profile_id: u64,
     schema_index: usize,
     enabled: bool,
@@ -572,7 +424,7 @@ fn set_schema_entry_enabled(
 }
 
 /// Sets all schema checkboxes to the same state.
-fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &SchemaUiContext) {
+pub fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &SchemaUiContext) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -587,7 +439,7 @@ fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &Sche
 }
 
 /// Starts schema discovery on a worker thread and applies results on the GTK thread.
-fn refresh_found_schemas(
+pub fn refresh_found_schemas(
     profile_id: u64,
     context: SchemaUiContext,
     list_box: gtk::Box,
@@ -708,7 +560,7 @@ fn mark_schema_refresh_attempted(profile_id: u64, context: &SchemaUiContext) {
 }
 
 /// Returns whether the profile currently has any discovered schema entries.
-fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
+pub fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
     context
         .connection_profiles
         .borrow()
@@ -723,7 +575,7 @@ fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
 }
 
 /// Performs database-specific schema discovery for one profile.
-fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>, String> {
+pub fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>, String> {
     match profile.connection_type {
         ConnectionType::Sqlite => Ok(Vec::new()),
         ConnectionType::Odbc => query_execution::odbc::discover_schema_names(profile),
@@ -731,7 +583,7 @@ fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>, Str
 }
 
 /// Replaces found schemas with the latest discovery results.
-fn apply_discovered_schemas(
+pub fn apply_discovered_schemas(
     profile_id: u64,
     mut schema_names: Vec<String>,
     context: &SchemaUiContext,
@@ -769,7 +621,7 @@ fn persist_and_notify(context: &SchemaUiContext) {
 }
 
 /// Rebuilds the parent manage-connections panes after schema changes.
-fn refresh_parent_panes(context: &SchemaUiContext) {
+pub fn refresh_parent_panes(context: &SchemaUiContext) {
     super::refresh_connections_ui(
         &context.list_box,
         &context.detail_panel,

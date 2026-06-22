@@ -1,0 +1,7 @@
+//! Blueprint-backed widgets for connection management.
+//!
+//! This module provides Blueprint-backed UI components used by the
+//! manage-connections window and related dialogs.
+
+pub(crate) mod schema_editor;
+pub(crate) mod sqlite_connection_editor;
