@@ -97,10 +97,10 @@ Add a reusable `AkhCreateConnectionDialog` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhCreateConnectionDialog` exists as a Blueprint-backed dialog shell.
-- [ ] The dialog swaps between SQLite and ODBC editor widgets when the driver changes.
-- [ ] The dialog hides the Schema tab when SQLite is selected.
-- [ ] The dialog can be instantiated in a GTK unit test.
+- [x] `AkhCreateConnectionDialog` exists as a Blueprint-backed dialog shell.
+- [x] The dialog swaps between SQLite and ODBC editor widgets when the driver changes.
+- [x] The dialog hides the Schema tab when SQLite is selected.
+- [x] The dialog can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

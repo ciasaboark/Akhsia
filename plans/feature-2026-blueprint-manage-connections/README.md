@@ -119,7 +119,7 @@ Create the Blueprint-backed shell for editing an existing connection.
 
 Create the Blueprint-backed shell for creating a new connection.
 
-- [ ] `tickets/9a-akh-create-connection-dialog.md`
+- [x] `tickets/9a-akh-create-connection-dialog.md`
 
 ### Milestone 10: Build the manage connection dialog shell
 
