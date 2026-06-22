@@ -125,7 +125,7 @@ Create the Blueprint-backed shell for creating a new connection.
 
 Create the top-level Blueprint-backed manage-connections window wrapper in two steps: first the split-view shell, then the action wiring and manage-window replacement.
 
-- [ ] `tickets/10a-akh-manage-connection-dialog.md`
+- [x] `tickets/10a-akh-manage-connection-dialog.md`
 - [ ] `tickets/10b-akh-manage-connection-dialog-actions.md`
 
 ### Milestone 11: Extract the shared connection action bar

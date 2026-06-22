@@ -15,7 +15,7 @@ Create the top-level Blueprint-backed manage-connections window wrapper. This ti
 Add a reusable `AkhManageConnectionDialog` widget that:
 
 - uses standard platform window chrome, not a custom titlebar
-- uses `Adw.Window` with `Adw.NavigationSplitView`
+- uses `relm4::adw` in Rust with `Adw.Window` and `Adw.NavigationSplitView` in the Blueprint shell
 - shows the `Connections` sidebar with the existing connection list
 - shows the selected connection summary in the content area
 - preserves the current selection behavior when the active connection changes
@@ -40,6 +40,9 @@ Add a reusable `AkhManageConnectionDialog` widget that:
   1. Define the manage dialog shell layout in Blueprint DSL.
   2. Include the `Adw.NavigationSplitView` sidebar and content pages.
   3. Bind the template children needed by the Rust wrapper.
+
+- `Cargo.toml`
+  1. Enable the `libadwaita` feature on `relm4` so the Rust code can use `relm4::adw`.
 
 - `src/ui/manage_connections.rs`
   1. Keep the current imperative manage-window code in place for the next ticket.
@@ -94,10 +97,10 @@ Add a reusable `AkhManageConnectionDialog` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhManageConnectionDialog` exists as a Blueprint-backed window wrapper.
-- [ ] The shell uses `Adw.NavigationSplitView`.
-- [ ] The sidebar and content area preserve the current selection behavior.
-- [ ] The dialog can be instantiated in a GTK unit test.
+- [x] `AkhManageConnectionDialog` exists as a Blueprint-backed window wrapper.
+- [x] The shell uses `Adw.NavigationSplitView`.
+- [x] The sidebar and content area preserve the current selection behavior.
+- [x] The dialog can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

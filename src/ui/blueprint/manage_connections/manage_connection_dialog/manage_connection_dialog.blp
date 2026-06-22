@@ -1,0 +1,46 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $AkhManageConnectionDialogContent: Box {
+    orientation: vertical;
+    spacing: 0;
+    hexpand: true;
+    vexpand: true;
+
+    Adw.NavigationSplitView split_view {
+        hexpand: true;
+        vexpand: true;
+
+        sidebar: Adw.NavigationPage {
+            title: _("Connections");
+            tag: "connections-sidebar";
+
+            child: Box sidebar_host {
+                orientation: vertical;
+                spacing: 12;
+                margin-top: 12;
+                margin-bottom: 12;
+                margin-start: 12;
+                margin-end: 12;
+                hexpand: true;
+                vexpand: true;
+            };
+        };
+
+        content: Adw.NavigationPage {
+            title: _("Connection");
+            tag: "connection-content";
+
+            child: Box content_host {
+                orientation: vertical;
+                spacing: 12;
+                margin-top: 12;
+                margin-bottom: 12;
+                margin-start: 12;
+                margin-end: 12;
+                hexpand: true;
+                vexpand: true;
+            };
+        };
+    }
+}
