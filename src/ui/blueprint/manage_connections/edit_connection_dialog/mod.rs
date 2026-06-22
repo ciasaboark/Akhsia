@@ -111,27 +111,6 @@ impl AkhEditConnectionDialogContent {
         connection_page.set_margin_start(8);
         connection_page.set_margin_end(8);
 
-        let schema_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        schema_page.set_hexpand(true);
-        schema_page.set_vexpand(true);
-        schema_page.set_margin_top(8);
-        schema_page.set_margin_bottom(8);
-        schema_page.set_margin_start(8);
-        schema_page.set_margin_end(8);
-
-        let schema_draft_profiles = Rc::new(RefCell::new(vec![existing_profile.clone()]));
-        let schema_draft_profile_id = existing_profile.id;
-        let schema_context = SchemaUiContext {
-            window: parent.clone(),
-            connection_profiles: schema_draft_profiles.clone(),
-            next_connection_id: Rc::new(Cell::new(schema_draft_profile_id + 1)),
-            on_changed: Rc::new(|_| {}),
-            selected_connection_id: Rc::new(RefCell::new(Some(schema_draft_profile_id))),
-            list_box: gtk::Box::new(gtk::Orientation::Vertical, 0),
-            detail_panel: gtk::Box::new(gtk::Orientation::Vertical, 0),
-            persist_immediately: false,
-        };
-
         let connection_editor = match existing_profile.connection_type {
             ConnectionType::Sqlite => {
                 let editor = AkhSqliteConnectionEditor::new(parent, Some(existing_profile));
@@ -145,18 +124,44 @@ impl AkhEditConnectionDialogContent {
             }
         };
 
-        let schema_editor = AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
-        schema_page.append(&schema_editor);
-
         notebook.append_page(&connection_page, Some(&gtk::Label::new(Some("Connection"))));
-        notebook.append_page(&schema_page, Some(&gtk::Label::new(Some("Schema"))));
+
+        let supports_schemas = existing_profile.supports_schemas;
+        let (schema_editor, schema_draft_profiles, schema_draft_profile_id) = if supports_schemas {
+            let schema_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            schema_page.set_hexpand(true);
+            schema_page.set_vexpand(true);
+            schema_page.set_margin_top(8);
+            schema_page.set_margin_bottom(8);
+            schema_page.set_margin_start(8);
+            schema_page.set_margin_end(8);
+
+            let schema_draft_profiles = Rc::new(RefCell::new(vec![existing_profile.clone()]));
+            let schema_draft_profile_id = existing_profile.id;
+            let schema_context = SchemaUiContext {
+                window: parent.clone(),
+                connection_profiles: schema_draft_profiles.clone(),
+                next_connection_id: Rc::new(Cell::new(schema_draft_profile_id + 1)),
+                on_changed: Rc::new(|_| {}),
+                selected_connection_id: Rc::new(RefCell::new(Some(schema_draft_profile_id))),
+                list_box: gtk::Box::new(gtk::Orientation::Vertical, 0),
+                detail_panel: gtk::Box::new(gtk::Orientation::Vertical, 0),
+                persist_immediately: false,
+            };
+            let schema_editor = AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
+            schema_page.append(&schema_editor);
+            notebook.append_page(&schema_page, Some(&gtk::Label::new(Some("Schema"))));
+            (Some(schema_editor), Some(schema_draft_profiles), Some(schema_draft_profile_id))
+        } else {
+            (None, None, None)
+        };
         imp.notebook_host.append(&notebook);
 
         imp.notebook.replace(Some(notebook));
         imp.connection_editor.replace(Some(connection_editor));
-        imp.schema_editor.replace(Some(schema_editor));
-        imp.schema_draft_profiles.replace(Some(schema_draft_profiles));
-        imp.schema_draft_profile_id.set(Some(schema_draft_profile_id));
+        imp.schema_editor.replace(schema_editor);
+        imp.schema_draft_profiles.replace(schema_draft_profiles);
+        imp.schema_draft_profile_id.set(schema_draft_profile_id);
 
         obj
     }
@@ -334,9 +339,34 @@ mod tests {
         }
     }
 
-    /// Verifies the edit dialog shell renders connection and schema tabs with normal window chrome.
+    fn sample_odbc_profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: 92,
+            name: String::from("Sample ODBC"),
+            description: Some(String::from("Profile used to verify the schema tab")),
+            connection_type: ConnectionType::Odbc,
+            driver_name: String::from("PostgreSQL Unicode"),
+            fields: vec![ConnectionFieldValue {
+                key: String::from("server"),
+                label: String::from("Server"),
+                value: String::from("db.example.com"),
+                required: true,
+                mask_in_ui: false,
+                exclude_from_export: false,
+            }],
+            supports_schemas: true,
+            schemas: vec![ConnectionSchema {
+                name: String::from("public"),
+                enabled: true,
+                source: ConnectionSchemaSource::User,
+            }],
+            schemas_fetched: true,
+        }
+    }
+
+    /// Verifies the edit dialog shell hides the schema tab for SQLite profiles with normal window chrome.
     #[gtk::test]
-    fn constructs_edit_dialog_with_connection_and_schema_tabs() {
+    fn constructs_edit_dialog_with_connection_tab_only_for_sqlite_profiles() {
         let application = relm4::main_application();
         let parent = gtk::Window::builder()
             .application(&application)
@@ -353,8 +383,51 @@ mod tests {
         let notebook = dialog.content().notebook();
         assert_eq!(
             notebook.n_pages(),
+            1,
+            "The edit dialog should expose only the Connection tab for SQLite profiles."
+        );
+
+        let connection_page = notebook
+            .nth_page(Some(0))
+            .expect("The first notebook page should exist.");
+        assert_eq!(
+            notebook.tab_label_text(&connection_page)
+                .expect("The first notebook tab should have a label."),
+            "Connection",
+            "The first notebook tab should be labeled Connection."
+        );
+
+        let sqlite_editor = dialog
+            .content()
+            .sqlite_editor()
+            .expect("SQLite profiles should render the SQLite editor widget.");
+        assert_eq!(
+            sqlite_editor.name_entry().text().to_string(),
+            profile.name,
+            "The SQLite editor should be prefilled from the existing profile."
+        );
+        assert!(
+            dialog.content().schema_editor().is_none(),
+            "SQLite profiles should not create a visible schema editor widget."
+        );
+    }
+
+    /// Verifies the edit dialog still shows the schema tab for profiles that support schemas.
+    #[gtk::test]
+    fn constructs_edit_dialog_with_schema_tab_for_schema_capable_profiles() {
+        let application = relm4::main_application();
+        let parent = gtk::Window::builder()
+            .application(&application)
+            .title("Parent Window")
+            .build();
+        let profile = sample_odbc_profile();
+        let dialog = AkhEditConnectionDialog::new(&parent, &profile);
+
+        let notebook = dialog.content().notebook();
+        assert_eq!(
+            notebook.n_pages(),
             2,
-            "The edit dialog should expose exactly two tabs."
+            "The edit dialog should expose both tabs for schema-capable profiles."
         );
 
         let connection_page = notebook
@@ -376,18 +449,18 @@ mod tests {
             "The second notebook tab should be labeled Schema."
         );
 
-        let sqlite_editor = dialog
+        let odbc_editor = dialog
             .content()
-            .sqlite_editor()
-            .expect("SQLite profiles should render the SQLite editor widget.");
+            .odbc_editor()
+            .expect("ODBC profiles should render the ODBC editor widget.");
         let schema_editor = dialog
             .content()
             .schema_editor()
-            .expect("The edit dialog should render the schema editor widget.");
+            .expect("The edit dialog should render the schema editor widget when schemas are supported.");
         assert_eq!(
-            sqlite_editor.name_entry().text().to_string(),
-            profile.name,
-            "The SQLite editor should be prefilled from the existing profile."
+            odbc_editor.name_entry().text().as_str(),
+            profile.name.as_str(),
+            "The ODBC editor should be prefilled from the existing profile."
         );
         assert_eq!(
             schema_editor.title_label(),

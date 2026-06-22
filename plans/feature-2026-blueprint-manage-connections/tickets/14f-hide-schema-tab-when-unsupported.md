@@ -104,10 +104,10 @@ Update the edit dialog so that:
 
 ## Acceptance Criteria
 
-- [ ] SQLite profiles only show the Connection tab in the edit dialog.
-- [ ] Schema-capable profiles still show the Schema tab in the edit dialog.
-- [ ] The schema editor widget is still embedded when the tab is visible.
-- [ ] The edit-dialog tests cover both the hidden and visible cases.
+- [x] SQLite profiles only show the Connection tab in the edit dialog.
+- [x] Schema-capable profiles still show the Schema tab in the edit dialog.
+- [x] The schema editor widget is still embedded when the tab is visible.
+- [x] The edit-dialog tests cover both the hidden and visible cases.
 
 ## Out of Scope
 
