@@ -76,10 +76,10 @@ Update the manage-connections flow so that:
 
 ## Acceptance Criteria
 
-- [ ] `show_manage_connections_window` instantiates `AkhManageConnectionDialog`.
-- [ ] The manage shell wires the import, add, edit, clone, delete, and export actions.
-- [ ] The current selection and refresh behavior still works.
-- [ ] The manage dialog tests cover the action wiring.
+- [x] `show_manage_connections_window` instantiates `AkhManageConnectionDialog`.
+- [x] The manage shell wires the import, add, edit, clone, delete, and export actions.
+- [x] The current selection and refresh behavior still works.
+- [x] The manage dialog tests cover the action wiring.
 
 ## Out of Scope
 

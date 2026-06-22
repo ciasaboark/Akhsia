@@ -18,6 +18,7 @@ use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSour
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
+use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
 use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
     build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
@@ -41,8 +42,6 @@ const SQLITE_DRIVER_NAME: &str = "SQLite";
 const DRIVER_MODEL_NAME_COLUMN: u32 = 0;
 /// Model column index containing the separator marker flag.
 const DRIVER_MODEL_IS_SEPARATOR_COLUMN: u32 = 1;
-/// Initial split position for the 1100px-wide manage connections window.
-const INITIAL_CONNECTION_PANEL_WIDTH: i32 = 550;
 
 /// Describes whether the connection editor is creating a new profile or editing an existing one.
 #[derive(Clone)]
@@ -62,15 +61,6 @@ pub(crate) fn show_manage_connections_window(
 ) {
     let on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)> = Rc::new(on_changed);
     install_manage_connections_css();
-    let application = relm4::main_application();
-    let window = gtk::Window::builder()
-        .application(&application)
-        .title("Manage Connections")
-        .default_width(1100)
-        .default_height(720)
-        .transient_for(parent)
-        .build();
-
     let selected_connection_id = Rc::new(RefCell::new(
         connection_profiles
             .borrow()
@@ -78,107 +68,171 @@ pub(crate) fn show_manage_connections_window(
             .map(|profile| profile.id),
     ));
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let content = gtk::Paned::new(gtk::Orientation::Horizontal);
-    content.set_wide_handle(true);
-    content.set_position(INITIAL_CONNECTION_PANEL_WIDTH);
-    content.set_resize_start_child(false);
-    content.set_resize_end_child(true);
-
-    let list_panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    list_panel.set_margin_top(8);
-    list_panel.set_margin_bottom(8);
-    list_panel.set_margin_start(8);
-    list_panel.set_margin_end(8);
-    list_panel.set_hexpand(true);
-    list_panel.set_vexpand(true);
-
-    let list_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let import_button = build_icon_button("folder-open-symbolic", "Import connection");
-    let list_toolbar_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    list_toolbar_spacer.set_hexpand(true);
-    let add_button = build_icon_button("list-add-symbolic", "Add connection");
-    let list_scroller = gtk::ScrolledWindow::new();
-    list_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-    list_scroller.set_vexpand(true);
-    list_scroller.set_hexpand(true);
-    let list_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    list_box.set_hexpand(true);
-    list_scroller.set_child(Some(&list_box));
-    list_toolbar.append(&list_toolbar_spacer);
-    list_toolbar.append(&import_button);
-    list_toolbar.append(&add_button);
-    list_panel.append(&list_toolbar);
-    list_panel.append(&list_scroller);
-
-    let detail_panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    detail_panel.set_margin_top(8);
-    detail_panel.set_margin_bottom(8);
-    detail_panel.set_margin_start(8);
-    detail_panel.set_margin_end(8);
-    detail_panel.set_hexpand(true);
-    detail_panel.set_vexpand(true);
-
-    content.set_start_child(Some(&list_panel));
-    content.set_end_child(Some(&detail_panel));
-    root.append(&content);
-    window.set_child(Some(&root));
-    install_escape_to_close(&window);
-
-    {
-        let window = window.clone();
+    let parent_window = parent.clone().upcast::<gtk::Window>();
+    let initial_profiles = connection_profiles.borrow().clone();
+    let dialog = AkhManageConnectionDialog::new(
+        &parent_window,
+        &initial_profiles,
+        next_connection_id.get(),
+        *selected_connection_id.borrow(),
+    );
+    let dialog_window = dialog.window().clone().upcast::<gtk::Window>();
+    let dialog_content = dialog.content().clone();
+    let refresh_dialog = {
+        let dialog_content = dialog_content.clone();
         let connection_profiles = connection_profiles.clone();
-        let next_connection_id = next_connection_id.clone();
-        let on_changed_for_add = on_changed.clone();
         let selected_connection_id = selected_connection_id.clone();
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
-        add_button.connect_clicked(move |_| {
-            show_connection_editor_dialog(
-                &window,
-                ConnectionEditorMode::Add,
-                connection_profiles.clone(),
-                next_connection_id.clone(),
-                on_changed_for_add.clone(),
-                selected_connection_id.clone(),
-                list_box.clone(),
-                detail_panel.clone(),
-            );
-        });
-    }
+        Rc::new(move || {
+            let resolved_selected_connection_id = {
+                let profiles = connection_profiles.borrow();
+                selected_connection_id
+                    .borrow()
+                    .and_then(|selected_id| {
+                        profiles
+                            .iter()
+                            .any(|profile| profile.id == selected_id)
+                            .then_some(selected_id)
+                    })
+                    .or_else(|| profiles.first().map(|profile| profile.id))
+            };
 
-    {
-        let window = window.clone();
+            *selected_connection_id.borrow_mut() = resolved_selected_connection_id;
+            {
+                let profiles = connection_profiles.borrow();
+                dialog_content.set_connection_profiles(profiles.as_slice());
+            }
+            dialog_content.set_selected_connection_id(resolved_selected_connection_id);
+        })
+    };
+
+    dialog.connect_connection_selected({
+        let selected_connection_id = selected_connection_id.clone();
+        move |connection_id| {
+            *selected_connection_id.borrow_mut() = Some(connection_id);
+        }
+    });
+
+    dialog.connect_add_clicked({
+        let dialog_window = dialog_window.clone();
         let connection_profiles = connection_profiles.clone();
         let next_connection_id = next_connection_id.clone();
         let on_changed = on_changed.clone();
         let selected_connection_id = selected_connection_id.clone();
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
-        import_button.connect_clicked(move |_| {
-            show_import_connection_dialog(
-                &window,
+        let refresh_dialog = refresh_dialog.clone();
+        move || {
+            show_connection_editor_dialog(
+                &dialog_window,
+                ConnectionEditorMode::Add,
                 connection_profiles.clone(),
                 next_connection_id.clone(),
                 on_changed.clone(),
                 selected_connection_id.clone(),
-                list_box.clone(),
-                detail_panel.clone(),
+                refresh_dialog.clone(),
             );
-        });
-    }
+        }
+    });
 
-    refresh_connections_ui(
-        &list_box,
-        &detail_panel,
-        connection_profiles,
-        next_connection_id,
-        on_changed,
-        selected_connection_id,
-        &window,
-    );
+    dialog.connect_import_clicked({
+        let dialog_window = dialog_window.clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_dialog = refresh_dialog.clone();
+        move || {
+            show_import_connection_dialog(
+                &dialog_window,
+                connection_profiles.clone(),
+                next_connection_id.clone(),
+                on_changed.clone(),
+                selected_connection_id.clone(),
+                refresh_dialog.clone(),
+            );
+        }
+    });
 
-    window.present();
+    dialog.connect_edit_clicked({
+        let dialog_window = dialog_window.clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_dialog = refresh_dialog.clone();
+        move |profile| {
+            show_connection_editor_dialog(
+                &dialog_window,
+                ConnectionEditorMode::Edit(profile),
+                connection_profiles.clone(),
+                next_connection_id.clone(),
+                on_changed.clone(),
+                selected_connection_id.clone(),
+                refresh_dialog.clone(),
+            );
+        }
+    });
+
+    dialog.connect_clone_clicked({
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_dialog = refresh_dialog.clone();
+        move |profile| {
+            let new_id = next_connection_id.get();
+            next_connection_id.set(new_id + 1);
+
+            let mut cloned_connection = profile.clone();
+            cloned_connection.id = new_id;
+            cloned_connection.name = format!("{} Copy", profile.name);
+
+            connection_profiles.borrow_mut().push(cloned_connection);
+            persist_connection_profiles(&connection_profiles);
+            on_changed(connection_profiles.borrow().clone());
+            *selected_connection_id.borrow_mut() = Some(new_id);
+            refresh_dialog();
+        }
+    });
+
+    dialog.connect_delete_clicked({
+        let dialog_window = dialog_window.clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_dialog = refresh_dialog.clone();
+        move |profile| {
+            let profile_id = profile.id;
+            let connection_name = profile.name.clone();
+            show_delete_confirmation_dialog(&dialog_window, &connection_name, {
+                let connection_profiles = connection_profiles.clone();
+                let next_connection_id = next_connection_id.clone();
+                let on_changed = on_changed.clone();
+                let selected_connection_id = selected_connection_id.clone();
+                let refresh_dialog = refresh_dialog.clone();
+                move || {
+                    connection_profiles
+                        .borrow_mut()
+                        .retain(|candidate| candidate.id != profile_id);
+                    persist_connection_profiles(&connection_profiles);
+                    on_changed(connection_profiles.borrow().clone());
+                    *selected_connection_id.borrow_mut() = connection_profiles
+                        .borrow()
+                        .first()
+                        .map(|candidate| candidate.id);
+                    refresh_dialog();
+                }
+            });
+        }
+    });
+
+    dialog.connect_export_clicked({
+        let dialog_window = dialog_window.clone();
+        move |profile| {
+            show_export_connection_dialog(&dialog_window, &profile);
+        }
+    });
+
+    dialog.present();
 }
 
 /// Opens the connection editor directly for one saved connection profile.
@@ -200,11 +254,12 @@ pub(crate) fn show_edit_connection_window(
 
     let selected_connection_id = Rc::new(RefCell::new(Some(connection_id)));
     /*
-     * The editor normally refreshes the visible manage-connections panes after
-     * saving. The footer shortcut should only show the editor, so placeholder
-     * panes let us reuse the same validation/save path without opening the
-     * full master-detail window.
+     * The editor normally refreshes the visible manage-connections shell after
+     * saving. The footer shortcut should only show the editor, so a no-op
+     * refresh callback lets us reuse the same validation/save path without
+     * opening the full manage-connections window.
      */
+    let refresh_ui: Rc<dyn Fn()> = Rc::new(|| {});
     show_connection_editor_dialog(
         parent.upcast_ref::<gtk::Window>(),
         ConnectionEditorMode::Edit(profile),
@@ -212,8 +267,7 @@ pub(crate) fn show_edit_connection_window(
         next_connection_id,
         Rc::new(on_changed),
         selected_connection_id,
-        gtk::Box::new(gtk::Orientation::Vertical, 0),
-        gtk::Box::new(gtk::Orientation::Vertical, 0),
+        refresh_ui,
     );
 }
 
@@ -259,8 +313,388 @@ fn install_manage_connections_css() {
     );
 }
 
+/// Opens the connection editor dialog for either creating or editing a profile.
+fn show_connection_editor_dialog(
+    parent: &gtk::Window,
+    mode: ConnectionEditorMode,
+    connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
+    next_connection_id: Rc<Cell<u64>>,
+    on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
+    selected_connection_id: Rc<RefCell<Option<u64>>>,
+    refresh_ui: Rc<dyn Fn()>,
+) {
+    let is_editing = matches!(mode, ConnectionEditorMode::Edit(_));
+    let editing_profile = match &mode {
+        ConnectionEditorMode::Add => None,
+        ConnectionEditorMode::Edit(profile) => Some(profile.clone()),
+    };
+
+    if is_editing {
+        let Some(existing_profile) = editing_profile else {
+            return;
+        };
+
+        let dialog = AkhEditConnectionDialog::new(parent, &existing_profile);
+        let dialog_content = dialog.content().clone();
+        let status_label = dialog_content.status_label().clone();
+        let dialog_window = dialog.window().clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_ui = refresh_ui.clone();
+        let profile_id = existing_profile.id;
+
+        dialog_content.connect_cancel_clicked({
+            let dialog_window = dialog_window.clone();
+            move || {
+                dialog_window.close();
+            }
+        });
+
+        dialog_content.connect_save_clicked({
+            let dialog_content = dialog_content.clone();
+            let status_label = status_label.clone();
+            let connection_profiles = connection_profiles.clone();
+            let next_connection_id = next_connection_id.clone();
+            let on_changed = on_changed.clone();
+            let selected_connection_id = selected_connection_id.clone();
+            let refresh_ui = refresh_ui.clone();
+            let dialog_window = dialog_window.clone();
+            move || {
+                status_label.set_label("");
+                status_label.set_visible(false);
+
+                let duplicate_name_exists = match dialog_content
+                    .sqlite_editor()
+                    .map(|editor| editor.name_entry().text().trim().to_string())
+                    .or_else(|| {
+                        dialog_content.odbc_editor().map(|editor| {
+                            editor.name_entry().text().trim().to_string()
+                        })
+                    }) {
+                    Some(name) if !name.is_empty() => connection_profiles
+                        .borrow()
+                        .iter()
+                        .any(|connection| {
+                            connection.name == name && connection.id != profile_id
+                        }),
+                    Some(_) => false,
+                    None => {
+                        status_label.set_label("No editable connection widget was found.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+                };
+
+                let Some(schema_state) = dialog_content.schema_draft_profile() else {
+                    status_label.set_label("The schema editor is missing its draft profile.");
+                    status_label.set_visible(true);
+                    return;
+                };
+
+                if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
+                    let name = sqlite_editor.name_entry().text().trim().to_string();
+                    if name.is_empty() {
+                        status_label.set_label("Name is required.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+                    if duplicate_name_exists {
+                        status_label.set_label("Connection names must be unique.");
+                        status_label.set_visible(true);
+                        return;
+                    }
+
+                    let Some(database_file) = sqlite_editor.file_path() else {
+                        status_label.set_label("Database File is required.");
+                        status_label.set_visible(true);
+                        return;
+                    };
+
+                    let mut fields = Vec::new();
+                    fields.push(ConnectionFieldValue {
+                        key: String::from("database_file"),
+                        label: String::from("Database File"),
+                        value: database_file,
+                        required: true,
+                        mask_in_ui: false,
+                        exclude_from_export: false,
+                    });
+
+                    let mut updated_profile = ConnectionProfile {
+                        id: profile_id,
+                        name,
+                        description: optional_text(sqlite_editor.description_entry().text().trim()),
+                        connection_type: crate::state::ConnectionType::Sqlite,
+                        driver_name: String::from("SQLite"),
+                        fields,
+                        supports_schemas: false,
+                        schemas: schema_state.schemas.clone(),
+                        schemas_fetched: schema_state.schemas_fetched,
+                    };
+
+                    if let Some(connection) = connection_profiles
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|candidate| candidate.id == profile_id)
+                    {
+                        *connection = updated_profile.clone();
+                    }
+
+                    persist_connection_profiles(&connection_profiles);
+                    on_changed(connection_profiles.borrow().clone());
+                    *selected_connection_id.borrow_mut() = Some(profile_id);
+                    refresh_ui();
+                    dialog_window.close();
+                    return;
+                }
+
+                let Some(odbc_editor) = dialog_content.odbc_editor() else {
+                    status_label.set_label("No editable connection widget was found.");
+                    status_label.set_visible(true);
+                    return;
+                };
+
+                let name = odbc_editor.name_entry().text().trim().to_string();
+                if name.is_empty() {
+                    status_label.set_label("Name is required.");
+                    status_label.set_visible(true);
+                    return;
+                }
+                if duplicate_name_exists {
+                    status_label.set_label("Connection names must be unique.");
+                    status_label.set_visible(true);
+                    return;
+                }
+
+                let field_widgets = odbc_editor.field_widgets();
+                for widget in field_widgets.borrow().iter() {
+                    let template = widget.template().clone();
+                    let value = widget.value();
+                    if template.required && value.trim().is_empty() {
+                        status_label.set_label(&format!("{} is required.", template.display_label()));
+                        status_label.set_visible(true);
+                        return;
+                    }
+                }
+
+                let mut updated_profile = build_odbc_editor_profile_from_controls(
+                    profile_id,
+                    odbc_editor.driver_selector(),
+                    odbc_editor.name_entry(),
+                    odbc_editor.description_entry(),
+                    odbc_editor.supports_schemas_check(),
+                    &field_widgets,
+                    Some(&existing_profile),
+                );
+                updated_profile.id = profile_id;
+                updated_profile.schemas = schema_state.schemas.clone();
+                updated_profile.schemas_fetched = schema_state.schemas_fetched;
+
+                if let Some(connection) = connection_profiles
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|candidate| candidate.id == profile_id)
+                {
+                    *connection = updated_profile.clone();
+                }
+
+                persist_connection_profiles(&connection_profiles);
+                on_changed(connection_profiles.borrow().clone());
+                *selected_connection_id.borrow_mut() = Some(profile_id);
+                refresh_ui();
+                dialog_window.close();
+            }
+        });
+
+        dialog.present();
+        return;
+    }
+
+    let dialog = AkhCreateConnectionDialog::new(parent, None);
+    let dialog_content = dialog.content().clone();
+    let status_label = dialog_content.status_label().clone();
+    let dialog_window = dialog.window().clone();
+    let connection_profiles = connection_profiles.clone();
+    let next_connection_id = next_connection_id.clone();
+    let on_changed = on_changed.clone();
+    let selected_connection_id = selected_connection_id.clone();
+    let refresh_ui = refresh_ui.clone();
+
+    dialog_content.connect_cancel_clicked({
+        let dialog_window = dialog_window.clone();
+        move || {
+            dialog_window.close();
+        }
+    });
+
+    dialog_content.connect_create_clicked({
+        let dialog_content = dialog_content.clone();
+        let status_label = status_label.clone();
+        let connection_profiles = connection_profiles.clone();
+        let next_connection_id = next_connection_id.clone();
+        let on_changed = on_changed.clone();
+        let selected_connection_id = selected_connection_id.clone();
+        let refresh_ui = refresh_ui.clone();
+        let dialog_window = dialog_window.clone();
+        move || {
+            status_label.set_label("");
+            status_label.set_visible(false);
+
+            let duplicate_name_exists = match dialog_content
+                .sqlite_editor()
+                .map(|editor| editor.name_entry().text().trim().to_string())
+                .or_else(|| {
+                    dialog_content.odbc_editor().map(|editor| {
+                        editor.name_entry().text().trim().to_string()
+                    })
+                }) {
+                Some(name) if !name.is_empty() => connection_profiles
+                    .borrow()
+                    .iter()
+                    .any(|connection| connection.name == name),
+                Some(_) => false,
+                None => {
+                    status_label.set_label("No editable connection widget was found.");
+                    status_label.set_visible(true);
+                    return;
+                }
+            };
+
+            let Some(schema_state) = dialog_content.schema_draft_profile() else {
+                status_label.set_label("The schema editor is missing its draft profile.");
+                status_label.set_visible(true);
+                return;
+            };
+
+            let selected_id = if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
+                let name = sqlite_editor.name_entry().text().trim().to_string();
+                if name.is_empty() {
+                    status_label.set_label("Name is required.");
+                    status_label.set_visible(true);
+                    return;
+                }
+                if duplicate_name_exists {
+                    status_label.set_label("Connection names must be unique.");
+                    status_label.set_visible(true);
+                    return;
+                }
+
+                let Some(database_file) = sqlite_editor.file_path() else {
+                    status_label.set_label("Database File is required.");
+                    status_label.set_visible(true);
+                    return;
+                };
+
+                let mut fields = Vec::new();
+                fields.push(ConnectionFieldValue {
+                    key: String::from("database_file"),
+                    label: String::from("Database File"),
+                    value: database_file,
+                    required: true,
+                    mask_in_ui: false,
+                    exclude_from_export: false,
+                });
+
+                let new_id = next_connection_id.get();
+                next_connection_id.set(new_id + 1);
+                connection_profiles.borrow_mut().push(ConnectionProfile {
+                    id: new_id,
+                    name,
+                    description: optional_text(sqlite_editor.description_entry().text().trim()),
+                    connection_type: crate::state::ConnectionType::Sqlite,
+                    driver_name: String::from("SQLite"),
+                    fields,
+                    supports_schemas: false,
+                    schemas: schema_state.schemas.clone(),
+                    schemas_fetched: schema_state.schemas_fetched,
+                });
+                new_id
+            } else if let Some(odbc_editor) = dialog_content.odbc_editor() {
+                let name = odbc_editor.name_entry().text().trim().to_string();
+                if name.is_empty() {
+                    status_label.set_label("Name is required.");
+                    status_label.set_visible(true);
+                    return;
+                }
+                if duplicate_name_exists {
+                    status_label.set_label("Connection names must be unique.");
+                    status_label.set_visible(true);
+                    return;
+                }
+
+                let field_widgets = odbc_editor.field_widgets();
+                for widget in field_widgets.borrow().iter() {
+                    let template = widget.template().clone();
+                    let value = widget.value();
+                    if template.required && value.trim().is_empty() {
+                        status_label.set_label(&format!("{} is required.", template.display_label()));
+                        status_label.set_visible(true);
+                        return;
+                    }
+                }
+
+                let mut new_profile = build_odbc_editor_profile_from_controls(
+                    next_connection_id.get(),
+                    odbc_editor.driver_selector(),
+                    odbc_editor.name_entry(),
+                    odbc_editor.description_entry(),
+                    odbc_editor.supports_schemas_check(),
+                    &field_widgets,
+                    None,
+                );
+                new_profile.schemas = schema_state.schemas.clone();
+                new_profile.schemas_fetched = schema_state.schemas_fetched;
+
+                let new_id = next_connection_id.get();
+                next_connection_id.set(new_id + 1);
+                new_profile.id = new_id;
+                connection_profiles.borrow_mut().push(new_profile);
+                new_id
+            } else {
+                status_label.set_label("No editable connection widget was found.");
+                status_label.set_visible(true);
+                return;
+            };
+
+            persist_connection_profiles(&connection_profiles);
+            on_changed(connection_profiles.borrow().clone());
+            *selected_connection_id.borrow_mut() = Some(selected_id);
+            refresh_ui();
+            dialog_window.close();
+        }
+    });
+
+    dialog.present();
+}
+
+/// Installs Escape-key handling that closes a standalone window.
+fn install_escape_to_close(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+}
+
+/// Removes all children from a GTK box before rebuilding its contents.
+pub(crate) fn clear_children(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
 /// Rebuilds both panes of the connection-management window from the current state.
-fn refresh_connections_ui(
+pub(crate) fn refresh_connections_ui(
     list_box: &gtk::Box,
     detail_panel: &gtk::Box,
     connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
@@ -533,434 +967,50 @@ fn build_connection_detail_panel(
             });
         });
     }
-
-    {
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
-        let connection_profiles = connection_profiles.clone();
-        let next_connection_id = next_connection_id.clone();
-        let on_changed = on_changed.clone();
-        let selected_connection_id = selected_connection_id.clone();
-        let window = window.clone();
-        let profile = profile.clone();
-        edit_button.connect_clicked(move |_| {
-            show_connection_editor_dialog(
-                &window,
-                ConnectionEditorMode::Edit(profile.clone()),
-                connection_profiles.clone(),
-                next_connection_id.clone(),
-                on_changed.clone(),
-                selected_connection_id.clone(),
-                list_box.clone(),
-                detail_panel.clone(),
-            );
-        });
-    }
 }
 
-/// Opens the connection editor dialog for either creating or editing a profile.
-fn show_connection_editor_dialog(
-    parent: &gtk::Window,
-    mode: ConnectionEditorMode,
-    connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
-    next_connection_id: Rc<Cell<u64>>,
-    on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
-    selected_connection_id: Rc<RefCell<Option<u64>>>,
-    list_box: gtk::Box,
-    detail_panel: gtk::Box,
+/// Attaches one read-only key/value row to the details grid.
+fn attach_detail_value_row(
+    grid: &gtk::Grid,
+    row: i32,
+    label_text: &str,
+    value: &str,
+    is_secret: bool,
 ) {
-    let is_editing = matches!(mode, ConnectionEditorMode::Edit(_));
-    let editing_profile = match &mode {
-        ConnectionEditorMode::Add => None,
-        ConnectionEditorMode::Edit(profile) => Some(profile.clone()),
-    };
+    let label = gtk::Label::new(Some(label_text));
+    label.set_xalign(0.0);
+    label.add_css_class("dim-label");
 
-    if is_editing {
-        let Some(existing_profile) = editing_profile else {
-            return;
-        };
+    let value_label = gtk::Label::new(None);
+    value_label.set_xalign(0.0);
+    value_label.set_wrap(true);
+    value_label.set_selectable(true);
 
-        let dialog = AkhEditConnectionDialog::new(parent, &existing_profile);
-        let dialog_content = dialog.content().clone();
-        let status_label = dialog_content.status_label().clone();
-        let dialog_window = dialog.window().clone();
-        let connection_profiles = connection_profiles.clone();
-        let next_connection_id = next_connection_id.clone();
-        let on_changed = on_changed.clone();
-        let selected_connection_id = selected_connection_id.clone();
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
-        let profile_id = existing_profile.id;
-
-        dialog_content.connect_cancel_clicked({
-            let dialog_window = dialog_window.clone();
-            move || {
-                dialog_window.close();
-            }
-        });
-
-        dialog_content.connect_save_clicked({
-            let dialog_content = dialog_content.clone();
-            let status_label = status_label.clone();
-            let connection_profiles = connection_profiles.clone();
-            let next_connection_id = next_connection_id.clone();
-            let on_changed = on_changed.clone();
-            let selected_connection_id = selected_connection_id.clone();
-            let list_box = list_box.clone();
-            let detail_panel = detail_panel.clone();
-            let dialog_window = dialog_window.clone();
-            move || {
-                status_label.set_label("");
-                status_label.set_visible(false);
-
-                let duplicate_name_exists = match dialog_content
-                    .sqlite_editor()
-                    .map(|editor| editor.name_entry().text().trim().to_string())
-                    .or_else(|| {
-                        dialog_content.odbc_editor().map(|editor| {
-                            editor.name_entry().text().trim().to_string()
-                        })
-                    }) {
-                    Some(name) if !name.is_empty() => connection_profiles
-                        .borrow()
-                        .iter()
-                        .any(|connection| {
-                            connection.name == name && connection.id != profile_id
-                        }),
-                    Some(_) => false,
-                    None => {
-                        status_label.set_label("No editable connection widget was found.");
-                        status_label.set_visible(true);
-                        return;
-                    }
-                };
-
-                let Some(schema_state) = dialog_content.schema_draft_profile() else {
-                    status_label.set_label("The schema editor is missing its draft profile.");
-                    status_label.set_visible(true);
-                    return;
-                };
-
-                if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
-                    let name = sqlite_editor.name_entry().text().trim().to_string();
-                    if name.is_empty() {
-                        status_label.set_label("Name is required.");
-                        status_label.set_visible(true);
-                        return;
-                    }
-                    if duplicate_name_exists {
-                        status_label.set_label("Connection names must be unique.");
-                        status_label.set_visible(true);
-                        return;
-                    }
-
-                    let Some(database_file) = sqlite_editor.file_path() else {
-                        status_label.set_label("Database File is required.");
-                        status_label.set_visible(true);
-                        return;
-                    };
-
-                    let mut fields = Vec::new();
-                    fields.push(ConnectionFieldValue {
-                        key: String::from("database_file"),
-                        label: String::from("Database File"),
-                        value: database_file,
-                        required: true,
-                        mask_in_ui: false,
-                        exclude_from_export: false,
-                    });
-
-                    let mut updated_profile = ConnectionProfile {
-                        id: profile_id,
-                        name,
-                        description: optional_text(sqlite_editor.description_entry().text().trim()),
-                        connection_type: crate::state::ConnectionType::Sqlite,
-                        driver_name: String::from("SQLite"),
-                        fields,
-                        supports_schemas: false,
-                        schemas: schema_state.schemas.clone(),
-                        schemas_fetched: schema_state.schemas_fetched,
-                    };
-
-                    if let Some(connection) = connection_profiles
-                        .borrow_mut()
-                        .iter_mut()
-                        .find(|candidate| candidate.id == profile_id)
-                    {
-                        *connection = updated_profile.clone();
-                    }
-
-                    persist_connection_profiles(&connection_profiles);
-                    on_changed(connection_profiles.borrow().clone());
-                    *selected_connection_id.borrow_mut() = Some(profile_id);
-
-                    refresh_connections_ui(
-                        &list_box,
-                        &detail_panel,
-                        connection_profiles.clone(),
-                        next_connection_id.clone(),
-                        on_changed.clone(),
-                        selected_connection_id.clone(),
-                        &dialog_window,
-                    );
-                    dialog_window.close();
-                    return;
-                }
-
-                let Some(odbc_editor) = dialog_content.odbc_editor() else {
-                    status_label.set_label("No editable connection widget was found.");
-                    status_label.set_visible(true);
-                    return;
-                };
-
-                let name = odbc_editor.name_entry().text().trim().to_string();
-                if name.is_empty() {
-                    status_label.set_label("Name is required.");
-                    status_label.set_visible(true);
-                    return;
-                }
-                if duplicate_name_exists {
-                    status_label.set_label("Connection names must be unique.");
-                    status_label.set_visible(true);
-                    return;
-                }
-
-                let field_widgets = odbc_editor.field_widgets();
-                for widget in field_widgets.borrow().iter() {
-                    let template = widget.template().clone();
-                    let value = widget.value();
-                    if template.required && value.trim().is_empty() {
-                        status_label.set_label(&format!("{} is required.", template.display_label()));
-                        status_label.set_visible(true);
-                        return;
-                    }
-                }
-
-                let mut updated_profile = build_odbc_editor_profile_from_controls(
-                    profile_id,
-                    odbc_editor.driver_selector(),
-                    odbc_editor.name_entry(),
-                    odbc_editor.description_entry(),
-                    odbc_editor.supports_schemas_check(),
-                    &field_widgets,
-                    Some(&existing_profile),
-                );
-                updated_profile.id = profile_id;
-                updated_profile.schemas = schema_state.schemas.clone();
-                updated_profile.schemas_fetched = schema_state.schemas_fetched;
-
-                if let Some(connection) = connection_profiles
-                    .borrow_mut()
-                    .iter_mut()
-                    .find(|candidate| candidate.id == profile_id)
-                {
-                    *connection = updated_profile.clone();
-                }
-
-                persist_connection_profiles(&connection_profiles);
-                on_changed(connection_profiles.borrow().clone());
-                *selected_connection_id.borrow_mut() = Some(profile_id);
-
-                refresh_connections_ui(
-                    &list_box,
-                    &detail_panel,
-                    connection_profiles.clone(),
-                    next_connection_id.clone(),
-                    on_changed.clone(),
-                    selected_connection_id.clone(),
-                    &dialog_window,
-                );
-                dialog_window.close();
-            }
-        });
-
-        dialog.present();
-        return;
+    if is_secret && !value.trim().is_empty() {
+        value_label.set_markup("<i>Value set</i>");
+    } else if value.trim().is_empty() {
+        value_label.set_text("Not set");
+        value_label.add_css_class("dim-label");
+    } else {
+        value_label.set_text(value);
     }
 
-    let dialog = AkhCreateConnectionDialog::new(parent, None);
-    let dialog_content = dialog.content().clone();
-    let status_label = dialog_content.status_label().clone();
-    let dialog_window = dialog.window().clone();
-    let connection_profiles = connection_profiles.clone();
-    let next_connection_id = next_connection_id.clone();
-    let on_changed = on_changed.clone();
-    let selected_connection_id = selected_connection_id.clone();
-    let list_box = list_box.clone();
-    let detail_panel = detail_panel.clone();
-
-    dialog_content.connect_cancel_clicked({
-        let dialog_window = dialog_window.clone();
-        move || {
-            dialog_window.close();
-        }
-    });
-
-    dialog_content.connect_create_clicked({
-        let dialog_content = dialog_content.clone();
-        let status_label = status_label.clone();
-        let connection_profiles = connection_profiles.clone();
-        let next_connection_id = next_connection_id.clone();
-        let on_changed = on_changed.clone();
-        let selected_connection_id = selected_connection_id.clone();
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
-        let dialog_window = dialog_window.clone();
-        move || {
-            status_label.set_label("");
-            status_label.set_visible(false);
-
-            let duplicate_name_exists = match dialog_content
-                .sqlite_editor()
-                .map(|editor| editor.name_entry().text().trim().to_string())
-                .or_else(|| {
-                    dialog_content.odbc_editor().map(|editor| {
-                        editor.name_entry().text().trim().to_string()
-                    })
-                }) {
-                Some(name) if !name.is_empty() => connection_profiles
-                    .borrow()
-                    .iter()
-                    .any(|connection| connection.name == name),
-                Some(_) => false,
-                None => {
-                    status_label.set_label("No editable connection widget was found.");
-                    status_label.set_visible(true);
-                    return;
-                }
-            };
-
-            let Some(schema_state) = dialog_content.schema_draft_profile() else {
-                status_label.set_label("The schema editor is missing its draft profile.");
-                status_label.set_visible(true);
-                return;
-            };
-
-            let selected_id = if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
-                let name = sqlite_editor.name_entry().text().trim().to_string();
-                if name.is_empty() {
-                    status_label.set_label("Name is required.");
-                    status_label.set_visible(true);
-                    return;
-                }
-                if duplicate_name_exists {
-                    status_label.set_label("Connection names must be unique.");
-                    status_label.set_visible(true);
-                    return;
-                }
-
-                let Some(database_file) = sqlite_editor.file_path() else {
-                    status_label.set_label("Database File is required.");
-                    status_label.set_visible(true);
-                    return;
-                };
-
-                let mut fields = Vec::new();
-                fields.push(ConnectionFieldValue {
-                    key: String::from("database_file"),
-                    label: String::from("Database File"),
-                    value: database_file,
-                    required: true,
-                    mask_in_ui: false,
-                    exclude_from_export: false,
-                });
-
-                let new_id = next_connection_id.get();
-                next_connection_id.set(new_id + 1);
-                connection_profiles.borrow_mut().push(ConnectionProfile {
-                    id: new_id,
-                    name,
-                    description: optional_text(sqlite_editor.description_entry().text().trim()),
-                    connection_type: crate::state::ConnectionType::Sqlite,
-                    driver_name: String::from("SQLite"),
-                    fields,
-                    supports_schemas: false,
-                    schemas: schema_state.schemas.clone(),
-                    schemas_fetched: schema_state.schemas_fetched,
-                });
-                new_id
-            } else if let Some(odbc_editor) = dialog_content.odbc_editor() {
-                let name = odbc_editor.name_entry().text().trim().to_string();
-                if name.is_empty() {
-                    status_label.set_label("Name is required.");
-                    status_label.set_visible(true);
-                    return;
-                }
-                if duplicate_name_exists {
-                    status_label.set_label("Connection names must be unique.");
-                    status_label.set_visible(true);
-                    return;
-                }
-
-                let field_widgets = odbc_editor.field_widgets();
-                for widget in field_widgets.borrow().iter() {
-                    let template = widget.template().clone();
-                    let value = widget.value();
-                    if template.required && value.trim().is_empty() {
-                        status_label.set_label(&format!("{} is required.", template.display_label()));
-                        status_label.set_visible(true);
-                        return;
-                    }
-                }
-
-                let mut new_profile = build_odbc_editor_profile_from_controls(
-                    next_connection_id.get(),
-                    odbc_editor.driver_selector(),
-                    odbc_editor.name_entry(),
-                    odbc_editor.description_entry(),
-                    odbc_editor.supports_schemas_check(),
-                    &field_widgets,
-                    None,
-                );
-                new_profile.schemas = schema_state.schemas.clone();
-                new_profile.schemas_fetched = schema_state.schemas_fetched;
-
-                let new_id = next_connection_id.get();
-                next_connection_id.set(new_id + 1);
-                new_profile.id = new_id;
-                connection_profiles.borrow_mut().push(new_profile);
-                new_id
-            } else {
-                status_label.set_label("No editable connection widget was found.");
-                status_label.set_visible(true);
-                return;
-            };
-
-            persist_connection_profiles(&connection_profiles);
-            on_changed(connection_profiles.borrow().clone());
-            *selected_connection_id.borrow_mut() = Some(selected_id);
-
-            refresh_connections_ui(
-                &list_box,
-                &detail_panel,
-                connection_profiles.clone(),
-                next_connection_id.clone(),
-                on_changed.clone(),
-                selected_connection_id.clone(),
-                &dialog_window,
-            );
-            dialog_window.close();
-        }
-    });
-
-    dialog.present();
+    grid.attach(&label, 0, row, 1, 1);
+    grid.attach(&value_label, 1, row, 1, 1);
 }
 
-/// Installs Escape-key handling that closes a standalone window.
-fn install_escape_to_close(window: &gtk::Window) {
-    let key_controller = gtk::EventControllerKey::new();
-    {
-        let window = window.clone();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                window.close();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    window.add_controller(key_controller);
+/// Returns whether the field contains secret material that should never be echoed back.
+fn is_secret_connection_field(field: &ConnectionFieldValue) -> bool {
+    field.mask_in_ui || should_mask_connection_field_in_ui(&field.key)
+}
+
+/// Builds a compact icon-only footer button.
+pub(crate) fn build_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some(tooltip));
+    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
+    button
 }
 
 /// Opens the `.akc` file picker and imports a connection on success.
@@ -970,8 +1020,7 @@ fn show_import_connection_dialog(
     next_connection_id: Rc<Cell<u64>>,
     on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
     selected_connection_id: Rc<RefCell<Option<u64>>>,
-    list_box: gtk::Box,
-    detail_panel: gtk::Box,
+    refresh_ui: Rc<dyn Fn()>,
 ) {
     let parent_window = parent.clone();
     let dialog = gtk::FileChooserDialog::builder()
@@ -1005,8 +1054,7 @@ fn show_import_connection_dialog(
                             next_connection_id.clone(),
                             on_changed.clone(),
                             selected_connection_id.clone(),
-                            list_box.clone(),
-                            detail_panel.clone(),
+                            refresh_ui.clone(),
                         );
                     } else {
                         commit_imported_connection(
@@ -1015,9 +1063,7 @@ fn show_import_connection_dialog(
                             next_connection_id.clone(),
                             on_changed.clone(),
                             selected_connection_id.clone(),
-                            list_box.clone(),
-                            detail_panel.clone(),
-                            &parent_window_for_response,
+                            refresh_ui.clone(),
                         );
                     }
                 }
@@ -1039,8 +1085,7 @@ fn show_import_rename_dialog(
     next_connection_id: Rc<Cell<u64>>,
     on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
     selected_connection_id: Rc<RefCell<Option<u64>>>,
-    list_box: gtk::Box,
-    detail_panel: gtk::Box,
+    refresh_ui: Rc<dyn Fn()>,
 ) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
@@ -1104,8 +1149,7 @@ fn show_import_rename_dialog(
         let next_connection_id = next_connection_id.clone();
         let on_changed = on_changed.clone();
         let selected_connection_id = selected_connection_id.clone();
-        let list_box = list_box.clone();
-        let detail_panel = detail_panel.clone();
+        let refresh_ui = refresh_ui.clone();
         import_button.connect_clicked(move |_| {
             let requested_name = name_entry.text().trim().to_string();
             if requested_name.is_empty() {
@@ -1125,12 +1169,7 @@ fn show_import_rename_dialog(
                 next_connection_id.clone(),
                 on_changed.clone(),
                 selected_connection_id.clone(),
-                list_box.clone(),
-                detail_panel.clone(),
-                dialog
-                    .transient_for()
-                    .as_ref()
-                    .unwrap_or(dialog.upcast_ref::<gtk::Window>()),
+                refresh_ui.clone(),
             );
             dialog.close();
         });
@@ -1148,9 +1187,7 @@ fn commit_imported_connection(
     next_connection_id: Rc<Cell<u64>>,
     on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
     selected_connection_id: Rc<RefCell<Option<u64>>>,
-    list_box: gtk::Box,
-    detail_panel: gtk::Box,
-    parent: &gtk::Window,
+    refresh_ui: Rc<dyn Fn()>,
 ) {
     let new_id = next_connection_id.get();
     next_connection_id.set(new_id + 1);
@@ -1161,16 +1198,7 @@ fn commit_imported_connection(
     persist_connection_profiles(&connection_profiles);
     on_changed(connection_profiles.borrow().clone());
     *selected_connection_id.borrow_mut() = Some(new_id);
-
-    refresh_connections_ui(
-        &list_box,
-        &detail_panel,
-        connection_profiles,
-        next_connection_id,
-        on_changed,
-        selected_connection_id,
-        parent,
-    );
+    refresh_ui();
 }
 
 /// Opens the export file picker for the selected connection.
@@ -1271,50 +1299,6 @@ fn show_delete_confirmation_dialog(
     dialog.present();
 }
 
-/// Attaches one read-only key/value row to the details grid.
-fn attach_detail_value_row(
-    grid: &gtk::Grid,
-    row: i32,
-    label_text: &str,
-    value: &str,
-    is_secret: bool,
-) {
-    let label = gtk::Label::new(Some(label_text));
-    label.set_xalign(0.0);
-    label.add_css_class("dim-label");
-
-    let value_label = gtk::Label::new(None);
-    value_label.set_xalign(0.0);
-    value_label.set_wrap(true);
-    value_label.set_selectable(true);
-
-    if is_secret && !value.trim().is_empty() {
-        value_label.set_markup("<i>Value set</i>");
-    } else if value.trim().is_empty() {
-        value_label.set_text("Not set");
-        value_label.add_css_class("dim-label");
-    } else {
-        value_label.set_text(value);
-    }
-
-    grid.attach(&label, 0, row, 1, 1);
-    grid.attach(&value_label, 1, row, 1, 1);
-}
-
-/// Returns whether the field contains secret material that should never be echoed back.
-fn is_secret_connection_field(field: &ConnectionFieldValue) -> bool {
-    field.mask_in_ui || should_mask_connection_field_in_ui(&field.key)
-}
-
-/// Builds a compact icon-only footer button.
-fn build_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::new();
-    button.add_css_class("flat");
-    button.set_tooltip_text(Some(tooltip));
-    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
-    button
-}
-
 /// Builds the shared file filter used for `.akc` import and export dialogs.
 fn connection_file_filter() -> gtk::FileFilter {
     let filter = gtk::FileFilter::new();
@@ -1324,7 +1308,7 @@ fn connection_file_filter() -> gtk::FileFilter {
 }
 
 /// Builds the generic all-files filter so users can override the SQLite filter.
-fn all_files_filter() -> gtk::FileFilter {
+pub(crate) fn all_files_filter() -> gtk::FileFilter {
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("All Files"));
     filter.add_pattern("*");
@@ -1374,13 +1358,6 @@ fn profile_field_values(profile: &ConnectionProfile) -> HashMap<String, String> 
         .iter()
         .map(|field| (field.key.clone(), field.value.clone()))
         .collect()
-}
-
-/// Removes all children from a GTK box before rebuilding its contents.
-fn clear_children(container: &gtk::Box) {
-    while let Some(child) = container.first_child() {
-        container.remove(&child);
-    }
 }
 
 /// Converts an optional text field into an owned optional string.
