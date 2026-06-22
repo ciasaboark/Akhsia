@@ -5,6 +5,8 @@
 //! the selected styling that the imperative sidebar code applied directly.
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::state::ConnectionProfile;
 
@@ -25,6 +27,8 @@ mod imp {
         pub description_value: TemplateChild<gtk::Label>,
         #[template_child]
         pub driver_value: TemplateChild<gtk::Label>,
+        /// Callback invoked when the row receives a primary-button double-click.
+        pub on_double_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     }
 
     #[glib::object_subclass]
@@ -63,6 +67,7 @@ impl AkhConnectionListRow {
         let obj: AkhConnectionListRow = glib::Object::new();
         obj.set_profile(profile);
         obj.set_selected(selected);
+        obj.install_double_click_handler();
         obj
     }
 
@@ -108,6 +113,36 @@ impl AkhConnectionListRow {
     pub(crate) fn driver_value(&self) -> &gtk::Label {
         &self.imp().driver_value
     }
+
+    /// Connects the row's double-click activation to the supplied callback.
+    pub(crate) fn connect_double_clicked<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().on_double_clicked.replace(Some(Box::new(callback)));
+    }
+
+    /// Triggers the row's double-click activation path for tests.
+    pub(crate) fn emit_double_clicked_for_test(&self) {
+        self.emit_double_click_activation();
+    }
+
+    /// Installs the primary-button gesture used to detect double-click activation.
+    fn install_double_click_handler(&self) {
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+        let row = self.clone();
+        gesture.connect_pressed(move |_, n_press, _, _| {
+            if n_press == 2 {
+                row.emit_double_click_activation();
+            }
+        });
+        self.add_controller(gesture);
+    }
+
+    /// Emits the stored double-click callback if one has been connected.
+    fn emit_double_click_activation(&self) {
+        if let Some(callback) = self.imp().on_double_clicked.borrow().as_ref() {
+            callback();
+        }
+    }
 }
 
 /// Returns the text values shown by a connection list row for the supplied profile.
@@ -128,6 +163,7 @@ fn selected_connection_row_css_class() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
     fn sample_connection_profile() -> ConnectionProfile {
@@ -204,6 +240,35 @@ mod tests {
             driver,
             profile.driver_name.as_str(),
             "The driver label should show the selected driver."
+        );
+    }
+
+    /// Verifies the row double-click path triggers the activation callback without changing row styling.
+    #[test]
+    fn forwards_double_click_activation_to_the_row_callback() {
+        if !gtk::is_initialized() {
+            gtk::init().unwrap();
+        }
+
+        let profile = sample_connection_profile();
+        let row = AkhConnectionListRow::new(&profile, true);
+        let activation_count = Rc::new(Cell::new(0));
+
+        row.connect_double_clicked({
+            let activation_count = activation_count.clone();
+            move || activation_count.set(activation_count.get() + 1)
+        });
+
+        row.emit_double_clicked_for_test();
+
+        assert_eq!(
+            activation_count.get(),
+            1,
+            "The row double-click callback should run exactly once when the activation path is triggered."
+        );
+        assert!(
+            row.has_css_class(selected_connection_row_css_class()),
+            "Triggering the double-click path should not remove the selected-row styling."
         );
     }
 }

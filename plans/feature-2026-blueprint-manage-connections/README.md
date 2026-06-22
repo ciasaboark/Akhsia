@@ -154,7 +154,7 @@ Refine the manage-connections sidebar and footer actions so the header reads nat
 - [x] `tickets/14b-connection-row-full-width-padding.md`
 - [x] `tickets/14c-delete-button-text-icon-style.md`
 - [x] `tickets/14d-rename-list-action-bar-and-extract-details-actions.md`
-- [ ] `tickets/14e-double-click-connection-opens-edit.md`
+- [x] `tickets/14e-double-click-connection-opens-edit.md`
 - [ ] `tickets/14f-hide-schema-tab-when-unsupported.md`
 - [ ] `tickets/14g-odbc-display-top-section-grid-layout.md`
 - [ ] `tickets/14h-sqlite-table-size-grid-layout.md`

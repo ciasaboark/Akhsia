@@ -35,6 +35,8 @@ mod imp {
         pub selected_connection_id: Cell<Option<u64>>,
         /// Callback for connection selection changes.
         pub on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        /// Callback for double-click activation of a connection row.
+        pub on_connection_activated: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for the import button.
         pub on_import_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Callback for the add button.
@@ -119,6 +121,11 @@ impl AkhConnectionSidebar {
     /// Connects the row-selection callback used by the manage shell.
     pub(crate) fn connect_connection_selected<F: Fn(u64) + 'static>(&self, callback: F) {
         self.imp().on_connection_selected.replace(Some(Box::new(callback)));
+    }
+
+    /// Connects double-click activation on a connection row to the supplied callback.
+    pub(crate) fn connect_connection_activated<F: Fn(u64) + 'static>(&self, callback: F) {
+        self.imp().on_connection_activated.replace(Some(Box::new(callback)));
     }
 
     /// Returns the sidebar title label for testing.
@@ -206,13 +213,20 @@ impl AkhConnectionSidebar {
         self.imp().selected_connection_id.set(selected_connection_id);
 
         for profile in connection_profiles {
+            let profile_id = profile.id;
             let row = AkhConnectionListRow::new(&profile, selected_connection_id == Some(profile.id));
             let sidebar = self.clone();
             let on_connection_selected = self.imp().on_connection_selected.clone();
+            let on_connection_activated = self.imp().on_connection_activated.clone();
             row.connect_clicked(move |_| {
-                sidebar.set_selected_connection_id(Some(profile.id));
+                sidebar.set_selected_connection_id(Some(profile_id));
                 if let Some(callback) = on_connection_selected.borrow().as_ref() {
-                    callback(profile.id);
+                    callback(profile_id);
+                }
+            });
+            row.connect_double_clicked(move || {
+                if let Some(callback) = on_connection_activated.borrow().as_ref() {
+                    callback(profile_id);
                 }
             });
 

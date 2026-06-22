@@ -121,6 +121,15 @@ impl AkhManageConnectionDialogContent {
                 callback(connection_id);
             }
         });
+        let dialog = obj.clone();
+        sidebar.connect_connection_activated(move |connection_id| {
+            dialog.set_selected_connection_id(Some(connection_id));
+            if let Some(profile) = dialog.profile_for_connection_id(connection_id) {
+                if let Some(callback) = dialog.imp().on_edit_clicked.borrow().as_ref() {
+                    callback(profile);
+                }
+            }
+        });
 
         imp.sidebar_host.append(&sidebar);
         imp.sidebar.replace(Some(sidebar));
@@ -341,12 +350,19 @@ impl AkhManageConnectionDialogContent {
 
     /// Returns the profile currently selected in the shell, if any.
     fn selected_profile(&self) -> Option<ConnectionProfile> {
-        let selected_connection_id = self.imp().selected_connection_id.get();
+        self.imp()
+            .selected_connection_id
+            .get()
+            .and_then(|selected_connection_id| self.profile_for_connection_id(selected_connection_id))
+    }
+
+    /// Returns the profile for the supplied connection id, if it exists.
+    fn profile_for_connection_id(&self, connection_id: u64) -> Option<ConnectionProfile> {
         self.imp()
             .connection_profiles
             .borrow()
             .iter()
-            .find(|profile| Some(profile.id) == selected_connection_id)
+            .find(|profile| profile.id == connection_id)
             .cloned()
     }
 }
@@ -665,10 +681,10 @@ mod tests {
             .next_sibling()
             .expect("The sidebar should render the second connection row.");
 
-        sidebar_second_row
+        let sidebar_second_row = sidebar_second_row
             .downcast::<AkhConnectionListRow>()
-            .expect("The sidebar should render AkhConnectionListRow rows.")
-            .emit_clicked();
+            .expect("The sidebar should render AkhConnectionListRow rows.");
+        sidebar_second_row.emit_clicked();
 
         assert_eq!(
             dialog.content().selected_connection_id(),
@@ -683,6 +699,12 @@ mod tests {
                 .expect("The content pane should remain populated after selecting another profile.")
                 .is::<AkhOdbcConnectionDisplay>(),
             "Selecting the ODBC profile should replace the content pane with the ODBC summary widget."
+        );
+        sidebar_second_row.emit_double_clicked_for_test();
+        assert_eq!(
+            edit_clicked.get(),
+            1,
+            "Double-clicking the selected sidebar row should trigger the edit callback for that profile."
         );
 
         assert!(
@@ -743,8 +765,8 @@ mod tests {
 
         assert_eq!(
             edit_clicked.get(),
-            1,
-            "Clicking the edit action should trigger the connected callback."
+            2,
+            "Clicking the edit action should trigger the connected callback in addition to the row double-click."
         );
         assert_eq!(
             clone_clicked.get(),

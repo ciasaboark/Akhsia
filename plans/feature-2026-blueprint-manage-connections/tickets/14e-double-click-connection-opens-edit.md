@@ -122,10 +122,10 @@ Update the sidebar interaction so that:
 
 ## Acceptance Criteria
 
-- [ ] Double-clicking a connection row triggers the edit flow for that connection.
-- [ ] Single-click row selection still works exactly as before.
-- [ ] The Edit footer button still works exactly as before.
-- [ ] The new row-activation path is covered by unit tests.
+- [x] Double-clicking a connection row triggers the edit flow for that connection.
+- [x] Single-click row selection still works exactly as before.
+- [x] The Edit footer button still works exactly as before.
+- [x] The new row-activation path is covered by unit tests.
 
 ## Out of Scope
 
