@@ -1,0 +1,71 @@
+using Gtk 4.0;
+
+template $AkhOdbcConnectionDisplay: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+    hexpand: true;
+    vexpand: true;
+
+    Grid details_grid {
+        row-spacing: 8;
+        column-spacing: 12;
+        hexpand: true;
+
+        Label name_label {
+            label: _("Name");
+            xalign: 0.0;
+            styles [
+                "dim-label",
+            ]
+        }
+
+        Label name_value {
+            xalign: 0.0;
+            hexpand: true;
+            wrap: true;
+            selectable: true;
+        }
+
+        Label description_label {
+            label: _("Description");
+            xalign: 0.0;
+            styles [
+                "dim-label",
+            ]
+        }
+
+        Label description_value {
+            xalign: 0.0;
+            hexpand: true;
+            wrap: true;
+            selectable: true;
+        }
+
+        Label driver_label {
+            label: _("Driver");
+            xalign: 0.0;
+            styles [
+                "dim-label",
+            ]
+        }
+
+        Label driver_value {
+            xalign: 0.0;
+            hexpand: true;
+            wrap: true;
+            selectable: true;
+        }
+    }
+
+    Separator {}
+
+    Box schema_summary_host {
+        orientation: vertical;
+        spacing: 8;
+        hexpand: true;
+    }
+}

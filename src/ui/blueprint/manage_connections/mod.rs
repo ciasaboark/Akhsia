@@ -4,6 +4,7 @@
 //! manage-connections window and related dialogs.
 
 pub(crate) mod schema_editor;
+pub(crate) mod odbc_connection_display;
 pub(crate) mod sqlite_connection_display;
 pub(crate) mod odbc_connection_editor;
 pub(crate) mod sqlite_connection_editor;

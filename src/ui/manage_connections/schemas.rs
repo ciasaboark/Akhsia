@@ -53,7 +53,7 @@ pub struct SchemaUiContext {
 }
 
 /// Builds the schemas detail section shown in the connection detail pane.
-pub(super) fn build_detail_section(profile: &ConnectionProfile) -> gtk::Box {
+pub(crate) fn build_detail_section(profile: &ConnectionProfile) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     root.set_hexpand(true);
 

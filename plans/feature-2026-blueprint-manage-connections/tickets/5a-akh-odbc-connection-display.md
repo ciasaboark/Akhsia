@@ -92,9 +92,9 @@ Add a reusable `AkhOdbcConnectionDisplay` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhOdbcConnectionDisplay` exists as a Blueprint-backed widget.
-- [ ] The widget shows the ODBC connection summary without edit controls.
-- [ ] The widget can be instantiated in a GTK unit test.
+- [x] `AkhOdbcConnectionDisplay` exists as a Blueprint-backed widget.
+- [x] The widget shows the ODBC connection summary without edit controls.
+- [x] The widget can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

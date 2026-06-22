@@ -95,7 +95,7 @@ Create the Blueprint-backed read-only display widget for SQLite connections.
 
 Create the Blueprint-backed read-only display widget for ODBC connections.
 
-- [ ] `tickets/5a-akh-odbc-connection-display.md`
+- [x] `tickets/5a-akh-odbc-connection-display.md`
 
 ### Milestone 6: Build the connection list row
 
