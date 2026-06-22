@@ -138,10 +138,10 @@ Update the ODBC editor so that it:
 
 ## Acceptance Criteria
 
-- [ ] The ODBC editor owns the dynamic field helper logic.
-- [ ] Driver or auth-mode changes rebuild the dynamic field rows inside the widget.
-- [ ] Required-field validation still works for the ODBC editor.
-- [ ] The widget tests cover dynamic row rebuild behavior.
+- [x] The ODBC editor owns the dynamic field helper logic.
+- [x] Driver or auth-mode changes rebuild the dynamic field rows inside the widget.
+- [x] Required-field validation still works for the ODBC editor.
+- [x] The widget tests cover dynamic row rebuild behavior.
 
 ## Out of Scope
 

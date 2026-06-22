@@ -83,7 +83,7 @@ Create the Blueprint-backed SQLite editor variant for the connection tab.
 Create the Blueprint-backed ODBC editor variant for the connection tab in two steps: first the boxed-list shell, then the dynamic field wiring.
 
 - [x] `tickets/3a-akh-odbc-connection-editor.md`
-- [ ] `tickets/3b-akh-odbc-connection-editor-dynamic-fields.md`
+- [x] `tickets/3b-akh-odbc-connection-editor-dynamic-fields.md`
 
 ### Milestone 4: Build the SQLite connection display widget
 

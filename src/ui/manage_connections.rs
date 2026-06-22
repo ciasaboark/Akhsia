@@ -17,6 +17,18 @@ use crate::connection_storage::{
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
+pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
+    build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
+    build_driver_selector as build_odbc_driver_selector,
+    editor_profile_from_controls as build_odbc_editor_profile_from_controls,
+    ConnectionFieldKind, ConnectionFieldTemplate,
+    DialogFieldWidget,
+    DialogFieldWidget as OdbcDialogFieldWidget,
+    populate_driver_selector as populate_odbc_driver_selector,
+    rebuild_dynamic_fields as rebuild_odbc_dynamic_fields,
+    selected_driver_name as selected_odbc_driver_name,
+    set_driver_selector_to_name as set_odbc_driver_selector_to_name,
+};
 
 pub(super) mod schemas;
 pub mod sqlite;
@@ -587,10 +599,10 @@ fn show_connection_editor_dialog(
 
     let driver_label = gtk::Label::new(Some("Database Driver *"));
     driver_label.set_xalign(0.0);
-    let driver_selector = build_driver_selector();
-    populate_driver_selector(&driver_selector);
+    let driver_selector = build_odbc_driver_selector();
+    populate_odbc_driver_selector(&driver_selector);
     if let Some(profile) = editing_profile.as_ref() {
-        set_driver_selector_to_name(&driver_selector, &profile.driver_name);
+            set_odbc_driver_selector_to_name(&driver_selector, &profile.driver_name);
     }
     form.attach(&driver_label, 0, 0, 1, 1);
     form.attach(&driver_selector, 1, 0, 1, 1);
@@ -619,7 +631,7 @@ fn show_connection_editor_dialog(
     supports_schemas_check.set_tooltip_text(Some(
         "Enable when this connection has a real schema namespace between database/catalog and table.",
     ));
-    let initial_driver_name = selected_driver_name(&driver_selector);
+    let initial_driver_name = selected_odbc_driver_name(&driver_selector);
     supports_schemas_check.set_visible(!sqlite::is_sqlite_driver(&initial_driver_name));
     supports_schemas_check.set_active(
         editing_profile
@@ -678,24 +690,23 @@ fn show_connection_editor_dialog(
     dialog.set_child(Some(&root));
     install_escape_to_close(&dialog);
 
-    let field_widgets: Rc<RefCell<Vec<DialogFieldWidget>>> = Rc::new(RefCell::new(Vec::new()));
+    let field_widgets: Rc<RefCell<Vec<OdbcDialogFieldWidget>>> = Rc::new(RefCell::new(Vec::new()));
     let initial_field_values = Rc::new(
         editing_profile
             .as_ref()
             .map(profile_field_values)
             .unwrap_or_default(),
     );
-    let update_create_button = build_connection_editor_validation_updater(
+    let update_create_button = build_odbc_connection_editor_validation_updater(
         name_entry.clone(),
         field_widgets.clone(),
         create_button.clone(),
     );
 
-    rebuild_dynamic_fields(
-        parent,
+    rebuild_odbc_dynamic_fields(
         &dynamic_fields_host,
         &field_widgets,
-        &selected_driver_name(&driver_selector),
+        &selected_odbc_driver_name(&driver_selector),
         &initial_field_values,
         Some(update_create_button.clone()),
     );
@@ -705,7 +716,7 @@ fn show_connection_editor_dialog(
         .as_ref()
         .map(|profile| profile.id)
         .unwrap_or(0);
-    let schema_draft_profiles = Rc::new(RefCell::new(vec![editor_profile_from_controls(
+    let schema_draft_profiles = Rc::new(RefCell::new(vec![build_odbc_editor_profile_from_controls(
         schema_draft_profile_id,
         &driver_selector,
         &name_entry,
@@ -747,9 +758,8 @@ fn show_connection_editor_dialog(
         let schema_draft_profiles = schema_draft_profiles.clone();
         let supports_schemas_check = supports_schemas_check.clone();
         driver_selector.connect_changed(move |selector| {
-            let driver_name = selected_driver_name(selector);
-            rebuild_dynamic_fields(
-                &parent,
+            let driver_name = selected_odbc_driver_name(selector);
+            rebuild_odbc_dynamic_fields(
                 &dynamic_fields_host,
                 &field_widgets,
                 &driver_name,
@@ -800,7 +810,7 @@ fn show_connection_editor_dialog(
             update_schema_draft_profile(
                 schema_draft_profile_id,
                 &schema_draft_profiles,
-                editor_profile_from_controls(
+                build_odbc_editor_profile_from_controls(
                     schema_draft_profile_id,
                     &driver_selector,
                     &name_entry,
@@ -884,7 +894,7 @@ fn show_connection_editor_dialog(
                 });
             }
 
-            let driver_name = selected_driver_name(&driver_selector);
+            let driver_name = selected_odbc_driver_name(&driver_selector);
             let connection_type = ConnectionProfile::inferred_connection_type(&driver_name);
             let description = optional_text(description_entry.text().trim());
             let supports_schemas = supports_schemas_check.is_visible()
@@ -981,22 +991,6 @@ fn install_escape_to_close(window: &gtk::Window) {
         });
     }
     window.add_controller(key_controller);
-}
-
-/// Builds the live validator used to enable or disable the editor's primary action.
-fn build_connection_editor_validation_updater(
-    name_entry: gtk::Entry,
-    field_widgets: Rc<RefCell<Vec<DialogFieldWidget>>>,
-    create_button: gtk::Button,
-) -> Rc<dyn Fn()> {
-    Rc::new(move || {
-        let can_create = !name_entry.text().trim().is_empty()
-            && field_widgets
-                .borrow()
-                .iter()
-                .all(|widget| !widget.template().required || !widget.value().trim().is_empty());
-        create_button.set_sensitive(can_create);
-    })
 }
 
 /// Opens the `.akc` file picker and imports a connection on success.
@@ -1307,611 +1301,6 @@ fn show_delete_confirmation_dialog(
     dialog.present();
 }
 
-/// Describes one editable field template rendered for a connection driver.
-#[derive(Clone)]
-struct ConnectionFieldTemplate {
-    key: String,
-    label: String,
-    required: bool,
-    mask_in_ui: bool,
-    exclude_from_export: bool,
-    kind: ConnectionFieldKind,
-}
-
-/// Defines how one connection field is rendered in the add-connection dialog.
-#[derive(Clone)]
-enum ConnectionFieldKind {
-    /// Renders a standard free-form text entry.
-    Text { placeholder: String },
-    /// Renders a read-only file path display with a browse button.
-    FilePath,
-    /// Renders a constrained choice selector.
-    Choice { options: Vec<&'static str> },
-}
-
-/// Stores one live dialog widget together with its template metadata.
-enum DialogFieldWidget {
-    /// Stores a free-form text entry field.
-    Entry {
-        template: ConnectionFieldTemplate,
-        widget: gtk::Entry,
-    },
-    /// Stores a read-only file path selected through a file chooser.
-    FilePath {
-        template: ConnectionFieldTemplate,
-        value: Rc<RefCell<String>>,
-    },
-    /// Stores a combo-box choice field.
-    Choice {
-        template: ConnectionFieldTemplate,
-        widget: gtk::ComboBoxText,
-    },
-}
-
-impl DialogFieldWidget {
-    /// Returns the template associated with the live dialog widget.
-    fn template(&self) -> &ConnectionFieldTemplate {
-        match self {
-            DialogFieldWidget::Entry { template, .. }
-            | DialogFieldWidget::FilePath { template, .. }
-            | DialogFieldWidget::Choice { template, .. } => template,
-        }
-    }
-
-    /// Returns the current string value from the live dialog widget.
-    fn value(&self) -> String {
-        match self {
-            DialogFieldWidget::Entry { widget, .. } => widget.text().to_string(),
-            DialogFieldWidget::FilePath { value, .. } => value.borrow().clone(),
-            DialogFieldWidget::Choice { widget, .. } => widget
-                .active_text()
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        }
-    }
-}
-
-/// Rebuilds the dynamic field list for the selected driver.
-fn rebuild_dynamic_fields(
-    parent: &gtk::Window,
-    host: &gtk::Box,
-    field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
-    driver_name: &str,
-    initial_field_values: &HashMap<String, String>,
-    on_changed: Option<Rc<dyn Fn()>>,
-) {
-    let previous_values = if field_widgets.borrow().is_empty() {
-        initial_field_values.clone()
-    } else {
-        current_field_values(field_widgets)
-    };
-    clear_children(host);
-    field_widgets.borrow_mut().clear();
-
-    let heading = gtk::Label::new(Some("Connection Fields"));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    host.append(&heading);
-
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(8);
-    grid.set_column_spacing(12);
-    host.append(&grid);
-
-    let templates = field_templates_for_driver(
-        driver_name,
-        previous_values
-            .get("snowflake_authentication_mode")
-            .map(String::as_str),
-    );
-
-    for (index, template) in templates.into_iter().enumerate() {
-        let label = gtk::Label::new(Some(&template.label));
-        label.set_xalign(0.0);
-        grid.attach(&label, 0, index as i32, 1, 1);
-
-        match template.kind.clone() {
-            ConnectionFieldKind::Text { placeholder } => {
-                let entry = gtk::Entry::new();
-                entry.set_placeholder_text(Some(&placeholder));
-                if template.mask_in_ui {
-                    /*
-                     * Keep secret values readable by the code while presenting
-                     * only placeholder glyphs to the user during normal app use.
-                     */
-                    entry.set_visibility(false);
-                    entry.set_invisible_char(Some('*'));
-                    entry.set_input_purpose(gtk::InputPurpose::Password);
-                }
-                if let Some(existing_value) = previous_values.get(&template.key) {
-                    entry.set_text(existing_value);
-                }
-                if let Some(on_changed) = on_changed.as_ref() {
-                    let on_changed = on_changed.clone();
-                    entry.connect_changed(move |_| on_changed());
-                }
-                grid.attach(&entry, 1, index as i32, 1, 1);
-                field_widgets.borrow_mut().push(DialogFieldWidget::Entry {
-                    template,
-                    widget: entry,
-                });
-            }
-            ConnectionFieldKind::FilePath => {
-                sqlite::attach_file_path_editor_row(
-                    parent,
-                    &grid,
-                    index as i32,
-                    template,
-                    &previous_values,
-                    field_widgets,
-                    on_changed.clone(),
-                );
-            }
-            ConnectionFieldKind::Choice { options } => {
-                let selector = gtk::ComboBoxText::new();
-                for option in options {
-                    selector.append_text(option);
-                }
-
-                let selected_value = previous_values
-                    .get(&template.key)
-                    .cloned()
-                    .or_else(|| selector.active_text().map(|value| value.to_string()));
-                if let Some(selected_value) = selected_value {
-                    let active_index = selector
-                        .model()
-                        .and_then(|_| template_choice_index(&template, selected_value.as_str()))
-                        .unwrap_or(0);
-                    selector.set_active(Some(active_index));
-                } else {
-                    selector.set_active(Some(0));
-                }
-
-                if template.key == "snowflake_authentication_mode" {
-                    let parent = parent.clone();
-                    let host = host.clone();
-                    let field_widgets = field_widgets.clone();
-                    let driver_name = driver_name.to_string();
-                    let initial_field_values = previous_values.clone();
-                    let on_changed = on_changed.clone();
-                    selector.connect_changed(move |_| {
-                        rebuild_dynamic_fields(
-                            &parent,
-                            &host,
-                            &field_widgets,
-                            &driver_name,
-                            &initial_field_values,
-                            on_changed.clone(),
-                        );
-                        if let Some(on_changed) = on_changed.as_ref() {
-                            on_changed();
-                        }
-                    });
-                } else if let Some(on_changed) = on_changed.as_ref() {
-                    let on_changed = on_changed.clone();
-                    selector.connect_changed(move |_| on_changed());
-                }
-
-                grid.attach(&selector, 1, index as i32, 1, 1);
-                field_widgets.borrow_mut().push(DialogFieldWidget::Choice {
-                    template,
-                    widget: selector,
-                });
-            }
-        }
-    }
-}
-
-/// Returns field templates based on the selected ODBC driver description.
-fn field_templates_for_driver(
-    driver_name: &str,
-    selected_auth_mode: Option<&str>,
-) -> Vec<ConnectionFieldTemplate> {
-    let lower = driver_name.to_ascii_lowercase();
-
-    if lower.contains("snowflake") {
-        let auth_mode = selected_auth_mode.unwrap_or("externalbrowser");
-        let mut fields = vec![
-            text_field_template("server", "Server", true, "xy12345.snowflakecomputing.com"),
-            text_field_template("database", "Database", true, "ANALYTICS"),
-            text_field_template("warehouse", "Warehouse", true, "REPORTING_WH"),
-            text_field_template("role", "Role", false, "REPORT_READER"),
-            choice_field_template(
-                "snowflake_authentication_mode",
-                "Authentication Mode",
-                true,
-                vec![
-                    "snowflake",
-                    "externalbrowser",
-                    "okta",
-                    "oauth",
-                    "oauth_client_credentials",
-                    "snowflake_jwt",
-                    "programmatic_access_token",
-                    "WORKLOAD_IDENTITY",
-                ],
-            ),
-        ];
-        fields.extend(snowflake_auth_fields(auth_mode));
-        return fields;
-    }
-
-    if lower.contains("postgres") {
-        return vec![
-            text_field_template("server", "Server", true, "localhost"),
-            text_field_template("port", "Port", true, "5432"),
-            text_field_template("database", "Database", true, "reporting"),
-            text_field_template("user", "User Name", true, "report_user"),
-        ];
-    }
-
-    if lower.contains("mysql") || lower.contains("mariadb") {
-        return vec![
-            text_field_template("server", "Server", true, "localhost"),
-            text_field_template("port", "Port", true, "3306"),
-            text_field_template("database", "Database", true, "reporting"),
-            text_field_template("user", "User Name", true, "report_user"),
-        ];
-    }
-
-    if sqlite::is_sqlite_driver(driver_name) {
-        return vec![sqlite::file_path_field_template(
-            "database_file",
-            "Database File",
-            true,
-        )];
-    }
-
-    vec![
-        text_field_template("server", "Server", true, "Server or host name"),
-        text_field_template("database", "Database", false, "Database name"),
-        text_field_template("user", "User Name", false, "Optional"),
-    ]
-}
-
-/// Returns the authentication-specific Snowflake fields for the selected mode.
-fn snowflake_auth_fields(auth_mode: &str) -> Vec<ConnectionFieldTemplate> {
-    match auth_mode {
-        "snowflake" => vec![
-            text_field_template("user", "User Name", true, "report_user"),
-            text_field_template("password", "Password", true, "Required"),
-        ],
-        "externalbrowser" => vec![text_field_template("user", "User Name", false, "Optional")],
-        "okta" => vec![
-            text_field_template("okta_url", "Okta URL", true, "https://company.okta.com"),
-            text_field_template("user", "User Name", true, "report_user"),
-            text_field_template("password", "Password", true, "Required"),
-        ],
-        "oauth" => vec![text_field_template(
-            "token",
-            "OAuth Token",
-            true,
-            "Required",
-        )],
-        "oauth_client_credentials" => vec![
-            text_field_template("oauth_client_id", "OAuth Client ID", true, "Required"),
-            text_field_template(
-                "oauth_client_secret",
-                "OAuth Client Secret",
-                true,
-                "Required",
-            ),
-            text_field_template(
-                "oauth_token_request_url",
-                "Token Request URL",
-                true,
-                "https://...",
-            ),
-            text_field_template("oauth_scope", "OAuth Scope", false, "Optional"),
-        ],
-        "snowflake_jwt" => vec![
-            text_field_template("user", "User Name", true, "report_user"),
-            text_field_template(
-                "private_key_file",
-                "Private Key File",
-                true,
-                "/path/to/rsa_key.p8",
-            ),
-            text_field_template(
-                "private_key_password",
-                "Private Key Password",
-                false,
-                "Optional",
-            ),
-        ],
-        "programmatic_access_token" => {
-            vec![text_field_template("token", "PAT Token", true, "Required")]
-        }
-        "WORKLOAD_IDENTITY" => vec![
-            choice_field_template(
-                "workload_identity_provider",
-                "Workload Identity Provider",
-                true,
-                vec!["AWS", "AZURE", "GCP", "OIDC"],
-            ),
-            text_field_template("token", "OIDC Token", false, "Required for OIDC"),
-        ],
-        _ => Vec::new(),
-    }
-}
-
-/// Creates one text-field template entry.
-fn text_field_template(
-    key: &str,
-    label: &str,
-    required: bool,
-    placeholder: &str,
-) -> ConnectionFieldTemplate {
-    let mask_in_ui = should_mask_connection_field_in_ui(key);
-    let exclude_from_export = should_exclude_connection_field_from_export(key);
-    ConnectionFieldTemplate {
-        key: key.to_string(),
-        label: label.to_string(),
-        required,
-        mask_in_ui,
-        exclude_from_export,
-        kind: ConnectionFieldKind::Text {
-            placeholder: placeholder.to_string(),
-        },
-    }
-}
-
-/// Creates one choice-field template entry.
-fn choice_field_template(
-    key: &str,
-    label: &str,
-    required: bool,
-    options: Vec<&'static str>,
-) -> ConnectionFieldTemplate {
-    ConnectionFieldTemplate {
-        key: key.to_string(),
-        label: label.to_string(),
-        required,
-        mask_in_ui: false,
-        exclude_from_export: false,
-        kind: ConnectionFieldKind::Choice { options },
-    }
-}
-
-impl ConnectionFieldTemplate {
-    /// Returns the label to display in the form, including required marker.
-    fn display_label(&self) -> String {
-        if self.required {
-            format!("{} *", self.label)
-        } else {
-            self.label.clone()
-        }
-    }
-}
-
-/// Returns the current field values before a dynamic rebuild.
-fn current_field_values(
-    field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
-) -> HashMap<String, String> {
-    field_widgets
-        .borrow()
-        .iter()
-        .map(|widget| (widget.template().key.clone(), widget.value()))
-        .collect()
-}
-
-/// Builds a draft profile from the current connection editor controls.
-fn editor_profile_from_controls(
-    profile_id: u64,
-    driver_selector: &gtk::ComboBox,
-    name_entry: &gtk::Entry,
-    description_entry: &gtk::Entry,
-    supports_schemas_check: &gtk::CheckButton,
-    field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
-    existing_profile: Option<&ConnectionProfile>,
-) -> ConnectionProfile {
-    let driver_name = selected_driver_name(driver_selector);
-    let connection_type = ConnectionProfile::inferred_connection_type(&driver_name);
-    let fields = field_widgets
-        .borrow()
-        .iter()
-        .map(|widget| {
-            let template = widget.template().clone();
-            ConnectionFieldValue {
-                key: template.key.clone(),
-                label: template.display_label(),
-                value: widget.value(),
-                required: template.required,
-                mask_in_ui: template.mask_in_ui,
-                exclude_from_export: template.exclude_from_export,
-            }
-        })
-        .collect();
-
-    ConnectionProfile {
-        id: profile_id,
-        name: name_entry.text().trim().to_string(),
-        description: optional_text(description_entry.text().trim()),
-        connection_type,
-        driver_name,
-        fields,
-        supports_schemas: supports_schemas_check.is_visible()
-            && supports_schemas_check.is_active()
-            && connection_type == crate::state::ConnectionType::Odbc,
-        schemas: existing_profile
-            .map(|profile| profile.schemas.clone())
-            .unwrap_or_default(),
-        schemas_fetched: existing_profile
-            .map(|profile| profile.schemas_fetched)
-            .unwrap_or(false),
-    }
-}
-
-/// Replaces non-schema draft profile fields while preserving schema edits.
-fn update_schema_draft_profile(
-    profile_id: u64,
-    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
-    mut updated_profile: ConnectionProfile,
-) {
-    if let Some(profile) = schema_draft_profiles
-        .borrow_mut()
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        updated_profile.schemas = profile.schemas.clone();
-        updated_profile.schemas_fetched = profile.schemas_fetched;
-        *profile = updated_profile;
-    }
-}
-
-/// Clears auto-discovered schemas after the selected driver changes.
-fn reset_discovered_schema_draft(
-    profile_id: u64,
-    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
-) {
-    if let Some(profile) = schema_draft_profiles
-        .borrow_mut()
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        profile
-            .schemas
-            .retain(|schema| schema.source == ConnectionSchemaSource::User);
-        profile.schemas_fetched = false;
-    }
-}
-
-/// Shows or removes the schema tab based on the editor checkbox state.
-fn update_schema_tab_visibility(
-    notebook: &gtk::Notebook,
-    schema_page: &AkhConnectionSchemaEditor,
-    supports_schemas: bool,
-) {
-    let widget: &gtk::Widget = schema_page.upcast_ref();
-    let page_num = notebook.page_num(widget);
-    if supports_schemas {
-        if page_num.is_none() {
-            notebook.append_page(widget, Some(&gtk::Label::new(Some("Schemas"))));
-        }
-    } else if let Some(page_num) = page_num {
-        notebook.remove_page(Some(page_num));
-    }
-}
-
-/// Returns the option index for a choice field, defaulting to the first entry.
-fn template_choice_index(template: &ConnectionFieldTemplate, value: &str) -> Option<u32> {
-    match &template.kind {
-        ConnectionFieldKind::Choice { options } => options
-            .iter()
-            .position(|candidate| *candidate == value)
-            .map(|index| index as u32),
-        ConnectionFieldKind::Text { .. } | ConnectionFieldKind::FilePath => None,
-    }
-}
-
-/// Populates the driver selector from installed ODBC drivers when available.
-fn populate_driver_selector(selector: &gtk::ComboBox) {
-    let model = driver_selector_model(selector);
-    model.clear();
-    append_driver_row(&model, SQLITE_DRIVER_NAME, false);
-
-    let drivers = installed_odbc_drivers();
-    if !drivers.is_empty() {
-        /*
-         * The separator makes it obvious that SQLite is a built-in connection
-         * type while the remaining entries come from the local ODBC manager.
-         */
-        append_driver_row(&model, "", true);
-        for driver in drivers {
-            append_driver_row(&model, &driver, false);
-        }
-    }
-
-    selector.set_active(Some(0));
-}
-
-/// Selects the given driver name in the combo box when that driver is available.
-fn set_driver_selector_to_name(selector: &gtk::ComboBox, driver_name: &str) {
-    let model = driver_selector_model(selector);
-    if let Some(iter) = model.iter_first() {
-        loop {
-            let is_separator: bool = model.get(&iter, DRIVER_MODEL_IS_SEPARATOR_COLUMN as i32);
-            let candidate: String = model.get(&iter, DRIVER_MODEL_NAME_COLUMN as i32);
-            if !is_separator && candidate == driver_name {
-                selector.set_active_iter(Some(&iter));
-                return;
-            }
-
-            if !model.iter_next(&iter) {
-                break;
-            }
-        }
-    }
-
-    selector.set_active(Some(0));
-}
-
-/// Returns the currently selected driver name.
-fn selected_driver_name(selector: &gtk::ComboBox) -> String {
-    selector
-        .active_iter()
-        .and_then(|iter| {
-            let model = selector.model()?;
-            Some(model.get::<String>(&iter, DRIVER_MODEL_NAME_COLUMN as i32))
-        })
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| String::from(SQLITE_DRIVER_NAME))
-}
-
-/// Queries the installed ODBC driver list from the driver manager.
-fn installed_odbc_drivers() -> Vec<String> {
-    let Ok(environment) = Environment::new() else {
-        return Vec::new();
-    };
-
-    let Ok(drivers) = environment.drivers() else {
-        return Vec::new();
-    };
-
-    let mut names: Vec<String> = drivers
-        .into_iter()
-        .map(|driver| driver.description)
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-/// Builds the custom driver selector used by the connection editor.
-fn build_driver_selector() -> gtk::ComboBox {
-    let model = gtk::ListStore::new(&[String::static_type(), bool::static_type()]);
-    let selector = gtk::ComboBox::with_model(&model);
-    let renderer = gtk::CellRendererText::new();
-
-    selector.pack_start(&renderer, true);
-    selector.add_attribute(&renderer, "text", DRIVER_MODEL_NAME_COLUMN as i32);
-    selector.set_row_separator_func(|model: &gtk::TreeModel, iter: &gtk::TreeIter| {
-        model.get::<bool>(iter, DRIVER_MODEL_IS_SEPARATOR_COLUMN as i32)
-    });
-
-    selector
-}
-
-/// Returns the list-store model backing the custom driver selector.
-fn driver_selector_model(selector: &gtk::ComboBox) -> gtk::ListStore {
-    selector
-        .model()
-        .and_then(|model| model.downcast::<gtk::ListStore>().ok())
-        .expect("Driver selector should always be backed by a gtk::ListStore.")
-}
-
-/// Appends one visible driver row or separator row to the selector model.
-fn append_driver_row(model: &gtk::ListStore, driver_name: &str, is_separator: bool) {
-    let iter = model.append();
-    model.set(
-        &iter,
-        &[
-            (DRIVER_MODEL_NAME_COLUMN, &driver_name),
-            (DRIVER_MODEL_IS_SEPARATOR_COLUMN, &is_separator),
-        ],
-    );
-}
-
 /// Attaches one read-only key/value row to the details grid.
 fn attach_detail_value_row(
     grid: &gtk::Grid,
@@ -2053,4 +1442,55 @@ fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
         .with_title(title)
         .with_button_label("OK")
         .show_modal(parent);
+}
+
+/// Replaces non-schema draft profile fields while preserving schema edits.
+fn update_schema_draft_profile(
+    profile_id: u64,
+    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
+    mut updated_profile: ConnectionProfile,
+) {
+    if let Some(profile) = schema_draft_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        updated_profile.schemas = profile.schemas.clone();
+        updated_profile.schemas_fetched = profile.schemas_fetched;
+        *profile = updated_profile;
+    }
+}
+
+/// Clears auto-discovered schemas after the selected driver changes.
+fn reset_discovered_schema_draft(
+    profile_id: u64,
+    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
+) {
+    if let Some(profile) = schema_draft_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        profile
+            .schemas
+            .retain(|schema| schema.source == ConnectionSchemaSource::User);
+        profile.schemas_fetched = false;
+    }
+}
+
+/// Shows or removes the schema tab based on the editor checkbox state.
+fn update_schema_tab_visibility(
+    notebook: &gtk::Notebook,
+    schema_page: &AkhConnectionSchemaEditor,
+    supports_schemas: bool,
+) {
+    let widget: &gtk::Widget = schema_page.upcast_ref();
+    let page_num = notebook.page_num(widget);
+    if supports_schemas {
+        if page_num.is_none() {
+            notebook.append_page(widget, Some(&gtk::Label::new(Some("Schemas"))));
+        }
+    } else if let Some(page_num) = page_num {
+        notebook.remove_page(Some(page_num));
+    }
 }

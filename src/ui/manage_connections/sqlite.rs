@@ -71,7 +71,7 @@ pub(super) fn attach_file_path_editor_row(
 ) {
     let value = Rc::new(RefCell::new(
         previous_values
-            .get(&template.key)
+            .get(template.key())
             .cloned()
             .unwrap_or_default(),
     ));
