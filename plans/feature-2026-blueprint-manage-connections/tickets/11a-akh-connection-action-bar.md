@@ -90,10 +90,10 @@ Add a reusable `AkhConnectionActionBar` helper that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhConnectionActionBar` exists as a Blueprint-backed helper widget.
-- [ ] The helper shows the import and add buttons.
-- [ ] The buttons invoke the provided callbacks.
-- [ ] The helper can be instantiated in a GTK unit test.
+- [x] `AkhConnectionActionBar` exists as a Blueprint-backed helper widget.
+- [x] The helper shows the import and add buttons.
+- [x] The buttons invoke the provided callbacks.
+- [x] The helper can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

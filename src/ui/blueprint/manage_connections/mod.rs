@@ -4,6 +4,7 @@
 //! manage-connections window and related dialogs.
 
 pub(crate) mod schema_editor;
+pub(crate) mod action_bar;
 pub(crate) mod connection_list_row;
 pub(crate) mod sidebar;
 pub(crate) mod manage_connection_dialog;

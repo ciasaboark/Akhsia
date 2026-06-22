@@ -11,6 +11,7 @@ use std::rc::Rc;
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::ConnectionProfile;
+use crate::ui::blueprint::manage_connections::action_bar::AkhConnectionActionBar;
 use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
 
 mod imp {
@@ -23,9 +24,7 @@ mod imp {
         #[template_child]
         pub title_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub import_button: TemplateChild<gtk::Button>,
-        #[template_child]
-        pub add_button: TemplateChild<gtk::Button>,
+        pub action_bar_host: TemplateChild<gtk::Box>,
         #[template_child]
         pub list_box: TemplateChild<gtk::Box>,
         /// Saved connection profiles currently shown in the sidebar.
@@ -38,6 +37,8 @@ mod imp {
         pub on_import_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Callback for the add button.
         pub on_add_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+        /// Reusable import/add action bar embedded in the sidebar.
+        pub action_bar: RefCell<Option<AkhConnectionActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -124,13 +125,25 @@ impl AkhConnectionSidebar {
     }
 
     /// Returns the import button for testing.
-    pub(crate) fn import_button(&self) -> &gtk::Button {
-        &self.imp().import_button
+    pub(crate) fn import_button(&self) -> gtk::Button {
+        self.imp()
+            .action_bar
+            .borrow()
+            .as_ref()
+            .expect("The sidebar action bar should be initialized.")
+            .import_button()
+            .clone()
     }
 
     /// Returns the add button for testing.
-    pub(crate) fn add_button(&self) -> &gtk::Button {
-        &self.imp().add_button
+    pub(crate) fn add_button(&self) -> gtk::Button {
+        self.imp()
+            .action_bar
+            .borrow()
+            .as_ref()
+            .expect("The sidebar action bar should be initialized.")
+            .add_button()
+            .clone()
     }
 
     /// Returns the list container for testing.
@@ -145,12 +158,12 @@ impl AkhConnectionSidebar {
 
     /// Configures the icon-only toolbar buttons used by the sidebar.
     fn configure_action_buttons(&self) {
-        configure_icon_button(self.imp().import_button.upcast_ref(), "folder-open-symbolic");
-        configure_icon_button(self.imp().add_button.upcast_ref(), "list-add-symbolic");
+        let action_bar = AkhConnectionActionBar::new();
+        self.imp().action_bar_host.append(&action_bar);
 
         {
             let on_import_clicked = self.imp().on_import_clicked.clone();
-            self.imp().import_button.connect_clicked(move |_| {
+            action_bar.connect_import_clicked(move || {
                 if let Some(callback) = on_import_clicked.borrow().as_ref() {
                     callback();
                 }
@@ -159,12 +172,14 @@ impl AkhConnectionSidebar {
 
         {
             let on_add_clicked = self.imp().on_add_clicked.clone();
-            self.imp().add_button.connect_clicked(move |_| {
+            action_bar.connect_add_clicked(move || {
                 if let Some(callback) = on_add_clicked.borrow().as_ref() {
                     callback();
                 }
             });
         }
+
+        self.imp().action_bar.replace(Some(action_bar));
     }
 
     /// Rebuilds the visible list rows from the current sidebar state.
@@ -192,12 +207,6 @@ impl AkhConnectionSidebar {
             self.imp().list_box.append(&row);
         }
     }
-}
-
-/// Configures a toolbar button to behave like a compact icon-only action.
-fn configure_icon_button(button: &gtk::Button, icon_name: &str) {
-    button.add_css_class("flat");
-    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
 }
 
 /// Clears all children from a GTK box before rebuilding its rows.

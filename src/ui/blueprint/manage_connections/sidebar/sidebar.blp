@@ -18,22 +18,8 @@ template $AkhConnectionSidebar: Box {
         ]
     }
 
-    Box toolbar {
-        orientation: horizontal;
-        spacing: 8;
+    Box action_bar_host {
         hexpand: true;
-
-        Box {
-            hexpand: true;
-        }
-
-        Button import_button {
-            tooltip-text: _("Import connection");
-        }
-
-        Button add_button {
-            tooltip-text: _("Add connection");
-        }
     }
 
     ScrolledWindow {

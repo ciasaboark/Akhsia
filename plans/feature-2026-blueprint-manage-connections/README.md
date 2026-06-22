@@ -132,4 +132,4 @@ Create the top-level Blueprint-backed manage-connections window wrapper in two s
 
 Create the reusable import/add action bar used by the sidebar and top-level manage shell.
 
-- [ ] `tickets/11a-akh-connection-action-bar.md`
+- [x] `tickets/11a-akh-connection-action-bar.md`
