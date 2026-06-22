@@ -133,3 +133,9 @@ Create the top-level Blueprint-backed manage-connections window wrapper in two s
 Create the reusable import/add action bar used by the sidebar and top-level manage shell.
 
 - [x] `tickets/11a-akh-connection-action-bar.md`
+
+### Milestone 12: Fix the Adw manage-dialog content attachment
+
+Replace the unsupported `gtk_window_set_child()` path on the Adw manage dialog with the supported Adw content attachment API.
+
+- [x] `tickets/12a-fix-adwwindow-content-attachment.md`

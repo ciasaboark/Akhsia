@@ -390,7 +390,7 @@ impl AkhManageConnectionDialog {
             next_connection_id,
             selected_connection_id,
         );
-        window.set_child(Some(&content));
+        window.set_content(Some(&content));
         install_escape_to_close(&window);
         Self { window, content }
     }
@@ -596,6 +596,10 @@ mod tests {
             dialog.content().next_connection_id(),
             13,
             "The manage dialog should preserve the next connection id passed to the constructor."
+        );
+        assert!(
+            dialog.window().content().is_some(),
+            "The manage dialog should attach its Blueprint content through the AdwWindow content property."
         );
         assert!(
             dialog.content().split_view().sidebar().is_some(),
