@@ -18,15 +18,9 @@ mod imp {
     #[template(file = "src/ui/blueprint/manage_connections/odbc_connection_display/odbc_connection_display.blp")]
     pub struct AkhOdbcConnectionDisplay {
         #[template_child]
-        pub details_grid: TemplateChild<gtk::Grid>,
+        pub summary_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub schema_summary_host: TemplateChild<gtk::Box>,
-        #[template_child]
-        pub name_value: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub description_value: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub driver_value: TemplateChild<gtk::Label>,
     }
 
     #[glib::object_subclass]
@@ -78,34 +72,33 @@ impl AkhOdbcConnectionDisplay {
     /// Updates the display with the supplied ODBC connection profile.
     pub(crate) fn set_profile(&self, profile: &ConnectionProfile) {
         let imp = self.imp();
-        clear_grid(imp.details_grid.upcast_ref());
+        clear_container(imp.summary_list.upcast_ref());
 
-        imp.name_value.set_text(&profile.name);
-        attach_detail_value_row(imp.details_grid.upcast_ref(), 0, "Name", &profile.name, false);
+        append_detail_value_row(
+            imp.summary_list.upcast_ref(),
+            "Name",
+            &profile.name,
+            false,
+        );
 
         let description = profile.description.as_deref().unwrap_or("No description");
-        imp.description_value.set_text(description);
-        attach_detail_value_row(
-            imp.details_grid.upcast_ref(),
-            1,
+        append_detail_value_row(
+            imp.summary_list.upcast_ref(),
             "Description",
             description,
             false,
         );
 
-        imp.driver_value.set_text(&profile.driver_name);
-        attach_detail_value_row(
-            imp.details_grid.upcast_ref(),
-            2,
+        append_detail_value_row(
+            imp.summary_list.upcast_ref(),
             "Driver",
             &profile.driver_name,
             false,
         );
 
-        for (index, field) in profile.fields.iter().enumerate() {
-            attach_detail_value_row(
-                imp.details_grid.upcast_ref(),
-                (index + 3) as i32,
+        for field in &profile.fields {
+            append_detail_value_row(
+                imp.summary_list.upcast_ref(),
                 &field.label,
                 &field.value,
                 field_is_secret(field),
@@ -116,29 +109,14 @@ impl AkhOdbcConnectionDisplay {
         imp.schema_summary_host.append(&schemas::build_detail_section(profile));
     }
 
-    /// Returns the detail grid for testing.
-    pub(crate) fn details_grid(&self) -> &gtk::Grid {
-        &self.imp().details_grid
+    /// Returns the summary list for testing.
+    pub(crate) fn summary_list(&self) -> &gtk::ListBox {
+        &self.imp().summary_list
     }
 
     /// Returns the schema summary host for testing.
     pub(crate) fn schema_summary_host(&self) -> &gtk::Box {
         &self.imp().schema_summary_host
-    }
-
-    /// Returns the name label for testing.
-    pub(crate) fn name_value(&self) -> &gtk::Label {
-        &self.imp().name_value
-    }
-
-    /// Returns the description label for testing.
-    pub(crate) fn description_value(&self) -> &gtk::Label {
-        &self.imp().description_value
-    }
-
-    /// Returns the driver label for testing.
-    pub(crate) fn driver_value(&self) -> &gtk::Label {
-        &self.imp().driver_value
     }
 }
 
@@ -149,25 +127,29 @@ fn clear_container(container: &gtk::Widget) {
     }
 }
 
-/// Clears all rows from a detail grid before rebuilding the summary.
-fn clear_grid(grid: &gtk::Widget) {
-    clear_container(grid);
-}
-
-/// Appends one read-only label/value row to the ODBC detail grid.
-fn attach_detail_value_row(
-    grid: &gtk::Grid,
-    row: i32,
+/// Appends one read-only label/value row to the ODBC summary list.
+fn append_detail_value_row(
+    list: &gtk::ListBox,
     label_text: &str,
     value: &str,
     is_secret: bool,
 ) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    row.set_margin_start(12);
+    row.set_margin_end(12);
+    row.set_hexpand(true);
+    row.set_halign(gtk::Align::Fill);
+
     let label = gtk::Label::new(Some(label_text));
     label.set_xalign(0.0);
     label.add_css_class("dim-label");
+    label.set_width_chars(12);
 
     let value_label = gtk::Label::new(None);
     value_label.set_xalign(0.0);
+    value_label.set_hexpand(true);
     value_label.set_wrap(true);
     value_label.set_selectable(true);
 
@@ -180,8 +162,9 @@ fn attach_detail_value_row(
         value_label.set_text(value);
     }
 
-    grid.attach(&label, 0, row, 1, 1);
-    grid.attach(&value_label, 1, row, 1, 1);
+    row.append(&label);
+    row.append(&value_label);
+    list.append(&row);
 }
 
 /// Returns whether an ODBC field should be masked in the read-only summary.
@@ -274,28 +257,43 @@ mod tests {
 
     /// Verifies the display widget renders the read-only summary rows and no edit controls.
     #[gtk::test]
-    fn constructs_odbc_connection_display_with_field_and_schema_summary_rows() {
+    fn constructs_odbc_connection_display_with_card_like_detail_layout() {
         let profile = sample_odbc_profile();
         let widget = AkhOdbcConnectionDisplay::new(&profile);
 
-        assert_eq!(
-            widget.name_value().text().to_string(),
-            profile.name.as_str(),
-            "The name row should show the profile name."
+        assert!(
+            widget.summary_list().has_css_class("boxed-list"),
+            "The ODBC display should use a boxed-list layout for the top summary."
         );
-        assert_eq!(
-            widget.description_value().text().to_string(),
-            profile.description.as_deref().unwrap_or("No description"),
-            "The description row should show the profile description."
-        );
-        assert_eq!(
-            widget.driver_value().text().to_string(),
-            profile.driver_name.as_str(),
-            "The driver row should show the selected ODBC driver."
+        assert!(
+            widget.summary_list().first_child().is_some(),
+            "The ODBC summary should render at least one structured row."
         );
 
         let mut label_texts = Vec::new();
         collect_label_texts(widget.upcast_ref(), &mut label_texts);
+        assert!(
+            label_texts.iter().any(|text| text == "Name"),
+            "The structured ODBC summary should include the name label."
+        );
+        assert!(
+            label_texts.iter().any(|text| text == "Warehouse ODBC"),
+            "The structured ODBC summary should include the profile name value."
+        );
+        assert!(
+            label_texts
+                .iter()
+                .any(|text| text == profile.description.as_deref().unwrap_or("No description")),
+            "The structured ODBC summary should include the description value."
+        );
+        assert!(
+            label_texts.iter().any(|text| text == "Description"),
+            "The structured ODBC summary should include the description label."
+        );
+        assert!(
+            label_texts.iter().any(|text| text == profile.driver_name.as_str()),
+            "The structured ODBC summary should include the driver value."
+        );
         assert!(
             label_texts.iter().any(|text| text == "Server"),
             "The field list should include the server label."

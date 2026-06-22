@@ -88,10 +88,10 @@ Update the ODBC display so that:
 
 ## Acceptance Criteria
 
-- [ ] The ODBC top summary section visually matches the SQLite detail layout more closely.
-- [ ] The displayed ODBC field values and masking rules remain unchanged.
-- [ ] The schema summary section below the top details remains unchanged.
-- [ ] The ODBC display test covers the new layout shape.
+- [x] The ODBC top summary section visually matches the SQLite detail layout more closely.
+- [x] The displayed ODBC field values and masking rules remain unchanged.
+- [x] The schema summary section below the top details remains unchanged.
+- [x] The ODBC display test covers the new layout shape.
 
 ## Out of Scope
 
