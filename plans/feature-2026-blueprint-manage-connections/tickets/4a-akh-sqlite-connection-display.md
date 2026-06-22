@@ -97,9 +97,9 @@ Add a reusable `AkhSqliteConnectionDisplay` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhSqliteConnectionDisplay` exists as a Blueprint-backed widget.
-- [ ] The widget shows the SQLite connection summary without edit controls.
-- [ ] The widget can be instantiated in a GTK unit test.
+- [x] `AkhSqliteConnectionDisplay` exists as a Blueprint-backed widget.
+- [x] The widget shows the SQLite connection summary without edit controls.
+- [x] The widget can be instantiated in a GTK unit test.
 
 ## Out of Scope
 

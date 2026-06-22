@@ -89,7 +89,7 @@ Create the Blueprint-backed ODBC editor variant for the connection tab in two st
 
 Create the Blueprint-backed read-only display widget for SQLite connections.
 
-- [ ] `tickets/4a-akh-sqlite-connection-display.md`
+- [x] `tickets/4a-akh-sqlite-connection-display.md`
 
 ### Milestone 5: Build the ODBC connection display widget
 

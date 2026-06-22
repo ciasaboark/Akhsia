@@ -125,12 +125,7 @@ pub(super) fn attach_file_path_editor_row(
 
 /// Builds the SQLite detail section shown in the read-only connection inspector.
 pub(super) fn build_detail_section(profile: &ConnectionProfile) -> Option<gtk::Box> {
-    let database_path = profile
-        .fields
-        .iter()
-        .find(|field| field.key == "database_file")
-        .map(|field| field.value.trim())
-        .filter(|value| !value.is_empty())?;
+    let database_path = database_file_path(profile)?;
 
     let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let heading = gtk::Label::new(Some("Database Details"));
@@ -142,10 +137,20 @@ pub(super) fn build_detail_section(profile: &ConnectionProfile) -> Option<gtk::B
     summary.set_xalign(0.0);
     summary.set_wrap(true);
     summary.set_selectable(true);
-    update_metadata_label(&summary, database_path);
+    update_metadata_label(&summary, &database_path);
     section.append(&summary);
 
     Some(section)
+}
+
+/// Returns the configured SQLite database-file path, if one exists.
+pub(crate) fn database_file_path(profile: &ConnectionProfile) -> Option<String> {
+    profile
+        .fields
+        .iter()
+        .find(|field| field.key == "database_file")
+        .map(|field| field.value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Refreshes the SQLite validation and metadata text shown below a selected path.
