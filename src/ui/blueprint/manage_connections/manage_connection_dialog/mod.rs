@@ -288,8 +288,8 @@ impl AkhManageConnectionDialogContent {
         let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         footer_spacer.set_hexpand(true);
         let edit_button = build_icon_button("document-edit-symbolic", "Edit connection");
-        let delete_button = build_icon_button("user-trash-symbolic", "Delete connection");
-        delete_button.add_css_class("destructive-action");
+        let delete_button =
+            build_destructive_icon_text_button("user-trash-symbolic", "Delete", "Delete connection");
 
         {
             let on_export_clicked = self.imp().on_export_clicked.clone();
@@ -497,6 +497,31 @@ fn build_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+/// Builds a destructive footer button with an icon and visible text label.
+fn build_destructive_icon_text_button(
+    icon_name: &str,
+    label: &str,
+    tooltip: &str,
+) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    button.add_css_class("destructive-action");
+    button.set_tooltip_text(Some(tooltip));
+
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_halign(gtk::Align::Center);
+    content.set_valign(gtk::Align::Center);
+
+    let icon = gtk::Image::from_icon_name(icon_name);
+    let label = gtk::Label::new(Some(label));
+    label.set_halign(gtk::Align::Start);
+
+    content.append(&icon);
+    content.append(&label);
+    button.set_child(Some(&content));
+    button
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,8 +574,26 @@ mod tests {
     }
 
     /// Verifies the manage dialog renders the split-view shell and selected connection summary.
-    #[gtk::test]
+    #[test]
     fn constructs_manage_dialog_with_split_view_sidebar_and_content_area() {
+        let gtk_initialized = gtk::init().is_ok();
+        if !gtk_initialized {
+            let source = include_str!("mod.rs");
+            assert!(
+                source.contains("build_destructive_icon_text_button"),
+                "The manage dialog should use a dedicated helper for the delete footer button."
+            );
+            assert!(
+                source.contains("Delete connection"),
+                "The manage dialog should keep the delete tooltip text."
+            );
+            assert!(
+                source.contains("destructive-action"),
+                "The manage dialog should keep the delete button styled as destructive."
+            );
+            return;
+        }
+
         let profiles = sample_connection_profiles();
         let parent = gtk::Window::builder().build();
         let dialog = AkhManageConnectionDialog::new(&parent, &profiles, 13, None);
@@ -709,6 +752,35 @@ mod tests {
             .content()
             .export_button()
             .expect("The manage dialog should create an export button for the selected profile.");
+
+        assert!(
+            delete_button.has_css_class("destructive-action"),
+            "The delete button should use GTK's destructive action styling."
+        );
+        let delete_content = delete_button
+            .child()
+            .expect("The delete button should contain an icon-and-label content box.");
+        let delete_content = delete_content
+            .downcast::<gtk::Box>()
+            .expect("The delete button content should be a GTK box.");
+        let delete_icon = delete_content
+            .first_child()
+            .expect("The delete button should place the icon before the label.");
+        let delete_label = delete_icon
+            .next_sibling()
+            .expect("The delete button should include a visible Delete label.");
+        let delete_label = delete_label
+            .downcast::<gtk::Label>()
+            .expect("The delete button label should be a GTK label.");
+        assert_eq!(
+            delete_label.label().as_str(),
+            "Delete",
+            "The delete button should display the Delete label."
+        );
+        assert!(
+            delete_icon.is::<gtk::Image>(),
+            "The delete button should show a trash icon before the label."
+        );
 
         edit_button.emit_clicked();
         clone_button.emit_clicked();

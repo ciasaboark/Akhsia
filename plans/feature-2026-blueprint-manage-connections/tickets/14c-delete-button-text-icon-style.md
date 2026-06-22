@@ -94,10 +94,10 @@ Update the manage-dialog footer so that:
 
 ## Acceptance Criteria
 
-- [ ] The delete action shows both the trash icon and the text `Delete`.
-- [ ] The delete button uses GTK's `destructive-action` style class.
-- [ ] The delete callback wiring still works.
-- [ ] The edit, clone, and export footer buttons remain icon-only.
+- [x] The delete action shows both the trash icon and the text `Delete`.
+- [x] The delete button uses GTK's `destructive-action` style class.
+- [x] The delete callback wiring still works.
+- [x] The edit, clone, and export footer buttons remain icon-only.
 
 ## Out of Scope
 
