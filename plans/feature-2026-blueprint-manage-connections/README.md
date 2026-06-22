@@ -107,7 +107,7 @@ Create the reusable list row widget used in the manage-connections sidebar.
 
 Create the Blueprint-backed sidebar that lists connections and exposes import/add actions.
 
-- [ ] `tickets/7a-akh-connection-sidebar.md`
+- [x] `tickets/7a-akh-connection-sidebar.md`
 
 ### Milestone 8: Build the edit connection dialog shell
 

@@ -90,10 +90,10 @@ Add a reusable `AkhConnectionSidebar` widget that:
 
 ## Acceptance Criteria
 
-- [ ] `AkhConnectionSidebar` exists as a Blueprint-backed widget.
-- [ ] The widget shows the `Connections` title and the import/add buttons.
-- [ ] The widget renders the saved connection rows using `AkhConnectionListRow`.
-- [ ] The widget can be instantiated in a GTK unit test.
+- [x] `AkhConnectionSidebar` exists as a Blueprint-backed widget.
+- [x] The widget shows the `Connections` title and the import/add buttons.
+- [x] The widget renders the saved connection rows using `AkhConnectionListRow`.
+- [x] The widget can be instantiated in a GTK unit test.
 
 ## Out of Scope
 
