@@ -139,3 +139,24 @@ Create the reusable import/add action bar used by the sidebar and top-level mana
 Replace the unsupported `gtk_window_set_child()` path on the Adw manage dialog with the supported Adw content attachment API.
 
 - [x] `tickets/12a-fix-adwwindow-content-attachment.md`
+
+### Milestone 13: Replace the manage-dialog Adw toplevel with GTK
+
+Switch the manage-connections shell back to a GTK toplevel window so the platform can draw the native window controls while keeping the Blueprint split-view content inside the window.
+
+- [x] `tickets/13a-fix-manage-dialog-gtk-window-shell.md`
+
+### Milestone 14: Polish the manage sidebar interactions
+
+Refine the manage-connections sidebar and footer actions so the header reads naturally, the connection rows fill the available width, the delete action is visually obvious, and double-clicking a connection opens the editor.
+
+- [x] `tickets/14a-sidebar-header-actions-right-aligned.md`
+- [x] `tickets/14b-connection-row-full-width-padding.md`
+- [ ] `tickets/14c-delete-button-text-icon-style.md`
+- [ ] `tickets/14d-double-click-connection-opens-edit.md`
+- [ ] `tickets/14e-hide-schema-tab-when-unsupported.md`
+- [ ] `tickets/14f-odbc-display-top-section-grid-layout.md`
+- [ ] `tickets/14g-sqlite-table-size-grid-layout.md`
+- [ ] `tickets/14h-extract-sqlite-table-list-widget.md`
+- [ ] `tickets/14i-reuse-sqlite-table-list-widget.md`
+- [ ] `tickets/14j-add-sqlite-header-size-states.md`

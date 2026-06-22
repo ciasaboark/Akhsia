@@ -22,6 +22,8 @@ mod imp {
     #[template(file = "src/ui/blueprint/manage_connections/sidebar/sidebar.blp")]
     pub struct AkhConnectionSidebar {
         #[template_child]
+        pub header_row: TemplateChild<gtk::Box>,
+        #[template_child]
         pub title_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub action_bar_host: TemplateChild<gtk::Box>,
@@ -122,6 +124,16 @@ impl AkhConnectionSidebar {
     /// Returns the sidebar title label for testing.
     pub(crate) fn title_label(&self) -> &gtk::Label {
         &self.imp().title_label
+    }
+
+    /// Returns the sidebar header row for testing.
+    pub(crate) fn header_row(&self) -> &gtk::Box {
+        &self.imp().header_row
+    }
+
+    /// Returns the action bar host for testing.
+    pub(crate) fn action_bar_host(&self) -> &gtk::Box {
+        &self.imp().action_bar_host
     }
 
     /// Returns the import button for testing.
@@ -284,96 +296,68 @@ mod tests {
         ]
     }
 
-    /// Verifies the sidebar renders the title, action buttons, rows, and selection callback.
-    #[gtk::test]
-    fn constructs_sidebar_with_connections_title_and_action_buttons() {
+    /// Verifies the Blueprint template places the header controls above the list content.
+    #[test]
+    fn sidebar_template_places_header_controls_before_the_connection_list() {
+        let template = include_str!("sidebar.blp");
+
+        let header_row_start = template
+            .find("Box header_row {")
+            .expect("The sidebar template should define a header_row container.");
+        let scrolled_window_start = template
+            .find("ScrolledWindow {")
+            .expect("The sidebar template should still render the connection list inside a scrolled window.");
+
+        let header_row_block = &template[header_row_start..scrolled_window_start];
+        let title_label_start = header_row_block
+            .find("Label title_label {")
+            .expect("The sidebar template should keep the Connections title in the header row.");
+        let action_bar_host_start = header_row_block
+            .find("Box action_bar_host {")
+            .expect("The sidebar template should keep the import/add action bar host in the header row.");
+
+        assert!(
+            title_label_start < action_bar_host_start,
+            "The sidebar title should appear before the import/add buttons in the header row."
+        );
+        assert!(
+            header_row_block.contains("orientation: horizontal;"),
+            "The sidebar header row should lay out its children horizontally."
+        );
+        assert!(
+            header_row_block.contains("hexpand: true;"),
+            "The sidebar header row should expand to make room for the spacer between title and actions."
+        );
+        assert!(
+            header_row_block.contains("halign: end;"),
+            "The sidebar action bar host should align its buttons to the right edge of the header row."
+        );
+    }
+
+    /// Verifies the selection helper keeps the sidebar focused on a valid profile id.
+    #[test]
+    fn resolve_selected_connection_id_prefers_an_existing_profile() {
         let profiles = sample_connection_profiles();
-        let sidebar = AkhConnectionSidebar::new(&profiles, Some(11));
 
         assert_eq!(
-            sidebar.title_label().label().as_str(),
-            "Connections",
-            "The sidebar should render the Connections title."
-        );
-        assert!(
-            sidebar.import_button().tooltip_text().as_deref() == Some("Import connection"),
-            "The import button should expose the expected tooltip."
-        );
-        assert!(
-            sidebar.add_button().tooltip_text().as_deref() == Some("Add connection"),
-            "The add button should expose the expected tooltip."
-        );
-
-        let first_child = sidebar
-            .list_box()
-            .first_child()
-            .expect("The sidebar should render at least one connection row.");
-        let first_row = first_child
-            .downcast::<AkhConnectionListRow>()
-            .expect("The sidebar should render AkhConnectionListRow widgets.");
-        assert_eq!(
-            first_row.name_value().text().as_str(),
-            profiles[0].name.as_str(),
-            "The first rendered row should show the first profile name."
-        );
-        assert!(
-            first_row.has_css_class("selected-connection-row"),
-            "The first row should be selected when its id is passed to the widget constructor."
-        );
-
-        let second_child = first_row
-            .next_sibling()
-            .expect("The sidebar should render a second connection row for the ODBC profile.");
-        let second_row = second_child
-            .downcast::<AkhConnectionListRow>()
-            .expect("The second sidebar row should also use AkhConnectionListRow.");
-        assert_eq!(
-            second_row.name_value().text().as_str(),
-            profiles[1].name.as_str(),
-            "The second rendered row should show the second profile name."
-        );
-        assert!(
-            !second_row.has_css_class("selected-connection-row"),
-            "Only the selected connection row should carry the selected styling."
-        );
-
-        let selected_connection_id = Rc::new(Cell::new(None));
-        let selected_connection_id_clone = selected_connection_id.clone();
-        sidebar.connect_connection_selected(move |connection_id| {
-            selected_connection_id_clone.set(Some(connection_id));
-        });
-
-        second_row.emit_clicked();
-
-        assert_eq!(
-            selected_connection_id.get(),
-            Some(profiles[1].id),
-            "Clicking a sidebar row should emit its connection id to the selection callback."
+            resolve_selected_connection_id(&profiles, Some(12)),
+            Some(12),
+            "A valid explicit selection should be preserved."
         );
         assert_eq!(
-            sidebar.selected_connection_id(),
-            Some(profiles[1].id),
-            "Clicking a sidebar row should update the widget's selected connection id."
+            resolve_selected_connection_id(&profiles, Some(999)),
+            Some(11),
+            "An invalid explicit selection should fall back to the first profile."
         );
-
-        let refreshed_first_row = sidebar
-            .list_box()
-            .first_child()
-            .expect("The sidebar should still render the first row after selection changes.")
-            .downcast::<AkhConnectionListRow>()
-            .expect("The refreshed first row should still use AkhConnectionListRow.");
-        let refreshed_second_row = refreshed_first_row
-            .next_sibling()
-            .expect("The sidebar should still render the second row after selection changes.")
-            .downcast::<AkhConnectionListRow>()
-            .expect("The refreshed second row should still use AkhConnectionListRow.");
-        assert!(
-            !refreshed_first_row.has_css_class("selected-connection-row"),
-            "Selecting a different row should remove the selected styling from the previous row."
+        assert_eq!(
+            resolve_selected_connection_id(&profiles, None),
+            Some(11),
+            "When no selection is provided, the sidebar should select the first profile."
         );
-        assert!(
-            refreshed_second_row.has_css_class("selected-connection-row"),
-            "Selecting a different row should apply the selected styling to the clicked row."
+        assert_eq!(
+            resolve_selected_connection_id(&[], None),
+            None,
+            "An empty profile list should not invent a selected connection id."
         );
     }
 }

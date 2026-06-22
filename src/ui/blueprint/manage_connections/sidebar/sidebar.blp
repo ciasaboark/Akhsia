@@ -10,16 +10,26 @@ template $AkhConnectionSidebar: Box {
     hexpand: true;
     vexpand: true;
 
-    Label title_label {
-        label: _("Connections");
-        xalign: 0.0;
-        styles [
-            "title-2",
-        ]
-    }
-
-    Box action_bar_host {
+    Box header_row {
+        orientation: horizontal;
         hexpand: true;
+
+        Label title_label {
+            label: _("Connections");
+            xalign: 0.0;
+            styles [
+                "title-2",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Box action_bar_host {
+            hexpand: false;
+            halign: end;
+        }
     }
 
     ScrolledWindow {

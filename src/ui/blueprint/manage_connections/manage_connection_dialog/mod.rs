@@ -96,7 +96,7 @@ glib::wrapper! {
 
 /// Wrapper around the top-level manage-connections window.
 pub(crate) struct AkhManageConnectionDialog {
-    window: adw::Window,
+    window: gtk::Window,
     content: AkhManageConnectionDialogContent,
 }
 
@@ -377,7 +377,7 @@ impl AkhManageConnectionDialog {
         next_connection_id: u64,
         selected_connection_id: Option<u64>,
     ) -> Self {
-        let window = adw::Window::builder()
+        let window = gtk::Window::builder()
             .application(&relm4::main_application())
             .title(DEFAULT_WINDOW_TITLE)
             .default_width(DEFAULT_WINDOW_WIDTH)
@@ -390,13 +390,13 @@ impl AkhManageConnectionDialog {
             next_connection_id,
             selected_connection_id,
         );
-        window.set_content(Some(&content));
+        window.set_child(Some(&content));
         install_escape_to_close(&window);
         Self { window, content }
     }
 
     /// Returns the underlying GTK window for test assertions and presentation.
-    pub(crate) fn window(&self) -> &adw::Window {
+    pub(crate) fn window(&self) -> &gtk::Window {
         &self.window
     }
 
@@ -447,7 +447,7 @@ impl AkhManageConnectionDialog {
 }
 
 /// Installs Escape-key handling that closes the modal manage dialog.
-fn install_escape_to_close(window: &adw::Window) {
+fn install_escape_to_close(window: &gtk::Window) {
     let key_controller = gtk::EventControllerKey::new();
     {
         let window = window.clone();
@@ -552,9 +552,8 @@ mod tests {
     #[gtk::test]
     fn constructs_manage_dialog_with_split_view_sidebar_and_content_area() {
         let profiles = sample_connection_profiles();
-        let parent = adw::Window::builder().build();
-        let parent_window: gtk::Window = parent.clone().upcast();
-        let dialog = AkhManageConnectionDialog::new(&parent_window, &profiles, 13, None);
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhManageConnectionDialog::new(&parent, &profiles, 13, None);
         let import_clicked = Rc::new(Cell::new(0));
         let add_clicked = Rc::new(Cell::new(0));
         let edit_clicked = Rc::new(Cell::new(0));
@@ -598,8 +597,8 @@ mod tests {
             "The manage dialog should preserve the next connection id passed to the constructor."
         );
         assert!(
-            dialog.window().content().is_some(),
-            "The manage dialog should attach its Blueprint content through the AdwWindow content property."
+            dialog.window().child().is_some(),
+            "The manage dialog should attach its Blueprint content through the GTK child property."
         );
         assert!(
             dialog.content().split_view().sidebar().is_some(),
