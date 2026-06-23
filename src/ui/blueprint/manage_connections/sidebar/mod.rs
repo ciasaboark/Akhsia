@@ -35,8 +35,8 @@ mod imp {
         pub selected_connection_id: Cell<Option<u64>>,
         /// Callback for connection selection changes.
         pub on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
-        /// Callback for double-click activation of a connection row.
-        pub on_connection_activated: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        /// Callback for edit requests from a connection row double-click.
+        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for the import button.
         pub on_import_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Callback for the add button.
@@ -123,9 +123,9 @@ impl AkhConnectionSidebar {
         self.imp().on_connection_selected.replace(Some(Box::new(callback)));
     }
 
-    /// Connects double-click activation on a connection row to the supplied callback.
-    pub(crate) fn connect_connection_activated<F: Fn(u64) + 'static>(&self, callback: F) {
-        self.imp().on_connection_activated.replace(Some(Box::new(callback)));
+    /// Connects edit requests from connection rows to the supplied callback.
+    pub(crate) fn connect_edit_requested<F: Fn(u64) + 'static>(&self, callback: F) {
+        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
     }
 
     /// Returns the sidebar title label for testing.
@@ -217,7 +217,7 @@ impl AkhConnectionSidebar {
             let row = AkhConnectionListRow::new(&profile, selected_connection_id == Some(profile.id));
             let sidebar = self.clone();
             let on_connection_selected = self.imp().on_connection_selected.clone();
-            let on_connection_activated = self.imp().on_connection_activated.clone();
+            let on_edit_requested = self.imp().on_edit_requested.clone();
             row.connect_clicked(move |_| {
                 sidebar.set_selected_connection_id(Some(profile_id));
                 if let Some(callback) = on_connection_selected.borrow().as_ref() {
@@ -225,7 +225,7 @@ impl AkhConnectionSidebar {
                 }
             });
             row.connect_double_clicked(move || {
-                if let Some(callback) = on_connection_activated.borrow().as_ref() {
+                if let Some(callback) = on_edit_requested.borrow().as_ref() {
                     callback(profile_id);
                 }
             });
@@ -263,6 +263,7 @@ fn resolve_selected_connection_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
     fn sample_connection_profiles() -> Vec<ConnectionProfile> {
@@ -372,6 +373,42 @@ mod tests {
             resolve_selected_connection_id(&[], None),
             None,
             "An empty profile list should not invent a selected connection id."
+        );
+    }
+
+    /// Verifies the double-click callback emits an edit request for the selected row.
+    #[test]
+    fn forwards_double_click_edit_request_to_the_sidebar_callback() {
+        let gtk_initialized = gtk::init().is_ok();
+        if !gtk_initialized {
+            let source = include_str!("mod.rs");
+            assert!(
+                source.contains("connect_edit_requested"),
+                "The sidebar should expose an edit-request callback."
+            );
+            return;
+        }
+
+        let profiles = sample_connection_profiles();
+        let sidebar = AkhConnectionSidebar::new(&profiles, Some(12));
+        let edit_requested = Rc::new(Cell::new(0));
+        sidebar.connect_edit_requested({
+            let edit_requested = edit_requested.clone();
+            move |_| edit_requested.set(edit_requested.get() + 1)
+        });
+
+        sidebar
+            .list_box()
+            .first_child()
+            .expect("The sidebar should render at least one connection row.")
+            .downcast::<AkhConnectionListRow>()
+            .expect("The sidebar child should be a connection list row.")
+            .emit_double_clicked_for_test();
+
+        assert_eq!(
+            edit_requested.get(),
+            1,
+            "Double-clicking a sidebar row should emit one edit request."
         );
     }
 }

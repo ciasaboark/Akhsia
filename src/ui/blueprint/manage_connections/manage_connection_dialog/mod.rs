@@ -47,8 +47,8 @@ mod imp {
         pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone action button.
         pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
-        /// Callback for the edit action button.
-        pub on_edit_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        /// Callback for edit requests from the sidebar or footer.
+        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete action button.
         pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Reusable footer action bar shown below the selected connection details.
@@ -122,10 +122,10 @@ impl AkhManageConnectionDialogContent {
             }
         });
         let dialog = obj.clone();
-        sidebar.connect_connection_activated(move |connection_id| {
+        sidebar.connect_edit_requested(move |connection_id| {
             dialog.set_selected_connection_id(Some(connection_id));
             if let Some(profile) = dialog.profile_for_connection_id(connection_id) {
-                if let Some(callback) = dialog.imp().on_edit_clicked.borrow().as_ref() {
+                if let Some(callback) = dialog.imp().on_edit_requested.borrow().as_ref() {
                     callback(profile);
                 }
             }
@@ -177,9 +177,9 @@ impl AkhManageConnectionDialogContent {
         self.imp().on_connection_selected.replace(Some(Box::new(callback)));
     }
 
-    /// Connects the edit action button to the supplied callback.
-    pub(crate) fn connect_edit_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_edit_clicked.replace(Some(Box::new(callback)));
+    /// Connects edit requests from the sidebar and footer to the supplied callback.
+    pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
+        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
     }
 
     /// Connects the clone action button to the supplied callback.
@@ -309,9 +309,9 @@ impl AkhManageConnectionDialogContent {
                 }
 
                 {
-                    let on_edit_clicked = self.imp().on_edit_clicked.clone();
-                    action_bar.connect_edit_clicked(move |profile| {
-                        if let Some(callback) = on_edit_clicked.borrow().as_ref() {
+                    let on_edit_requested = self.imp().on_edit_requested.clone();
+                    action_bar.connect_edit_requested(move |profile| {
+                        if let Some(callback) = on_edit_requested.borrow().as_ref() {
                             callback(profile);
                         }
                     });
@@ -423,9 +423,9 @@ impl AkhManageConnectionDialog {
         self.content.connect_connection_selected(callback);
     }
 
-    /// Connects the edit action button to the supplied callback.
-    pub(crate) fn connect_edit_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.content.connect_edit_clicked(callback);
+    /// Connects edit requests from the sidebar and footer to the supplied callback.
+    pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
+        self.content.connect_edit_requested(callback);
     }
 
     /// Connects the clone action button to the supplied callback.
@@ -564,7 +564,7 @@ mod tests {
         let dialog = AkhManageConnectionDialog::new(&parent, &profiles, 13, None);
         let import_clicked = Rc::new(Cell::new(0));
         let add_clicked = Rc::new(Cell::new(0));
-        let edit_clicked = Rc::new(Cell::new(0));
+        let edit_requested = Rc::new(Cell::new(0));
         let clone_clicked = Rc::new(Cell::new(0));
         let delete_clicked = Rc::new(Cell::new(0));
         let export_clicked = Rc::new(Cell::new(0));
@@ -577,9 +577,9 @@ mod tests {
             let add_clicked = add_clicked.clone();
             move || add_clicked.set(add_clicked.get() + 1)
         });
-        dialog.connect_edit_clicked({
-            let edit_clicked = edit_clicked.clone();
-            move |_| edit_clicked.set(edit_clicked.get() + 1)
+        dialog.connect_edit_requested({
+            let edit_requested = edit_requested.clone();
+            move |_| edit_requested.set(edit_requested.get() + 1)
         });
         dialog.connect_clone_clicked({
             let clone_clicked = clone_clicked.clone();
@@ -702,9 +702,9 @@ mod tests {
         );
         sidebar_second_row.emit_double_clicked_for_test();
         assert_eq!(
-            edit_clicked.get(),
+            edit_requested.get(),
             1,
-            "Double-clicking the selected sidebar row should trigger the edit callback for that profile."
+            "Double-clicking the selected sidebar row should trigger the edit-request callback for that profile."
         );
 
         assert!(
@@ -764,9 +764,9 @@ mod tests {
         export_button.emit_clicked();
 
         assert_eq!(
-            edit_clicked.get(),
+            edit_requested.get(),
             2,
-            "Clicking the edit action should trigger the connected callback in addition to the row double-click."
+            "Clicking the edit action should trigger the same edit-request callback in addition to the row double-click."
         );
         assert_eq!(
             clone_clicked.get(),

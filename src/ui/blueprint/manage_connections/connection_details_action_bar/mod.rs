@@ -31,8 +31,8 @@ mod imp {
         pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone button.
         pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
-        /// Callback for the edit button.
-        pub on_edit_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        /// Callback for edit requests from the edit button.
+        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete button.
         pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
     }
@@ -83,9 +83,9 @@ impl AkhConnectionDetailsActionBar {
         self.imp().on_clone_clicked.replace(Some(Box::new(callback)));
     }
 
-    /// Connects the edit button to the supplied callback.
-    pub(crate) fn connect_edit_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_edit_clicked.replace(Some(Box::new(callback)));
+    /// Connects edit requests from the edit button to the supplied callback.
+    pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
+        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
     }
 
     /// Connects the delete button to the supplied callback.
@@ -146,10 +146,10 @@ impl AkhConnectionDetailsActionBar {
         }
 
         {
-            let on_edit_clicked = self.imp().on_edit_clicked.clone();
+            let on_edit_requested = self.imp().on_edit_requested.clone();
             let profile = profile.clone();
             edit_button.connect_clicked(move |_| {
-                if let Some(callback) = on_edit_clicked.borrow().as_ref() {
+                if let Some(callback) = on_edit_requested.borrow().as_ref() {
                     if let Some(profile) = profile.borrow().as_ref().cloned() {
                         callback(profile);
                     }
@@ -215,7 +215,7 @@ mod tests {
         let action_bar = AkhConnectionDetailsActionBar::new(&profile);
         let export_clicked = Rc::new(Cell::new(0));
         let clone_clicked = Rc::new(Cell::new(0));
-        let edit_clicked = Rc::new(Cell::new(0));
+        let edit_requested = Rc::new(Cell::new(0));
         let delete_clicked = Rc::new(Cell::new(0));
 
         action_bar.connect_export_clicked({
@@ -226,9 +226,9 @@ mod tests {
             let clone_clicked = clone_clicked.clone();
             move |_| clone_clicked.set(clone_clicked.get() + 1)
         });
-        action_bar.connect_edit_clicked({
-            let edit_clicked = edit_clicked.clone();
-            move |_| edit_clicked.set(edit_clicked.get() + 1)
+        action_bar.connect_edit_requested({
+            let edit_requested = edit_requested.clone();
+            move |_| edit_requested.set(edit_requested.get() + 1)
         });
         action_bar.connect_delete_clicked({
             let delete_clicked = delete_clicked.clone();
@@ -277,7 +277,7 @@ mod tests {
 
         assert_eq!(export_clicked.get(), 1);
         assert_eq!(clone_clicked.get(), 1);
-        assert_eq!(edit_clicked.get(), 1);
+        assert_eq!(edit_requested.get(), 1);
         assert_eq!(delete_clicked.get(), 1);
     }
 }

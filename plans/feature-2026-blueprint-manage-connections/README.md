@@ -161,3 +161,4 @@ Refine the manage-connections sidebar and footer actions so the header reads nat
 - [x] `tickets/14i-extract-sqlite-table-list-widget.md`
 - [x] `tickets/14j-reuse-sqlite-table-list-widget.md`
 - [x] `tickets/14k-add-sqlite-header-size-states.md`
+- [x] `tickets/14l-unify-edit-request-events.md`

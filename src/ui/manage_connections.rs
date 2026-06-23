@@ -151,7 +151,7 @@ pub(crate) fn show_manage_connections_window(
         }
     });
 
-    dialog.connect_edit_clicked({
+    dialog.connect_edit_requested({
         let dialog_window = dialog_window.clone();
         let connection_profiles = connection_profiles.clone();
         let next_connection_id = next_connection_id.clone();

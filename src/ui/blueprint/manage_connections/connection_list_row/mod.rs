@@ -128,6 +128,7 @@ impl AkhConnectionListRow {
     fn install_double_click_handler(&self) {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
         let row = self.clone();
         gesture.connect_pressed(move |_, n_press, _, _| {
             if n_press == 2 {
