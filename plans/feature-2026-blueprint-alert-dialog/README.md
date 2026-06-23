@@ -70,4 +70,4 @@ Replace the remaining delete confirmation dialogs with the existing reusable dis
 
 - [x] `tickets/2a-convert-manage-connections-delete-confirmation.md`
 - [x] `tickets/2b-convert-manage-prompts-delete-confirmation.md`
-- [ ] `tickets/2c-convert-query-delete-confirmation.md`
+- [x] `tickets/2c-convert-query-delete-confirmation.md`
