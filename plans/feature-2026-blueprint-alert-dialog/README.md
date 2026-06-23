@@ -69,5 +69,5 @@ Create one reusable Blueprint-backed alert dialog component that can host simple
 Replace the remaining delete confirmation dialogs with the existing reusable discard dialog so destructive actions share the same warning and button behavior.
 
 - [x] `tickets/2a-convert-manage-connections-delete-confirmation.md`
-- [ ] `tickets/2b-convert-manage-prompts-delete-confirmation.md`
+- [x] `tickets/2b-convert-manage-prompts-delete-confirmation.md`
 - [ ] `tickets/2c-convert-query-delete-confirmation.md`
