@@ -1,0 +1,47 @@
+using Gtk 4.0;
+
+template $AkhAlertDialogContent: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 16;
+    margin-bottom: 16;
+    margin-start: 16;
+    margin-end: 16;
+    hexpand: true;
+    vexpand: true;
+
+    Box body_host {
+        orientation: vertical;
+        spacing: 8;
+        hexpand: true;
+        vexpand: true;
+        valign: start;
+    }
+
+    Separator {}
+
+    Box button_bar {
+        orientation: horizontal;
+        spacing: 8;
+        hexpand: true;
+
+        Box cancel_host {
+            orientation: horizontal;
+            spacing: 8;
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Box secondary_host {
+            orientation: horizontal;
+            spacing: 8;
+        }
+
+        Box primary_host {
+            orientation: horizontal;
+            spacing: 8;
+        }
+    }
+}

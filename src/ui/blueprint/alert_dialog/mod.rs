@@ -1,0 +1,631 @@
+//! Reusable Blueprint-backed alert dialog window.
+//!
+//! This module owns a generic modal GTK window with a Blueprint-defined body
+//! host and footer button row. Callers can provide either Pango-markup text or
+//! a custom body widget, then add, remove, or reassign cancel, primary, and
+//! secondary footer buttons as needed.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+const DEFAULT_TITLE: &str = "Alert";
+const DEFAULT_WINDOW_WIDTH: i32 = 520;
+const DEFAULT_WINDOW_HEIGHT: i32 = 240;
+
+/// Internal button roles managed by the reusable alert dialog.
+#[derive(Clone, Copy)]
+enum AlertButtonRole {
+    /// The optional cancel button.
+    Cancel,
+    /// The optional primary button.
+    Primary,
+    /// One of the optional secondary buttons.
+    Secondary,
+}
+
+/// Stores one dialog button and the callback tied to it.
+struct AlertDialogButtonState {
+    /// The GTK button displayed in the dialog.
+    button: gtk::Button,
+    /// The callback invoked when the button is clicked.
+    callback: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+}
+
+impl AlertDialogButtonState {
+    /// Creates one GTK button and wires it to the supplied callback cell.
+    fn new(label: &str, style_class: Option<&str>) -> Self {
+        let button = gtk::Button::with_label(label);
+        if let Some(style_class) = style_class {
+            button.add_css_class(style_class);
+        }
+
+        let callback: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        {
+            let callback = callback.clone();
+            button.connect_clicked(move |_| {
+                if let Some(callback) = callback.borrow().as_ref() {
+                    callback();
+                }
+            });
+        }
+
+        Self { button, callback }
+    }
+
+    /// Returns the GTK button for external access.
+    fn button(&self) -> gtk::Button {
+        self.button.clone()
+    }
+
+    /// Replaces the stored callback with a new one.
+    fn set_callback<F: Fn() + 'static>(&self, callback: F) {
+        self.callback.replace(Some(Box::new(callback)));
+    }
+
+    /// Clears the stored callback so removed buttons no longer dispatch.
+    fn clear_callback(&self) {
+        self.callback.replace(None);
+    }
+}
+
+mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget that renders the reusable alert dialog body and footer.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/alert_dialog/alert_dialog.blp")]
+    pub struct AkhAlertDialogContent {
+        #[template_child]
+        pub body_host: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub button_bar: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub cancel_host: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub secondary_host: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub primary_host: TemplateChild<gtk::Box>,
+        /// Stored cancel button state, if one has been installed.
+        pub cancel_button: RefCell<Option<AlertDialogButtonState>>,
+        /// Stored primary button state, if one has been installed.
+        pub primary_button: RefCell<Option<AlertDialogButtonState>>,
+        /// Stored secondary button states in render order.
+        pub secondary_buttons: RefCell<Vec<AlertDialogButtonState>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhAlertDialogContent {
+        const NAME: &'static str = "AkhAlertDialogContent";
+        type Type = super::AkhAlertDialogContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhAlertDialogContent {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for AkhAlertDialogContent {}
+    impl BoxImpl for AkhAlertDialogContent {}
+}
+
+glib::wrapper! {
+    /// Public wrapper around the Blueprint-backed alert dialog content widget.
+    pub struct AkhAlertDialogContent(ObjectSubclass<imp::AkhAlertDialogContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhAlertDialogContent {
+    /// Creates a new alert dialog content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Returns the body host container for tests and internal swapping.
+    pub(crate) fn body_host(&self) -> &gtk::Box {
+        &self.imp().body_host
+    }
+
+    /// Returns the button bar container for tests.
+    pub(crate) fn button_bar(&self) -> &gtk::Box {
+        &self.imp().button_bar
+    }
+
+    /// Returns the cancel button host container for tests.
+    pub(crate) fn cancel_host(&self) -> &gtk::Box {
+        &self.imp().cancel_host
+    }
+
+    /// Returns the secondary button host container for tests.
+    pub(crate) fn secondary_host(&self) -> &gtk::Box {
+        &self.imp().secondary_host
+    }
+
+    /// Returns the primary button host container for tests.
+    pub(crate) fn primary_host(&self) -> &gtk::Box {
+        &self.imp().primary_host
+    }
+
+    /// Clears the current body widget from the dialog.
+    fn clear_body(&self) {
+        let body_host = self.body_host().upcast_ref::<gtk::Widget>();
+        while let Some(child) = body_host.first_child() {
+            child.unparent();
+        }
+    }
+
+    /// Replaces the current body widget with a Pango-markup message label.
+    pub(crate) fn set_message_body(&self, message: &str) {
+        self.clear_body();
+
+        let label = gtk::Label::new(None);
+        label.set_use_markup(true);
+        label.set_markup(message);
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.set_halign(gtk::Align::Fill);
+        label.set_selectable(true);
+        self.imp().body_host.append(&label);
+    }
+
+    /// Replaces the current body widget with a caller-supplied widget.
+    pub(crate) fn set_custom_body<W: IsA<gtk::Widget>>(&self, widget: &W) {
+        self.clear_body();
+        self.imp().body_host.append(widget);
+    }
+
+    /// Returns the cancel button, if it exists.
+    pub(crate) fn cancel_button(&self) -> Option<gtk::Button> {
+        self.imp()
+            .cancel_button
+            .borrow()
+            .as_ref()
+            .map(AlertDialogButtonState::button)
+    }
+
+    /// Returns the primary button, if it exists.
+    pub(crate) fn primary_button(&self) -> Option<gtk::Button> {
+        self.imp()
+            .primary_button
+            .borrow()
+            .as_ref()
+            .map(AlertDialogButtonState::button)
+    }
+
+    /// Returns the secondary buttons in render order.
+    pub(crate) fn secondary_buttons(&self) -> Vec<gtk::Button> {
+        self.imp()
+            .secondary_buttons
+            .borrow()
+            .iter()
+            .map(AlertDialogButtonState::button)
+            .collect()
+    }
+
+    /// Returns the button host for the requested single-button role.
+    fn single_button_host(&self, role: AlertButtonRole) -> &gtk::Box {
+        match role {
+            AlertButtonRole::Cancel => self.cancel_host(),
+            AlertButtonRole::Primary => self.primary_host(),
+            AlertButtonRole::Secondary => unreachable!("secondary buttons do not have a single host"),
+        }
+    }
+
+    /// Returns the stored button slot for the requested single-button role.
+    fn single_button_slot(&self, role: AlertButtonRole) -> &RefCell<Option<AlertDialogButtonState>> {
+        match role {
+            AlertButtonRole::Cancel => &self.imp().cancel_button,
+            AlertButtonRole::Primary => &self.imp().primary_button,
+            AlertButtonRole::Secondary => unreachable!("secondary buttons do not have a single slot"),
+        }
+    }
+
+    /// Clears the stored single-button state for the requested role.
+    fn remove_single_button(&self, role: AlertButtonRole) {
+        let Some(state) = self.single_button_slot(role).borrow_mut().take() else {
+            return;
+        };
+
+        state.clear_callback();
+        state.button().unparent();
+    }
+
+    /// Installs or replaces one single-role button.
+    fn set_single_button<F: Fn() + 'static>(
+        &self,
+        role: AlertButtonRole,
+        label: &str,
+        callback: F,
+    ) {
+        self.remove_single_button(role);
+
+        let style_class = match role {
+            AlertButtonRole::Cancel => None,
+            AlertButtonRole::Primary => Some("suggested-action"),
+            AlertButtonRole::Secondary => unreachable!("secondary buttons are handled separately"),
+        };
+        let state = AlertDialogButtonState::new(label, style_class);
+        state.set_callback(callback);
+        self.single_button_host(role).append(&state.button());
+        self.single_button_slot(role).replace(Some(state));
+    }
+
+    /// Installs or replaces the cancel button.
+    pub(crate) fn set_cancel_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
+        self.set_single_button(AlertButtonRole::Cancel, label, callback);
+    }
+
+    /// Installs or replaces the primary button.
+    pub(crate) fn set_primary_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
+        self.set_single_button(AlertButtonRole::Primary, label, callback);
+    }
+
+    /// Appends one secondary button in reverse-add visual order.
+    pub(crate) fn add_secondary_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
+        let state = AlertDialogButtonState::new(label, None);
+        state.set_callback(callback);
+        self.secondary_host().prepend(&state.button());
+        self.imp().secondary_buttons.borrow_mut().insert(0, state);
+    }
+
+    /// Removes the cancel button, if present.
+    pub(crate) fn remove_cancel_button(&self) {
+        self.remove_single_button(AlertButtonRole::Cancel);
+    }
+
+    /// Removes the primary button, if present.
+    pub(crate) fn remove_primary_button(&self) {
+        self.remove_single_button(AlertButtonRole::Primary);
+    }
+
+    /// Removes the first secondary button whose label matches the supplied text.
+    pub(crate) fn remove_secondary_button(&self, label_text: &str) {
+        let mut secondary_buttons = self.imp().secondary_buttons.borrow_mut();
+        let Some(index) = secondary_buttons.iter().position(|state| {
+            state
+                .button()
+                .label()
+                .as_deref()
+                .map(|label| label == label_text)
+                .unwrap_or(false)
+        }) else {
+            return;
+        };
+
+        let state = secondary_buttons.remove(index);
+        state.clear_callback();
+        state.button().unparent();
+    }
+}
+
+/// Reusable generic alert dialog wrapper that owns the window and the Blueprint content.
+pub(crate) struct AkhAlertDialog {
+    window: gtk::Window,
+    content: AkhAlertDialogContent,
+}
+
+impl AkhAlertDialog {
+    /// Creates a new generic alert dialog with a default title and window size.
+    pub(crate) fn new() -> Self {
+        let window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title(DEFAULT_TITLE)
+            .default_width(DEFAULT_WINDOW_WIDTH)
+            .default_height(DEFAULT_WINDOW_HEIGHT)
+            .modal(true)
+            .build();
+
+        let content = AkhAlertDialogContent::new();
+        window.set_child(Some(&content));
+        install_escape_to_close_window(&window);
+
+        Self { window, content }
+    }
+
+    /// Updates the dialog title used by the window chrome.
+    pub(crate) fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.window.set_title(Some(&title.into()));
+        self
+    }
+
+    /// Replaces the body with a Pango-markup message string.
+    pub(crate) fn with_message(mut self, message: impl AsRef<str>) -> Self {
+        self.content.set_message_body(message.as_ref());
+        self
+    }
+
+    /// Replaces the body with a caller-supplied widget.
+    pub(crate) fn with_body<W: IsA<gtk::Widget>>(mut self, widget: &W) -> Self {
+        self.content.set_custom_body(widget);
+        self
+    }
+
+    /// Adds or replaces the cancel button.
+    pub(crate) fn with_cancel_button<F: Fn() + 'static>(
+        mut self,
+        label: impl AsRef<str>,
+        callback: F,
+    ) -> Self {
+        self.content.set_cancel_button(label.as_ref(), callback);
+        self
+    }
+
+    /// Adds or replaces the primary button.
+    pub(crate) fn with_primary_button<F: Fn() + 'static>(
+        mut self,
+        label: impl AsRef<str>,
+        callback: F,
+    ) -> Self {
+        self.content.set_primary_button(label.as_ref(), callback);
+        self
+    }
+
+    /// Appends one secondary button.
+    pub(crate) fn add_secondary_button<F: Fn() + 'static>(
+        mut self,
+        label: impl AsRef<str>,
+        callback: F,
+    ) -> Self {
+        self.content.add_secondary_button(label.as_ref(), callback);
+        self
+    }
+
+    /// Returns the underlying GTK window for test assertions and presentation.
+    pub(crate) fn window(&self) -> &gtk::Window {
+        &self.window
+    }
+
+    /// Returns the Blueprint-backed alert dialog content for test assertions.
+    pub(crate) fn content(&self) -> &AkhAlertDialogContent {
+        &self.content
+    }
+
+    /// Removes the cancel button if it exists.
+    pub(crate) fn remove_cancel_button(&self) {
+        self.content.remove_cancel_button();
+    }
+
+    /// Removes the primary button if it exists.
+    pub(crate) fn remove_primary_button(&self) {
+        self.content.remove_primary_button();
+    }
+
+    /// Removes the first secondary button matching the supplied label text.
+    pub(crate) fn remove_secondary_button(&self, label_text: &str) {
+        self.content.remove_secondary_button(label_text);
+    }
+
+    /// Presents the dialog window.
+    pub(crate) fn present(&self) {
+        self.window.present();
+    }
+}
+
+/// Installs Escape-key handling that closes the alert dialog window.
+fn install_escape_to_close_window(window: &gtk::Window) {
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                window.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    window.add_controller(key_controller);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Verifies the alert dialog template provides the body host and footer button row.
+    #[gtk::test]
+    fn constructs_alert_dialog_with_body_host_and_button_row() {
+        let dialog = AkhAlertDialog::new()
+            .with_title("Alert Title")
+            .with_message("<b>Alert</b>\nLine 2")
+            .with_cancel_button("Cancel", || {})
+            .add_secondary_button("Secondary 1", || {})
+            .add_secondary_button("Secondary 2", || {})
+            .add_secondary_button("Secondary 3", || {})
+            .with_primary_button("Primary", || {});
+
+        assert_eq!(
+            dialog.window().title().as_deref(),
+            Some("Alert Title"),
+            "The alert dialog should apply the provided window title."
+        );
+        assert!(
+            dialog.content().body_host().first_child().is_some(),
+            "The alert dialog should create a body widget for the message body."
+        );
+        assert!(
+            dialog.content().button_bar().first_child().is_some(),
+            "The alert dialog should create a footer button bar."
+        );
+        let cancel_host = dialog.content().cancel_host();
+        let secondary_host = dialog.content().secondary_host();
+        let primary_host = dialog.content().primary_host();
+        let button_bar = dialog.content().button_bar();
+        let first = button_bar
+            .first_child()
+            .expect("The button bar should start with the cancel host.");
+        let second = first
+            .next_sibling()
+            .expect("The button bar should contain a spacer after the cancel host.");
+        let third = second
+            .next_sibling()
+            .expect("The button bar should place the secondary host after the spacer.");
+        let fourth = third
+            .next_sibling()
+            .expect("The button bar should place the primary host last.");
+        assert!(
+            (first.as_ptr() as usize) == (cancel_host.as_ptr() as usize),
+            "The cancel host should be the first footer child."
+        );
+        assert!(
+            (third.as_ptr() as usize) == (secondary_host.as_ptr() as usize),
+            "The secondary host should follow the spacer."
+        );
+        assert!(
+            (fourth.as_ptr() as usize) == (primary_host.as_ptr() as usize),
+            "The primary host should be the final footer child."
+        );
+        assert!(
+            fourth.next_sibling().is_none(),
+            "The primary host should be the last footer child."
+        );
+        assert!(
+            cancel_host.first_child().is_some(),
+            "The cancel host should contain the cancel button."
+        );
+        assert!(
+            dialog
+                .content()
+                .primary_button()
+                .expect("The primary button should exist.")
+                .has_css_class("suggested-action"),
+            "The primary button should use GTK's suggested-action styling."
+        );
+        assert_eq!(
+            dialog
+                .content()
+                .secondary_buttons()
+                .iter()
+                .map(|button| button.label().unwrap_or_default().to_string())
+                .collect::<Vec<_>>(),
+            vec!["Secondary 3", "Secondary 2", "Secondary 1"],
+            "Secondary buttons should render in reverse add order."
+        );
+    }
+
+    /// Verifies the message body can be replaced with a custom body widget.
+    #[gtk::test]
+    fn replaces_message_body_with_a_custom_body_widget() {
+        let dialog = AkhAlertDialog::new().with_message("<b>Alert</b>\nLine 2");
+        let custom_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        custom_body.append(&gtk::Label::new(Some("Custom body")));
+        let dialog = dialog.with_body(&custom_body);
+
+        let first_child = dialog
+            .content()
+            .body_host()
+            .first_child()
+            .expect("The alert dialog should contain the custom body widget.");
+        assert!(
+            first_child.is::<gtk::Box>(),
+            "The alert dialog should host the caller-supplied body widget."
+        );
+    }
+
+    /// Verifies button removal, reassignment, and callback cleanup work as expected.
+    #[gtk::test]
+    fn removes_and_reassigns_buttons_without_leaking_callbacks() {
+        let cancel_clicked = Rc::new(Cell::new(0));
+        let primary_clicked = Rc::new(Cell::new(0));
+        let secondary_clicked = Rc::new(Cell::new(0));
+        let replacement_clicked = Rc::new(Cell::new(0));
+
+        let dialog = AkhAlertDialog::new()
+            .with_cancel_button("Cancel", {
+                let cancel_clicked = cancel_clicked.clone();
+                move || cancel_clicked.set(cancel_clicked.get() + 1)
+            })
+            .with_primary_button("Save", {
+                let primary_clicked = primary_clicked.clone();
+                move || primary_clicked.set(primary_clicked.get() + 1)
+            })
+            .add_secondary_button("Explain", {
+                let secondary_clicked = secondary_clicked.clone();
+                move || secondary_clicked.set(secondary_clicked.get() + 1)
+            });
+
+        assert!(dialog.content().cancel_button().is_some());
+        assert!(dialog.content().primary_button().is_some());
+        assert_eq!(dialog.content().secondary_buttons().len(), 1);
+
+        let cancel_button = dialog
+            .content()
+            .cancel_button()
+            .expect("The cancel button should exist.");
+        let primary_button = dialog
+            .content()
+            .primary_button()
+            .expect("The primary button should exist.");
+        let secondary_button = dialog
+            .content()
+            .secondary_buttons()
+            .first()
+            .cloned()
+            .expect("The secondary button should exist.");
+
+        dialog.remove_cancel_button();
+        dialog.remove_primary_button();
+        dialog.remove_secondary_button("Explain");
+        assert!(dialog.content().cancel_button().is_none());
+        assert!(dialog.content().primary_button().is_none());
+        assert!(dialog.content().secondary_buttons().is_empty());
+
+        cancel_button.emit_clicked();
+        primary_button.emit_clicked();
+        secondary_button.emit_clicked();
+        assert_eq!(cancel_clicked.get(), 0);
+        assert_eq!(primary_clicked.get(), 0);
+        assert_eq!(secondary_clicked.get(), 0);
+
+        let dialog = dialog
+            .with_cancel_button("Cancel", {
+                let cancel_clicked = cancel_clicked.clone();
+                move || cancel_clicked.set(cancel_clicked.get() + 10)
+            })
+            .with_primary_button("Save", {
+                let primary_clicked = primary_clicked.clone();
+                move || primary_clicked.set(primary_clicked.get() + 10)
+            })
+            .add_secondary_button("Explain", {
+                let replacement_clicked = replacement_clicked.clone();
+                move || replacement_clicked.set(replacement_clicked.get() + 1)
+            });
+
+        dialog
+            .content()
+            .cancel_button()
+            .expect("The cancel button should exist after reassignment.")
+            .emit_clicked();
+        dialog
+            .content()
+            .primary_button()
+            .expect("The primary button should exist after reassignment.")
+            .emit_clicked();
+        dialog
+            .content()
+            .secondary_buttons()
+            .first()
+            .expect("The secondary button should exist after reassignment.")
+            .emit_clicked();
+
+        assert_eq!(cancel_clicked.get(), 10);
+        assert_eq!(primary_clicked.get(), 10);
+        assert_eq!(replacement_clicked.get(), 1);
+    }
+}
