@@ -1,0 +1,31 @@
+using Gtk 4.0;
+
+template $AkhConnectionListActionBar: Box {
+    orientation: horizontal;
+    spacing: 8;
+    hexpand: true;
+
+    Box {
+        hexpand: true;
+    }
+
+    Button import_button {
+        styles [
+            "flat",
+        ]
+        tooltip-text: _("Import connection");
+        child: Image {
+            icon-name: "folder-open-symbolic";
+        };
+    }
+
+    Button add_button {
+        styles [
+            "flat",
+        ]
+        tooltip-text: _("Add connection");
+        child: Image {
+            icon-name: "list-add-symbolic";
+        };
+    }
+}

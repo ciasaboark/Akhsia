@@ -1,0 +1,48 @@
+using Gtk 4.0;
+
+template $AkhConnectionSidebar: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 8;
+    margin-bottom: 8;
+    margin-start: 8;
+    margin-end: 8;
+    hexpand: true;
+    vexpand: true;
+
+    Box header_row {
+        orientation: horizontal;
+        hexpand: true;
+
+        Label title_label {
+            label: _("Connections");
+            xalign: 0.0;
+            styles [
+                "title-2",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Box action_bar_host {
+            hexpand: false;
+            halign: end;
+        }
+    }
+
+    ScrolledWindow {
+        hexpand: true;
+        vexpand: true;
+        hscrollbar-policy: automatic;
+        vscrollbar-policy: automatic;
+
+        Box list_box {
+            orientation: vertical;
+            spacing: 0;
+            hexpand: true;
+            vexpand: true;
+        }
+    }
+}

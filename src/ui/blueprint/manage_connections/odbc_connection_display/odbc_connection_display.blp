@@ -1,0 +1,30 @@
+using Gtk 4.0;
+
+template $AkhOdbcConnectionDisplay: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+    hexpand: true;
+    vexpand: true;
+
+    ListBox summary_list {
+        selection-mode: none;
+
+        styles [
+            "boxed-list",
+        ]
+
+        hexpand: true;
+    }
+
+    Separator {}
+
+    Box schema_summary_host {
+        orientation: vertical;
+        spacing: 8;
+        hexpand: true;
+    }
+}

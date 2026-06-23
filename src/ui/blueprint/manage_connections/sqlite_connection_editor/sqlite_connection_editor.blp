@@ -1,0 +1,155 @@
+using Gtk 4.0;
+
+template $AkhSqliteConnectionEditor: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+    hexpand: true;
+    vexpand: true;
+
+    ListBox editor_list {
+        selection-mode: none;
+
+        styles [
+            "boxed-list",
+        ]
+
+        Box name_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label name_label {
+                label: _("Name *");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Entry name_entry {
+                hexpand: true;
+                placeholder-text: _("Connection name");
+            }
+        }
+
+        Box description_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label description_label {
+                label: _("Description");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Entry description_entry {
+                hexpand: true;
+                placeholder-text: _("Optional description");
+            }
+        }
+
+        Box driver_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label driver_label {
+                label: _("Driver");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Label driver_value {
+                label: _("SQLite");
+                xalign: 0.0;
+            }
+        }
+
+        Box file_path_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label file_path_label {
+                label: _("Database File *");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Box file_path_controls {
+                hexpand: true;
+                orientation: horizontal;
+                spacing: 8;
+
+                Label file_path_display {
+                    hexpand: true;
+                    xalign: 0.0;
+                    ellipsize: end;
+                    width-chars: 40;
+                    max-width-chars: 40;
+                }
+
+                Button browse_button {
+                    label: _("Browse");
+                }
+            }
+        }
+
+        Box file_size_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label file_size_label {
+                label: _("File Size");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Label file_size_value {
+                hexpand: true;
+                xalign: 0.0;
+            }
+
+            Spinner file_size_spinner {
+                visible: false;
+            }
+
+            Label file_size_error {
+                visible: false;
+                styles [
+                    "error",
+                ]
+            }
+        }
+    }
+
+    Label metadata_summary {
+        xalign: 0.0;
+        wrap: true;
+        selectable: true;
+    }
+
+    Box tables_host {
+        orientation: vertical;
+        hexpand: true;
+    }
+}

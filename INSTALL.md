@@ -48,6 +48,7 @@ sudo apt install \
   build-essential \
   curl \
   file \
+  libadwaita-1-dev \
   libgtk-4-dev \
   libgtksourceview-5-dev \
   libssl-dev \
@@ -64,6 +65,7 @@ Install system build dependencies:
 sudo dnf install \
   gcc \
   gcc-c++ \
+  libadwaita-devel \
   gtk4-devel \
   gtksourceview5-devel \
   openssl-devel \
@@ -80,6 +82,7 @@ Install system build dependencies:
 sudo zypper install \
   gcc \
   gcc-c++ \
+  libadwaita \
   gtk4-devel \
   gtksourceview5-devel \
   libopenssl-devel \
@@ -96,6 +99,7 @@ Install system build dependencies:
 sudo pacman -S --needed \
   base-devel \
   curl \
+  libadwaita \
   gtk4 \
   gtksourceview5 \
   openssl \

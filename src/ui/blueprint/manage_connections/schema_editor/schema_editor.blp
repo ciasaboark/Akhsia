@@ -1,0 +1,63 @@
+using Gtk 4.0;
+
+template $AkhConnectionSchemaEditor: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 10;
+    margin-bottom: 10;
+    margin-start: 10;
+    margin-end: 10;
+    hexpand: true;
+    vexpand: true;
+
+    Box toolbar {
+        orientation: horizontal;
+        spacing: 8;
+
+        Label title_label {
+            label: _("Schemas");
+            xalign: 0.0;
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Button select_all_button {
+            tooltip-text: _("Select all schemas");
+            label: _("Select All");
+        }
+
+        Button select_none_button {
+            tooltip-text: _("Select no schemas");
+            label: _("Select None");
+        }
+
+        Button refresh_button {
+            tooltip-text: _("Refresh schemas");
+            label: _("Refresh");
+        }
+
+        Button add_button {
+            tooltip-text: _("Add schema");
+            label: _("Add");
+        }
+    }
+
+    ScrolledWindow {
+        hexpand: true;
+        vexpand: true;
+        hscrollbar-policy: automatic;
+        vscrollbar-policy: automatic;
+
+        Box list_box {
+            orientation: vertical;
+            spacing: 8;
+            hexpand: true;
+        }
+    }
+
+    Label status_label {
+        xalign: 0.0;
+    }
+}
