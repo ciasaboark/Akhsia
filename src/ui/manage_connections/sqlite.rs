@@ -19,22 +19,24 @@ const SQLITE_TABLE_SAMPLE_LIMIT: usize = 10;
 
 /// Stores the sampled SQLite metadata shown in connection editor and detail views.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SqliteDatabaseSummary {
+pub(crate) struct SqliteDatabaseSummary {
     /// File size in bytes taken from the local filesystem.
-    pub(super) file_size_bytes: u64,
+    pub(crate) file_size_bytes: u64,
     /// Naturally sorted sample of user tables shown to the user.
-    pub(super) sampled_tables: Vec<SqliteTableSummary>,
+    pub(crate) sampled_tables: Vec<SqliteTableSummary>,
     /// Total number of user tables in the database.
-    pub(super) total_table_count: usize,
+    pub(crate) total_table_count: usize,
 }
 
 /// Stores one sampled SQLite table entry for summary rendering.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SqliteTableSummary {
+pub(crate) struct SqliteTableSummary {
     /// User-visible table name.
-    pub(super) name: String,
+    pub(crate) name: String,
     /// Exact row count for the sampled table.
-    pub(super) row_count: i64,
+    pub(crate) row_count: i64,
+    /// Physical table size in bytes when `dbstat` is available.
+    pub(crate) table_size_bytes: Option<u64>,
 }
 
 /// Returns whether the selected driver name should use the built-in SQLite path.
@@ -232,7 +234,7 @@ pub fn show_file_picker(
 }
 
 /// Opens a SQLite database read-only and samples lightweight metadata for the UI.
-fn inspect_database(database_path: &str) -> Result<SqliteDatabaseSummary, String> {
+pub(crate) fn inspect_database(database_path: &str) -> Result<SqliteDatabaseSummary, String> {
     let path = Path::new(database_path);
     let metadata = fs::metadata(path)
         .map_err(|error| format!("Unable to access {}: {error}", path.display()))?;
@@ -273,6 +275,7 @@ fn inspect_database(database_path: &str) -> Result<SqliteDatabaseSummary, String
             Ok(SqliteTableSummary {
                 name: table_name.clone(),
                 row_count: count_table_rows(&connection, table_name)?,
+                table_size_bytes: table_physical_size_bytes(&connection, table_name),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -291,6 +294,19 @@ fn count_table_rows(connection: &Connection, table_name: &str) -> Result<i64, St
     connection
         .query_row(&sql, [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("Unable to count rows for table {table_name}: {error}"))
+}
+
+/// Returns the physical SQLite page size used by one table, if `dbstat` is available.
+fn table_physical_size_bytes(connection: &Connection, table_name: &str) -> Option<u64> {
+    let mut statement = connection
+        .prepare("SELECT SUM(pgsize) FROM dbstat WHERE name = ?1")
+        .ok()?;
+
+    statement
+        .query_row([table_name], |row| row.get::<_, Option<i64>>(0))
+        .ok()
+        .flatten()
+        .map(|size| size.max(0) as u64)
 }
 
 /// Formats one SQLite summary into the multi-line text block shown in the UI.
@@ -326,7 +342,7 @@ fn format_summary(summary: &SqliteDatabaseSummary) -> String {
 }
 
 /// Formats byte counts into short human-readable file sizes for the UI.
-fn human_readable_file_size(size_in_bytes: u64) -> String {
+pub(crate) fn human_readable_file_size(size_in_bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut size = size_in_bytes as f64;
     let mut unit_index = 0;
@@ -344,7 +360,7 @@ fn human_readable_file_size(size_in_bytes: u64) -> String {
 }
 
 /// Formats row counts compactly so large table samples remain easy to scan.
-fn human_readable_row_count(row_count: i64) -> String {
+pub(crate) fn human_readable_row_count(row_count: i64) -> String {
     let row_count = row_count.max(0) as f64;
     if row_count >= 1_000_000_000.0 {
         format!("{:.1}B", row_count / 1_000_000_000.0)
@@ -459,14 +475,17 @@ mod tests {
                 SqliteTableSummary {
                     name: String::from("table_name_1"),
                     row_count: 1_000,
+                    table_size_bytes: None,
                 },
                 SqliteTableSummary {
                     name: String::from("table_name_2"),
                     row_count: 450,
+                    table_size_bytes: None,
                 },
                 SqliteTableSummary {
                     name: String::from("table_name_3"),
                     row_count: 1_200_000,
+                    table_size_bytes: None,
                 },
             ],
             total_table_count: 10,
@@ -509,22 +528,22 @@ mod tests {
         .expect("SQLite inspection should succeed for a valid temporary database.");
 
         assert_eq!(
-            summary.sampled_tables,
-            vec![
-                SqliteTableSummary {
-                    name: String::from("table1"),
-                    row_count: 3
-                },
-                SqliteTableSummary {
-                    name: String::from("table2"),
-                    row_count: 1
-                },
-                SqliteTableSummary {
-                    name: String::from("table10"),
-                    row_count: 2
-                },
-            ],
-            "SQLite inspection should return tables in alpha-numeric order with exact row counts."
+            summary
+                .sampled_tables
+                .iter()
+                .map(|table| table.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["table1", "table2", "table10"],
+            "SQLite inspection should return tables in alpha-numeric order."
+        );
+        assert_eq!(
+            summary
+                .sampled_tables
+                .iter()
+                .map(|table| table.row_count)
+                .collect::<Vec<_>>(),
+            vec![3, 1, 2],
+            "SQLite inspection should preserve exact row counts for the sampled tables."
         );
         assert_eq!(
             summary.total_table_count, 3,

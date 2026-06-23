@@ -97,11 +97,47 @@ template $AkhSqliteConnectionDisplay: Box {
                 max-width-chars: 40;
             }
         }
+
+        Box file_size_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label file_size_label {
+                label: _("File Size");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Label file_size_value {
+                xalign: 0.0;
+            }
+        }
     }
 
-    Label metadata_summary {
-        xalign: 0.0;
-        wrap: true;
-        selectable: true;
+    Box tables_summary_host {
+        orientation: vertical;
+        spacing: 8;
+        hexpand: true;
+
+        Label tables_heading {
+            label: _("Tables");
+            xalign: 0.0;
+            styles [
+                "title-4",
+            ]
+        }
+
+        Label tables_summary {
+            xalign: 0.0;
+            wrap: true;
+            selectable: true;
+            styles [
+                "monospace",
+            ]
+        }
     }
 }

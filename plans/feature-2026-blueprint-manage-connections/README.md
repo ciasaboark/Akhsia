@@ -157,7 +157,7 @@ Refine the manage-connections sidebar and footer actions so the header reads nat
 - [x] `tickets/14e-double-click-connection-opens-edit.md`
 - [x] `tickets/14f-hide-schema-tab-when-unsupported.md`
 - [x] `tickets/14g-odbc-display-top-section-grid-layout.md`
-- [ ] `tickets/14h-sqlite-table-size-grid-layout.md`
+- [x] `tickets/14h-sqlite-table-size-grid-layout.md`
 - [ ] `tickets/14i-extract-sqlite-table-list-widget.md`
 - [ ] `tickets/14j-reuse-sqlite-table-list-widget.md`
 - [ ] `tickets/14k-add-sqlite-header-size-states.md`

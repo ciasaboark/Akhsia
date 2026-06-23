@@ -126,10 +126,10 @@ Update the SQLite display so that:
 
 ## Acceptance Criteria
 
-- [ ] The top SQLite summary card includes the database file size.
-- [ ] The tables section renders in a column-aligned table layout when per-table size data is available.
-- [ ] The tables section falls back to a two-column layout when `dbstat` is unavailable.
-- [ ] The SQLite display test covers the new top-summary and table-layout behavior.
+- [x] The top SQLite summary card includes the database file size.
+- [x] The tables section renders in a column-aligned table layout when per-table size data is available.
+- [x] The tables section falls back to a two-column layout when `dbstat` is unavailable.
+- [x] The SQLite display test covers the new top-summary and table-layout behavior.
 
 ## Out of Scope
 
