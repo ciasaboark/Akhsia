@@ -11,8 +11,13 @@ use std::rc::Rc;
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::ConnectionProfile;
-use crate::ui::manage_connections::sqlite::{show_file_picker, update_metadata_label};
+use crate::ui::manage_connections::sqlite::{
+    inspect_database, show_file_picker, update_metadata_label,
+};
 use crate::ui::manage_connections::update_file_path_display;
+use crate::ui::blueprint::manage_connections::sqlite_table_list::{
+    AkhSqliteTableList, SqliteTableListRowV1,
+};
 
 mod imp {
     use super::*;
@@ -35,8 +40,12 @@ mod imp {
         pub browse_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub metadata_summary: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub tables_host: TemplateChild<gtk::Box>,
         /// Current database file path value.
         pub file_path: Rc<RefCell<String>>,
+        /// Staged reusable table list widget for the later editor reuse ticket.
+        pub table_list: RefCell<Option<AkhSqliteTableList>>,
         /// Parent window for file picker dialog.
         pub parent_window: RefCell<Option<gtk::Window>>,
     }
@@ -92,6 +101,9 @@ impl AkhSqliteConnectionEditor {
     pub(crate) fn new(parent_window: &gtk::Window, existing_profile: Option<&ConnectionProfile>) -> Self {
         let obj: AkhSqliteConnectionEditor = glib::Object::new();
         let imp = obj.imp();
+        let table_list = AkhSqliteTableList::new(Vec::new(), 0);
+        imp.tables_host.append(&table_list);
+        imp.table_list.replace(Some(table_list));
 
         imp.parent_window.replace(Some(parent_window.clone()));
 
@@ -117,6 +129,7 @@ impl AkhSqliteConnectionEditor {
             let file_path = imp.file_path.clone();
             let file_path_display = imp.file_path_display.clone();
             let metadata_summary = imp.metadata_summary.clone();
+            let table_list = imp.table_list.clone();
 
             imp.browse_button.connect_clicked(move |_| {
                 let parent_window_borrow = parent_window.borrow();
@@ -129,7 +142,16 @@ impl AkhSqliteConnectionEditor {
                     file_path.clone(),
                     file_path_display.clone(),
                     metadata_summary.clone(),
-                    None,
+                    Some(Rc::new({
+                        let file_path = file_path.clone();
+                        let table_list = table_list.clone();
+                        move || {
+                            let file_path = file_path.borrow();
+                            if let Some(table_list) = table_list.borrow().as_ref() {
+                                update_sqlite_table_section(table_list, file_path.as_str());
+                            }
+                        }
+                    })),
                 );
             });
         }
@@ -182,6 +204,16 @@ impl AkhSqliteConnectionEditor {
         &self.imp().metadata_summary
     }
 
+    /// Returns the host box that contains the reusable table list widget.
+    pub(crate) fn tables_host(&self) -> &gtk::Box {
+        &self.imp().tables_host
+    }
+
+    /// Returns the staged reusable table list widget for testing.
+    pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
+        self.imp().table_list.borrow().clone()
+    }
+
     /// Returns the current file path value.
     pub(crate) fn file_path(&self) -> Option<String> {
         let file_path = self.imp().file_path.borrow().clone();
@@ -201,9 +233,16 @@ impl AkhSqliteConnectionEditor {
             let p = path.as_str();
             update_file_path_display(imp.file_path_display.upcast_ref(), p);
             update_metadata_label(imp.metadata_summary.upcast_ref(), p);
+            if let Some(table_list) = imp.table_list.borrow().as_ref() {
+                update_sqlite_table_section(table_list, p);
+            }
         } else {
             imp.file_path_display.set_text("");
             imp.metadata_summary.set_text("");
+            if let Some(table_list) = imp.table_list.borrow().as_ref() {
+                table_list.set_rows(Vec::new(), 0);
+                table_list.set_error_message(None);
+            }
         }
     }
 
@@ -215,6 +254,31 @@ impl AkhSqliteConnectionEditor {
     /// Updates the metadata summary label with the given path.
     pub(crate) fn update_metadata_label(&self, path: &str) {
         update_metadata_label(self.imp().metadata_summary.upcast_ref(), path);
+    }
+}
+
+/// Updates the reusable SQLite table list widget with the inspected metadata for one database file.
+fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &str) {
+    if database_path.trim().is_empty() {
+        table_list.set_rows(Vec::new(), 0);
+        table_list.set_error_message(None);
+        return;
+    }
+
+    match inspect_database(database_path) {
+        Ok(summary) => {
+            let rows = summary
+                .sampled_tables
+                .iter()
+                .map(SqliteTableListRowV1::from)
+                .collect::<Vec<_>>();
+            table_list.set_rows(rows, summary.total_table_count);
+            table_list.set_error_message(None);
+        }
+        Err(error) => {
+            table_list.set_rows(Vec::new(), 0);
+            table_list.set_error_message(Some(&error));
+        }
     }
 }
 
@@ -267,6 +331,8 @@ mod tests {
         let _ = widget.file_path_display();
         let _ = widget.browse_button();
         let _ = widget.metadata_summary();
+        let _ = widget.tables_host();
+        let _ = widget.table_list();
 
         // Verify initial state
         assert!(
@@ -296,6 +362,14 @@ mod tests {
         assert!(
             !widget.metadata_summary().text().to_string().is_empty(),
             "Initial metadata summary should be populated for the existing database path"
+        );
+        assert!(
+            widget.tables_host().first_child().is_some(),
+            "The editor should embed the reusable SQLite table list widget in the template host"
+        );
+        assert!(
+            widget.table_list().is_some(),
+            "The editor should keep a reusable SQLite table list widget available"
         );
     }
 

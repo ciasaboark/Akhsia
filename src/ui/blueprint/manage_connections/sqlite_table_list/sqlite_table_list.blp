@@ -1,0 +1,37 @@
+using Gtk 4.0;
+
+template $AkhSqliteTableList: Box {
+    orientation: vertical;
+    spacing: 8;
+    hexpand: true;
+
+    Label heading_label {
+        label: _("Tables");
+        xalign: 0.0;
+        styles [
+            "heading",
+        ]
+    }
+
+    Label error_label {
+        xalign: 0.0;
+        wrap: true;
+        selectable: true;
+        visible: false;
+        styles [
+            "error",
+        ]
+    }
+
+    Label empty_state_label {
+        xalign: 0.0;
+        visible: false;
+    }
+
+    Grid table_grid {
+        column-spacing: 16;
+        row-spacing: 4;
+        hexpand: true;
+        visible: true;
+    }
+}

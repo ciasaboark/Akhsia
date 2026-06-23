@@ -137,11 +137,11 @@ Create a reusable `AkhSqliteTableList` widget that:
 
 ## Acceptance Criteria
 
-- [ ] A reusable `AkhSqliteTableList` widget exists.
-- [ ] The widget renders three columns when sizes are provided.
-- [ ] The widget falls back to two columns when sizes are absent.
-- [ ] The widget does not query SQLite itself.
-- [ ] The SQLite display can use the new widget without changing its top summary behavior.
+- [x] A reusable `AkhSqliteTableList` widget exists.
+- [x] The widget renders three columns when sizes are provided.
+- [x] The widget falls back to two columns when sizes are absent.
+- [x] The widget does not query SQLite itself.
+- [x] The SQLite display can use the new widget without changing its top summary behavior.
 
 ## Out of Scope
 

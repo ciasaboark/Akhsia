@@ -96,10 +96,10 @@ Update the call sites so that:
 
 ## Acceptance Criteria
 
-- [ ] The SQLite display uses `AkhSqliteTableList`.
-- [ ] The SQLite editor uses `AkhSqliteTableList`.
-- [ ] The displayed table content remains the same in both places.
-- [ ] The header database-size behavior remains unchanged in this ticket.
+- [x] The SQLite display uses `AkhSqliteTableList`.
+- [x] The SQLite editor uses `AkhSqliteTableList`.
+- [x] The displayed table content remains the same in both places.
+- [x] The header database-size behavior remains unchanged in this ticket.
 
 ## Out of Scope
 

@@ -2,16 +2,22 @@
 //!
 //! This module provides a reusable read-only widget that renders the SQLite
 //! connection summary using a Blueprint template. The widget reuses the
-//! SQLite summary helpers from `sqlite.rs` so the manage window can later show
-//! the same content without exposing edit controls.
+//! SQLite summary helpers from `sqlite.rs` and the extracted SQLite table-list
+//! widget so the manage window can later show the same content without exposing
+//! edit controls.
+
+use std::cell::RefCell;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::ConnectionProfile;
 use crate::ui::manage_connections::sqlite::{
-    database_file_path, human_readable_file_size, human_readable_row_count, inspect_database,
+    database_file_path, human_readable_file_size, inspect_database,
 };
 use crate::ui::manage_connections::update_file_path_display;
+use crate::ui::blueprint::manage_connections::sqlite_table_list::{
+    AkhSqliteTableList, SqliteTableListRowV1,
+};
 
 mod imp {
     use super::*;
@@ -33,7 +39,8 @@ mod imp {
         #[template_child]
         pub file_size_value: TemplateChild<gtk::Label>,
         #[template_child]
-        pub tables_summary: TemplateChild<gtk::Label>,
+        pub tables_host: TemplateChild<gtk::Box>,
+        pub table_list: RefCell<Option<AkhSqliteTableList>>,
     }
 
     #[glib::object_subclass]
@@ -78,6 +85,9 @@ impl AkhSqliteConnectionDisplay {
     /// connections shell without exposing edit controls.
     pub(crate) fn new(profile: &ConnectionProfile) -> Self {
         let obj: AkhSqliteConnectionDisplay = glib::Object::new();
+        let table_list = AkhSqliteTableList::new(Vec::new(), 0);
+        obj.imp().tables_host.append(&table_list);
+        obj.imp().table_list.replace(Some(table_list));
         obj.set_profile(profile);
         obj
     }
@@ -92,11 +102,13 @@ impl AkhSqliteConnectionDisplay {
 
         let database_path = database_file_path(profile).unwrap_or_default();
         update_file_path_display(imp.file_path_display.upcast_ref(), &database_path);
-        update_sqlite_summary_sections(
-            imp.file_size_value.upcast_ref(),
-            imp.tables_summary.upcast_ref(),
-            &database_path,
-        );
+        if let Some(table_list) = imp.table_list.borrow().as_ref() {
+            update_sqlite_summary_sections(
+                imp.file_size_value.upcast_ref(),
+                table_list,
+                &database_path,
+            );
+        }
     }
 
     /// Returns the summary list widget for testing.
@@ -129,9 +141,14 @@ impl AkhSqliteConnectionDisplay {
         &self.imp().file_size_value
     }
 
-    /// Returns the tables summary label for testing.
-    pub(crate) fn tables_summary(&self) -> &gtk::Label {
-        &self.imp().tables_summary
+    /// Returns the reusable SQLite table list widget for testing.
+    pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
+        self.imp().table_list.borrow().clone()
+    }
+
+    /// Returns the host box that contains the reusable table list widget.
+    pub(crate) fn tables_host(&self) -> &gtk::Box {
+        &self.imp().tables_host
     }
 }
 
@@ -158,115 +175,33 @@ fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
 /// Updates the SQLite top summary file size and tables sections.
 fn update_sqlite_summary_sections(
     file_size_value: &gtk::Label,
-    tables_summary: &gtk::Label,
+    table_list: &AkhSqliteTableList,
     database_path: &str,
 ) {
     if database_path.trim().is_empty() {
         file_size_value.set_text("-");
-        tables_summary.set_text("");
-        tables_summary.remove_css_class("error");
+        table_list.set_rows(Vec::new(), 0);
+        table_list.set_error_message(None);
         return;
     }
 
     match inspect_database(database_path) {
         Ok(summary) => {
             file_size_value.set_text(&human_readable_file_size(summary.file_size_bytes));
-            tables_summary.set_text(&format_tables_section(&summary));
-            tables_summary.remove_css_class("error");
+            let rows = summary
+                .sampled_tables
+                .iter()
+                .map(SqliteTableListRowV1::from)
+                .collect::<Vec<_>>();
+            table_list.set_rows(rows, summary.total_table_count);
+            table_list.set_error_message(None);
         }
         Err(error) => {
             file_size_value.set_text("-");
-            tables_summary.set_text(&error);
-            tables_summary.add_css_class("error");
+            table_list.set_rows(Vec::new(), 0);
+            table_list.set_error_message(Some(&error));
         }
     }
-}
-
-/// Formats the sampled tables into an aligned text table for the summary label.
-fn format_tables_section(summary: &crate::ui::manage_connections::sqlite::SqliteDatabaseSummary) -> String {
-    if summary.sampled_tables.is_empty() {
-        return String::from("No user tables.");
-    }
-
-    let show_size = summary
-        .sampled_tables
-        .iter()
-        .any(|table| table.table_size_bytes.is_some());
-
-    let table_width = summary
-        .sampled_tables
-        .iter()
-        .map(|table| table.name.chars().count())
-        .chain(std::iter::once("Table".chars().count()))
-        .max()
-        .unwrap_or("Table".chars().count());
-    let row_count_width = summary
-        .sampled_tables
-        .iter()
-        .map(|table| human_readable_row_count(table.row_count).chars().count())
-        .chain(std::iter::once("Row Count".chars().count()))
-        .max()
-        .unwrap_or("Row Count".chars().count());
-
-    let mut lines = Vec::new();
-    if show_size {
-        let size_width = summary
-            .sampled_tables
-            .iter()
-            .map(|table| {
-                table
-                    .table_size_bytes
-                    .map(human_readable_file_size)
-                    .unwrap_or_else(|| "-".to_string())
-                    .chars()
-                    .count()
-            })
-            .chain(std::iter::once("Size".chars().count()))
-            .max()
-            .unwrap_or("Size".chars().count());
-        lines.push(format!(
-            "{:<table_width$}  {:>row_count_width$}  {:>size_width$}",
-            "Table",
-            "Row Count",
-            "Size",
-        ));
-        for table in &summary.sampled_tables {
-            let row_count = human_readable_row_count(table.row_count);
-            let size = table
-                .table_size_bytes
-                .map(human_readable_file_size)
-                .unwrap_or_else(|| String::from("-"));
-            lines.push(format!(
-                "{:<table_width$}  {:>row_count_width$}  {:>size_width$}",
-                table.name,
-                row_count,
-                size,
-            ));
-        }
-    } else {
-        lines.push(format!(
-            "{:<table_width$}  {:>row_count_width$}",
-            "Table",
-            "Row Count",
-        ));
-        for table in &summary.sampled_tables {
-            let row_count = human_readable_row_count(table.row_count);
-            lines.push(format!(
-                "{:<table_width$}  {:>row_count_width$}",
-                table.name,
-                row_count,
-            ));
-        }
-    }
-
-    if summary.total_table_count > summary.sampled_tables.len() {
-        lines.push(format!(
-            "+ {} more.",
-            summary.total_table_count - summary.sampled_tables.len()
-        ));
-    }
-
-    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -365,49 +300,33 @@ mod tests {
                 == human_readable_file_size(summary.file_size_bytes),
             "The file size row should show the inspected SQLite file size."
         );
+        let table_list = widget
+            .table_list()
+            .expect("The SQLite display should create a reusable table list widget.");
         assert!(
-            widget.tables_summary().text().to_string().contains("Table"),
-            "The tables summary should include a table header."
+            widget.tables_host().first_child().is_some(),
+            "The SQLite display should embed the reusable table list widget in the template host."
         );
         assert!(
-            widget.tables_summary().text().to_string().contains("Row Count"),
-            "The tables summary should include a row-count header."
+            table_list.heading_label().text().to_string() == "Tables",
+            "The extracted widget should carry the table list heading."
         );
-        if summary.sampled_tables.iter().any(|table| table.table_size_bytes.is_some()) {
-            assert!(
-                widget.tables_summary().text().to_string().contains("Size"),
-                "The tables summary should include the size column when dbstat is available."
-            );
-        } else {
-            assert!(
-                !widget.tables_summary().text().to_string().contains("Size"),
-                "The tables summary should fall back to two columns when dbstat is unavailable."
-            );
-        }
-        for table in &summary.sampled_tables {
-            assert!(
-                widget.tables_summary().text().to_string().contains(&table.name),
-                "The tables summary should list each sampled table name."
-            );
-            assert!(
-                widget
-                    .tables_summary()
-                    .text()
-                    .to_string()
-                    .contains(&human_readable_row_count(table.row_count)),
-                "The tables summary should show each sampled table row count."
-            );
-            if let Some(table_size_bytes) = table.table_size_bytes {
-                assert!(
-                    widget
-                        .tables_summary()
-                        .text()
-                        .to_string()
-                        .contains(&human_readable_file_size(table_size_bytes)),
-                    "The tables summary should show the physical table size when dbstat is available."
-                );
-            }
-        }
+        assert_eq!(
+            table_list.rows(),
+            summary
+                .sampled_tables
+                .iter()
+                .map(SqliteTableListRowV1::from)
+                .collect::<Vec<_>>(),
+            "The display should hand the sampled SQLite rows to the reusable table list widget."
+        );
+        assert!(
+            table_list.shows_size_column() == summary
+                .sampled_tables
+                .iter()
+                .any(|table| table.table_size_bytes.is_some()),
+            "The table list widget should reflect whether the sampled tables carry size data."
+        );
         assert!(
             !widget_contains_edit_control(widget.upcast_ref()),
             "The display widget should not contain editable entry or button controls."

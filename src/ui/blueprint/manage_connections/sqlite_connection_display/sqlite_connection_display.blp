@@ -118,26 +118,8 @@ template $AkhSqliteConnectionDisplay: Box {
         }
     }
 
-    Box tables_summary_host {
+    Box tables_host {
         orientation: vertical;
-        spacing: 8;
         hexpand: true;
-
-        Label tables_heading {
-            label: _("Tables");
-            xalign: 0.0;
-            styles [
-                "title-4",
-            ]
-        }
-
-        Label tables_summary {
-            xalign: 0.0;
-            wrap: true;
-            selectable: true;
-            styles [
-                "monospace",
-            ]
-        }
     }
 }

@@ -13,5 +13,6 @@ pub(crate) mod edit_connection_dialog;
 pub(crate) mod create_connection_dialog;
 pub(crate) mod odbc_connection_display;
 pub(crate) mod sqlite_connection_display;
+pub(crate) mod sqlite_table_list;
 pub(crate) mod odbc_connection_editor;
 pub(crate) mod sqlite_connection_editor;
