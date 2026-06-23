@@ -113,7 +113,19 @@ template $AkhSqliteConnectionDisplay: Box {
             }
 
             Label file_size_value {
+                hexpand: true;
                 xalign: 0.0;
+            }
+
+            Spinner file_size_spinner {
+                visible: false;
+            }
+
+            Label file_size_error {
+                visible: false;
+                styles [
+                    "error",
+                ]
             }
         }
     }

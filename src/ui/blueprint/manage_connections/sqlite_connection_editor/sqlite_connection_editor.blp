@@ -109,6 +109,37 @@ template $AkhSqliteConnectionEditor: Box {
                 }
             }
         }
+
+        Box file_size_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label file_size_label {
+                label: _("File Size");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+
+            Label file_size_value {
+                hexpand: true;
+                xalign: 0.0;
+            }
+
+            Spinner file_size_spinner {
+                visible: false;
+            }
+
+            Label file_size_error {
+                visible: false;
+                styles [
+                    "error",
+                ]
+            }
+        }
     }
 
     Label metadata_summary {

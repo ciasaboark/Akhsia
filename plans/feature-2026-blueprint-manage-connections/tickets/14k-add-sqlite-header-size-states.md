@@ -123,10 +123,10 @@ Update the SQLite display and editor so that:
 
 ## Acceptance Criteria
 
-- [ ] The SQLite display shows `-`, spinner, formatted size, and `Error` header states.
-- [ ] The SQLite editor shows the same header-size states.
-- [ ] The error state uses dangerous styling and exposes the full error message in a tooltip.
-- [ ] The table list widget remains separate and unchanged by this ticket.
+- [x] The SQLite display shows `-`, spinner, formatted size, and `Error` header states.
+- [x] The SQLite editor shows the same header-size states.
+- [x] The error state uses dangerous styling and exposes the full error message in a tooltip.
+- [x] The table list widget remains separate and unchanged by this ticket.
 
 ## Out of Scope
 

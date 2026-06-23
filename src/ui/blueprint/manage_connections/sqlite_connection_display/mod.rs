@@ -12,7 +12,8 @@ use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::state::ConnectionProfile;
 use crate::ui::manage_connections::sqlite::{
-    database_file_path, human_readable_file_size, inspect_database,
+    calculate_sqlite_header_size_state, database_file_path, inspect_database,
+    SqliteHeaderSizeStateV1,
 };
 use crate::ui::manage_connections::update_file_path_display;
 use crate::ui::blueprint::manage_connections::sqlite_table_list::{
@@ -38,6 +39,10 @@ mod imp {
         pub file_path_display: TemplateChild<gtk::Label>,
         #[template_child]
         pub file_size_value: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub file_size_spinner: TemplateChild<gtk::Spinner>,
+        #[template_child]
+        pub file_size_error: TemplateChild<gtk::Label>,
         #[template_child]
         pub tables_host: TemplateChild<gtk::Box>,
         pub table_list: RefCell<Option<AkhSqliteTableList>>,
@@ -102,12 +107,9 @@ impl AkhSqliteConnectionDisplay {
 
         let database_path = database_file_path(profile).unwrap_or_default();
         update_file_path_display(imp.file_path_display.upcast_ref(), &database_path);
+        self.set_header_size_state(calculate_sqlite_header_size_state(profile, false));
         if let Some(table_list) = imp.table_list.borrow().as_ref() {
-            update_sqlite_summary_sections(
-                imp.file_size_value.upcast_ref(),
-                table_list,
-                &database_path,
-            );
+            update_sqlite_table_section(table_list, &database_path);
         }
     }
 
@@ -141,6 +143,16 @@ impl AkhSqliteConnectionDisplay {
         &self.imp().file_size_value
     }
 
+    /// Returns the file size spinner for testing.
+    pub(crate) fn file_size_spinner(&self) -> &gtk::Spinner {
+        &self.imp().file_size_spinner
+    }
+
+    /// Returns the file size error label for testing.
+    pub(crate) fn file_size_error(&self) -> &gtk::Label {
+        &self.imp().file_size_error
+    }
+
     /// Returns the reusable SQLite table list widget for testing.
     pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
         self.imp().table_list.borrow().clone()
@@ -149,6 +161,39 @@ impl AkhSqliteConnectionDisplay {
     /// Returns the host box that contains the reusable table list widget.
     pub(crate) fn tables_host(&self) -> &gtk::Box {
         &self.imp().tables_host
+    }
+
+    /// Sets the header size widgets to the requested state.
+    pub(crate) fn set_header_size_state(&self, state: SqliteHeaderSizeStateV1) {
+        let imp = self.imp();
+        imp.file_size_value.set_visible(false);
+        imp.file_size_spinner.set_visible(false);
+        imp.file_size_spinner.stop();
+        imp.file_size_error.set_visible(false);
+        imp.file_size_error.set_tooltip_text(None::<&str>);
+        imp.file_size_error.set_text("");
+        imp.file_size_error.remove_css_class("error");
+
+        match state {
+            SqliteHeaderSizeStateV1::Missing => {
+                imp.file_size_value.set_text("-");
+                imp.file_size_value.set_visible(true);
+            }
+            SqliteHeaderSizeStateV1::Loading => {
+                imp.file_size_spinner.set_visible(true);
+                imp.file_size_spinner.start();
+            }
+            SqliteHeaderSizeStateV1::Ready(text) => {
+                imp.file_size_value.set_text(&text);
+                imp.file_size_value.set_visible(true);
+            }
+            SqliteHeaderSizeStateV1::Error(message) => {
+                imp.file_size_error.set_text("Error");
+                imp.file_size_error.set_tooltip_text(Some(message.as_str()));
+                imp.file_size_error.add_css_class("error");
+                imp.file_size_error.set_visible(true);
+            }
+        }
     }
 }
 
@@ -172,14 +217,9 @@ fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
     false
 }
 
-/// Updates the SQLite top summary file size and tables sections.
-fn update_sqlite_summary_sections(
-    file_size_value: &gtk::Label,
-    table_list: &AkhSqliteTableList,
-    database_path: &str,
-) {
+/// Updates the SQLite top summary table section without touching the header state.
+fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &str) {
     if database_path.trim().is_empty() {
-        file_size_value.set_text("-");
         table_list.set_rows(Vec::new(), 0);
         table_list.set_error_message(None);
         return;
@@ -187,7 +227,6 @@ fn update_sqlite_summary_sections(
 
     match inspect_database(database_path) {
         Ok(summary) => {
-            file_size_value.set_text(&human_readable_file_size(summary.file_size_bytes));
             let rows = summary
                 .sampled_tables
                 .iter()
@@ -197,7 +236,6 @@ fn update_sqlite_summary_sections(
             table_list.set_error_message(None);
         }
         Err(error) => {
-            file_size_value.set_text("-");
             table_list.set_rows(Vec::new(), 0);
             table_list.set_error_message(Some(&error));
         }
@@ -207,6 +245,7 @@ fn update_sqlite_summary_sections(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::manage_connections::sqlite::human_readable_file_size;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
     use rusqlite::Connection;
     use std::fs;
@@ -300,6 +339,18 @@ mod tests {
                 == human_readable_file_size(summary.file_size_bytes),
             "The file size row should show the inspected SQLite file size."
         );
+        assert!(
+            widget.file_size_value().is_visible(),
+            "The file size value should be visible in the ready state."
+        );
+        assert!(
+            !widget.file_size_spinner().is_visible(),
+            "The spinner should be hidden in the ready state."
+        );
+        assert!(
+            !widget.file_size_error().is_visible(),
+            "The error label should be hidden in the ready state."
+        );
         let table_list = widget
             .table_list()
             .expect("The SQLite display should create a reusable table list widget.");
@@ -330,6 +381,85 @@ mod tests {
         assert!(
             !widget_contains_edit_control(widget.upcast_ref()),
             "The display widget should not contain editable entry or button controls."
+        );
+
+        widget.set_header_size_state(SqliteHeaderSizeStateV1::Missing);
+        assert_eq!(
+            widget.file_size_value().text().to_string(),
+            "-",
+            "The missing state should show a dash."
+        );
+        assert!(widget.file_size_value().is_visible(), "The missing state should show the value label.");
+        assert!(
+            !widget.file_size_spinner().is_visible(),
+            "The missing state should hide the spinner."
+        );
+        assert!(
+            !widget.file_size_error().is_visible(),
+            "The missing state should hide the error label."
+        );
+
+        widget.set_header_size_state(SqliteHeaderSizeStateV1::Loading);
+        assert!(
+            widget.file_size_spinner().is_visible(),
+            "The loading state should show the spinner."
+        );
+        assert!(
+            !widget.file_size_value().is_visible(),
+            "The loading state should hide the value label."
+        );
+        assert!(
+            !widget.file_size_error().is_visible(),
+            "The loading state should hide the error label."
+        );
+
+        widget.set_header_size_state(SqliteHeaderSizeStateV1::Ready(String::from("2.0 MB")));
+        assert_eq!(
+            widget.file_size_value().text().to_string(),
+            "2.0 MB",
+            "The ready state should show the formatted size text."
+        );
+        assert!(
+            widget.file_size_value().is_visible(),
+            "The ready state should show the value label."
+        );
+        assert!(
+            !widget.file_size_spinner().is_visible(),
+            "The ready state should hide the spinner."
+        );
+        assert!(
+            !widget.file_size_error().is_visible(),
+            "The ready state should hide the error label."
+        );
+
+        widget.set_header_size_state(SqliteHeaderSizeStateV1::Error(String::from(
+            "Unable to access /tmp/sample.sqlite: permission denied",
+        )));
+        assert_eq!(
+            widget.file_size_error().text().to_string(),
+            "Error",
+            "The error state should show the short error label."
+        );
+        assert_eq!(
+            widget.file_size_error().tooltip_text().as_deref(),
+            Some("Unable to access /tmp/sample.sqlite: permission denied"),
+            "The error state should expose the full error message in a tooltip."
+        );
+        assert!(
+            widget.file_size_error().has_css_class("error"),
+            "The error state should use the dangerous error styling."
+        );
+        assert!(
+            widget.file_size_error().is_visible(),
+            "The error state should show the error label."
+        );
+        assert!(
+            !widget.file_size_value().is_visible(),
+            "The error state should hide the value label."
+        );
+        assert!(
+            !widget.file_size_spinner().is_visible(),
+            "The error state should hide the spinner."
         );
 
         let _ = fs::remove_file(profile.fields[0].value.as_str());

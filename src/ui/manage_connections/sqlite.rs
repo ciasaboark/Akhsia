@@ -28,6 +28,19 @@ pub(crate) struct SqliteDatabaseSummary {
     pub(crate) total_table_count: usize,
 }
 
+/// Describes the header size state shared by the SQLite display and editor widgets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SqliteHeaderSizeStateV1 {
+    /// No database file has been selected yet.
+    Missing,
+    /// The header size is being calculated.
+    Loading,
+    /// The file size is available and ready for display.
+    Ready(String),
+    /// The file size calculation failed.
+    Error(String),
+}
+
 /// Stores one sampled SQLite table entry for summary rendering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SqliteTableSummary {
@@ -153,6 +166,39 @@ pub(crate) fn database_file_path(profile: &ConnectionProfile) -> Option<String> 
         .find(|field| field.key == "database_file")
         .map(|field| field.value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Calculates the header size state for a profile without touching the table list logic.
+pub(crate) fn calculate_sqlite_header_size_state(
+    profile: &ConnectionProfile,
+    loading: bool,
+) -> SqliteHeaderSizeStateV1 {
+    let database_path = database_file_path(profile).unwrap_or_default();
+    calculate_sqlite_header_size_state_for_path(&database_path, loading)
+}
+
+/// Calculates the header size state from a database-file path.
+pub(crate) fn calculate_sqlite_header_size_state_for_path(
+    database_path: &str,
+    loading: bool,
+) -> SqliteHeaderSizeStateV1 {
+    if database_path.trim().is_empty() {
+        return SqliteHeaderSizeStateV1::Missing;
+    }
+
+    if loading {
+        return SqliteHeaderSizeStateV1::Loading;
+    }
+
+    match fs::metadata(database_path) {
+        Ok(metadata) if metadata.is_file() => {
+            SqliteHeaderSizeStateV1::Ready(human_readable_file_size(metadata.len()))
+        }
+        Ok(_) => SqliteHeaderSizeStateV1::Error(format!("{database_path} is not a file.")),
+        Err(error) => SqliteHeaderSizeStateV1::Error(format!(
+            "Unable to access {database_path}: {error}"
+        )),
+    }
 }
 
 /// Refreshes the SQLite validation and metadata text shown below a selected path.
