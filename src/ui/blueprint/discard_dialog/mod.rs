@@ -116,6 +116,15 @@ impl AkhDiscardDialogContent {
         self.imp().description_label.get_visible()
     }
 
+    /// Returns the current description text when the description row is visible.
+    pub(crate) fn description_text(&self) -> Option<String> {
+        if self.imp().description_label.get_visible() {
+            Some(self.imp().description_label.text().to_string())
+        } else {
+            None
+        }
+    }
+
     /// Sets the main message body text.
     pub(crate) fn set_message_text(&self, message: &str) {
         self.imp().message_label.set_text(message);

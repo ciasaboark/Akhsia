@@ -63,3 +63,11 @@ If verification cannot be made to pass without going beyond the current ticket, 
 Create one reusable Blueprint-backed alert dialog component that can host simple Pango-markup messages or caller-supplied custom body widgets, and that can add, remove, and reassign cancel, primary, and secondary footer buttons.
 
 - [x] `tickets/1a-create-reusable-alert-dialog.md`
+
+### Milestone 2: Convert destructive confirmations to the discard dialog
+
+Replace the remaining delete confirmation dialogs with the existing reusable discard dialog so destructive actions share the same warning and button behavior.
+
+- [x] `tickets/2a-convert-manage-connections-delete-confirmation.md`
+- [ ] `tickets/2b-convert-manage-prompts-delete-confirmation.md`
+- [ ] `tickets/2c-convert-query-delete-confirmation.md`
