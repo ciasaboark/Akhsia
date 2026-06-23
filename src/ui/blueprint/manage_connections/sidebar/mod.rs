@@ -102,10 +102,20 @@ impl AkhConnectionSidebar {
         self.rebuild_connection_rows();
     }
 
-    /// Updates the selected connection id and rebuilds the rows.
+    /// Updates the selected connection id and toggles row styling in place.
+    ///
+    /// This method does not rebuild the row list. It only updates the stored
+    /// selected id and moves the selected CSS class to the matching row widget.
+    /// Keeping row widgets alive across selection changes is required so that
+    /// the first click of a double-click sequence does not destroy the widget
+    /// before the second click lands.
     pub(crate) fn set_selected_connection_id(&self, selected_connection_id: Option<u64>) {
-        self.imp().selected_connection_id.set(selected_connection_id);
-        self.rebuild_connection_rows();
+        let resolved = {
+            let profiles = self.imp().connection_profiles.borrow();
+            resolve_selected_connection_id(&profiles, selected_connection_id)
+        };
+        self.imp().selected_connection_id.set(resolved);
+        self.update_row_selection_in_place();
     }
 
     /// Connects the import button to the supplied callback.
@@ -202,6 +212,9 @@ impl AkhConnectionSidebar {
     }
 
     /// Rebuilds the visible list rows from the current sidebar state.
+    ///
+    /// Call this only when the underlying profile list changes (add, delete, import).
+    /// Do not call this for selection-only updates; use `set_selected_connection_id` instead.
     fn rebuild_connection_rows(&self) {
         clear_children(self.imp().list_box.upcast_ref());
 
@@ -231,6 +244,30 @@ impl AkhConnectionSidebar {
             });
 
             self.imp().list_box.append(&row);
+        }
+    }
+
+    /// Updates the selected CSS class on existing row widgets without rebuilding the list.
+    ///
+    /// Iterates over the current row children and toggles the selected styling
+    /// so only the row matching the stored selected id carries the CSS class.
+    /// This keeps row widgets alive across selection changes, which is required
+    /// for double-click detection to complete on the same widget instance.
+    fn update_row_selection_in_place(&self) {
+        let selected_id = self.imp().selected_connection_id.get();
+        let profiles = self.imp().connection_profiles.borrow();
+
+        let mut child = self.imp().list_box.first_child();
+        let mut profile_iter = profiles.iter();
+
+        while let Some(widget) = child {
+            if let Some(row) = widget.downcast_ref::<AkhConnectionListRow>() {
+                if let Some(profile) = profile_iter.next() {
+                    let is_selected = selected_id == Some(profile.id);
+                    row.set_selected(is_selected);
+                }
+            }
+            child = widget.next_sibling();
         }
     }
 }
@@ -409,6 +446,84 @@ mod tests {
             edit_requested.get(),
             1,
             "Double-clicking a sidebar row should emit one edit request."
+        );
+    }
+
+    /// Verifies that changing the selected connection id only toggles styling in place
+    /// and does not destroy and recreate the row widgets.
+    #[test]
+    fn set_selected_connection_id_updates_row_selection_without_rebuilding_rows() {
+        if !gtk::is_initialized() {
+            gtk::init().unwrap();
+        }
+
+        let profiles = sample_connection_profiles();
+        let sidebar = AkhConnectionSidebar::new(&profiles, Some(11));
+
+        // Capture the original row widget instances before changing selection.
+        let child1 = sidebar
+            .list_box()
+            .first_child()
+            .expect("The sidebar should render at least one connection row.");
+        let row1 = child1
+            .downcast_ref::<AkhConnectionListRow>()
+            .expect("The first sidebar child should be a connection list row.");
+
+        let child2 = child1.next_sibling()
+            .expect("The sidebar should render at least two connection rows.");
+        let row2 = child2
+            .downcast_ref::<AkhConnectionListRow>()
+            .expect("The second sidebar child should be a connection list row.");
+
+        // Record the memory addresses of the original row widgets.
+        let row1_ptr = row1.as_ptr();
+        let row2_ptr = row2.as_ptr();
+
+        // Initially row 1 (id=11) should be selected, row 2 should not.
+        assert!(
+            row1.has_css_class("selected-connection-row"),
+            "The first row should carry the selected CSS class initially."
+        );
+        assert!(
+            !row2.has_css_class("selected-connection-row"),
+            "The second row should not carry the selected CSS class initially."
+        );
+
+        // Change selection to the second profile (id=12).
+        sidebar.set_selected_connection_id(Some(12));
+
+        // Verify the same widget instances still exist (not rebuilt).
+        let new_child1 = sidebar
+            .list_box()
+            .first_child()
+            .expect("The sidebar should still render at least one connection row after selection change.");
+        let new_row1 = new_child1
+            .downcast_ref::<AkhConnectionListRow>()
+            .expect("The first sidebar child should still be a connection list row.");
+
+        let new_child2 = new_child1.next_sibling()
+            .expect("The sidebar should still render at least two connection rows after selection change.");
+        let new_row2 = new_child2
+            .downcast_ref::<AkhConnectionListRow>()
+            .expect("The second sidebar child should still be a connection list row.");
+
+        assert_eq!(
+            new_row1.as_ptr(), row1_ptr,
+            "The first row widget should be the same instance after selection change."
+        );
+        assert_eq!(
+            new_row2.as_ptr(), row2_ptr,
+            "The second row widget should be the same instance after selection change."
+        );
+
+        // Verify the selected CSS class moved to the newly selected row.
+        assert!(
+            !new_row1.has_css_class("selected-connection-row"),
+            "The first row should no longer carry the selected CSS class."
+        );
+        assert!(
+            new_row2.has_css_class("selected-connection-row"),
+            "The second row should now carry the selected CSS class."
         );
     }
 }
