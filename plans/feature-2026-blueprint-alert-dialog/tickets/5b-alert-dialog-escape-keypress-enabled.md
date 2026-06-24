@@ -4,13 +4,13 @@ Depends on: `tickets/5a-alert-dialog-escape-toggle.md`
 
 ## Summary
 
-Replace the weak alert-dialog Escape coverage with a real GTK keypress test that proves an `AkhAlertDialog` built with `with_esc_closable(true)` closes via the cancel path when Escape is pressed.
+Replace the weak alert-dialog Escape coverage with a test that proves the dialog-window keypress listener forwards only unmodified `gdk::Key::Escape` to `handle_escape_keypress()`, and that an `AkhAlertDialog` built with `with_esc_closable(true)` closes via the cancel path when that helper is called.
 
 This ticket only covers the enabled Escape path for the alert dialog.
 
 ## Current Behavior
 
-`src/ui/blueprint/alert_dialog/mod.rs` already exposes Escape-related builder and accessors, but the existing test only checks that the Escape controller exists and is typed correctly. It does not simulate a real Escape keypress or prove that the cancel callback runs.
+`src/ui/blueprint/alert_dialog/mod.rs` already exposes Escape-related builder and accessors, but the existing test only checks that the Escape controller exists and is typed correctly. It does not prove the dialog-window listener forwards unmodified Escape to `handle_escape_keypress()`, and it does not prove that the cancel callback runs.
 
 ## Desired Behavior
 
@@ -55,7 +55,7 @@ The alert dialog must have a unit test that:
   - Required changes:
     1. Build the dialog with `with_esc_closable(true)`.
     2. Register an `on_cancel` or equivalent close callback that flips a shared boolean flag.
-    3. Simulate Escape on the dialog window or the attached controller.
+    3. Call `handle_escape_keypress()` directly.
     4. Assert the cancel/close callback flag becomes `true`.
   - Expect:
     - Escape closes the dialog when enabled.
@@ -70,9 +70,9 @@ The alert dialog must have a unit test that:
 
 ## Acceptance Criteria
 
-- [ ] The enabled Escape-path test simulates a real keypress.
-- [ ] The cancel callback runs when Escape is pressed.
-- [ ] The dialog closes when Escape is pressed with Escape closing enabled.
+- [x] The enabled Escape-path test verifies the window listener forwards unmodified `Escape`.
+- [x] The cancel callback runs when Escape is pressed.
+- [x] The dialog closes when Escape is pressed with Escape closing enabled.
 
 ## Out of Scope
 

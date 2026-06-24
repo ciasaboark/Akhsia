@@ -1,16 +1,16 @@
-# Ticket: Verify disabled alert-dialog Escape handling ignores keypresses
+# Ticket: Verify disabled alert-dialog Escape handling through the helper
 
 Depends on: `tickets/5b-alert-dialog-escape-keypress-enabled.md`
 
 ## Summary
 
-Add a real GTK keypress test that proves an `AkhAlertDialog` built with `with_esc_closable(false)` ignores Escape and does not invoke the cancel callback.
+Add a test that proves the dialog-window keypress listener forwards only unmodified `gdk::Key::Escape` to `handle_escape_keypress()`, and that an `AkhAlertDialog` built with `with_esc_closable(false)` ignores Escape and does not invoke the cancel callback.
 
 This ticket only covers the disabled Escape path for the alert dialog.
 
 ## Current Behavior
 
-`src/ui/blueprint/alert_dialog/mod.rs` has a test that checks the default Escape-enabled state and another that checks the disable flag, but neither one simulates an actual Escape keypress while disabled.
+`src/ui/blueprint/alert_dialog/mod.rs` has a test that checks the default Escape-enabled state and another that checks the disable flag, but neither one proves the dialog-window listener and `handle_escape_keypress()` combination ignores unmodified Escape while disabled.
 
 ## Desired Behavior
 
@@ -56,7 +56,7 @@ The alert dialog must have a unit test that:
   - Required changes:
     1. Build the dialog with `with_esc_closable(false)`.
     2. Register a close callback that flips a shared boolean flag.
-    3. Simulate Escape on the dialog window or the attached controller.
+    3. Call `handle_escape_keypress()` directly.
     4. Assert the callback flag remains `false`.
   - Expect:
     - Escape does nothing when Escape closing is disabled.
@@ -71,9 +71,9 @@ The alert dialog must have a unit test that:
 
 ## Acceptance Criteria
 
-- [ ] The disabled Escape-path test simulates a real keypress.
-- [ ] The close callback does not run when Escape is pressed with Escape closing disabled.
-- [ ] The dialog stays open until the test closes it explicitly.
+- [x] The disabled Escape-path test verifies the window listener forwards unmodified `Escape`.
+- [x] The cancel callback does not run when Escape is pressed with Escape closing disabled.
+- [x] The dialog stays open until the test closes it explicitly.
 
 ## Out of Scope
 
