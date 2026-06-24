@@ -104,3 +104,10 @@ Replace the remaining simple hand-built dialogs with the reusable discard and al
 - [x] `tickets/6c-convert-page-size-conversion-warning.md`
 - [x] `tickets/6d-convert-unit-system-conversion-warning.md`
 - [x] `tickets/6e-convert-validation-choice-dialog.md`
+
+### Milestone 7: Remediate reusable dialog regressions
+
+Fix the remaining behavior gaps in the reusable dialog wrappers before treating this plan as complete.
+
+- [x] `tickets/7a-close-alert-dialog-after-actions.md`
+- [ ] `tickets/7b-normalize-escape-listener-contract.md`

@@ -31,11 +31,35 @@ enum AlertButtonRole {
         button: gtk::Button,
         /// The callback invoked when the button is clicked.
         callback: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+        /// Weak reference to the dialog window for closing after callback.
+        window: Option<gtk::Window>,
     }
 
 impl AlertDialogButtonState {
     /// Creates one GTK button and wires it to the supplied callback cell.
-    fn new(label: &str, style_class: Option<&str>) -> Self {
+    fn new(label: &str, style_class: Option<&str>, window: gtk::Window) -> Self {
+        let button = gtk::Button::with_label(label);
+        if let Some(style_class) = style_class {
+            button.add_css_class(style_class);
+        }
+
+        let callback: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        {
+            let callback = callback.clone();
+            let window = window.clone();
+            button.connect_clicked(move |_| {
+                if let Some(callback) = callback.borrow().as_ref() {
+                    callback();
+                }
+                window.close();
+            });
+        }
+
+        Self { button, callback, window: Some(window) }
+    }
+
+    /// Creates a button without a window reference (for tests).
+    fn new_without_window(label: &str, style_class: Option<&str>) -> Self {
         let button = gtk::Button::with_label(label);
         if let Some(style_class) = style_class {
             button.add_css_class(style_class);
@@ -51,7 +75,7 @@ impl AlertDialogButtonState {
             });
         }
 
-        Self { button, callback }
+        Self { button, callback, window: None }
     }
 
     /// Returns the GTK button for external access.
@@ -250,6 +274,7 @@ impl AkhAlertDialogContent {
         role: AlertButtonRole,
         label: &str,
         callback: F,
+        window: &gtk::Window,
     ) {
         self.remove_single_button(role);
 
@@ -258,25 +283,25 @@ impl AkhAlertDialogContent {
             AlertButtonRole::Primary => Some("suggested-action"),
             AlertButtonRole::Secondary => unreachable!("secondary buttons are handled separately"),
         };
-        let state = AlertDialogButtonState::new(label, style_class);
+        let state = AlertDialogButtonState::new(label, style_class, window.clone());
         state.set_callback(callback);
         self.single_button_host(role).append(&state.button());
         self.single_button_slot(role).replace(Some(state));
     }
 
     /// Installs or replaces the cancel button.
-    pub(crate) fn set_cancel_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
-        self.set_single_button(AlertButtonRole::Cancel, label, callback);
+    pub(crate) fn set_cancel_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+        self.set_single_button(AlertButtonRole::Cancel, label, callback, window);
     }
 
     /// Installs or replaces the primary button.
-    pub(crate) fn set_primary_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
-        self.set_single_button(AlertButtonRole::Primary, label, callback);
+    pub(crate) fn set_primary_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+        self.set_single_button(AlertButtonRole::Primary, label, callback, window);
     }
 
     /// Appends one secondary button in reverse-add visual order.
-    pub(crate) fn add_secondary_button<F: Fn() + 'static>(&self, label: &str, callback: F) {
-        let state = AlertDialogButtonState::new(label, None);
+    pub(crate) fn add_secondary_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+        let state = AlertDialogButtonState::new(label, None, window.clone());
         state.set_callback(callback);
         self.secondary_host().prepend(&state.button());
         self.imp().secondary_buttons.borrow_mut().insert(0, state);
@@ -428,7 +453,7 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.set_cancel_button(label.as_ref(), callback);
+        self.content.set_cancel_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -438,7 +463,7 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.set_primary_button(label.as_ref(), callback);
+        self.content.set_primary_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -448,7 +473,7 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.add_secondary_button(label.as_ref(), callback);
+        self.content.add_secondary_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -678,6 +703,45 @@ mod tests {
         assert_eq!(cancel_clicked.get(), 10);
         assert_eq!(primary_clicked.get(), 10);
         assert_eq!(replacement_clicked.get(), 1);
+    }
+
+    /// Verifies that clicking any action button closes the dialog window.
+    #[gtk::test]
+    fn button_clicks_close_the_dialog_window() {
+        let dialog = AkhAlertDialog::new()
+            .with_cancel_button("Cancel", || {})
+            .with_primary_button("Primary", || {})
+            .add_secondary_button("Secondary", || {});
+
+        // Verify buttons exist
+        assert!(dialog.content().cancel_button().is_some());
+        assert!(dialog.content().primary_button().is_some());
+        assert_eq!(dialog.content().secondary_buttons().len(), 1);
+
+        // Click each button and verify the dialog closes
+        let cancel_button = dialog.content().cancel_button().unwrap();
+        cancel_button.emit_clicked();
+        assert!(!dialog.window().is_visible(), "Cancel button click should close the dialog");
+
+        // Re-add buttons for next test
+        let dialog = AkhAlertDialog::new()
+            .with_cancel_button("Cancel", || {})
+            .with_primary_button("Primary", || {})
+            .add_secondary_button("Secondary", || {});
+
+        let primary_button = dialog.content().primary_button().unwrap();
+        primary_button.emit_clicked();
+        assert!(!dialog.window().is_visible(), "Primary button click should close the dialog");
+
+        // Re-add buttons for next test
+        let dialog = AkhAlertDialog::new()
+            .with_cancel_button("Cancel", || {})
+            .with_primary_button("Primary", || {})
+            .add_secondary_button("Secondary", || {});
+
+        let secondary_button = dialog.content().secondary_buttons().first().unwrap().clone();
+        secondary_button.emit_clicked();
+        assert!(!dialog.window().is_visible(), "Secondary button click should close the dialog");
     }
 
     /// Verifies the Escape controller is owned by the dialog wrapper when enabled.
