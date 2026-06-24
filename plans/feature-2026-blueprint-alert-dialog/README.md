@@ -91,7 +91,7 @@ Replace the weak error-dialog Escape coverage with tests that simulate real Esca
 
 Give the reusable alert dialog the same opt-in Escape-to-close behavior as the error dialog, defaulting to disabled and covering both the enabled and disabled keypress paths with unit tests.
 
-- [ ] `tickets/5a-alert-dialog-escape-toggle.md`
+- [x] `tickets/5a-alert-dialog-escape-toggle.md`
 - [ ] `tickets/5b-alert-dialog-escape-keypress-enabled.md`
 - [ ] `tickets/5c-alert-dialog-escape-keypress-disabled.md`
 
