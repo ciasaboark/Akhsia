@@ -71,3 +71,36 @@ Replace the remaining delete confirmation dialogs with the existing reusable dis
 - [x] `tickets/2a-convert-manage-connections-delete-confirmation.md`
 - [x] `tickets/2b-convert-manage-prompts-delete-confirmation.md`
 - [x] `tickets/2c-convert-query-delete-confirmation.md`
+
+### Milestone 3: Make discard-dialog Escape closing opt-in
+
+Add an explicit builder flag for Escape-to-close on the discard dialog, verify the Escape listener actually closes the dialog when enabled, and update the current discard-dialog callers to opt in.
+
+- [ ] `tickets/3a-discard-dialog-escape-toggle.md`
+- [ ] `tickets/3b-fix-discard-dialog-escape-behavior.md`
+- [ ] `tickets/3c-enable-discard-dialog-escape-call-sites.md`
+
+### Milestone 4: Strengthen error-dialog Escape tests
+
+Replace the weak error-dialog Escape coverage with tests that simulate real Escape keypresses, so the enabled and disabled states are both proven in practice.
+
+- [ ] `tickets/4a-error-dialog-escape-keypress-enabled.md`
+- [ ] `tickets/4b-error-dialog-escape-keypress-disabled.md`
+
+### Milestone 5: Add optional Escape closing to the alert dialog
+
+Give the reusable alert dialog the same opt-in Escape-to-close behavior as the error dialog, defaulting to disabled and covering both the enabled and disabled keypress paths with unit tests.
+
+- [ ] `tickets/5a-alert-dialog-escape-toggle.md`
+- [ ] `tickets/5b-alert-dialog-escape-keypress-enabled.md`
+- [ ] `tickets/5c-alert-dialog-escape-keypress-disabled.md`
+
+### Milestone 6: Convert remaining simple dialogs to reusable wrappers
+
+Replace the remaining simple hand-built dialogs with the reusable discard and alert dialogs, one conversion per ticket.
+
+- [ ] `tickets/6a-convert-page-set-delete-dialog.md`
+- [ ] `tickets/6b-convert-missing-connection-warning.md`
+- [ ] `tickets/6c-convert-page-size-conversion-warning.md`
+- [ ] `tickets/6d-convert-unit-system-conversion-warning.md`
+- [ ] `tickets/6e-convert-validation-choice-dialog.md`
