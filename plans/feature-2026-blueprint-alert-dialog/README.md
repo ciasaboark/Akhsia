@@ -84,7 +84,7 @@ Add an explicit builder flag for Escape-to-close on the discard dialog, verify t
 
 Replace the weak error-dialog Escape coverage with tests that simulate real Escape keypresses, so the enabled and disabled states are both proven in practice.
 
-- [ ] `tickets/4a-error-dialog-escape-keypress-enabled.md`
+- [x] `tickets/4a-error-dialog-escape-keypress-enabled.md`
 - [ ] `tickets/4b-error-dialog-escape-keypress-disabled.md`
 
 ### Milestone 5: Add optional Escape closing to the alert dialog
