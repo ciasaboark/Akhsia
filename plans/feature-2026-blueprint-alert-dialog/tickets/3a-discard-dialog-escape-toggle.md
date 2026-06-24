@@ -18,11 +18,12 @@ This ticket only changes the discard-dialog component itself. It does not update
 
 The dialog must:
 
-- default to not installing an Escape key controller
 - expose a builder method named `with_esc_closable(bool)`
-- install the Escape controller only when Escape closing is enabled
-- return `None` from the Escape-controller accessor when Escape closing is disabled
+- keep the Escape key controller attached to the dialog window wrapper at all times
+- call `handle_escape_keypress()` from the controller only when the pressed key is unmodified `gdk::Key::Escape`
 - keep the existing cancel/discard/save button behavior unchanged
+
+The dialog window wrapper must always own the keypress listener. The listener must be attached to the dialog window wrapper itself, not to the Blueprint content widget. In the controller's `key-pressed` callback, the code must check that the pressed key is `gdk::Key::Escape` and that the modifier state is empty, then call `handle_escape_keypress()`. The `handle_escape_keypress()` method must be the only place that decides whether Escape is ignored or routed through the cancel path based on `with_esc_closable(...)`.
 
 ## Implementation Inventory
 
@@ -31,8 +32,9 @@ The dialog must:
 - `src/ui/blueprint/discard_dialog/mod.rs`
   1. Add an `esc_closable` state flag to the discard dialog content widget.
   2. Add a builder method named `with_esc_closable(bool)` on `AkhDiscardDialog`.
-  3. Change the dialog constructor so it only installs the Escape controller when the flag is enabled.
-  4. Preserve the existing cancel callback path and the existing default button configuration.
+  3. Install the keypress listener on the dialog window wrapper itself.
+  4. Make the listener callback call `handle_escape_keypress()` only for unmodified `gdk::Key::Escape`.
+  5. Preserve the existing cancel callback path and the existing default button configuration.
 
 ### Types, Classes, and Functions
 
@@ -45,6 +47,7 @@ The dialog must:
   - Required changes:
     1. Store whether Escape closing is enabled.
     2. Expose an internal setter and getter for that state.
+    3. Expose any internal helper needed so `handle_escape_keypress()` can decide whether to ignore or cancel.
   - Behavior to preserve:
     - The content still owns the cancel, discard, and save buttons.
 
@@ -54,7 +57,7 @@ The dialog must:
   - New signature: unchanged
   - Required changes:
     1. Add `with_esc_closable(bool)` as a fluent builder method.
-    2. Only install the Escape key controller when Escape closing is enabled.
+    2. Install the Escape key controller on the dialog window wrapper.
     3. Leave the rest of the builder API unchanged.
   - Behavior to preserve:
     - The cancel, discard, and save callbacks still work the same way.
@@ -68,11 +71,13 @@ The dialog must:
   - New test name: `escape_controller_is_owned_by_the_dialog_wrapper_when_enabled`
   - Test type: unit
   - Required changes:
-    1. Build one dialog with the default settings and assert that the Escape controller is absent.
-    2. Build a second dialog with `with_esc_closable(true)` and assert that the Escape controller is installed.
+    1. Build one dialog with the default settings and assert that the Escape controller is installed on the dialog window wrapper.
+    2. Build a second dialog with `with_esc_closable(true)` and assert that the controller remains installed on the dialog window wrapper.
+    3. In the enabled-path test, call `handle_escape_keypress()` directly.
   - Expect:
     - Escape closing is disabled by default.
     - Escape closing can be explicitly enabled.
+    - The enabled-path test verifies the same cancel path through `handle_escape_keypress()`.
   - Existing behavior to preserve:
     - The cancel button remains available even when Escape closing is disabled.
 
@@ -85,11 +90,11 @@ The dialog must:
     - Construct a discard dialog with the default builder settings.
     - Register an `on_cancel` callback that flips a shared boolean flag.
   - Action:
-    - Simulate an Escape key press on the dialog window or its installed controller.
-    - Pump the GTK main loop long enough for the callback path to run.
+    - Call `handle_escape_keypress()` directly.
   - Expect:
-    - The accessor returns `None`.
+    - The controller remains attached to the dialog window wrapper.
     - The cancel callback flag remains `false`.
+    - The helper reports that Escape is ignored while Escape closing is disabled.
   - Mocks/fixtures:
     - A shared boolean flag.
   - Existing behavior to preserve:
@@ -99,10 +104,11 @@ The dialog must:
 
 1. Add a boolean state field to the discard dialog content widget that tracks whether Escape closing is enabled.
 2. Add a `with_esc_closable(bool)` builder method on `AkhDiscardDialog` and an internal helper on the content widget to set the flag.
-3. Change the dialog constructor so it no longer installs the Escape controller unconditionally.
-4. Only attach the Escape key controller when the flag is enabled.
-5. Keep the cancel button and the Escape key using the same cancel path.
-6. Update the discard-dialog tests so they assert the default-disabled and explicit-enabled states.
+3. Install the keypress listener on the dialog window wrapper.
+4. Make the listener callback call `handle_escape_keypress()` only for unmodified `gdk::Key::Escape`.
+5. Make `handle_escape_keypress()` decide whether Escape is ignored or routed through the cancel path based on `with_esc_closable(...)`.
+6. Keep the cancel button and the Escape key using the same cancel path.
+7. Update the discard-dialog tests so they assert the default-disabled and explicit-enabled states.
 
 ## Acceptance Criteria
 

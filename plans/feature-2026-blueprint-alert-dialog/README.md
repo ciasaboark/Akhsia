@@ -76,7 +76,7 @@ Replace the remaining delete confirmation dialogs with the existing reusable dis
 
 Add an explicit builder flag for Escape-to-close on the discard dialog, verify the Escape listener actually closes the dialog when enabled, and update the current discard-dialog callers to opt in.
 
-- [ ] `tickets/3a-discard-dialog-escape-toggle.md`
+- [x] `tickets/3a-discard-dialog-escape-toggle.md`
 - [ ] `tickets/3b-fix-discard-dialog-escape-behavior.md`
 - [ ] `tickets/3c-enable-discard-dialog-escape-call-sites.md`
 
