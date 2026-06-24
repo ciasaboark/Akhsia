@@ -115,3 +115,10 @@ Fix the remaining behavior gaps in the reusable dialog wrappers before treating 
 - [x] `tickets/7d-finalize-escape-listener-forwarding.md`
 - [x] `tickets/7e-align-escape-handler-with-helper.md`
 - [x] `tickets/7f-restore-discard-dialog-content.md`
+
+### Milestone 8: Fix remaining GTK test harness failures
+
+Clean up the remaining GTK unit tests that still rely on unsafe initialization patterns or that can abort the suite when run alongside other GTK tests.
+
+- [x] `tickets/8a-fix-connection-list-row-double-click-test.md`
+- [x] `tickets/8b-fix-connection-details-action-bar-test.md`

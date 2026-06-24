@@ -245,12 +245,8 @@ mod tests {
     }
 
     /// Verifies the row double-click path triggers the activation callback without changing row styling.
-    #[test]
+    #[gtk::test]
     fn forwards_double_click_activation_to_the_row_callback() {
-        if !gtk::is_initialized() {
-            gtk::init().unwrap();
-        }
-
         let profile = sample_connection_profile();
         let row = AkhConnectionListRow::new(&profile, true);
         let activation_count = Rc::new(Cell::new(0));
