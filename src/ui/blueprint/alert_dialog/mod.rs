@@ -94,6 +94,26 @@ impl AlertDialogButtonState {
     }
 }
 
+/// Returns true when the dialog should treat a key press as unmodified Escape.
+fn is_unmodified_escape(key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    key == gdk::Key::Escape && modifiers.is_empty()
+}
+
+/// Runs the shared Escape action for the alert dialog.
+fn handle_alert_escape_keypress(
+    window: &gtk::Window,
+    content: &AkhAlertDialogContent,
+    esc_closable: &Rc<RefCell<bool>>,
+) {
+    if *esc_closable.borrow() {
+        if let Some(cancel_btn) = content.cancel_button() {
+            cancel_btn.emit_clicked();
+        } else {
+            window.close();
+        }
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -362,26 +382,20 @@ impl AkhAlertDialog {
         let content = AkhAlertDialogContent::new();
         window.set_child(Some(&content));
 
-        // Store esc_closable in a RefCell so the closure can access it
         let esc_closable = Rc::new(RefCell::new(false));
-        let esc_closable_clone = esc_closable.clone();
-        
-        // Install Escape key controller unconditionally
-        let window_clone = window.clone();
-        let esc_closable_for_controller = esc_closable_clone.clone();
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
-            // Only forward unmodified Escape to handle_escape_keypress
-            if key == gdk::Key::Escape && modifiers.is_empty() {
-                // We need to call handle_escape_keypress, but we can't access self from the closure
-                // Instead, we'll check the flag and close if enabled
-                if esc_closable_for_controller.borrow().clone() {
-                    window_clone.close();
+        {
+            let window = window.clone();
+            let content = content.clone();
+            let esc_closable = esc_closable.clone();
+            key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+                if !is_unmodified_escape(key, modifiers) {
+                    return glib::Propagation::Proceed;
                 }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+                handle_alert_escape_keypress(&window, &content, &esc_closable);
+                glib::Propagation::Stop
+            });
+        }
         window.add_controller(key_controller.clone());
 
         Self { 
@@ -403,16 +417,15 @@ impl AkhAlertDialog {
     /// Handles Escape key press based on the esc_closable flag.
     /// This is the central decision point for whether Escape closes the dialog.
     pub(crate) fn handle_escape_keypress(&self) {
-        if *self.esc_closable.borrow() {
-            // Escape closing is enabled; route through cancel path
-            if let Some(cancel_btn) = self.content.cancel_button() {
-                cancel_btn.emit_clicked();
-            } else {
-                // No cancel button, just close the window
-                self.window.close();
-            }
-        }
-        // If esc_closable is false, Escape is ignored (no action taken)
+        handle_alert_escape_keypress(&self.window, &self.content, &self.esc_closable);
+    }
+
+    /// Returns true when the supplied key press should be forwarded to Escape handling.
+    pub(crate) fn should_forward_escape_keypress(
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> bool {
+        is_unmodified_escape(key, modifiers)
     }
 
     /// Returns whether Escape closing is currently enabled.
@@ -754,9 +767,22 @@ mod tests {
         assert!(!dialog.window().is_visible(), "Secondary button click should close the dialog");
     }
 
-    /// Verifies the Escape controller is installed and esc_closable flag works.
+    /// Verifies the Escape controller forwards only unmodified Escape and esc_closable flag works.
     #[gtk::test]
     fn escape_controller_is_installed_and_esc_closable_flag_works() {
+        assert!(
+            AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            "Unmodified Escape should be forwarded to Escape handling."
+        );
+        assert!(
+            !AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            "Modified Escape should not be forwarded to Escape handling."
+        );
+        assert!(
+            !AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            "Non-Escape keys should not be forwarded to Escape handling."
+        );
+
         // Test with default settings (Escape closing disabled)
         let dialog_default = AkhAlertDialog::new();
         assert!(

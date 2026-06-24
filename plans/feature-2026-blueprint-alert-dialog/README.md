@@ -113,3 +113,5 @@ Fix the remaining behavior gaps in the reusable dialog wrappers before treating 
 - [x] `tickets/7b-normalize-escape-listener-contract.md`
 - [x] `tickets/7c-strengthen-alert-dialog-close-test.md`
 - [x] `tickets/7d-finalize-escape-listener-forwarding.md`
+- [x] `tickets/7e-align-escape-handler-with-helper.md`
+- [x] `tickets/7f-restore-discard-dialog-content.md`

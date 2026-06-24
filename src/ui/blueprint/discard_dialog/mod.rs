@@ -12,6 +12,21 @@ const DEFAULT_DESCRIPTION: &str = "You have unsaved changes that will be lost if
 const DEFAULT_WINDOW_WIDTH: i32 = 460;
 const DEFAULT_WINDOW_HEIGHT: i32 = 240;
 
+/// Returns true when the dialog should treat a key press as unmodified Escape.
+fn is_unmodified_escape(key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    key == gdk::Key::Escape && modifiers.is_empty()
+}
+
+/// Runs the shared Escape action for the discard dialog.
+fn handle_discard_escape_keypress(
+    content: &AkhDiscardDialogContent,
+    esc_closable: &std::rc::Rc<std::cell::RefCell<bool>>,
+) {
+    if *esc_closable.borrow() {
+        content.emit_cancel_clicked();
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -235,27 +250,23 @@ impl AkhDiscardDialog {
         let content = AkhDiscardDialogContent::new();
         content.set_description_text(Some(DEFAULT_DESCRIPTION));
         content.set_message_text(&message.into());
+        window.set_child(Some(&content));
 
         // Store esc_closable in a RefCell so the closure can access it
         let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(false));
-        let esc_closable_clone = esc_closable.clone();
-        
         // Install Escape key controller unconditionally
-        let cancel_button = content.cancel_button().clone();
-        let esc_closable_for_controller = esc_closable_clone.clone();
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
-            // Only forward unmodified Escape
-            if key == gdk::Key::Escape && modifiers.is_empty() {
-                // Check if escape closing is enabled
-                if esc_closable_for_controller.borrow().clone() {
-                    cancel_button.emit_clicked();
-                    return glib::Propagation::Stop;
-                }
+        {
+            let content = content.clone();
+            let esc_closable = esc_closable.clone();
+            key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+            if is_unmodified_escape(key, modifiers) {
+                    handle_discard_escape_keypress(&content, &esc_closable);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
-        });
+            });
+        }
         window.add_controller(key_controller.clone());
 
         let dialog = Self { 
@@ -278,11 +289,7 @@ impl AkhDiscardDialog {
     /// Handles Escape key press based on the esc_closable flag.
     /// This is the central decision point for whether Escape closes the dialog.
     pub(crate) fn handle_escape_keypress(&self) {
-        if *self.esc_closable.borrow() {
-            // Escape closing is enabled; route through cancel path
-            self.content.emit_cancel_clicked();
-        }
-        // If esc_closable is false, Escape is ignored (no action taken)
+        handle_discard_escape_keypress(&self.content, &self.esc_closable);
     }
 
     /// Returns whether Escape closing is currently enabled.
@@ -410,6 +417,14 @@ impl AkhDiscardDialog {
     pub(crate) fn escape_key_ctl(&self) -> &gtk::EventControllerKey {
         &self.escape_key_ctl_opt
     }
+
+    /// Returns true when the supplied key press should be forwarded to Escape handling.
+    pub(crate) fn should_forward_escape_keypress(
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> bool {
+        is_unmodified_escape(key, modifiers)
+    }
 }
 
 #[cfg(test)]
@@ -433,6 +448,10 @@ mod tests {
         assert!(
             dialog.content().is_description_visible(),
             "The description should be visible by default."
+        );
+        assert!(
+            dialog.window().child().is_some(),
+            "The discard dialog window should own the Blueprint content widget."
         );
         assert_eq!(
             dialog.content().message_text(),
@@ -486,6 +505,19 @@ mod tests {
         assert!(
             dialog_enabled.is_esc_closable(),
             "Escape closing should be enabled when with_esc_closable(true) is called."
+        );
+
+        assert!(
+            AkhDiscardDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            "Unmodified Escape should be forwarded to Escape handling."
+        );
+        assert!(
+            !AkhDiscardDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            "Modified Escape should not be forwarded to Escape handling."
+        );
+        assert!(
+            !AkhDiscardDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            "Non-Escape keys should not be forwarded to Escape handling."
         );
     }
 

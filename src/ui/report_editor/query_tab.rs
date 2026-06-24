@@ -800,6 +800,10 @@ mod tests {
             !dialog_without_sql.content().save_button().is_visible(),
             "The discard dialog should keep the save button hidden for query deletions."
         );
+        assert!(
+            dialog_without_sql.window().child().is_some(),
+            "The query-delete discard dialog window should contain the Blueprint content widget."
+        );
 
         let dialog_with_sql = build_delete_query_confirmation_dialog(&query_with_sql, || {});
         assert_eq!(
@@ -808,6 +812,10 @@ mod tests {
                 "This query contains SQL text. Deleting it will also delete that SQL. This cannot be undone.",
             ),
             "The dialog should preserve the SQL-specific warning when SQL text exists."
+        );
+        assert!(
+            dialog_with_sql.window().child().is_some(),
+            "The query-delete discard dialog window should contain the Blueprint content widget when SQL text exists."
         );
     }
 }
