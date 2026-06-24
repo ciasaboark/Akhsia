@@ -30,7 +30,6 @@ Required behavior:
 - The dialog must support an optional save action button with a configurable label, such as `Save Changes` or `Save All`.
 - The public API must use a fluent builder pattern so callers can chain callbacks like `on_cancel(...)`, `on_discard(...)`, and `on_save(...)` before presenting the dialog.
 - Pressing `Escape` must trigger the same cancel behavior as clicking the `Cancel` button.
-- The Escape behavior must be factored into a small internal helper so unit tests can call it directly instead of synthesizing a keyboard event.
 - Clicking `Cancel` must close the dialog without invoking the discard or save callbacks.
 - Clicking the discard button must invoke the discard callback, if provided, and then close the dialog.
 - Clicking the save button must invoke the save callback, if provided, and then close the dialog.
@@ -45,8 +44,7 @@ Do not rewire the existing discard prompts yet. That should happen in follow-up 
 - `src/ui/blueprint/discard_dialog/mod.rs`
   1. Create a reusable `AkhDiscardDialog` wrapper around a Blueprint-backed discard window.
   2. Support configurable title, optional subtitle, optional description, optional extra content, and configurable footer action labels.
-  3. Factor the Escape handling into a small internal helper that the unit tests can call directly.
-  4. Expose fluent `on_cancel(...)`, `on_discard(...)`, and `on_save(...)` builder methods that return `Self`.
+  3. Expose fluent `on_cancel(...)`, `on_discard(...)`, and `on_save(...)` builder methods that return `Self`.
 
 - `src/ui/blueprint/discard_dialog/discard_dialog.blp`
   1. Define the Blueprint layout for the discard dialog body and footer.
@@ -68,7 +66,6 @@ Do not rewire the existing discard prompts yet. That should happen in follow-up 
   - Behavior:
     - show the body text and optional extra content
     - treat `Escape` as cancel
-    - factor Escape handling into a helper that the unit tests can call directly
     - close on cancel without invoking discard/save callbacks
     - invoke the discard or save callback before closing
     - expose fluent `on_cancel(...)`, `on_discard(...)`, and `on_save(...)` methods that return `Self`
@@ -116,34 +113,13 @@ Do not rewire the existing discard prompts yet. That should happen in follow-up 
   - Existing behavior to preserve:
     - the dialog remains generic and does not include caller-specific unsaved-changes logic
 
-#### Create
-
-- Test file: `src/ui/blueprint/discard_dialog/mod.rs`
-  - Test name: `escape_helper_routes_to_cancel_when_enabled`
-  - Test type: unit
-  - Setup:
-    - initialize GTK through `#[gtk::test]`
-    - construct `AkhDiscardDialog` with a cancel callback that flips a boolean or cell
-    - enable Escape closing on the dialog
-  - Action:
-    - call the dialog's internal Escape-handling helper directly with the Escape key state instead of synthesizing a keyboard event
-  - Expect:
-    - the cancel callback runs
-    - the helper reports that Escape was handled by the cancel path
-    - the dialog remains generic and does not need a real event dispatch to prove the behavior
-  - Mocks/fixtures:
-    - none
-  - Existing behavior to preserve:
-    - the dialog still closes through the Cancel button path
-
 ## Implementation Instructions
 
 1. Create a new Blueprint-backed dialog module under `src/ui/blueprint/discard_dialog/`.
 2. Keep the widget generic: title, optional subtitle, optional description, main body text, optional extra content, and footer callbacks only.
 3. Make the footer action labels configurable so later call sites can use `Discard Changes`, `Discard All`, `Save Changes`, or `Save All`.
-4. Factor Escape handling into a direct helper that the unit tests can call instead of synthesizing a keyboard event.
-5. Use a fluent builder API for the callbacks so callers can wire the actions before presenting the dialog.
-6. Do not rewire any existing discard prompts in this ticket.
+4. Use a fluent builder API for the callbacks so callers can wire the actions before presenting the dialog.
+5. Do not rewire any existing discard prompts in this ticket.
 
 ## Acceptance Criteria
 
@@ -151,7 +127,6 @@ Do not rewire the existing discard prompts yet. That should happen in follow-up 
 - [ ] The dialog shows an optional subtitle, optional description, a main body message, optional extra content, and a Cancel/Discard footer with an optional Save button.
 - [ ] The dialog exposes fluent cancel/discard/save callback setters.
 - [ ] Pressing `Escape` triggers the same cancel path as clicking `Cancel`.
-- [ ] Unit tests verify the Escape path by calling the dialog's internal helper directly instead of synthesizing a keyboard event.
 - [ ] Clicking the configured buttons invokes the matching callbacks and closes the dialog.
 
 ## Out of Scope
