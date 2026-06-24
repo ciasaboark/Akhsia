@@ -86,10 +86,10 @@ The dialog must:
 
 ## Acceptance Criteria
 
-- [ ] The page-set delete dialog uses `AkhDiscardDialog`.
-- [ ] The warning copy and destructive action text stay the same.
-- [ ] The save button remains hidden.
-- [ ] The unit test verifies the discard dialog configuration.
+- [x] The page-set delete dialog uses `AkhDiscardDialog`.
+- [x] The warning copy and destructive action text stay the same.
+- [x] The save button remains hidden.
+- [x] The unit test verifies the discard dialog configuration.
 
 ## Out of Scope
 

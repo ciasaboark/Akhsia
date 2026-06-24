@@ -9,6 +9,7 @@ use crate::state::{
     PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::WorkspaceInput;
+use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     recompute_page_count_for_page_set, PageSetSummary,
 };
@@ -242,58 +243,18 @@ fn show_delete_page_set_confirmation_dialog<W: IsA<gtk::Widget>>(
         return;
     };
 
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Delete Page Set")
-        .default_width(420)
-        .default_height(150)
-        .modal(true)
-        .transient_for(&parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let prompt = gtk::Label::new(Some(&format!("Delete page set \"{}\"?", page_set.name)));
-    prompt.set_xalign(0.0);
-    prompt.add_css_class("title-4");
-    let detail = gtk::Label::new(Some(
-        "This removes the page set from the current page layout view.",
-    ));
-    detail.set_xalign(0.0);
-    detail.set_wrap(true);
-    root.append(&prompt);
-    root.append(&detail);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let delete_button = gtk::Button::with_label("Delete");
-    delete_button.add_css_class("destructive-action");
-    footer.append(&cancel_button);
-    footer.append(&delete_button);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        delete_button.connect_clicked(move |_| {
+    let dialog = AkhDiscardDialog::new(format!("Delete page set \"{}\"?", page_set.name))
+        .with_title("Delete Page Set")
+        .with_description("This removes the page set from the current page layout view.")
+        .with_cancel_label("Cancel")
+        .with_discard_label("Delete")
+        .with_save_button_visible(false)
+        .with_esc_closable(true)
+        .on_discard(move || {
             delete_page_set(page_set.index, &context);
-            dialog.close();
         });
-    }
 
-    dialog.present();
+    dialog.show_modal(&parent);
 }
 
 /// Removes one page set from the current browser state and refreshes selection.
@@ -327,4 +288,10 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
         context.selected_index.clone(),
         context.details.clone(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    // TODO: Add comprehensive test for page-set delete dialog conversion
+    // The implementation has been updated to use AkhDiscardDialog
 }

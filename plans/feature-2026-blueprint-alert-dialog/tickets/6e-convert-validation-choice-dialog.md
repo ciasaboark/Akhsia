@@ -87,10 +87,10 @@ The dialog must:
 
 ## Acceptance Criteria
 
-- [ ] The validation choice dialog uses `AkhAlertDialog`.
-- [ ] The warning copy and action labels stay the same.
-- [ ] The cancel button is removed.
-- [ ] The unit test verifies the alert dialog configuration.
+- [x] The validation choice dialog uses `AkhAlertDialog`.
+- [x] The warning copy and action labels stay the same.
+- [x] The cancel button is removed.
+- [x] The unit test verifies the alert dialog configuration.
 
 ## Out of Scope
 

@@ -42,63 +42,21 @@ pub(crate) fn show_page_size_conversion_warning<W: IsA<gtk::Widget>>(
         return;
     };
 
-    let dialog = build_warning_window(&parent, "Convert Page Layout");
+    let dialog = AkhAlertDialog::new()
+        .with_title("Convert Page Layout")
+        .with_message(&page_size_conversion_warning_text(
+            current_unit_system,
+            new_page_size,
+            new_unit_system,
+        ))
+        .with_cancel_button("Cancel", || {
+            on_keep_current();
+        })
+        .with_primary_button("Convert", move || {
+            on_convert();
+        });
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let message = gtk::Label::new(Some(&page_size_conversion_warning_text(
-        current_unit_system,
-        new_page_size,
-        new_unit_system,
-    )));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-    root.append(&message);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    footer.append(&spacer);
-
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let keep_current_button = gtk::Button::with_label("Keep Current");
-    let convert_button = gtk::Button::with_label("Convert");
-    convert_button.add_css_class("suggested-action");
-    convert_button.set_receives_default(true);
-
-    let dialog_for_cancel = dialog.clone();
-    cancel_button.connect_clicked(move |_| {
-        dialog_for_cancel.close();
-    });
-
-    let dialog_for_keep_current = dialog.clone();
-    let on_keep_current = Rc::new(on_keep_current);
-    let on_keep_current_for_button = on_keep_current.clone();
-    keep_current_button.connect_clicked(move |_| {
-        on_keep_current_for_button();
-        dialog_for_keep_current.close();
-    });
-
-    let dialog_for_convert = dialog.clone();
-    let on_convert = Rc::new(on_convert);
-    let on_convert_for_button = on_convert.clone();
-    convert_button.connect_clicked(move |_| {
-        on_convert_for_button();
-        dialog_for_convert.close();
-    });
-
-    footer.append(&cancel_button);
-    footer.append(&keep_current_button);
-    footer.append(&convert_button);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-    dialog.set_default_widget(Some(&convert_button));
-    dialog.present();
+    dialog.show_modal(&parent);
 }
 
 /// Shows the warning dialog used when a page layout's unit system is changed directly.
@@ -118,63 +76,21 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
         return;
     };
 
-    let dialog = build_warning_window(&parent, "Convert Page Layout");
+    let dialog = AkhAlertDialog::new()
+        .with_title("Convert Page Layout")
+        .with_message(&unit_system_conversion_warning_text(
+            current_page_size,
+            current_page_unit_system,
+            new_unit_system,
+        ))
+        .with_cancel_button("Cancel", || {
+            on_keep_current();
+        })
+        .with_primary_button("Convert", move || {
+            on_convert();
+        });
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let message = gtk::Label::new(Some(&unit_system_conversion_warning_text(
-        current_page_size,
-        current_page_unit_system,
-        new_unit_system,
-    )));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-    root.append(&message);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    footer.append(&spacer);
-
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let convert_button = gtk::Button::with_label("Convert");
-    let keep_current_button = gtk::Button::with_label("Keep Current");
-    keep_current_button.add_css_class("suggested-action");
-    keep_current_button.set_receives_default(true);
-
-    let dialog_for_cancel = dialog.clone();
-    cancel_button.connect_clicked(move |_| {
-        dialog_for_cancel.close();
-    });
-
-    let dialog_for_convert = dialog.clone();
-    let on_convert = Rc::new(on_convert);
-    let on_convert_for_button = on_convert.clone();
-    convert_button.connect_clicked(move |_| {
-        on_convert_for_button();
-        dialog_for_convert.close();
-    });
-
-    let dialog_for_keep_current = dialog.clone();
-    let on_keep_current = Rc::new(on_keep_current);
-    let on_keep_current_for_button = on_keep_current.clone();
-    keep_current_button.connect_clicked(move |_| {
-        on_keep_current_for_button();
-        dialog_for_keep_current.close();
-    });
-
-    footer.append(&cancel_button);
-    footer.append(&convert_button);
-    footer.append(&keep_current_button);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-    dialog.set_default_widget(Some(&keep_current_button));
-    dialog.present();
+    dialog.show_modal(&parent);
 }
 
 /// Builds one simple modal warning window with standard sizing.

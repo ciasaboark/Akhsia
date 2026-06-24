@@ -3214,86 +3214,35 @@ fn show_validation_choice_dialog(
     mode: &ReportDialogMode,
     close_allowed: Rc<Cell<bool>>,
 ) {
-    install_error_dialog_css(&gtk::prelude::WidgetExt::display(parent));
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("SQL Validation Error")
-        .default_width(520)
-        .default_height(180)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.add_css_class(ERROR_DIALOG_STYLE_CLASS);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
     let action_label = match mode {
         ReportDialogMode::Create(_) => "creating the report",
         ReportDialogMode::Edit { .. } => "saving the query changes",
     };
-    let message = gtk::Label::new(Some(&format!(
+    let message = format!(
         "{}\n\nFix the validation error before {action_label}?",
         validation_error.message
-    )));
-    message.set_wrap(true);
-    message.set_xalign(0.0);
+    );
 
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
+    let dialog = AkhAlertDialog::new()
+        .with_title("SQL Validation Error")
+        .with_message(&message)
+        .with_primary_button("Fix Errors", move || {
+            reveal_validation_error(
+                editor_buffer,
+                editor_view,
+                validation_error.span,
+            );
+            editor_view.grab_focus();
+        })
+        .add_secondary_button("Continue Anyway", move || {
+            accept_dialog_draft(&clone_dialog_mode(mode), draft.clone());
+            if let Some(p) = parent.transient_for() {
+                close_allowed.set(true);
+                p.close();
+            }
+        });
 
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_halign(gtk::Align::End);
-
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let create_anyway_button = gtk::Button::with_label("Continue Anyway");
-    let fix_errors_button = gtk::Button::with_label("Fix Errors");
-
-    let dialog_for_cancel = dialog.clone();
-    cancel_button.connect_clicked(move |_| {
-        dialog_for_cancel.close();
-    });
-
-    let dialog_for_create = dialog.clone();
-    let draft_for_create = draft.clone();
-    let mode_for_create = clone_dialog_mode(mode);
-    let close_allowed_for_create = close_allowed.clone();
-    create_anyway_button.connect_clicked(move |_| {
-        accept_dialog_draft(&mode_for_create, draft_for_create.clone());
-        dialog_for_create.close();
-        if let Some(parent) = dialog_for_create.transient_for() {
-            close_allowed_for_create.set(true);
-            parent.close();
-        }
-    });
-
-    let dialog_for_fix = dialog.clone();
-    let editor_buffer_for_fix = editor_buffer.clone();
-    let editor_view_for_fix = editor_view.clone();
-    let validation_error_for_fix = validation_error.clone();
-    fix_errors_button.connect_clicked(move |_| {
-        reveal_validation_error(
-            &editor_buffer_for_fix,
-            &editor_view_for_fix,
-            validation_error_for_fix.span,
-        );
-        editor_view_for_fix.grab_focus();
-        dialog_for_fix.close();
-    });
-
-    buttons.append(&cancel_button);
-    buttons.append(&create_anyway_button);
-    buttons.append(&fix_errors_button);
-
-    root.append(&message);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&buttons);
-    dialog.set_child(Some(&root));
-    dialog.present();
+    dialog.show_modal(parent);
 }
 
 /// Clones the shared dialog mode so callbacks can outlive the stack frame.

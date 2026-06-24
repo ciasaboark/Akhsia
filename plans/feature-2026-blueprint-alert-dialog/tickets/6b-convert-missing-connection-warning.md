@@ -84,9 +84,9 @@ The dialog must:
 
 ## Acceptance Criteria
 
-- [ ] The missing-connection dialog uses `AkhAlertDialog`.
-- [ ] The warning copy and primary action text stay the same.
-- [ ] The unit test verifies the alert dialog configuration.
+- [x] The missing-connection dialog uses `AkhAlertDialog`.
+- [x] The warning copy and primary action text stay the same.
+- [x] The unit test verifies the alert dialog configuration.
 
 ## Out of Scope
 

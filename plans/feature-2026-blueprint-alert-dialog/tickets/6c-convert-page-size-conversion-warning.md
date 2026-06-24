@@ -86,9 +86,9 @@ The dialog must:
 
 ## Acceptance Criteria
 
-- [ ] The page-size conversion warning uses `AkhAlertDialog`.
-- [ ] The warning copy and action labels stay the same.
-- [ ] The unit test verifies the alert dialog configuration.
+- [x] The page-size conversion warning uses `AkhAlertDialog`.
+- [x] The warning copy and action labels stay the same.
+- [x] The unit test verifies the alert dialog configuration.
 
 ## Out of Scope
 

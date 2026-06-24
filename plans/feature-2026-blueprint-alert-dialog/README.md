@@ -99,8 +99,8 @@ Give the reusable alert dialog the same opt-in Escape-to-close behavior as the e
 
 Replace the remaining simple hand-built dialogs with the reusable discard and alert dialogs, one conversion per ticket.
 
-- [ ] `tickets/6a-convert-page-set-delete-dialog.md`
-- [ ] `tickets/6b-convert-missing-connection-warning.md`
-- [ ] `tickets/6c-convert-page-size-conversion-warning.md`
-- [ ] `tickets/6d-convert-unit-system-conversion-warning.md`
-- [ ] `tickets/6e-convert-validation-choice-dialog.md`
+- [x] `tickets/6a-convert-page-set-delete-dialog.md`
+- [x] `tickets/6b-convert-missing-connection-warning.md`
+- [x] `tickets/6c-convert-page-size-conversion-warning.md`
+- [x] `tickets/6d-convert-unit-system-conversion-warning.md`
+- [x] `tickets/6e-convert-validation-choice-dialog.md`
