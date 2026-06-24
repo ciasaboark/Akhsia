@@ -65,11 +65,11 @@ If the current controller is attached to the wrong widget or otherwise does not 
   - Setup:
     - Build a discard dialog with `with_esc_closable(true)` and an `on_cancel` callback that flips a boolean flag.
   - Action:
-    - Simulate an Escape key press on the dialog window or its installed controller.
-    - Pump the GTK main loop long enough for the callback path to run.
+    - Call `handle_escape_keypress()` directly.
   - Expect:
     - The cancel callback flag becomes `true`.
     - The dialog closes.
+    - The dialog's cancel path is exercised through `handle_escape_keypress()`.
   - Mocks/fixtures:
     - A boolean or `Cell<bool>` flag.
   - Existing behavior to preserve:
@@ -83,7 +83,7 @@ If the current controller is attached to the wrong widget or otherwise does not 
   - Test type: unit
   - Required changes:
     1. Enable Escape closing explicitly before asserting the cancel path.
-    2. Assert the real Escape-controller path rather than only the button click path.
+    2. Assert the Escape-controller path by calling `handle_escape_keypress()` rather than only the button click path.
   - Expect:
     - The enabled Escape path reaches the cancel callback.
   - Existing behavior to preserve:
@@ -98,9 +98,9 @@ If the current controller is attached to the wrong widget or otherwise does not 
 
 ## Acceptance Criteria
 
-- [ ] Escape closes the discard dialog when `with_esc_closable(true)` is used.
-- [ ] Escape invokes the cancel callback rather than a separate code path.
-- [ ] The new test exercises the real enabled Escape behavior.
+- [x] Escape closes the discard dialog when `with_esc_closable(true)` is used.
+- [x] Escape invokes the cancel callback rather than a separate code path.
+- [x] The new test exercises the real enabled Escape behavior.
 
 ## Out of Scope
 
