@@ -214,9 +214,9 @@ pub(crate) struct AkhDiscardDialog {
     window: gtk::Window,
     content: AkhDiscardDialogContent,
     /// Whether Escape closing is enabled (opt-in, defaults to false)
-    esc_closable: bool,
-    /// Escape key controller installed on the dialog window (only when esc_closable is true)
-    escape_key_ctl_opt: Option<gtk::EventControllerKey>,
+    esc_closable: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// Escape key controller installed on the dialog window (always installed)
+    escape_key_ctl_opt: gtk::EventControllerKey,
 }
 
 impl AkhDiscardDialog {
@@ -236,14 +236,33 @@ impl AkhDiscardDialog {
         content.set_description_text(Some(DEFAULT_DESCRIPTION));
         content.set_message_text(&message.into());
 
-        window.set_child(Some(&content));
+        // Store esc_closable in a RefCell so the closure can access it
+        let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(false));
+        let esc_closable_clone = esc_closable.clone();
+        
+        // Install Escape key controller unconditionally
+        let cancel_button = content.cancel_button().clone();
+        let esc_closable_for_controller = esc_closable_clone.clone();
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+            // Only forward unmodified Escape
+            if key == gdk::Key::Escape && modifiers.is_empty() {
+                // Check if escape closing is enabled
+                if esc_closable_for_controller.borrow().clone() {
+                    cancel_button.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(key_controller.clone());
 
-        // Escape closing is disabled by default; controller is not installed
         let dialog = Self { 
             window, 
             content,
-            esc_closable: false,
-            escape_key_ctl_opt: None,
+            esc_closable,
+            escape_key_ctl_opt: key_controller,
         };
         dialog
     }
@@ -252,32 +271,14 @@ impl AkhDiscardDialog {
     /// When enabled, pressing Escape will close the dialog via the cancel path.
     /// Defaults to disabled (false) in the constructor.
     pub(crate) fn with_esc_closable(mut self, esc_closable: bool) -> Self {
-        self.esc_closable = esc_closable;
-        if esc_closable {
-            // Install Escape key controller on the window
-            let cancel_button = self.content.cancel_button().clone();
-            let key_controller = gtk::EventControllerKey::new();
-            key_controller.connect_key_pressed(move |_, key, _, modifiers| {
-                // Only handle unmodified Escape key
-                if key == gdk::Key::Escape && modifiers.is_empty() {
-                    cancel_button.emit_clicked();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            self.window.add_controller(key_controller.clone());
-            self.escape_key_ctl_opt = Some(key_controller);
-        } else {
-            // Remove any existing controller when disabling
-            self.escape_key_ctl_opt = None;
-        }
+        *self.esc_closable.borrow_mut() = esc_closable;
         self
     }
 
     /// Handles Escape key press based on the esc_closable flag.
     /// This is the central decision point for whether Escape closes the dialog.
     pub(crate) fn handle_escape_keypress(&self) {
-        if self.esc_closable {
+        if *self.esc_closable.borrow() {
             // Escape closing is enabled; route through cancel path
             self.content.emit_cancel_clicked();
         }
@@ -286,7 +287,7 @@ impl AkhDiscardDialog {
 
     /// Returns whether Escape closing is currently enabled.
     pub(crate) fn is_esc_closable(&self) -> bool {
-        self.esc_closable
+        *self.esc_closable.borrow()
     }
 
     /// Returns the underlying GTK window for test assertions and presentation.
@@ -406,8 +407,8 @@ impl AkhDiscardDialog {
     }
 
     /// Returns the escape controller for testing.
-    pub(crate) fn escape_key_ctl(&self) -> Option<&gtk::EventControllerKey> {
-        self.escape_key_ctl_opt.as_ref()
+    pub(crate) fn escape_key_ctl(&self) -> &gtk::EventControllerKey {
+        &self.escape_key_ctl_opt
     }
 }
 
@@ -469,15 +470,11 @@ mod tests {
         );
     }
 
-    /// Verifies the Escape controller is owned by the dialog wrapper when enabled.
+    /// Verifies the Escape controller is owned by the dialog wrapper and esc_closable flag works.
     #[gtk::test]
     fn escape_controller_is_owned_by_the_dialog_wrapper_when_enabled() {
         // Test with default settings (Escape closing disabled)
         let dialog_default = AkhDiscardDialog::new("Test message");
-        assert!(
-            dialog_default.escape_key_ctl().is_none(),
-            "The dialog wrapper should not have an Escape controller by default."
-        );
         assert!(
             !dialog_default.is_esc_closable(),
             "Escape closing should be disabled by default."
@@ -486,10 +483,6 @@ mod tests {
         // Test with Escape closing explicitly enabled
         let dialog_enabled = AkhDiscardDialog::new("Test message")
             .with_esc_closable(true);
-        assert!(
-            dialog_enabled.escape_key_ctl().is_some(),
-            "The dialog wrapper should own the Escape controller when enabled."
-        );
         assert!(
             dialog_enabled.is_esc_closable(),
             "Escape closing should be enabled when with_esc_closable(true) is called."
@@ -506,12 +499,6 @@ mod tests {
             .on_cancel(move || {
                 cancel_called_clone.set(true);
             });
-
-        // Verify the controller is not installed by default
-        assert!(
-            dialog.escape_key_ctl().is_none(),
-            "The controller should not be installed when Escape closing is disabled."
-        );
 
         // Call handle_escape_keypress() directly - should not invoke cancel callback
         dialog.handle_escape_keypress();

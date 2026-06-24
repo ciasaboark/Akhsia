@@ -186,6 +186,7 @@ impl AkhErrorDialogContent {
 pub(crate) struct AkhErrorDialog {
     window: gtk::Window,
     content: AkhErrorDialogContent,
+    esc_closable: std::rc::Rc<std::cell::RefCell<bool>>,
     close_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
 }
 
@@ -210,9 +211,11 @@ impl AkhErrorDialog {
 
         window.set_child(Some(&content));
 
+        let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(content.is_esc_closable()));
         let dialog = Self { 
             window, 
             content, 
+            esc_closable,
             close_callback: std::rc::Rc::new(std::cell::RefCell::new(None))
         };
         dialog.install_close_handler();
@@ -285,7 +288,8 @@ impl AkhErrorDialog {
     }
 
     /// Sets whether pressing Escape closes the dialog.
-    pub(crate) fn with_esc_closable(self, esc_closable: bool) -> Self {
+    pub(crate) fn with_esc_closable(mut self, esc_closable: bool) -> Self {
+        *self.esc_closable.borrow_mut() = esc_closable;
         self.content.set_esc_closable(esc_closable);
         self
     }
@@ -312,32 +316,32 @@ impl AkhErrorDialog {
         });
     }
 
-    /// Installs the Escape key handler if escape closing is enabled.
+    /// Installs the Escape key handler unconditionally.
     fn install_escape_handler(&self) {
         let window = self.window.clone();
-        let esc_closable = self.content.is_esc_closable();
+        let esc_closable = self.esc_closable.clone();
+        let esc_closable_clone = esc_closable.clone();
         let close_callback = self.close_callback.clone();
-        if esc_closable {
-            let window_clone = window.clone();
-            let key_controller = gtk::EventControllerKey::new();
-            key_controller.connect_key_pressed(move |_, key, _, modifiers| {
-                // Only handle unmodified Escape key
-                if key == gdk::Key::Escape && modifiers.is_empty() {
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+            // Only forward unmodified Escape
+            if key == gdk::Key::Escape && modifiers.is_empty() {
+                // Check if escape closing is enabled
+                if esc_closable_clone.borrow().clone() {
                     if let Some(callback) = close_callback.take() {
                         callback();
                     }
-                    window_clone.close();
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
+                    window.close();
                 }
-            });
-            window.add_controller(key_controller.clone());
-            self.content
-                .imp()
-                .escape_controller
-                .replace(Some(key_controller));
-        }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller.clone());
+        self.content
+            .imp()
+            .escape_controller
+            .replace(Some(key_controller));
     }
 }
 
