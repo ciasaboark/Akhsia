@@ -5124,6 +5124,7 @@ fn show_dirty_report_dialog(
         .with_discard_label("Discard Changes")
         .with_save_label("Save Changes")
         .with_save_button_visible(true)
+        .with_esc_closable(true)
         .on_cancel(move || {
             let final_action = (*final_action_cancel).clone();
             input_sender_cancel.emit(AppInput::ResolveCloseDirtyReport {
@@ -5179,6 +5180,7 @@ fn show_dirty_reports_exit_dialog(
         .with_discard_label("Discard All")
         .with_save_label("Save All")
         .with_save_button_visible(true)
+        .with_esc_closable(true)
         .on_cancel(move || {
             input_sender_cancel.emit(AppInput::ResolveExitDirtyReports {
                 decision: DirtyReportsExitDecision::Cancel,

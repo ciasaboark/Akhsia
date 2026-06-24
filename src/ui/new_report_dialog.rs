@@ -977,6 +977,7 @@ fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Ce
         .with_cancel_label("Cancel")
         .with_discard_label("Discard Changes")
         .with_save_button_visible(false)
+        .with_esc_closable(true)
         .on_cancel(move || {
             // Just close the discard prompt
         })

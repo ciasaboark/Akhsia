@@ -78,7 +78,7 @@ Add an explicit builder flag for Escape-to-close on the discard dialog, verify t
 
 - [x] `tickets/3a-discard-dialog-escape-toggle.md`
 - [x] `tickets/3b-fix-discard-dialog-escape-behavior.md`
-- [ ] `tickets/3c-enable-discard-dialog-escape-call-sites.md`
+- [x] `tickets/3c-enable-discard-dialog-escape-call-sites.md`
 
 ### Milestone 4: Strengthen error-dialog Escape tests
 

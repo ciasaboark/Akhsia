@@ -682,6 +682,7 @@ where
         .with_cancel_label("Cancel")
         .with_discard_label("Delete")
         .with_save_button_visible(false)
+        .with_esc_closable(true)
         .on_discard(on_confirm)
 }
 

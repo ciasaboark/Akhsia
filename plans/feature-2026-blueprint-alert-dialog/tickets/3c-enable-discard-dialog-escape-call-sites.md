@@ -109,9 +109,9 @@ None. This ticket only changes builder calls at known call sites. The Escape-clo
 
 ## Acceptance Criteria
 
-- [ ] All current discard-dialog callers explicitly opt into Escape closing.
-- [ ] The existing discard-dialog copy and callbacks remain unchanged.
-- [ ] No new dialogs are added in this ticket.
+- [x] All current discard-dialog callers explicitly opt into Escape closing.
+- [x] The existing discard-dialog copy and callbacks remain unchanged.
+- [x] No new dialogs are added in this ticket.
 
 ## Out of Scope
 
