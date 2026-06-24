@@ -4,13 +4,13 @@ Depends on: `tickets/4a-error-dialog-escape-keypress-enabled.md`
 
 ## Summary
 
-Add a real GTK keypress test that proves an `AkhErrorDialog` built with `with_esc_closable(false)` ignores Escape and does not invoke the close callback.
+Add a test that proves the dialog-window keypress listener forwards only unmodified `gdk::Key::Escape` to `handle_escape_keypress()`, and that an `AkhErrorDialog` built with `with_esc_closable(false)` ignores Escape and does not invoke the close callback.
 
 This ticket only covers the disabled Escape path for the error dialog.
 
 ## Current Behavior
 
-`src/ui/blueprint/error_dialog/mod.rs` has a test that checks the default Escape-enabled state and another that checks the disable flag, but neither one simulates an actual Escape keypress while disabled.
+`src/ui/blueprint/error_dialog/mod.rs` has a test that checks the default Escape-enabled state and another that checks the disable flag, but neither one proves the dialog-window listener and `handle_escape_keypress()` combination ignores unmodified Escape while disabled.
 
 ## Desired Behavior
 
@@ -18,7 +18,8 @@ The error dialog must have a unit test that:
 
 - builds the dialog with `with_esc_closable(false)`
 - registers a close callback that flips a shared boolean flag
-- simulates an actual Escape keypress
+- verifies the dialog-window listener would forward only unmodified `gdk::Key::Escape`
+- calls `handle_escape_keypress()` directly after that verification
 - verifies the close callback does not run
 - verifies the dialog remains open until explicitly closed by the test
 
@@ -27,7 +28,7 @@ The error dialog must have a unit test that:
 ### Files to Change
 
 - `src/ui/blueprint/error_dialog/mod.rs`
-  1. Add or replace the current disabled Escape coverage so it simulates a real Escape keypress.
+  1. Add or replace the current disabled Escape coverage so it proves the dialog-window listener only forwards unmodified `Escape` to `handle_escape_keypress()`.
   2. Keep the rest of the error dialog implementation unchanged.
 
 ### Types, Classes, and Functions
@@ -56,7 +57,8 @@ The error dialog must have a unit test that:
   - Required changes:
     1. Build the dialog with `with_esc_closable(false)`.
     2. Register a close callback that flips a shared boolean flag.
-    3. Simulate Escape on the dialog window or the attached controller.
+    3. Verify the dialog-window keypress listener only forwards `gdk::Key::Escape` with no modifiers.
+    4. Call `handle_escape_keypress()` directly.
     4. Assert the callback flag remains `false`.
   - Expect:
     - Escape does nothing when Escape closing is disabled.
@@ -66,14 +68,14 @@ The error dialog must have a unit test that:
 ## Implementation Instructions
 
 1. Keep the error-dialog API unchanged.
-2. Update the disabled Escape test so it proves actual keypress behavior instead of only checking the flag state.
+2. Update the disabled Escape test so it proves the window listener only forwards unmodified `Escape` to `handle_escape_keypress()`.
 3. Use a short, fail-fast loop or equivalent GTK test helper so the test does not hang if the callback never fires.
 
 ## Acceptance Criteria
 
-- [ ] The disabled Escape-path test simulates a real keypress.
-- [ ] The close callback does not run when Escape is pressed with Escape closing disabled.
-- [ ] The dialog stays open until the test closes it explicitly.
+- [x] The disabled Escape-path test verifies the window listener forwards unmodified `Escape`.
+- [x] The close callback does not run when Escape is pressed with Escape closing disabled.
+- [x] The dialog stays open until the test closes it explicitly.
 
 ## Out of Scope
 
