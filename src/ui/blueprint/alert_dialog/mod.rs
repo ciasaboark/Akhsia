@@ -705,6 +705,7 @@ mod tests {
     /// Verifies that clicking any action button closes the dialog window.
     #[gtk::test]
     fn button_clicks_close_the_dialog_window() {
+        // Test cancel button
         let dialog = AkhAlertDialog::new()
             .with_cancel_button("Cancel", || {})
             .with_primary_button("Primary", || {})
@@ -715,29 +716,42 @@ mod tests {
         assert!(dialog.content().primary_button().is_some());
         assert_eq!(dialog.content().secondary_buttons().len(), 1);
 
-        // Click each button and verify the dialog closes
+        // Present the dialog before clicking
+        dialog.present();
+        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
+
+        // Click cancel button and verify dialog closes
         let cancel_button = dialog.content().cancel_button().unwrap();
         cancel_button.emit_clicked();
+        glib::MainContext::default().iteration(false);
         assert!(!dialog.window().is_visible(), "Cancel button click should close the dialog");
 
-        // Re-add buttons for next test
+        // Test primary button
         let dialog = AkhAlertDialog::new()
             .with_cancel_button("Cancel", || {})
             .with_primary_button("Primary", || {})
             .add_secondary_button("Secondary", || {});
+
+        dialog.present();
+        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
 
         let primary_button = dialog.content().primary_button().unwrap();
         primary_button.emit_clicked();
+        glib::MainContext::default().iteration(false);
         assert!(!dialog.window().is_visible(), "Primary button click should close the dialog");
 
-        // Re-add buttons for next test
+        // Test secondary button
         let dialog = AkhAlertDialog::new()
             .with_cancel_button("Cancel", || {})
             .with_primary_button("Primary", || {})
             .add_secondary_button("Secondary", || {});
 
+        dialog.present();
+        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
+
         let secondary_button = dialog.content().secondary_buttons().first().unwrap().clone();
         secondary_button.emit_clicked();
+        glib::MainContext::default().iteration(false);
         assert!(!dialog.window().is_visible(), "Secondary button click should close the dialog");
     }
 

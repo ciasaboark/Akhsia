@@ -110,4 +110,6 @@ Replace the remaining simple hand-built dialogs with the reusable discard and al
 Fix the remaining behavior gaps in the reusable dialog wrappers before treating this plan as complete.
 
 - [x] `tickets/7a-close-alert-dialog-after-actions.md`
-- [ ] `tickets/7b-normalize-escape-listener-contract.md`
+- [x] `tickets/7b-normalize-escape-listener-contract.md`
+- [x] `tickets/7c-strengthen-alert-dialog-close-test.md`
+- [ ] `tickets/7d-finalize-escape-listener-forwarding.md`
