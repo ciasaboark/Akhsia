@@ -22,6 +22,7 @@ Extend `AkhErrorDialog` with the following behavior:
 - The dialog must expose a close callback hook that runs when the dialog is closed.
 - The close callback must run for every close path, including button close and Escape close when enabled.
 - The existing action-button close behavior must remain unchanged.
+- The Escape behavior must be factored into a small internal helper so the unit tests can call it directly instead of synthesizing a keyboard event.
 
 ## Implementation Inventory
 
@@ -30,7 +31,8 @@ Extend `AkhErrorDialog` with the following behavior:
 - `src/ui/blueprint/error_dialog/mod.rs`
   1. Add configurable Escape-to-close behavior to `AkhErrorDialog`.
   2. Add a close callback hook that runs when the dialog closes.
-  3. Preserve the existing title, button label, icon, and message behavior.
+  3. Factor the Escape decision into a small internal helper that the unit tests can call directly.
+  4. Preserve the existing title, button label, icon, and message behavior.
 
 - `src/ui/blueprint/error_dialog/error_dialog.blp`
   1. If needed, add any template child or signal wiring required for Escape handling or close callbacks.
@@ -45,7 +47,8 @@ Extend `AkhErrorDialog` with the following behavior:
   - Required changes:
     1. Add a fluent or setter-style API to enable or disable Escape closing.
     2. Add a close callback hook that runs when the window closes.
-    3. Keep the existing action-button close behavior unchanged.
+    3. Factor the Escape handling into a helper method that the unit tests can call directly.
+    4. Keep the existing action-button close behavior unchanged.
   - Behavior to preserve:
     - the default title remains `Error`
     - the default button label remains `OK`
@@ -60,9 +63,9 @@ Extend `AkhErrorDialog` with the following behavior:
   - New test name: unchanged
   - Test type: unit
   - Required changes:
-    1. Assert Escape closes the dialog when Escape-closing is enabled.
-    2. Assert Escape does not close the dialog when Escape-closing is disabled.
-    3. Assert the close callback runs when the dialog closes.
+    1. Call the internal Escape-handling helper directly when Escape-closing is enabled and assert that it closes the dialog.
+    2. Call the same helper directly when Escape-closing is disabled and assert that it does not close the dialog.
+    3. Assert the close callback runs when the dialog closes through the helper-driven Escape path and through the button path.
   - Expect:
     - the reusable error dialog handles keyboard dismissal and close notification correctly
   - Existing behavior to preserve:
@@ -72,7 +75,8 @@ Extend `AkhErrorDialog` with the following behavior:
 
 1. Add configurable Escape-to-close behavior to the reusable error dialog.
 2. Add a close callback hook that runs for every close path.
-3. Keep the rest of the dialog behavior unchanged.
+3. Factor the Escape handling into a helper that unit tests can call directly.
+4. Keep the rest of the dialog behavior unchanged.
 
 ## Acceptance Criteria
 

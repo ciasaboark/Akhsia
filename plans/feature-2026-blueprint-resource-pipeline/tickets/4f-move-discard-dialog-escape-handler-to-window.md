@@ -22,6 +22,7 @@ Required behavior:
 - Pressing Escape must still trigger the same cancel path as clicking `Cancel`.
 - The content widget should remain focused on layout and button wiring only.
 - The dialog window wrapper should expose a test-visible hook for the installed Escape controller if needed for verification.
+- Unit tests must exercise the wrapper's Escape behavior through the hook or a small internal helper, not by synthesizing a keyboard event.
 
 ## Implementation Inventory
 
@@ -49,6 +50,7 @@ Required behavior:
     1. Install the Escape controller on the window wrapper.
     2. Make the Escape path invoke the same cancel behavior as the button path.
     3. Preserve the existing modal presentation and footer callbacks.
+    4. Expose a direct test hook or helper so unit tests can verify the Escape path without a synthetic keypress.
 
 ### Tests
 
@@ -73,7 +75,7 @@ Required behavior:
   - Setup:
     - construct `AkhDiscardDialog` with a cancel callback that flips a boolean or cell
   - Action:
-    - exercise the Escape dismissal path through the wrapper's test hook if one is added
+    - exercise the Escape dismissal path through the wrapper's test hook or direct helper instead of synthesizing a keyboard event
   - Expect:
     - the cancel callback runs
     - the dialog closes through the same path as the `Cancel` button
@@ -83,7 +85,7 @@ Required behavior:
 1. Remove Escape handling from the content widget constructor.
 2. Add Escape handling to the dialog wrapper window.
 3. Keep Escape routed through the same cancel path as the `Cancel` button.
-4. Add unit tests that prove the wrapper owns the Escape controller and still closes via cancel behavior.
+4. Add unit tests that prove the wrapper owns the Escape controller and still closes via cancel behavior through a direct helper or test-visible hook.
 5. Commit the changes after the ticket verifies successfully.
 
 ## Acceptance Criteria
@@ -91,6 +93,7 @@ Required behavior:
 - [ ] `AkhDiscardDialog` owns the Escape controller.
 - [ ] The Escape key still closes the dialog via the cancel path.
 - [ ] `AkhDiscardDialogContent` no longer owns Escape handling.
+- [ ] Unit tests verify the Escape path through a direct helper or wrapper test hook rather than a synthetic keypress.
 - [ ] The cancel/discard/save footer behavior remains unchanged.
 
 ## Out of Scope
