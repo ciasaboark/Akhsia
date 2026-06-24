@@ -3,6 +3,8 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
+
 /// Builds the warning text shown before converting a page layout to a different page size.
 pub(crate) fn page_size_conversion_warning_text(
     current_unit_system: &str,
@@ -49,14 +51,14 @@ pub(crate) fn show_page_size_conversion_warning<W: IsA<gtk::Widget>>(
             new_page_size,
             new_unit_system,
         ))
-        .with_cancel_button("Cancel", || {
+        .with_cancel_button("Cancel", move || {
             on_keep_current();
         })
         .with_primary_button("Convert", move || {
             on_convert();
         });
 
-    dialog.show_modal(&parent);
+    dialog.present();
 }
 
 /// Shows the warning dialog used when a page layout's unit system is changed directly.
@@ -83,14 +85,14 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
             current_page_unit_system,
             new_unit_system,
         ))
-        .with_cancel_button("Cancel", || {
+        .with_cancel_button("Cancel", move || {
             on_keep_current();
         })
         .with_primary_button("Convert", move || {
             on_convert();
         });
 
-    dialog.show_modal(&parent);
+    dialog.present();
 }
 
 /// Builds one simple modal warning window with standard sizing.

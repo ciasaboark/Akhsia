@@ -18,6 +18,7 @@ use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
+use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::export::{
     CsvExportOptions,
     csv::export_query_result_to_csv,
@@ -4649,7 +4650,7 @@ fn show_missing_connection_warning_dialog(
             });
         });
 
-    dialog.show_modal(parent);
+    dialog.present();
 }
 
 /// Shows the warning displayed before loading an unsafe report file.

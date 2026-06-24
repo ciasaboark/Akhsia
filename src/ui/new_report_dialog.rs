@@ -20,6 +20,7 @@ use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
+use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
@@ -3223,26 +3224,33 @@ fn show_validation_choice_dialog(
         validation_error.message
     );
 
+    let editor_buffer = editor_buffer.clone();
+    let editor_view = editor_view.clone();
+    let validation_error = validation_error.clone();
+    let mode = clone_dialog_mode(mode);
+    let draft = draft.clone();
+    let parent = parent.clone();
+
     let dialog = AkhAlertDialog::new()
         .with_title("SQL Validation Error")
         .with_message(&message)
         .with_primary_button("Fix Errors", move || {
             reveal_validation_error(
-                editor_buffer,
-                editor_view,
+                &editor_buffer,
+                &editor_view,
                 validation_error.span,
             );
             editor_view.grab_focus();
         })
         .add_secondary_button("Continue Anyway", move || {
-            accept_dialog_draft(&clone_dialog_mode(mode), draft.clone());
+            accept_dialog_draft(&mode, draft.clone());
             if let Some(p) = parent.transient_for() {
                 close_allowed.set(true);
                 p.close();
             }
         });
 
-    dialog.show_modal(parent);
+    dialog.present();
 }
 
 /// Clones the shared dialog mode so callbacks can outlive the stack frame.
