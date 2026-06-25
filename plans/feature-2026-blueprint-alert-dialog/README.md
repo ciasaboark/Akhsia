@@ -137,3 +137,9 @@ Fix the remaining branch-level correctness and cleanliness issues called out dur
 
 - [x] `tickets/10a-fix-validation-choice-dialog-close-target.md`
 - [x] `tickets/10b-remove-error-dialog-debug-logging.md`
+
+### Milestone 11: Harden alert-dialog message rendering
+
+Render untrusted alert-dialog strings as plain text by default so user-controlled names and validation messages cannot inject GTK markup, while keeping an explicit trusted-markup API available for future use.
+
+- [x] `tickets/11a-harden-alert-dialog-message-rendering.md`

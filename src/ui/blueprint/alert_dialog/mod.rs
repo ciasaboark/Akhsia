@@ -1,9 +1,9 @@
 //! Reusable Blueprint-backed alert dialog window.
 //!
 //! This module owns a generic modal GTK window with a Blueprint-defined body
-//! host and footer button row. Callers can provide either Pango-markup text or
-//! a custom body widget, then add, remove, or reassign cancel, primary, and
-//! secondary footer buttons as needed.
+//! host and footer button row. Callers can provide plain-text message content,
+//! explicit trusted Pango markup, or a custom body widget, then add, remove,
+//! or reassign cancel, primary, and secondary footer buttons as needed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -212,13 +212,27 @@ impl AkhAlertDialogContent {
         }
     }
 
-    /// Replaces the current body widget with a Pango-markup message label.
+    /// Replaces the current body widget with a plain-text message label.
     pub(crate) fn set_message_body(&self, message: &str) {
         self.clear_body();
 
         let label = gtk::Label::new(None);
+        label.set_use_markup(false);
+        label.set_label(message);
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.set_halign(gtk::Align::Fill);
+        label.set_selectable(true);
+        self.imp().body_host.append(&label);
+    }
+
+    /// Replaces the current body widget with a trusted Pango-markup message label.
+    pub(crate) fn set_markup_message_body(&self, markup: &str) {
+        self.clear_body();
+
+        let label = gtk::Label::new(None);
         label.set_use_markup(true);
-        label.set_markup(message);
+        label.set_markup(markup);
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_halign(gtk::Align::Fill);
@@ -444,9 +458,15 @@ impl AkhAlertDialog {
         self
     }
 
-    /// Replaces the body with a Pango-markup message string.
+    /// Replaces the body with a plain-text message string.
     pub(crate) fn with_message(mut self, message: impl AsRef<str>) -> Self {
         self.content.set_message_body(message.as_ref());
+        self
+    }
+
+    /// Replaces the body with a trusted Pango-markup message string.
+    pub(crate) fn with_markup_message(mut self, markup: impl AsRef<str>) -> Self {
+        self.content.set_markup_message_body(markup.as_ref());
         self
     }
 
@@ -528,7 +548,7 @@ mod tests {
     fn constructs_alert_dialog_with_body_host_and_button_row() {
         let dialog = AkhAlertDialog::new()
             .with_title("Alert Title")
-            .with_message("<b>Alert</b>\nLine 2")
+            .with_markup_message("<b>Alert</b>\nLine 2")
             .with_cancel_button("Cancel", || {})
             .add_secondary_button("Secondary 1", || {})
             .add_secondary_button("Secondary 2", || {})
@@ -601,6 +621,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Secondary 3", "Secondary 2", "Secondary 1"],
             "Secondary buttons should render in reverse add order."
+        );
+    }
+
+    /// Verifies plain-text alert messages keep markup characters literal.
+    #[gtk::test]
+    fn renders_plain_text_messages_without_interpreting_markup() {
+        let message = "<b>Danger</b> & more";
+        let dialog = AkhAlertDialog::new().with_message(message);
+
+        let body = dialog
+            .content()
+            .body_host()
+            .first_child()
+            .expect("The alert dialog should contain a message label.");
+        let label = body
+            .downcast::<gtk::Label>()
+            .expect("The alert dialog body should be a label for plain-text messages.");
+
+        assert_eq!(
+            label.text().as_str(),
+            message,
+            "Plain-text alert messages should render literally, including markup characters."
+        );
+        assert!(
+            !label.uses_markup(),
+            "Plain-text alert messages should not enable markup mode."
         );
     }
 
