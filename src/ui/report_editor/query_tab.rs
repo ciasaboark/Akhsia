@@ -703,6 +703,7 @@ mod tests {
     use super::{build_delete_query_confirmation_dialog, build_query_error_dialog};
     use crate::state::{QueryPart, ReportQuery};
     use relm4::gtk;
+    use relm4::gtk::glib;
     use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
 
     /// Builds a minimal query fixture for dialog tests.
@@ -816,6 +817,27 @@ mod tests {
         assert!(
             dialog_with_sql.window().child().is_some(),
             "The query-delete discard dialog window should contain the Blueprint content widget when SQL text exists."
+        );
+    }
+
+    /// Verifies the delete-query dialog closes when the cancel button is clicked.
+    #[gtk::test]
+    fn show_delete_query_confirmation_dialog_cancel_closes_the_dialog() {
+        let query = test_query("Query 1", "");
+        let dialog = build_delete_query_confirmation_dialog(&query, || {});
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The delete-query dialog should be visible before cancel is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The delete-query dialog should close after cancel is clicked."
         );
     }
 }

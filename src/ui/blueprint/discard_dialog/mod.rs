@@ -27,6 +27,21 @@ fn handle_discard_escape_keypress(
     }
 }
 
+/// Connects one dialog button so it always closes the window after any callback runs.
+fn connect_closing_button_handler(
+    button: &gtk::Button,
+    window: &gtk::Window,
+    callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+) {
+    let window = window.clone();
+    button.connect_clicked(move |_| {
+        if let Some(callback) = callback.borrow().as_ref() {
+            callback();
+        }
+        window.close();
+    });
+}
+
 mod imp {
     use super::*;
 
@@ -232,6 +247,12 @@ pub(crate) struct AkhDiscardDialog {
     esc_closable: std::rc::Rc<std::cell::RefCell<bool>>,
     /// Escape key controller installed on the dialog window (always installed)
     escape_key_ctl_opt: gtk::EventControllerKey,
+    /// Optional cancel callback invoked before the dialog closes.
+    cancel_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+    /// Optional discard callback invoked before the dialog closes.
+    discard_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+    /// Optional save callback invoked before the dialog closes.
+    save_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 impl AkhDiscardDialog {
@@ -254,6 +275,22 @@ impl AkhDiscardDialog {
 
         // Store esc_closable in a RefCell so the closure can access it
         let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(false));
+        let cancel_callback = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let discard_callback = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let save_callback = std::rc::Rc::new(std::cell::RefCell::new(None));
+
+        connect_closing_button_handler(
+            content.cancel_button(),
+            &window,
+            cancel_callback.clone(),
+        );
+        connect_closing_button_handler(
+            content.discard_button(),
+            &window,
+            discard_callback.clone(),
+        );
+        connect_closing_button_handler(content.save_button(), &window, save_callback.clone());
+
         // Install Escape key controller unconditionally
         let key_controller = gtk::EventControllerKey::new();
         {
@@ -274,6 +311,9 @@ impl AkhDiscardDialog {
             content,
             esc_closable,
             escape_key_ctl_opt: key_controller,
+            cancel_callback,
+            discard_callback,
+            save_callback,
         };
         dialog
     }
@@ -370,34 +410,19 @@ impl AkhDiscardDialog {
 
     /// Connects the cancel callback using a fluent builder pattern.
     pub(crate) fn on_cancel<F: Fn() + 'static>(mut self, callback: F) -> Self {
-        let content = self.content.clone();
-        let window = self.window.clone();
-        self.content.connect_cancel_clicked(move || {
-            callback();
-            window.close();
-        });
+        self.cancel_callback.replace(Some(Box::new(callback)));
         self
     }
 
     /// Connects the discard callback using a fluent builder pattern.
     pub(crate) fn on_discard<F: Fn() + 'static>(mut self, callback: F) -> Self {
-        let content = self.content.clone();
-        let window = self.window.clone();
-        self.content.connect_discard_clicked(move || {
-            callback();
-            window.close();
-        });
+        self.discard_callback.replace(Some(Box::new(callback)));
         self
     }
 
     /// Connects the save callback using a fluent builder pattern.
     pub(crate) fn on_save<F: Fn() + 'static>(mut self, callback: F) -> Self {
-        let content = self.content.clone();
-        let window = self.window.clone();
-        self.content.connect_save_clicked(move || {
-            callback();
-            window.close();
-        });
+        self.save_callback.replace(Some(Box::new(callback)));
         self
     }
 
@@ -430,6 +455,7 @@ impl AkhDiscardDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relm4::gtk::glib;
 
     /// Verifies the dialog constructs with default title, description, and message.
     #[gtk::test]
@@ -538,6 +564,67 @@ mod tests {
         assert!(
             !cancel_called.get(),
             "The cancel callback should NOT be invoked when Escape closing is disabled."
+        );
+    }
+
+    /// Verifies the cancel button closes the dialog even when no callback is registered.
+    #[gtk::test]
+    fn cancel_button_closes_the_dialog_without_a_callback() {
+        let dialog = AkhDiscardDialog::new("Test message");
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The discard dialog should be visible before the cancel button is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The discard dialog should close after the cancel button is clicked."
+        );
+    }
+
+    /// Verifies the discard button closes the dialog even when no callback is registered.
+    #[gtk::test]
+    fn discard_button_closes_the_dialog_without_a_callback() {
+        let dialog = AkhDiscardDialog::new("Test message");
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The discard dialog should be visible before the discard button is clicked."
+        );
+
+        dialog.content().discard_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The discard dialog should close after the discard button is clicked."
+        );
+    }
+
+    /// Verifies the save button closes the dialog even when no callback is registered.
+    #[gtk::test]
+    fn save_button_closes_the_dialog_without_a_callback() {
+        let dialog = AkhDiscardDialog::new("Test message")
+            .with_save_button_visible(true);
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The discard dialog should be visible before the save button is clicked."
+        );
+
+        dialog.content().save_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The discard dialog should close after the save button is clicked."
         );
     }
 

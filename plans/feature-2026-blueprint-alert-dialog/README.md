@@ -143,3 +143,9 @@ Fix the remaining branch-level correctness and cleanliness issues called out dur
 Render untrusted alert-dialog strings as plain text by default so user-controlled names and validation messages cannot inject GTK markup, while keeping an explicit trusted-markup API available for future use.
 
 - [x] `tickets/11a-harden-alert-dialog-message-rendering.md`
+
+### Milestone 12: Normalize reusable dialog button closing
+
+Ensure every reusable dialog button closes its window after running any registered callback, and keep the window closing behavior intact even when a button has no callback attached.
+
+- [x] `tickets/12a-normalize-reusable-dialog-button-closing.md`

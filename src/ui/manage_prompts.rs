@@ -733,6 +733,7 @@ fn install_manage_prompts_css(display: &gtk::gdk::Display) {
 mod tests {
     use super::build_delete_prompt_confirmation_dialog;
     use relm4::gtk;
+    use relm4::gtk::glib;
     use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
 
     /// Verifies the prompt-delete dialog uses the shared discard dialog shell.
@@ -768,6 +769,26 @@ mod tests {
         assert!(
             !dialog.content().save_button().is_visible(),
             "The discard dialog should keep the save button hidden for prompt deletions."
+        );
+    }
+
+    /// Verifies the delete-prompt dialog closes when the cancel button is clicked.
+    #[gtk::test]
+    fn build_delete_prompt_confirmation_dialog_cancel_closes_the_dialog() {
+        let dialog = build_delete_prompt_confirmation_dialog("Prompt 1", || {});
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The delete-prompt dialog should be visible before cancel is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The delete-prompt dialog should close after cancel is clicked."
         );
     }
 }

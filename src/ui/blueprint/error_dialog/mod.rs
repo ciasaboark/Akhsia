@@ -578,4 +578,22 @@ mod tests {
             "The close callback should have run when the dialog was closed."
         );
     }
+
+    /// Verifies the action button still closes the dialog when no close callback is registered.
+    #[gtk::test]
+    fn action_button_closes_without_a_close_callback() {
+        let dialog = AkhErrorDialog::new("Test message");
+        dialog.show();
+        assert!(
+            dialog.window().is_visible(),
+            "The error dialog should be visible before the action button is clicked."
+        );
+
+        dialog.content().action_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+        assert!(
+            !dialog.window().is_visible(),
+            "The error dialog should close even when no close callback is registered."
+        );
+    }
 }
