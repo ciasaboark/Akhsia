@@ -324,12 +324,8 @@ impl AkhErrorDialog {
         let window = self.window.clone();
         let close_callback = self.close_callback.clone();
         self.content.connect_action_clicked(move || {
-            eprintln!("action button clicked");
             if let Some(callback) = close_callback.take() {
-                eprintln!("close_callback called");
                 callback();
-            } else {
-                eprintln!("no close_callback");
             }
             window.close();
         });
@@ -373,7 +369,7 @@ impl AkhErrorDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relm4::gtk::prelude::GtkWindowExt;
+    use relm4::gtk::prelude::{GtkWindowExt, WidgetExt};
 
     /// Verifies the dialog keeps the default title, button label, and plain message path.
     #[gtk::test]
@@ -562,8 +558,18 @@ mod tests {
                 callback_called_clone.set(true);
             });
 
-            // Click the action button to close the dialog
+            dialog.show();
+            assert!(
+                dialog.window().is_visible(),
+                "The error dialog should be visible before the action button is clicked."
+            );
+
             dialog.content().action_button().emit_clicked();
+            glib::MainContext::default().iteration(false);
+            assert!(
+                !dialog.window().is_visible(),
+                "The error dialog should close after the action button is clicked."
+            );
         }
 
         // The close callback should have been called when the action button was clicked

@@ -543,22 +543,8 @@ mod tests {
     }
 
     /// Verifies the manage dialog renders the split-view shell and selected connection summary.
-    #[test]
+    #[gtk::test]
     fn constructs_manage_dialog_with_split_view_sidebar_and_content_area() {
-        let gtk_initialized = gtk::init().is_ok();
-        if !gtk_initialized {
-            let source = include_str!("mod.rs");
-            assert!(
-                source.contains("AkhConnectionDetailsActionBar"),
-                "The manage dialog should use a dedicated details footer widget."
-            );
-            assert!(
-                source.contains("details_action_bar"),
-                "The manage dialog should store the reusable details footer widget."
-            );
-            return;
-        }
-
         let profiles = sample_connection_profiles();
         let parent = gtk::Window::builder().build();
         let dialog = AkhManageConnectionDialog::new(&parent, &profiles, 13, None);

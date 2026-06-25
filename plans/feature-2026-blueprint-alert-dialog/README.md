@@ -122,3 +122,18 @@ Clean up the remaining GTK unit tests that still rely on unsafe initialization p
 
 - [x] `tickets/8a-fix-connection-list-row-double-click-test.md`
 - [x] `tickets/8b-fix-connection-details-action-bar-test.md`
+
+### Milestone 9: Fix the remaining manage-connections GTK harness failures
+
+Remove the remaining GTK tests in the manage-connections Blueprint widgets that still initialize GTK manually so the full unit suite can run without aborting on the main thread.
+
+- [x] `tickets/9a-fix-sidebar-test-harness.md`
+- [x] `tickets/9b-fix-manage-connection-dialog-test-harness.md`
+- [x] `tickets/9c-fix-sidebar-double-click-test-harness.md`
+
+### Milestone 10: Remediate branch review findings
+
+Fix the remaining branch-level correctness and cleanliness issues called out during review.
+
+- [x] `tickets/10a-fix-validation-choice-dialog-close-target.md`
+- [x] `tickets/10b-remove-error-dialog-debug-logging.md`

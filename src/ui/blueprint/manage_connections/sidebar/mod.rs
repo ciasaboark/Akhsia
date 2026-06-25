@@ -414,18 +414,8 @@ mod tests {
     }
 
     /// Verifies the double-click callback emits an edit request for the selected row.
-    #[test]
+    #[gtk::test]
     fn forwards_double_click_edit_request_to_the_sidebar_callback() {
-        let gtk_initialized = gtk::init().is_ok();
-        if !gtk_initialized {
-            let source = include_str!("mod.rs");
-            assert!(
-                source.contains("connect_edit_requested"),
-                "The sidebar should expose an edit-request callback."
-            );
-            return;
-        }
-
         let profiles = sample_connection_profiles();
         let sidebar = AkhConnectionSidebar::new(&profiles, Some(12));
         let edit_requested = Rc::new(Cell::new(0));
@@ -451,12 +441,8 @@ mod tests {
 
     /// Verifies that changing the selected connection id only toggles styling in place
     /// and does not destroy and recreate the row widgets.
-    #[test]
+    #[gtk::test]
     fn set_selected_connection_id_updates_row_selection_without_rebuilding_rows() {
-        if !gtk::is_initialized() {
-            gtk::init().unwrap();
-        }
-
         let profiles = sample_connection_profiles();
         let sidebar = AkhConnectionSidebar::new(&profiles, Some(11));
 

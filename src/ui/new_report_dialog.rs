@@ -3215,6 +3215,28 @@ fn show_validation_choice_dialog(
     mode: &ReportDialogMode,
     close_allowed: Rc<Cell<bool>>,
 ) {
+    build_validation_choice_dialog(
+        parent,
+        draft,
+        validation_error,
+        editor_buffer,
+        editor_view,
+        mode,
+        close_allowed,
+    )
+    .present();
+}
+
+/// Builds the reusable validation-choice dialog used when SQL validation fails.
+fn build_validation_choice_dialog(
+    parent: &gtk::Window,
+    draft: NewReportDraft,
+    validation_error: ValidationError,
+    editor_buffer: &sourceview5::Buffer,
+    editor_view: &sourceview5::View,
+    mode: &ReportDialogMode,
+    close_allowed: Rc<Cell<bool>>,
+) -> AkhAlertDialog {
     let action_label = match mode {
         ReportDialogMode::Create(_) => "creating the report",
         ReportDialogMode::Edit { .. } => "saving the query changes",
@@ -3229,9 +3251,9 @@ fn show_validation_choice_dialog(
     let validation_error = validation_error.clone();
     let mode = clone_dialog_mode(mode);
     let draft = draft.clone();
-    let parent = parent.clone();
+    let editor_window = parent.clone();
 
-    let dialog = AkhAlertDialog::new()
+    AkhAlertDialog::new()
         .with_title("SQL Validation Error")
         .with_message(&message)
         .with_primary_button("Fix Errors", move || {
@@ -3244,13 +3266,9 @@ fn show_validation_choice_dialog(
         })
         .add_secondary_button("Continue Anyway", move || {
             accept_dialog_draft(&mode, draft.clone());
-            if let Some(p) = parent.transient_for() {
-                close_allowed.set(true);
-                p.close();
-            }
-        });
-
-    dialog.present();
+            close_allowed.set(true);
+            editor_window.close();
+        })
 }
 
 /// Clones the shared dialog mode so callbacks can outlive the stack frame.
@@ -3910,15 +3928,23 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use relm4::gtk;
+    use relm4::gtk::glib;
+    use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
+    use sourceview5::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        NewReportDraft, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationErrorKind,
         build_imported_report_draft, compute_report_editor_query_diff,
         compute_report_editor_query_diff_by_uuid,
         show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
         infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
         prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
-        validate_report_queries, validate_sql_safety,
+        validate_report_queries, validate_sql_safety, Location, NewReportDraft,
+        ReportDialogMode, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationError,
+        ValidationErrorKind, build_validation_choice_dialog, Span,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
@@ -4028,6 +4054,15 @@ mod tests {
         }
     }
 
+    /// Builds a small validation warning with a stable source span for dialog tests.
+    fn test_validation_error(message: &str, span: Span) -> ValidationError {
+        ValidationError {
+            message: message.to_string(),
+            span,
+            kind: ValidationErrorKind::Syntax,
+        }
+    }
+
     /// Confirms duplicate query names block editor submission.
     #[test]
     fn duplicate_query_names_block_report_editor_submit() {
@@ -4057,6 +4092,141 @@ mod tests {
         assert!(
             validation_error.error.blocks_submit(),
             "Duplicate query names should not offer a continue-anyway path."
+        );
+    }
+
+    /// Verifies the validation-choice dialog closes the report editor, not its transient parent.
+    #[gtk::test]
+    fn validation_choice_continue_anyway_closes_the_report_editor_window() {
+        let app_window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title("Application")
+            .build();
+        let editor_window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title("Report Editor")
+            .transient_for(&app_window)
+            .build();
+        app_window.present();
+        editor_window.present();
+
+        let buffer = sourceview5::Buffer::new(None);
+        buffer.set_text("select * from example");
+        let view = sourceview5::View::with_buffer(&buffer);
+        let draft = test_new_report_draft(vec![test_report_query("Query 1", "select 1")]);
+        let close_allowed = Rc::new(Cell::new(false));
+        let accepted = Rc::new(Cell::new(false));
+        let accepted_clone = accepted.clone();
+        let mode = ReportDialogMode::Create(Rc::new(move |_draft| {
+            accepted_clone.set(true);
+        }));
+        let validation_error = test_validation_error(
+            "Validation warning",
+            Location::new(1, 1).span_to(Location::new(1, 1)),
+        );
+
+        let dialog = build_validation_choice_dialog(
+            &editor_window,
+            draft,
+            validation_error,
+            &buffer,
+            &view,
+            &mode,
+            close_allowed.clone(),
+        );
+        dialog.present();
+        assert!(
+            dialog.window().is_visible(),
+            "The validation-choice dialog should be visible before the action button is clicked."
+        );
+
+        let continue_button = dialog
+            .content()
+            .secondary_buttons()
+            .first()
+            .cloned()
+            .expect("The validation-choice dialog should create the Continue Anyway button.");
+        continue_button.emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            accepted.get(),
+            "The Continue Anyway callback should still accept the draft."
+        );
+        assert!(
+            close_allowed.get(),
+            "The Continue Anyway callback should still enable the report editor close guard."
+        );
+        assert!(
+            !editor_window.is_visible(),
+            "The Continue Anyway callback should close the report editor window itself."
+        );
+        assert!(
+            app_window.is_visible(),
+            "The Continue Anyway callback should not close the application window above the editor."
+        );
+    }
+
+    /// Verifies the Fix Errors action leaves the editor open and reveals the validation span.
+    #[gtk::test]
+    fn validation_choice_fix_errors_keeps_the_editor_open_and_moves_the_cursor() {
+        let app_window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title("Application")
+            .build();
+        let editor_window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title("Report Editor")
+            .transient_for(&app_window)
+            .build();
+        app_window.present();
+        editor_window.present();
+
+        let buffer = sourceview5::Buffer::new(None);
+        buffer.set_text("select * from example");
+        let view = sourceview5::View::with_buffer(&buffer);
+        let draft = test_new_report_draft(vec![test_report_query("Query 1", "select 1")]);
+        let close_allowed = Rc::new(Cell::new(false));
+        let mode = ReportDialogMode::Create(Rc::new(|_draft| {}));
+        let validation_error = test_validation_error(
+            "Validation warning",
+            Location::new(1, 8).span_to(Location::new(1, 8)),
+        );
+
+        let dialog = build_validation_choice_dialog(
+            &editor_window,
+            draft,
+            validation_error,
+            &buffer,
+            &view,
+            &mode,
+            close_allowed.clone(),
+        );
+        dialog.present();
+
+        let fix_button = dialog
+            .content()
+            .primary_button()
+            .expect("The validation-choice dialog should create the Fix Errors button.");
+        fix_button.emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            editor_window.is_visible(),
+            "The Fix Errors callback should leave the report editor window open."
+        );
+        assert!(
+            app_window.is_visible(),
+            "The Fix Errors callback should not close the application window."
+        );
+        assert_eq!(
+            buffer.cursor_position(),
+            7,
+            "The Fix Errors callback should move the SQL cursor to the validation span."
+        );
+        assert!(
+            !close_allowed.get(),
+            "The Fix Errors callback should not enable the report editor close guard."
         );
     }
 
