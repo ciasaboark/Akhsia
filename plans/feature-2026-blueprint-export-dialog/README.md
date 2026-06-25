@@ -1,0 +1,108 @@
+# Plan: Blueprint Export Dialog
+
+Branch: `feature/2026-blueprint-export-dialog`
+Plan folder: `plans/feature-2026-blueprint-export-dialog/`
+
+## Implementation State
+
+Startup checks: complete
+Default branch: main
+Feature branch: feature/2026-blueprint-export-dialog
+Started from: 9f4ac88d08f568a123cb5ea2852012de5e5b1942
+
+## Implementation Context
+
+- Language: Rust
+- Runtime: GTK desktop application
+- UI framework: Relm4
+- UI toolkit: GTK 4 with Blueprint templates and libadwaita support
+- Package manager: Cargo
+- Test runner: `cargo test`
+- E2E test runner: None
+- Build command: `cargo build`
+- Unit test command: `cargo test`
+- Typecheck command: None
+- Lint command: Unknown
+- Application entry point: `src/main.rs`
+- Main source directory: `src/`
+- Test file convention: Module-local `#[cfg(test)]` unit tests in the affected Rust source file unless a ticket explicitly calls for a separate test module
+
+## Blueprint-backed Widget Convention
+
+Read `plans/feature-2026-blueprint-export-dialog/BLUEPRINT_WIDGET_GUIDE.md` before implementing any ticket in this plan.
+
+This plan uses the same GTK composite-template pattern as the other Blueprint plans:
+
+- Put widget logic in `mod.rs`.
+- Put the Blueprint template in a sibling `.blp` file.
+- Use `gtk::CompositeTemplate`, `TemplateChild`, `klass.bind_template()`, and `obj.init_template()` for Blueprint-backed widgets.
+- Keep new export widgets under `src/ui/blueprint/export_dialog/`.
+- Use `#[gtk::test]` for GTK-aware unit tests.
+
+The design reference for this plan is stored at `plans/feature-2026-blueprint-export-dialog/export_dialog_base.blp`. It is a layout reference only; production code should be split into reusable widgets.
+
+## Instructions for Implementing Agent
+
+Implement this plan one ticket at a time.
+
+1. Start with the first unchecked ticket listed under the first incomplete milestone.
+2. Read only the current ticket file.
+3. Do not read ahead to later ticket files unless the current ticket explicitly names another ticket as a dependency.
+4. Implement only the changes described in the current ticket.
+5. Run the verification steps listed in the current ticket’s `# Verification` section.
+6. If every verification step passes, update this README by changing that ticket’s checklist marker from `[ ]` to `[x]`.
+7. Move to the next unchecked ticket in the order listed here.
+8. Do not skip tickets.
+9. Do not implement multiple tickets at once.
+
+If verification fails, do not check off the ticket. Fix the current ticket until its verification steps pass, but only if the fix is within the explicit scope of the current ticket.
+
+If verification cannot be made to pass without going beyond the current ticket, stop work and notify the user.
+
+## Failure Handling
+
+If a verification step fails, fix the failure only if the fix is within the explicit scope of the current ticket.
+
+Do not make unrelated changes to force verification to pass.
+
+Do not delete, disable, or weaken tests unless the current ticket explicitly instructs you to update or remove those specific tests.
+
+Do not delete source files, remove functionality, relax type safety, disable lint rules, or change build/test configuration unless the current ticket explicitly requires it.
+
+If verification cannot be made to pass without going beyond the current ticket, stop and notify the user. Include:
+
+- The ticket file being implemented
+- The verification command or manual check that failed
+- The failure output or observed failure
+- The files you believe would need changes
+- Why those changes are outside the current ticket
+
+## Milestones
+
+### Milestone 1: Build the format config panel widgets
+
+Create reusable Blueprint-backed config panels for the CSV and XLSX export formats. PDF is deferred and out of scope for this plan.
+
+- [x] `tickets/1a-csv-export-config-panel.md`
+- [ ] `tickets/1b-xlsx-export-config-panel.md`
+
+### Milestone 2: Build the export dialog shell
+
+Create the reusable export dialog window shell, connect it to the shared config panels, and make it resize when the active format changes.
+
+- [ ] `tickets/2a-akh-export-dialog-shell.md`
+
+### Milestone 3: Sync format selection and validate the export target
+
+Keep the filename extension in sync with the selected export format and validate the selected folder and filename before export.
+
+- [ ] `tickets/3a-sync-format-and-filename-extension.md`
+- [ ] `tickets/3b-add-export-preflight-validation.md`
+
+### Milestone 4: Finish the browse and export flows
+
+Add folder browsing, overwrite confirmation, and the actual export action with error handling that keeps the export dialog open on failure.
+
+- [ ] `tickets/4a-implement-export-folder-browse.md`
+- [ ] `tickets/4b-add-export-overwrite-prompt.md`
+- [ ] `tickets/4c-wire-export-submit-and-error-handling.md`
