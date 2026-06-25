@@ -84,7 +84,9 @@ If verification cannot be made to pass without going beyond the current ticket, 
 Create reusable Blueprint-backed config panels for the CSV and XLSX export formats. PDF is deferred and out of scope for this plan.
 
 - [x] `tickets/1a-csv-export-config-panel.md`
-- [ ] `tickets/1b-xlsx-export-config-panel.md`
+- [x] `tickets/1b-xlsx-export-config-panel.md`
+- [ ] `tickets/1c-csv-export-config-panel-layout.md`
+- [ ] `tickets/1d-xlsx-export-config-panel-layout.md`
 
 ### Milestone 2: Build the export dialog shell
 

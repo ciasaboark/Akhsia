@@ -48,7 +48,7 @@ The widget must:
 - `src/ui/blueprint/export_dialog/csv_export_config_panel/mod.rs`
   1. Define the `AkhCsvExportConfigPanel` Blueprint-backed widget wrapper.
   2. Add helpers for reading and writing the current CSV options.
-  3. Add a change-callback hook that later tickets can use to refresh the filename suffix.
+  3. Emit the `suffix-changed` GTK signal whenever the delimiter selection changes and when the widget first loads.
 
 - `src/ui/blueprint/export_dialog/csv_export_config_panel/csv_export_config_panel.blp`
   1. Lay out the CSV delimiter controls, headers checkbox, and quote-style selector.

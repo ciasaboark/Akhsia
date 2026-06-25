@@ -1,6 +1,6 @@
 # Ticket: Build the export dialog shell
 
-Depends on: `tickets/1a-csv-export-config-panel.md`, `tickets/1b-xlsx-export-config-panel.md`
+Depends on: `tickets/1a-csv-export-config-panel.md`, `tickets/1b-xlsx-export-config-panel.md`, `tickets/1c-csv-export-config-panel-layout.md`
 
 ## Summary
 

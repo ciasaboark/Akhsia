@@ -1,0 +1,31 @@
+using Gtk 4.0;
+
+/// Blueprint template for the XLSX export configuration panel.
+///
+/// This is a minimal informational panel that explains XLSX is the
+/// spreadsheet-oriented export format. It has no editable controls
+/// in this ticket.
+template $AkhXlsxExportConfigPanelContent: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 12;
+    margin-bottom: 12;
+    margin-start: 12;
+    margin-end: 12;
+
+    Box {
+        orientation: vertical;
+        spacing: 6;
+
+        Label {
+            label: _("XLSX Export Configuration");
+            xalign: 0.0;
+        }
+
+        Label {
+            label: _("XLSX is the spreadsheet-oriented export format for complex data with formulas, multiple sheets, and formatting.");
+            wrap: true;
+            xalign: 0.0;
+        }
+    }
+}
