@@ -191,26 +191,8 @@ mod tests {
     }
 
     /// Verifies the details action bar renders the expected buttons and forwards clicks.
-    #[test]
+    #[gtk::test]
     fn constructs_connection_details_action_bar_with_export_clone_edit_and_delete_buttons() {
-        let gtk_initialized = gtk::init().is_ok();
-        if !gtk_initialized {
-            let source = include_str!("mod.rs");
-            assert!(
-                source.contains("AkhConnectionDetailsActionBar"),
-                "The details footer widget should be defined in this module."
-            );
-            assert!(
-                source.contains("Delete"),
-                "The details footer widget should keep the visible Delete label."
-            );
-            assert!(
-                source.contains("destructive-action"),
-                "The details footer widget should keep the delete button styled as destructive."
-            );
-            return;
-        }
-
         let profile = sample_profile();
         let action_bar = AkhConnectionDetailsActionBar::new(&profile);
         let export_clicked = Rc::new(Cell::new(0));

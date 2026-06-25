@@ -8,6 +8,7 @@ use relm4::gtk::prelude::*;
 
 use crate::prompt_validation::{PromptValidationStatus, validate_prompt};
 use crate::state::{PromptDataType, ReportPrompt};
+use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 
 use super::prompt_editor::{show_edit_prompt_window, show_new_prompt_window};
 
@@ -641,59 +642,22 @@ fn show_delete_prompt_confirmation_dialog(
     prompt_name: &str,
     on_confirm: impl Fn() + 'static,
 ) {
-    let application = relm4::main_application();
-    let dialog = gtk::Window::builder()
-        .application(&application)
-        .title("Delete Prompt")
-        .default_width(420)
-        .default_height(150)
-        .modal(true)
-        .transient_for(parent)
-        .build();
+    build_delete_prompt_confirmation_dialog(prompt_name, on_confirm).show_modal(parent);
+}
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let prompt = gtk::Label::new(Some(&format!("Delete prompt \"{}\"?", prompt_name)));
-    prompt.set_xalign(0.0);
-    prompt.add_css_class("title-4");
-    let detail = gtk::Label::new(Some(
-        "This removes the prompt definition from the current report.",
-    ));
-    detail.set_xalign(0.0);
-    detail.set_wrap(true);
-    root.append(&prompt);
-    root.append(&detail);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let delete_button = gtk::Button::with_label("Delete");
-    delete_button.add_css_class("destructive-action");
-    footer.append(&cancel_button);
-    footer.append(&delete_button);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        delete_button.connect_clicked(move |_| {
-            on_confirm();
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+/// Builds the discard-style dialog used before deleting one prompt.
+fn build_delete_prompt_confirmation_dialog(
+    prompt_name: &str,
+    on_confirm: impl Fn() + 'static,
+) -> AkhDiscardDialog {
+    AkhDiscardDialog::new(format!("Delete prompt \"{}\"?", prompt_name))
+        .with_title("Delete Prompt")
+        .with_description("This removes the prompt definition from the current report.")
+        .with_cancel_label("Cancel")
+        .with_discard_label("Delete")
+        .with_save_button_visible(false)
+        .with_esc_closable(true)
+        .on_discard(on_confirm)
 }
 
 /// Builds one prompt row for the prompt list.
@@ -763,4 +727,68 @@ fn install_manage_prompts_css(display: &gtk::gdk::Display) {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_delete_prompt_confirmation_dialog;
+    use relm4::gtk;
+    use relm4::gtk::glib;
+    use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
+
+    /// Verifies the prompt-delete dialog uses the shared discard dialog shell.
+    #[gtk::test]
+    fn build_delete_prompt_confirmation_dialog_uses_akh_discard_dialog() {
+        let dialog = build_delete_prompt_confirmation_dialog("Prompt 1", || {});
+
+        assert_eq!(
+            dialog.window().title().as_deref(),
+            Some("Delete Prompt"),
+            "The prompt-delete dialog should keep the delete-specific window title."
+        );
+        assert_eq!(
+            dialog.content().message_text(),
+            "Delete prompt \"Prompt 1\"?",
+            "The discard dialog message should preserve the current prompt-specific warning."
+        );
+        assert_eq!(
+            dialog.content().description_text().as_deref(),
+            Some("This removes the prompt definition from the current report."),
+            "The prompt-delete dialog should keep the existing descriptive warning text."
+        );
+        assert_eq!(
+            dialog.content().cancel_button().label().as_deref(),
+            Some("Cancel"),
+            "The cancel button label should stay the same."
+        );
+        assert_eq!(
+            dialog.content().discard_button().label().as_deref(),
+            Some("Delete"),
+            "The destructive button should keep the delete label."
+        );
+        assert!(
+            !dialog.content().save_button().is_visible(),
+            "The discard dialog should keep the save button hidden for prompt deletions."
+        );
+    }
+
+    /// Verifies the delete-prompt dialog closes when the cancel button is clicked.
+    #[gtk::test]
+    fn build_delete_prompt_confirmation_dialog_cancel_closes_the_dialog() {
+        let dialog = build_delete_prompt_confirmation_dialog("Prompt 1", || {});
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The delete-prompt dialog should be visible before cancel is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The delete-prompt dialog should close after cancel is clicked."
+        );
+    }
 }

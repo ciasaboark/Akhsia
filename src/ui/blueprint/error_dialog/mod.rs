@@ -14,6 +14,25 @@ const DEFAULT_BUTTON_LABEL: &str = "OK";
 const DEFAULT_WINDOW_WIDTH: i32 = 460;
 const DEFAULT_WINDOW_HEIGHT: i32 = 200;
 
+/// Returns true when the dialog should treat a key press as unmodified Escape.
+fn is_unmodified_escape(key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    key == gdk::Key::Escape && modifiers.is_empty()
+}
+
+/// Runs the shared Escape action for the error dialog.
+fn handle_error_escape_keypress(
+    window: &gtk::Window,
+    esc_closable: &std::rc::Rc<std::cell::RefCell<bool>>,
+    close_callback: &std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+) {
+    if *esc_closable.borrow() {
+        if let Some(callback) = close_callback.take() {
+            callback();
+        }
+        window.close();
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -186,6 +205,7 @@ impl AkhErrorDialogContent {
 pub(crate) struct AkhErrorDialog {
     window: gtk::Window,
     content: AkhErrorDialogContent,
+    esc_closable: std::rc::Rc<std::cell::RefCell<bool>>,
     close_callback: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
 }
 
@@ -210,9 +230,11 @@ impl AkhErrorDialog {
 
         window.set_child(Some(&content));
 
+        let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(content.is_esc_closable()));
         let dialog = Self { 
             window, 
             content, 
+            esc_closable,
             close_callback: std::rc::Rc::new(std::cell::RefCell::new(None))
         };
         dialog.install_close_handler();
@@ -285,7 +307,8 @@ impl AkhErrorDialog {
     }
 
     /// Sets whether pressing Escape closes the dialog.
-    pub(crate) fn with_esc_closable(self, esc_closable: bool) -> Self {
+    pub(crate) fn with_esc_closable(mut self, esc_closable: bool) -> Self {
+        *self.esc_closable.borrow_mut() = esc_closable;
         self.content.set_esc_closable(esc_closable);
         self
     }
@@ -301,49 +324,52 @@ impl AkhErrorDialog {
         let window = self.window.clone();
         let close_callback = self.close_callback.clone();
         self.content.connect_action_clicked(move || {
-            eprintln!("action button clicked");
             if let Some(callback) = close_callback.take() {
-                eprintln!("close_callback called");
                 callback();
-            } else {
-                eprintln!("no close_callback");
             }
             window.close();
         });
     }
 
-    /// Installs the Escape key handler if escape closing is enabled.
+    /// Installs the Escape key handler unconditionally.
     fn install_escape_handler(&self) {
         let window = self.window.clone();
-        let esc_closable = self.content.is_esc_closable();
+        let esc_closable = self.esc_closable.clone();
         let close_callback = self.close_callback.clone();
-        if esc_closable {
-            let window_clone = window.clone();
-            let key_controller = gtk::EventControllerKey::new();
-            key_controller.connect_key_pressed(move |_, key, _, _| {
-                if key == gdk::Key::Escape {
-                    if let Some(callback) = close_callback.take() {
-                        callback();
-                    }
-                    window_clone.close();
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-            window.add_controller(key_controller.clone());
-            self.content
-                .imp()
-                .escape_controller
-                .replace(Some(key_controller));
-        }
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+            if is_unmodified_escape(key, modifiers) {
+                handle_error_escape_keypress(&window, &esc_closable, &close_callback);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller.clone());
+        self.content
+            .imp()
+            .escape_controller
+            .replace(Some(key_controller));
+    }
+
+    /// Handles Escape key press based on the esc_closable flag.
+    /// This is the central decision point for whether Escape closes the dialog.
+    pub(crate) fn handle_escape_keypress(&self) {
+        handle_error_escape_keypress(&self.window, &self.esc_closable, &self.close_callback);
+    }
+
+    /// Returns true when the supplied key press should be forwarded to Escape handling.
+    pub(crate) fn should_forward_escape_keypress(
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> bool {
+        is_unmodified_escape(key, modifiers)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relm4::gtk::prelude::GtkWindowExt;
+    use relm4::gtk::prelude::{GtkWindowExt, WidgetExt};
 
     /// Verifies the dialog keeps the default title, button label, and plain message path.
     #[gtk::test]
@@ -437,35 +463,40 @@ mod tests {
 
     /// Verifies Escape-to-close can be enabled and pressed to close the dialog.
     #[gtk::test]
-    fn escape_closing_can_be_enabled_and_pressed() {
-        let dialog = AkhErrorDialog::new("Test message").with_esc_closable(true);
+    fn escape_closing_invokes_close_callback_when_enabled() {
+        let callback_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let callback_called_clone = callback_called.clone();
 
-        dialog.content().set_esc_closable(true);
+        let dialog = AkhErrorDialog::new("Test message")
+            .with_esc_closable(true)
+            .with_close_callback(move || {
+                callback_called_clone.set(true);
+            });
+
+        // Verify Escape closing is enabled
         assert!(
             dialog.content().is_esc_closable(),
-            "Escape closing should be enabled."
+            "Escape closing should be enabled when with_esc_closable(true) is called."
         );
 
-        dialog.window().present();
-
-        // Verify the escape controller is installed and attached to the window
-        let window = dialog.window().clone();
-        
-        // The controller should be attached to the window
-        // We can't directly trigger the key press handler, but we can verify
-        // the controller exists and is of the correct type
-        let controller = dialog.escape_controller().expect("Escape controller should be installed");
-        let controller_is_key = controller.is::<gtk::EventControllerKey>();
         assert!(
-            controller_is_key,
-            "The escape controller should be an EventControllerKey."
+            AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            "Unmodified Escape should be forwarded to Escape handling."
         );
-        
-        // Close the window to clean up
-        window.close();
-        
-        // Give GTK a moment to process the close
-        glib::MainContext::default().iteration(false);
+        assert!(
+            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            "Modified Escape should not be forwarded to Escape handling."
+        );
+        assert!(
+            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            "Non-Escape keys should not be forwarded to Escape handling."
+        );
+
+        dialog.handle_escape_keypress();
+        assert!(
+            callback_called.get(),
+            "The close callback should be invoked when Escape closing is enabled."
+        );
     }
 
     /// Verifies escape closing is enabled by default when with_esc_closable() is not called.
@@ -479,14 +510,41 @@ mod tests {
         );
     }
 
-    /// Verifies escape closing can be disabled.
+    /// Verifies escape closing can be disabled and ignores Escape keypresses.
     #[gtk::test]
     fn escape_closing_can_be_disabled() {
-        let dialog = AkhErrorDialog::new("Test message").with_esc_closable(false);
+        let callback_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let callback_called_clone = callback_called.clone();
 
+        let dialog = AkhErrorDialog::new("Test message")
+            .with_esc_closable(false)
+            .with_close_callback(move || {
+                callback_called_clone.set(true);
+            });
+
+        // Verify Escape closing is disabled
         assert!(
             !dialog.content().is_esc_closable(),
-            "Escape closing should be disabled when explicitly set to false."
+            "Escape closing should be disabled when with_esc_closable(false) is called."
+        );
+
+        assert!(
+            AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            "Unmodified Escape should still be recognized by the key filter."
+        );
+        assert!(
+            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            "Modified Escape should still be rejected by the key filter."
+        );
+        assert!(
+            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            "Non-Escape keys should still be rejected by the key filter."
+        );
+
+        dialog.handle_escape_keypress();
+        assert!(
+            !callback_called.get(),
+            "The close callback should not be invoked when Escape closing is disabled."
         );
     }
 
@@ -500,14 +558,42 @@ mod tests {
                 callback_called_clone.set(true);
             });
 
-            // Click the action button to close the dialog
+            dialog.show();
+            assert!(
+                dialog.window().is_visible(),
+                "The error dialog should be visible before the action button is clicked."
+            );
+
             dialog.content().action_button().emit_clicked();
+            glib::MainContext::default().iteration(false);
+            assert!(
+                !dialog.window().is_visible(),
+                "The error dialog should close after the action button is clicked."
+            );
         }
 
         // The close callback should have been called when the action button was clicked
         assert!(
             callback_called.get(),
             "The close callback should have run when the dialog was closed."
+        );
+    }
+
+    /// Verifies the action button still closes the dialog when no close callback is registered.
+    #[gtk::test]
+    fn action_button_closes_without_a_close_callback() {
+        let dialog = AkhErrorDialog::new("Test message");
+        dialog.show();
+        assert!(
+            dialog.window().is_visible(),
+            "The error dialog should be visible before the action button is clicked."
+        );
+
+        dialog.content().action_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+        assert!(
+            !dialog.window().is_visible(),
+            "The error dialog should close even when no close callback is registered."
         );
     }
 }

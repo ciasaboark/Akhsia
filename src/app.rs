@@ -18,6 +18,7 @@ use crate::app_settings::{PreferenceStore, PreferenceValue};
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
+use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::export::{
     CsvExportOptions,
     csv::export_query_result_to_csv,
@@ -4634,64 +4635,20 @@ fn show_missing_connection_warning_dialog(
     report_definition: ReportDefinition,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(trc("report_open.missing_connection.title", "Open Report"))
-        .default_width(500)
-        .default_height(180)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let message = gtk::Label::new(Some(&format!(
-        "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
-    )));
-    message.set_wrap(true);
-    message.set_xalign(0.0);
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button =
-        gtk::Button::with_label(&trc("report_open.missing_connection.cancel", "Cancel"));
-    let continue_button = gtk::Button::with_label(&trc(
-        "report_open.missing_connection.load_report",
-        "Load Report",
-    ));
-    footer.append(&cancel_button);
-    footer.append(&continue_button);
-
-    root.append(&message);
-    root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        continue_button.connect_clicked(move |_| {
+    let dialog = AkhAlertDialog::new()
+        .with_title(trc("report_open.missing_connection.title", "Open Report"))
+        .with_message(&format!(
+            "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
+        ))
+        .with_cancel_button(&trc("report_open.missing_connection.cancel", "Cancel"), || {
+            // Cancel just closes the dialog
+        })
+        .with_primary_button(&trc("report_open.missing_connection.load_report", "Load Report"), move || {
             input_sender.emit(AppInput::OpenImportedReport {
                 path: path.clone(),
                 report_definition: report_definition.clone(),
             });
-            dialog.close();
         });
-    }
 
     dialog.present();
 }
@@ -5124,6 +5081,7 @@ fn show_dirty_report_dialog(
         .with_discard_label("Discard Changes")
         .with_save_label("Save Changes")
         .with_save_button_visible(true)
+        .with_esc_closable(true)
         .on_cancel(move || {
             let final_action = (*final_action_cancel).clone();
             input_sender_cancel.emit(AppInput::ResolveCloseDirtyReport {
@@ -5179,6 +5137,7 @@ fn show_dirty_reports_exit_dialog(
         .with_discard_label("Discard All")
         .with_save_label("Save All")
         .with_save_button_visible(true)
+        .with_esc_closable(true)
         .on_cancel(move || {
             input_sender_cancel.emit(AppInput::ResolveExitDirtyReports {
                 decision: DirtyReportsExitDecision::Cancel,

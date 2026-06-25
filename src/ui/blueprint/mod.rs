@@ -4,6 +4,7 @@
 //! off the legacy imperative GTK layout code and onto Blueprint templates.
 
 pub(crate) mod discard_dialog;
+pub(crate) mod alert_dialog;
 pub(crate) mod error_dialog;
 pub(crate) mod manage_connections;
 pub(crate) mod rename_item_dialog;

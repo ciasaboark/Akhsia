@@ -16,6 +16,7 @@ use crate::connection_storage::{
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
+use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
 use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
@@ -1244,59 +1245,22 @@ fn show_delete_confirmation_dialog(
     connection_name: &str,
     on_confirm: impl Fn() + 'static,
 ) {
-    let application = relm4::main_application();
-    let dialog = gtk::Window::builder()
-        .application(&application)
-        .title("Delete Connection")
-        .default_width(420)
-        .default_height(140)
-        .modal(true)
-        .transient_for(parent)
-        .build();
+    build_delete_confirmation_dialog(connection_name, on_confirm).show_modal(parent);
+}
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let prompt = gtk::Label::new(Some(&format!("Delete connection \"{}\"?", connection_name)));
-    prompt.set_xalign(0.0);
-    prompt.add_css_class("title-4");
-    let detail = gtk::Label::new(Some(
-        "This removes the saved connection definition from Akhsia.",
-    ));
-    detail.set_xalign(0.0);
-    detail.set_wrap(true);
-    root.append(&prompt);
-    root.append(&detail);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let delete_button = gtk::Button::with_label("Delete");
-    delete_button.add_css_class("destructive-action");
-    footer.append(&cancel_button);
-    footer.append(&delete_button);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        delete_button.connect_clicked(move |_| {
-            on_confirm();
-            dialog.close();
-        });
-    }
-
-    dialog.present();
+/// Builds the discard-style dialog used before deleting a saved connection.
+fn build_delete_confirmation_dialog(
+    connection_name: &str,
+    on_confirm: impl Fn() + 'static,
+) -> AkhDiscardDialog {
+    AkhDiscardDialog::new(format!("Delete connection \"{}\"?", connection_name))
+        .with_title("Delete Connection")
+        .with_description("This removes the saved connection definition from Akhsia.")
+        .with_cancel_label("Cancel")
+        .with_discard_label("Delete")
+        .with_save_button_visible(false)
+        .with_esc_closable(true)
+        .on_discard(on_confirm)
 }
 
 /// Builds the shared file filter used for `.akc` import and export dialogs.
@@ -1389,6 +1353,70 @@ fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
         .with_title(title)
         .with_button_label("OK")
         .show_modal(parent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_delete_confirmation_dialog;
+    use relm4::gtk;
+    use relm4::gtk::glib;
+    use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
+
+    /// Verifies the manage-connections delete dialog uses the shared discard dialog shell.
+    #[gtk::test]
+    fn build_delete_confirmation_dialog_uses_akh_discard_dialog() {
+        let dialog = build_delete_confirmation_dialog("Warehouse Connection", || {});
+
+        assert_eq!(
+            dialog.window().title().as_deref(),
+            Some("Delete Connection"),
+            "The delete dialog should keep the delete-specific window title."
+        );
+        assert_eq!(
+            dialog.content().message_text(),
+            "Delete connection \"Warehouse Connection\"?",
+            "The discard dialog message should preserve the current connection-specific warning."
+        );
+        assert_eq!(
+            dialog.content().description_text().as_deref(),
+            Some("This removes the saved connection definition from Akhsia."),
+            "The delete dialog should keep the existing descriptive warning text."
+        );
+        assert_eq!(
+            dialog.content().cancel_button().label().as_deref(),
+            Some("Cancel"),
+            "The cancel button label should stay the same."
+        );
+        assert_eq!(
+            dialog.content().discard_button().label().as_deref(),
+            Some("Delete"),
+            "The destructive button should keep the delete label."
+        );
+        assert!(
+            !dialog.content().save_button().is_visible(),
+            "The discard dialog should keep the save button hidden for delete confirmations."
+        );
+    }
+
+    /// Verifies the delete-connection dialog closes when the cancel button is clicked.
+    #[gtk::test]
+    fn build_delete_confirmation_dialog_cancel_closes_the_dialog() {
+        let dialog = build_delete_confirmation_dialog("Warehouse Connection", || {});
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The delete-connection dialog should be visible before cancel is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The delete-connection dialog should close after cancel is clicked."
+        );
+    }
 }
 
 /// Replaces non-schema draft profile fields while preserving schema edits.

@@ -10,6 +10,7 @@ use crate::state::{
     QueryMoveDirection, QueryPart, ReportQuery, can_add_report_query, delete_report_query,
     move_report_query, rename_report_query, unique_report_query_name,
 };
+use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::rename_item_dialog::AkhRenameItemDialog;
 
@@ -658,73 +659,31 @@ fn show_delete_query_confirmation_dialog<F>(
 ) where
     F: Fn() + 'static,
 {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Delete Query")
-        .default_width(460)
-        .default_height(170)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-    install_escape_to_close(&dialog);
+    build_delete_query_confirmation_dialog(query, on_confirm).show_modal(parent);
+}
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
+/// Builds the discard-style dialog used before deleting one query.
+fn build_delete_query_confirmation_dialog<F>(
+    query: &ReportQuery,
+    on_confirm: F,
+) -> AkhDiscardDialog
+where
+    F: Fn() + 'static,
+{
     let detail = if query.query_text.trim().is_empty() {
         "This cannot be undone."
     } else {
         "This query contains SQL text. Deleting it will also delete that SQL. This cannot be undone."
     };
-    let message = gtk::Label::new(Some(&format!("Delete query '{}'?\n\n{detail}", query.name)));
-    message.set_xalign(0.0);
-    message.set_wrap(true);
-
-    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_row.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let delete_button = gtk::Button::with_label("Delete");
-    delete_button.add_css_class("destructive-action");
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        delete_button.connect_clicked(move |_| {
-            on_confirm();
-            dialog.close();
-        });
-    }
-
-    button_row.append(&cancel_button);
-    button_row.append(&delete_button);
-    root.append(&message);
-    root.append(&button_row);
-    dialog.set_child(Some(&root));
-    dialog.present();
-}
-
-/// Installs the common Escape-to-close behavior for small query action dialogs.
-fn install_escape_to_close(dialog: &gtk::Window) {
-    let key_controller = gtk::EventControllerKey::new();
-    let dialog_for_escape = dialog.clone();
-    key_controller.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape {
-            dialog_for_escape.close();
-            return glib::Propagation::Stop;
-        }
-
-        glib::Propagation::Proceed
-    });
-    dialog.add_controller(key_controller);
+    AkhDiscardDialog::new(format!("Delete query '{}'?", query.name))
+        .with_title("Delete Query")
+        .with_message(format!("Delete query '{}'?", query.name))
+        .with_description(detail)
+        .with_cancel_label("Cancel")
+        .with_discard_label("Delete")
+        .with_save_button_visible(false)
+        .with_esc_closable(true)
+        .on_discard(on_confirm)
 }
 
 /// Builds the reusable error dialog used by query-list actions.
@@ -741,9 +700,23 @@ fn show_query_error_dialog(parent: &gtk::Window, subtitle: &str, message: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::build_query_error_dialog;
+    use super::{build_delete_query_confirmation_dialog, build_query_error_dialog};
+    use crate::state::{QueryPart, ReportQuery};
     use relm4::gtk;
-    use relm4::gtk::prelude::GtkWindowExt;
+    use relm4::gtk::glib;
+    use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
+
+    /// Builds a minimal query fixture for dialog tests.
+    fn test_query(name: &str, query_text: &str) -> ReportQuery {
+        ReportQuery {
+            query_uuid: ReportQuery::new_uuid(),
+            name: name.to_string(),
+            sql_variant: "sqlite".to_string(),
+            query_text: query_text.to_string(),
+            query_parts: Vec::<QueryPart>::new(),
+            connection_name: None,
+        }
+    }
 
     /// Verifies query-tab errors build the shared Blueprint-backed dialog with the expected text.
     #[gtk::test]
@@ -789,6 +762,82 @@ mod tests {
         assert!(
             dialog.window().transient_for().is_some(),
             "The query error dialog should remain transient for the supplied parent."
+        );
+    }
+
+    /// Verifies query-tab delete dialogs build the shared Blueprint-backed discard dialog.
+    #[gtk::test]
+    fn show_delete_query_confirmation_dialog_uses_akh_discard_dialog() {
+        let query_without_sql = test_query("Query 1", "");
+        let query_with_sql = test_query("Query 2", "SELECT * FROM example");
+
+        let dialog_without_sql = build_delete_query_confirmation_dialog(&query_without_sql, || {});
+        assert_eq!(
+            dialog_without_sql.window().title().as_deref(),
+            Some("Delete Query"),
+            "The query-delete dialog should keep the delete-specific title."
+        );
+        assert_eq!(
+            dialog_without_sql.content().message_text(),
+            "Delete query 'Query 1'?",
+            "The delete dialog should keep the original query-specific warning."
+        );
+        assert_eq!(
+            dialog_without_sql.content().description_text().as_deref(),
+            Some("This cannot be undone."),
+            "The dialog should preserve the short warning when the query has no SQL text."
+        );
+        assert_eq!(
+            dialog_without_sql.content().cancel_button().label().as_deref(),
+            Some("Cancel"),
+            "The cancel button label should stay the same."
+        );
+        assert_eq!(
+            dialog_without_sql.content().discard_button().label().as_deref(),
+            Some("Delete"),
+            "The destructive button should keep the delete label."
+        );
+        assert!(
+            !dialog_without_sql.content().save_button().is_visible(),
+            "The discard dialog should keep the save button hidden for query deletions."
+        );
+        assert!(
+            dialog_without_sql.window().child().is_some(),
+            "The query-delete discard dialog window should contain the Blueprint content widget."
+        );
+
+        let dialog_with_sql = build_delete_query_confirmation_dialog(&query_with_sql, || {});
+        assert_eq!(
+            dialog_with_sql.content().description_text().as_deref(),
+            Some(
+                "This query contains SQL text. Deleting it will also delete that SQL. This cannot be undone.",
+            ),
+            "The dialog should preserve the SQL-specific warning when SQL text exists."
+        );
+        assert!(
+            dialog_with_sql.window().child().is_some(),
+            "The query-delete discard dialog window should contain the Blueprint content widget when SQL text exists."
+        );
+    }
+
+    /// Verifies the delete-query dialog closes when the cancel button is clicked.
+    #[gtk::test]
+    fn show_delete_query_confirmation_dialog_cancel_closes_the_dialog() {
+        let query = test_query("Query 1", "");
+        let dialog = build_delete_query_confirmation_dialog(&query, || {});
+        dialog.show();
+
+        assert!(
+            dialog.window().is_visible(),
+            "The delete-query dialog should be visible before cancel is clicked."
+        );
+
+        dialog.content().cancel_button().emit_clicked();
+        glib::MainContext::default().iteration(false);
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The delete-query dialog should close after cancel is clicked."
         );
     }
 }
