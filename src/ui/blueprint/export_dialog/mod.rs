@@ -69,6 +69,8 @@ mod imp {
         #[template_child]
         pub validation_error_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub reveal_check_button: TemplateChild<gtk::CheckButton>,
+        #[template_child]
         pub browse_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub cancel_button: TemplateChild<gtk::Button>,
@@ -167,6 +169,11 @@ impl AkhExportDialogContent {
         &self.imp().validation_error_label
     }
 
+    /// Returns the reveal checkbox.
+    pub(crate) fn reveal_check_button(&self) -> &gtk::CheckButton {
+        &self.imp().reveal_check_button
+    }
+
     /// Returns the browse button.
     pub(crate) fn browse_button(&self) -> &gtk::Button {
         &self.imp().browse_button
@@ -180,6 +187,11 @@ impl AkhExportDialogContent {
     /// Returns the export button.
     pub(crate) fn export_button(&self) -> &gtk::Button {
         &self.imp().export_button
+    }
+
+    /// Returns whether the exported file should be revealed after a successful export.
+    pub(crate) fn is_reveal_enabled(&self) -> bool {
+        self.reveal_check_button().is_active()
     }
 
     /// Sets the filename entry text.

@@ -86,7 +86,13 @@ pub(crate) fn show_export_options_dialog(
         let export_dialog = dialog.clone();
         let parent = parent.clone();
         let on_accept = on_accept.clone();
-        let continue_export = build_export_continuation(&export_dialog, &parent, on_accept.clone());
+        let reveal_requested = export_dialog.content().is_reveal_enabled();
+        let continue_export = build_export_continuation(
+            &export_dialog,
+            &parent,
+            on_accept.clone(),
+            reveal_requested,
+        );
 
         dialog
             .content()
@@ -125,6 +131,7 @@ fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
     on_accept: impl Fn(PathBuf, ExportRequest, mpsc::Sender<Result<(), String>>) + Clone + 'static,
+    reveal_requested: bool,
 ) -> Rc<dyn Fn(PathBuf)> {
     let export_dialog = export_dialog.clone();
     let parent = parent.clone();
@@ -144,28 +151,36 @@ fn build_export_continuation(
         let result_dialog = export_dialog.clone();
         let result_parent = parent.clone();
         glib::idle_add_local(move || {
-            match result_receiver.try_recv() {
-                Ok(result) => {
-                    handle_export_result(
-                        &result_dialog,
-                        &result_parent,
-                        normalized_path.as_path(),
-                        result,
-                    );
-                    glib::ControlFlow::Break
+                match result_receiver.try_recv() {
+                    Ok(result) => {
+                        handle_export_result(
+                            &result_dialog,
+                            &result_parent,
+                            normalized_path.as_path(),
+                            reveal_requested,
+                            result,
+                            |path| {
+                                let _ = reveal_exported_file(path);
+                            },
+                        );
+                        glib::ControlFlow::Break
+                    }
+                    Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(TryRecvError::Disconnected) => {
+                        handle_export_result(
+                            &result_dialog,
+                            &result_parent,
+                            normalized_path.as_path(),
+                            reveal_requested,
+                            Err(String::from("The export operation did not complete.")),
+                            |path| {
+                                let _ = reveal_exported_file(path);
+                            },
+                        );
+                        glib::ControlFlow::Break
+                    }
                 }
-                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(TryRecvError::Disconnected) => {
-                    handle_export_result(
-                        &result_dialog,
-                        &result_parent,
-                        normalized_path.as_path(),
-                        Err(String::from("The export operation did not complete.")),
-                    );
-                    glib::ControlFlow::Break
-                }
-            }
-        });
+            });
 
         on_accept(path, request, result_sender);
     })
@@ -218,10 +233,17 @@ fn handle_export_result<W: IsA<gtk::Window>>(
     dialog: &AkhExportDialog,
     parent: &W,
     target_path: &Path,
+    reveal_requested: bool,
     result: Result<(), String>,
+    reveal_path: impl Fn(&Path),
 ) {
     match result {
-        Ok(()) => dialog.window().close(),
+        Ok(()) => {
+            dialog.window().close();
+            if reveal_requested {
+                reveal_path(target_path);
+            }
+        }
         Err(error) => show_export_error(parent, target_path, &error),
     }
 }
@@ -229,6 +251,12 @@ fn handle_export_result<W: IsA<gtk::Window>>(
 /// Shows a simple export error dialog and keeps the export window open.
 fn show_export_error<W: IsA<gtk::Window>>(parent: &W, target_path: &Path, error: &str) {
     build_export_failure_dialog(target_path, error).show_modal(parent);
+}
+
+/// Reveals the exported file in the platform file manager.
+fn reveal_exported_file(target_path: &Path) -> Result<(), String> {
+    showfile::show_path_in_file_manager(target_path);
+    Ok(())
 }
 
 /// Builds the export failure dialog so tests can inspect the rendered message.
@@ -299,6 +327,7 @@ pub(crate) fn normalize_export_request_path(path: &Path, request: &ExportRequest
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -356,21 +385,59 @@ mod tests {
 
     /// Verifies the export result handler closes the dialog only after a successful result.
     #[gtk::test]
-    fn export_dialog_closes_only_after_a_successful_export_result() {
+    fn export_dialog_with_reveal_unchecked_closes_without_revealing_the_file() {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
+        let revealed_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let reveal_paths = revealed_paths.clone();
 
         handle_export_result(
             &dialog,
             &parent,
             Path::new("/tmp/akhsia-export-report.csv"),
+            false,
             Ok(()),
+            move |path| reveal_paths.borrow_mut().push(path.to_path_buf()),
         );
 
         assert!(
             !dialog.window().is_visible(),
             "The export dialog should close after a successful export result."
+        );
+        assert!(
+            revealed_paths.borrow().is_empty(),
+            "The export result handler should not reveal the file when the checkbox is unchecked."
+        );
+    }
+
+    /// Verifies successful exports reveal the file when the option is enabled.
+    #[gtk::test]
+    fn export_dialog_with_reveal_checked_reveals_the_exported_file() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        let revealed_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let reveal_paths = revealed_paths.clone();
+        let target_path = PathBuf::from("/tmp/akhsia-export-report.csv");
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            target_path.as_path(),
+            true,
+            Ok(()),
+            move |path| reveal_paths.borrow_mut().push(path.to_path_buf()),
+        );
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The export dialog should close after a successful export result."
+        );
+        assert_eq!(
+            revealed_paths.borrow().as_slice(),
+            [target_path],
+            "The export result handler should reveal the final exported path when the checkbox is checked."
         );
     }
 
@@ -380,19 +447,27 @@ mod tests {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
+        let revealed_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let reveal_paths = revealed_paths.clone();
 
         handle_export_result(
             &dialog,
             &parent,
             Path::new("/tmp/akhsia-export-report.csv"),
+            true,
             Err(String::from(
                 "Unable to create CSV export /tmp/akhsia-export-report.csv: Permission denied (os error 13)",
             )),
+            move |path| reveal_paths.borrow_mut().push(path.to_path_buf()),
         );
 
         assert!(
             dialog.window().is_visible(),
             "The export dialog should stay open after an export failure."
+        );
+        assert!(
+            revealed_paths.borrow().is_empty(),
+            "The export failure path should not reveal the exported file."
         );
     }
 }

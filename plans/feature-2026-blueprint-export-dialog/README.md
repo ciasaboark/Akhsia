@@ -122,7 +122,7 @@ Reset the export dialog to its natural height and ask GTK to renegotiate size wh
 
 Add optional post-export file-manager reveal support that runs only after a successful export when the user has enabled the Reveal checkbox.
 
-- [ ] `tickets/6a-reveal-exported-file.md`
+- [x] `tickets/6a-reveal-exported-file.md`
 - [ ] `tickets/6b-show-export-spinner.md`
 - [ ] `tickets/6c-parent-overwrite-prompt-to-export-dialog.md`
 - [ ] `tickets/6d-persist-export-dialog-settings.md`
