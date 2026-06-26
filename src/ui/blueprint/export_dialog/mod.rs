@@ -21,9 +21,9 @@ mod imp {
     #[template(file = "src/ui/blueprint/export_dialog/export_dialog.blp")]
     pub struct AkhExportDialogContent {
         #[template_child]
-        pub csv_format_button: TemplateChild<gtk::CheckButton>,
+        pub csv_format_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
-        pub xlsx_format_button: TemplateChild<gtk::CheckButton>,
+        pub xlsx_format_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub info_title_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -31,7 +31,7 @@ mod imp {
         #[template_child]
         pub info_description_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub config_panel_stack: TemplateChild<gtk::Stack>,
+        pub config_content: TemplateChild<gtk::Box>,
         #[template_child]
         pub filename_entry: TemplateChild<gtk::Entry>,
         #[template_child]
@@ -81,12 +81,12 @@ impl AkhExportDialogContent {
     }
 
     /// Returns the CSV format button.
-    pub(crate) fn csv_format_button(&self) -> &gtk::CheckButton {
+    pub(crate) fn csv_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().csv_format_button
     }
 
     /// Returns the XLSX format button.
-    pub(crate) fn xlsx_format_button(&self) -> &gtk::CheckButton {
+    pub(crate) fn xlsx_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().xlsx_format_button
     }
 
@@ -105,9 +105,9 @@ impl AkhExportDialogContent {
         &self.imp().info_description_label
     }
 
-    /// Returns the config panel stack.
-    pub(crate) fn config_panel_stack(&self) -> &gtk::Stack {
-        &self.imp().config_panel_stack
+    /// Returns the config panel placeholder box.
+    pub(crate) fn config_content(&self) -> &gtk::Box {
+        &self.imp().config_content
     }
 
     /// Returns the filename entry.
@@ -181,6 +181,15 @@ impl AkhExportDialogContent {
     pub(crate) fn queue_resize_to_content(&self) {
         self.queue_resize();
     }
+
+    /// Replaces the currently hosted config panel with the supplied widget.
+    pub(crate) fn set_config_panel<W: IsA<gtk::Widget>>(&self, widget: &W) {
+        let host = self.config_content();
+        while let Some(child) = host.first_child() {
+            host.remove(&child);
+        }
+        host.append(widget);
+    }
 }
 
 /// The public wrapper that owns the export dialog window.
@@ -206,15 +215,7 @@ impl AkhExportDialog {
         let csv_panel = csv_export_config_panel::AkhCsvExportConfigPanel::new();
         let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
 
-        content
-            .config_panel_stack()
-            .add_named(csv_panel.widget(), Some("csv"));
-        content
-            .config_panel_stack()
-            .add_named(xlsx_panel.widget(), Some("xlsx"));
-        content
-            .config_panel_stack()
-            .set_visible_child_name("csv");
+        content.set_config_panel(csv_panel.widget());
         content.csv_format_button().set_active(true);
         content.set_format_info(ExportFormat::Csv);
 
@@ -318,9 +319,7 @@ impl AkhExportDialog {
                 return;
             }
 
-            content
-                .config_panel_stack()
-                .set_visible_child_name("csv");
+            content.set_config_panel(csv_panel.widget());
             content.set_format_info(ExportFormat::Csv);
             csv_panel.emit_suffix_changed();
             window.queue_resize();
@@ -334,9 +333,7 @@ impl AkhExportDialog {
                 return;
             }
 
-            content
-                .config_panel_stack()
-                .set_visible_child_name("xlsx");
+            content.set_config_panel(xlsx_panel.widget());
             content.set_format_info(ExportFormat::Xlsx);
             xlsx_panel.emit_suffix_changed();
             window.queue_resize();
@@ -381,9 +378,15 @@ mod tests {
             "XLSX should not be selected by default."
         );
         assert!(
-            dialog.content().config_panel_stack().visible_child_name().as_deref()
-                == Some("csv"),
-            "The CSV panel should be the visible child by default."
+            dialog
+                .content()
+                .config_content()
+                .first_child()
+                .map(|child| {
+                    child.as_ptr() == dialog.csv_panel().widget().upcast_ref::<gtk::Widget>().as_ptr()
+                })
+                .unwrap_or(false),
+            "The CSV panel should be hosted in the placeholder by default."
         );
     }
 
@@ -399,9 +402,20 @@ mod tests {
             "XLSX should become active after selecting the XLSX format."
         );
         assert!(
-            dialog.content().config_panel_stack().visible_child_name().as_deref()
-                == Some("xlsx"),
-            "The XLSX panel should become the visible child when the format changes."
+            dialog
+                .content()
+                .config_content()
+                .first_child()
+                .map(|child| {
+                    child.as_ptr()
+                        == dialog
+                            .xlsx_panel()
+                            .widget()
+                            .upcast_ref::<gtk::Widget>()
+                            .as_ptr()
+                })
+                .unwrap_or(false),
+            "The XLSX panel should replace the CSV panel in the placeholder when the format changes."
         );
         assert_eq!(
             dialog.content().info_title_label().text().as_str(),

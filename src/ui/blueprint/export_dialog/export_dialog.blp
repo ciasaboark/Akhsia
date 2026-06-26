@@ -3,7 +3,7 @@ using Gtk 4.0;
 /// Blueprint template for the export dialog shell.
 ///
 /// The shell hosts the shared format selector, the per-format info card, the
-/// swappable config panel stack, the filename and folder rows, and the dialog
+/// swappable config panel host, the filename and folder rows, and the dialog
 /// footer buttons.
 template $AkhExportDialogContent: Box {
     orientation: vertical;
@@ -13,12 +13,8 @@ template $AkhExportDialogContent: Box {
     margin-start: 24;
     margin-end: 24;
 
-    HeaderBar {
-        show-title-buttons: true;
-    }
-
     Label {
-        label: _("Select a format and configure the export.");
+        label: _("Select a format and configure the PDF export.");
         wrap: true;
         xalign: 0.5;
         halign: center;
@@ -34,15 +30,57 @@ template $AkhExportDialogContent: Box {
             "linked",
         ]
 
-        CheckButton csv_format_button {
-            label: _("CSV");
+        ToggleButton csv_format_button {
             active: true;
             hexpand: true;
+
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 30;
+                margin-end: 30;
+
+                Image {
+                    icon-name: "document-pdf-symbolic";
+                    pixel-size: 34;
+                    halign: center;
+                    margin-end: 16;
+                }
+
+                Label {
+                    label: _("CSV");
+                    xalign: 0.5;
+                    halign: center;
+                }
+            };
         }
 
-        CheckButton xlsx_format_button {
-            label: _("XLSX");
+        ToggleButton xlsx_format_button {
             hexpand: true;
+
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 30;
+                margin-end: 30;
+
+                Image {
+                    icon-name: "document-pdf-symbolic";
+                    pixel-size: 34;
+                    halign: center;
+                    margin-end: 16;
+                }
+
+                Label {
+                    label: _("XLSX");
+                    xalign: 0.5;
+                    halign: center;
+                }
+            };
         }
     }
 
@@ -50,19 +88,22 @@ template $AkhExportDialogContent: Box {
         orientation: horizontal;
         spacing: 18;
         hexpand: true;
-        vexpand: true;
+        vexpand: false;
 
         Frame info_pane {
             width-request: 220;
             hexpand: false;
             halign: start;
-            vexpand: true;
+            vexpand: false;
 
             styles [
-                "card",
+                "card", "recessed"
             ]
 
             Box format_info_box {
+                width-request: 220;
+                hexpand: false;
+                halign: start;
                 orientation: vertical;
                 spacing: 14;
                 margin-top: 18;
@@ -98,24 +139,13 @@ template $AkhExportDialogContent: Box {
             }
         }
 
-        Box {
+        Box config_content {
             orientation: vertical;
             spacing: 18;
             hexpand: true;
             vexpand: true;
+            styles ["card"]
 
-            Label {
-                label: _("Export Options");
-                xalign: 0.0;
-                styles [
-                    "title-3",
-                ]
-            }
-
-            Stack config_panel_stack {
-                hexpand: true;
-                vexpand: true;
-            }
         }
     }
 
