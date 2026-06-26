@@ -14,13 +14,6 @@ template $AkhExportDialogContent: Box {
     margin-start: 24;
     margin-end: 24;
 
-    Label {
-        label: _("Select a format and configure the PDF export.");
-        wrap: true;
-        xalign: 0.5;
-        halign: center;
-    }
-
     Box {
         orientation: horizontal;
         spacing: 0;
@@ -230,7 +223,19 @@ template $AkhExportDialogContent: Box {
         }
 
         Button export_button {
-            label: _("Export");
+            child: Box {
+                orientation: horizontal;
+                spacing: 8;
+
+                Label {
+                    label: _("Export");
+                }
+
+                Spinner export_spinner {
+                    visible: false;
+                    valign: center;
+                }
+            };
             styles [
                 "suggested-action",
             ]

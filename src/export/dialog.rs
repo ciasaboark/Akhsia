@@ -151,37 +151,38 @@ fn build_export_continuation(
         let result_dialog = export_dialog.clone();
         let result_parent = parent.clone();
         glib::idle_add_local(move || {
-                match result_receiver.try_recv() {
-                    Ok(result) => {
-                        handle_export_result(
-                            &result_dialog,
-                            &result_parent,
-                            normalized_path.as_path(),
-                            reveal_requested,
-                            result,
-                            |path| {
-                                let _ = reveal_exported_file(path);
-                            },
-                        );
-                        glib::ControlFlow::Break
-                    }
-                    Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                    Err(TryRecvError::Disconnected) => {
-                        handle_export_result(
-                            &result_dialog,
-                            &result_parent,
-                            normalized_path.as_path(),
-                            reveal_requested,
-                            Err(String::from("The export operation did not complete.")),
-                            |path| {
-                                let _ = reveal_exported_file(path);
-                            },
-                        );
-                        glib::ControlFlow::Break
-                    }
+            match result_receiver.try_recv() {
+                Ok(result) => {
+                    handle_export_result(
+                        &result_dialog,
+                        &result_parent,
+                        normalized_path.as_path(),
+                        reveal_requested,
+                        result,
+                        |path| {
+                            let _ = reveal_exported_file(path);
+                        },
+                    );
+                    glib::ControlFlow::Break
                 }
-            });
+                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(TryRecvError::Disconnected) => {
+                    handle_export_result(
+                        &result_dialog,
+                        &result_parent,
+                        normalized_path.as_path(),
+                        reveal_requested,
+                        Err(String::from("The export operation did not complete.")),
+                        |path| {
+                            let _ = reveal_exported_file(path);
+                        },
+                    );
+                    glib::ControlFlow::Break
+                }
+            }
+        });
 
+        export_dialog.content().set_export_busy_state(true);
         on_accept(path, request, result_sender);
     })
 }
@@ -244,7 +245,10 @@ fn handle_export_result<W: IsA<gtk::Window>>(
                 reveal_path(target_path);
             }
         }
-        Err(error) => show_export_error(parent, target_path, &error),
+        Err(error) => {
+            dialog.content().set_export_busy_state(false);
+            show_export_error(parent, target_path, &error);
+        }
     }
 }
 
@@ -468,6 +472,91 @@ mod tests {
         assert!(
             revealed_paths.borrow().is_empty(),
             "The export failure path should not reveal the exported file."
+        );
+    }
+
+    /// Verifies the export footer becomes busy before the export work is handed off.
+    #[gtk::test]
+    fn export_dialog_sets_the_footer_busy_state_when_export_begins() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+
+        assert!(
+            !dialog.content().export_spinner().is_visible(),
+            "The export spinner should be hidden before export begins."
+        );
+        assert!(
+            !dialog.content().export_spinner().is_spinning(),
+            "The export spinner should not animate before export begins."
+        );
+        assert!(
+            dialog.content().export_button().is_sensitive(),
+            "The export button should be enabled while the dialog is idle."
+        );
+        assert!(
+            dialog.content().cancel_button().is_sensitive(),
+            "The cancel button should be enabled while the dialog is idle."
+        );
+
+        dialog.content().set_export_busy_state(true);
+
+        assert!(
+            dialog.content().export_spinner().is_visible(),
+            "The export spinner should become visible when export starts."
+        );
+        assert!(
+            dialog.content().export_spinner().is_spinning(),
+            "The export spinner should animate while export is running."
+        );
+        assert!(
+            !dialog.content().export_button().is_sensitive(),
+            "The export button should be disabled while export is running."
+        );
+        assert!(
+            !dialog.content().cancel_button().is_sensitive(),
+            "The cancel button should be disabled while export is running."
+        );
+    }
+
+    /// Verifies a failed export restores the footer controls after the spinner is active.
+    #[gtk::test]
+    fn export_dialog_restores_the_footer_after_a_failed_export() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        dialog.content().set_export_busy_state(true);
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            Path::new("/tmp/akhsia-export-report.csv"),
+            false,
+            Err(String::from(
+                "Unable to create CSV export /tmp/akhsia-export-report.csv: Permission denied (os error 13)",
+            )),
+            |_| {},
+        );
+
+        assert!(
+            !dialog.content().export_spinner().is_visible(),
+            "The export spinner should be hidden again after a failed export."
+        );
+        assert!(
+            !dialog.content().export_spinner().is_spinning(),
+            "The export spinner should stop animating after a failed export."
+        );
+        assert!(
+            dialog.content().export_button().is_sensitive(),
+            "The export button should be re-enabled after a failed export."
+        );
+        assert!(
+            dialog.content().cancel_button().is_sensitive(),
+            "The cancel button should be re-enabled after a failed export."
+        );
+        assert!(
+            dialog.window().is_visible(),
+            "The export dialog should stay open after a failed export."
         );
     }
 }

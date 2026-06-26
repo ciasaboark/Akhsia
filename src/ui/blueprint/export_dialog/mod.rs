@@ -75,6 +75,8 @@ mod imp {
         #[template_child]
         pub cancel_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub export_spinner: TemplateChild<gtk::Spinner>,
+        #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
     }
 
@@ -184,6 +186,11 @@ impl AkhExportDialogContent {
         &self.imp().cancel_button
     }
 
+    /// Returns the spinner shown inside the export button while work is in flight.
+    pub(crate) fn export_spinner(&self) -> &gtk::Spinner {
+        &self.imp().export_spinner
+    }
+
     /// Returns the export button.
     pub(crate) fn export_button(&self) -> &gtk::Button {
         &self.imp().export_button
@@ -192,6 +199,20 @@ impl AkhExportDialogContent {
     /// Returns whether the exported file should be revealed after a successful export.
     pub(crate) fn is_reveal_enabled(&self) -> bool {
         self.reveal_check_button().is_active()
+    }
+
+    /// Switches the footer between idle and busy export states.
+    pub(crate) fn set_export_busy_state(&self, busy: bool) {
+        self.export_button().set_sensitive(!busy);
+        self.cancel_button().set_sensitive(!busy);
+
+        if busy {
+            self.export_spinner().set_visible(true);
+            self.export_spinner().start();
+        } else {
+            self.export_spinner().stop();
+            self.export_spinner().set_visible(false);
+        }
     }
 
     /// Sets the filename entry text.
