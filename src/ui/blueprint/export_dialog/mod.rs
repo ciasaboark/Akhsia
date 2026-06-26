@@ -525,12 +525,14 @@ impl AkhExportDialog {
         self.csv_panel.connect_validity_changed(move |is_valid| {
             dialog.options_valid.set(is_valid);
             dialog.sync_export_button_state();
+            dialog.content.queue_resize_to_content();
         });
 
         let dialog = self.clone();
         self.xlsx_panel.connect_validity_changed(move |is_valid| {
             dialog.options_valid.set(is_valid);
             dialog.sync_export_button_state();
+            dialog.content.queue_resize_to_content();
         });
     }
 
@@ -673,6 +675,7 @@ impl AkhExportDialog {
                 dialog.options_valid.set(dialog.csv_panel.is_valid());
                 dialog.sync_export_button_state();
             }
+            dialog.content.queue_resize_to_content();
         });
 
         let export_settings = self.export_settings.clone();
@@ -684,6 +687,7 @@ impl AkhExportDialog {
                 dialog.options_valid.set(dialog.xlsx_panel.is_valid());
                 dialog.sync_export_button_state();
             }
+            dialog.content.queue_resize_to_content();
         });
     }
 
@@ -1162,6 +1166,56 @@ mod tests {
         );
 
         remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the dialog requests a resize when either config panel changes its own controls.
+    #[gtk::test]
+    fn akh_export_dialog_requests_a_resize_when_config_controls_change() {
+        let dialog = AkhExportDialog::new();
+
+        dialog.window().set_default_size(860, 630);
+        dialog
+            .csv_panel()
+            .content()
+            .imp()
+            .header_switch
+            .set_active(!dialog.csv_panel().content().imp().header_switch.is_active());
+        flush_main_context();
+
+        assert_eq!(
+            dialog.window().default_width(),
+            -1,
+            "Changing a CSV option should reset the window width to natural sizing."
+        );
+        assert_eq!(
+            dialog.window().default_height(),
+            -1,
+            "Changing a CSV option should reset the window height to natural sizing."
+        );
+
+        dialog.window().set_default_size(870, 640);
+        dialog.content().xlsx_format_button().set_active(true);
+        flush_main_context();
+
+        dialog.window().set_default_size(880, 650);
+        dialog
+            .xlsx_panel()
+            .content()
+            .imp()
+            .autofit_switch
+            .set_active(!dialog.xlsx_panel().content().imp().autofit_switch.is_active());
+        flush_main_context();
+
+        assert_eq!(
+            dialog.window().default_width(),
+            -1,
+            "Changing an XLSX option should reset the window width to natural sizing."
+        );
+        assert_eq!(
+            dialog.window().default_height(),
+            -1,
+            "Changing an XLSX option should reset the window height to natural sizing."
+        );
     }
 
     /// Verifies the export button disables when the active panel reports an invalid state.

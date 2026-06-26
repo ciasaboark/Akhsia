@@ -133,3 +133,9 @@ Add optional post-export file-manager reveal support that runs only after a succ
 Keep the export action disabled until the active config panel, selected folder, and filename are all valid, and show inline CSV custom-delimiter validation feedback when needed.
 
 - [x] `tickets/7a-gate-export-on-panel-validity.md`
+
+### Milestone 8: Resize on config panel notifications
+
+Request a dialog resize whenever the active config panel emits a change notification so hidden or shown controls do not leave the window at the wrong height.
+
+- [x] `tickets/8a-resize-on-config-notify.md`
