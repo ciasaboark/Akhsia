@@ -7,8 +7,9 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{self, TryRecvError};
 
-use relm4::gtk::{self, prelude::*};
+use relm4::gtk::{self, glib, prelude::*};
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
@@ -53,7 +54,7 @@ pub(crate) fn show_export_options_dialog(
     report_title: &str,
     _is_multi_query_report: bool,
     initial_dir: Option<&Path>,
-    on_accept: impl Fn(PathBuf, ExportRequest) + Clone + 'static,
+    on_accept: impl Fn(PathBuf, ExportRequest, mpsc::Sender<Result<(), String>>) + Clone + 'static,
 ) {
     let dialog = AkhExportDialog::new();
     dialog.show_modal(parent);
@@ -123,7 +124,7 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(PathBuf, ExportRequest) + Clone + 'static,
+    on_accept: impl Fn(PathBuf, ExportRequest, mpsc::Sender<Result<(), String>>) + Clone + 'static,
 ) -> Rc<dyn Fn(PathBuf)> {
     let export_dialog = export_dialog.clone();
     let parent = parent.clone();
@@ -133,13 +134,40 @@ fn build_export_continuation(
         let request = match build_export_request(&export_dialog) {
             Ok(request) => request,
             Err(error) => {
-                show_export_error(&parent, "Export Report", &error);
+                show_export_error(&parent, Path::new(&path), &error);
                 return;
             }
         };
 
-        export_dialog.window().close();
-        on_accept(path, request);
+        let normalized_path = normalize_export_request_path(&path, &request);
+        let (result_sender, result_receiver) = mpsc::channel();
+        let result_dialog = export_dialog.clone();
+        let result_parent = parent.clone();
+        glib::idle_add_local(move || {
+            match result_receiver.try_recv() {
+                Ok(result) => {
+                    handle_export_result(
+                        &result_dialog,
+                        &result_parent,
+                        normalized_path.as_path(),
+                        result,
+                    );
+                    glib::ControlFlow::Break
+                }
+                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(TryRecvError::Disconnected) => {
+                    handle_export_result(
+                        &result_dialog,
+                        &result_parent,
+                        normalized_path.as_path(),
+                        Err(String::from("The export operation did not complete.")),
+                    );
+                    glib::ControlFlow::Break
+                }
+            }
+        });
+
+        on_accept(path, request, result_sender);
     })
 }
 
@@ -185,11 +213,49 @@ fn build_export_request(dialog: &AkhExportDialog) -> Result<ExportRequest, Strin
     Ok(ExportRequest::Xlsx)
 }
 
+/// Handles the final export result from the application.
+fn handle_export_result<W: IsA<gtk::Window>>(
+    dialog: &AkhExportDialog,
+    parent: &W,
+    target_path: &Path,
+    result: Result<(), String>,
+) {
+    match result {
+        Ok(()) => dialog.window().close(),
+        Err(error) => show_export_error(parent, target_path, &error),
+    }
+}
+
 /// Shows a simple export error dialog and keeps the export window open.
-fn show_export_error(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
-    AkhErrorDialog::new(message.to_string())
-        .with_title(title.to_string())
-        .show_modal(parent);
+fn show_export_error<W: IsA<gtk::Window>>(parent: &W, target_path: &Path, error: &str) {
+    build_export_failure_dialog(target_path, error).show_modal(parent);
+}
+
+/// Builds the export failure dialog so tests can inspect the rendered message.
+fn build_export_failure_dialog(target_path: &Path, error: &str) -> AkhErrorDialog {
+    AkhErrorDialog::new(build_export_failure_message(target_path, error))
+        .with_title("Export Report")
+}
+
+/// Formats the export failure message shown to the user.
+fn build_export_failure_message(target_path: &Path, error: &str) -> String {
+    if is_permission_denied_export_error(error) {
+        format!(
+            "File {} cannot be saved. You do not have sufficient permission to write to the selected location.",
+            target_path.display()
+        )
+    } else {
+        error.to_string()
+    }
+}
+
+/// Returns true when an export error looks like a permissions failure.
+fn is_permission_denied_export_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("access is denied")
+        || lower.contains("operation not permitted")
+        || lower.contains("os error 13")
 }
 
 /// Returns the default filename used when the export dialog first opens.
@@ -269,6 +335,64 @@ mod tests {
             overwrite_count.get(),
             1,
             "Overwrite should continue the export flow exactly once."
+        );
+    }
+
+    /// Verifies the export failure dialog simplifies permission errors into a user-facing path message.
+    #[gtk::test]
+    fn export_dialog_formats_permission_failures_as_simplified_path_messages() {
+        let target_path = PathBuf::from("/tmp/akhsia-export-report.csv");
+        let dialog = build_export_failure_dialog(
+            target_path.as_path(),
+            "Unable to create CSV export /tmp/akhsia-export-report.csv: Permission denied (os error 13)",
+        );
+
+        assert_eq!(
+            dialog.content().message_text(),
+            "File /tmp/akhsia-export-report.csv cannot be saved. You do not have sufficient permission to write to the selected location.",
+            "Permission failures should be simplified into a consistent user-facing message."
+        );
+    }
+
+    /// Verifies the export result handler closes the dialog only after a successful result.
+    #[gtk::test]
+    fn export_dialog_closes_only_after_a_successful_export_result() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            Path::new("/tmp/akhsia-export-report.csv"),
+            Ok(()),
+        );
+
+        assert!(
+            !dialog.window().is_visible(),
+            "The export dialog should close after a successful export result."
+        );
+    }
+
+    /// Verifies failed exports keep the dialog open while the error message is rendered separately.
+    #[gtk::test]
+    fn export_dialog_shows_error_dialog_and_stays_open_on_export_failure() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            Path::new("/tmp/akhsia-export-report.csv"),
+            Err(String::from(
+                "Unable to create CSV export /tmp/akhsia-export-report.csv: Permission denied (os error 13)",
+            )),
+        );
+
+        assert!(
+            dialog.window().is_visible(),
+            "The export dialog should stay open after an export failure."
         );
     }
 }

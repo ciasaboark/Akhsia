@@ -109,4 +109,4 @@ Add folder browsing, overwrite confirmation, and the actual export action with e
 
 - [x] `tickets/4a-implement-export-folder-browse.md`
 - [x] `tickets/4b-add-export-overwrite-prompt.md`
-- [ ] `tickets/4c-wire-export-submit-and-error-handling.md`
+- [x] `tickets/4c-wire-export-submit-and-error-handling.md`

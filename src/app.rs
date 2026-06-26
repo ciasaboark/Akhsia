@@ -305,6 +305,7 @@ pub(crate) enum AppInput {
     ExportReport {
         path: PathBuf,
         request: ExportRequest,
+        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
     },
     /// Applies edits made in the shared query editor to one existing report.
     EditReportQuery {
@@ -454,13 +455,17 @@ enum UnsafeReportReason {
 #[cfg(test)]
 mod tests {
     use super::{
+        export_active_report_result,
         dirty_report_prompt_text, execution_connection_name, missing_query_connection_for_report,
         partition_report_execution_batches, PostCloseAction, report_definition_for_save,
         report_sql_text_for_review, unsafe_statement_names_for_report,
     };
+    use crate::export::dialog::ExportRequest;
+    use crate::export::CsvExportOptions;
     use crate::state::{
-        ConnectionProfile, ConnectionType, OpenReportState, QueryPart, ReportAssetsV1,
-        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
+        AppState, ConnectionProfile, ConnectionType, OpenReportState, QueryPart, QueryResult,
+        ResultCell, ResultColumn, ResultRow, ReportAssetsV1, ReportAttachmentsV1,
+        ReportDefinition, ReportLayout, ReportQuery,
     };
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
@@ -468,7 +473,9 @@ mod tests {
         QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
     };
     use crate::ui::compute_report_editor_query_diff;
+    use std::fs;
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     /// Builds a minimal report with the supplied query list.
     fn report_with_queries(queries: Vec<ReportQuery>) -> ReportDefinition {
@@ -534,6 +541,42 @@ mod tests {
             schemas: Vec::new(),
             schemas_fetched: false,
         }
+    }
+
+    /// Builds a small representative query result for export tests.
+    fn sample_query_result() -> QueryResult {
+        QueryResult {
+            columns: vec![
+                ResultColumn {
+                    name: String::from("id"),
+                },
+                ResultColumn {
+                    name: String::from("name"),
+                },
+            ],
+            rows: vec![ResultRow {
+                values: vec![
+                    ResultCell::value(String::from("1")),
+                    ResultCell::value(String::from("alpha")),
+                ],
+            }],
+            row_count: 1,
+        }
+    }
+
+    /// Creates a unique temporary export directory for export-helper tests.
+    fn create_temp_export_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-export-app-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&path).expect("export helper tests should be able to create temp dirs.");
+        path
+    }
+
+    /// Removes a temporary export directory created by an export-helper test.
+    fn remove_temp_export_dir(path: &PathBuf) {
+        let _ = fs::remove_dir_all(path);
     }
 
     /// Checks that unsafe review scans every named query, not just legacy fields.
@@ -792,6 +835,60 @@ mod tests {
                 .contains_key("image-hash"),
             "Saving should preserve the embedded attachment map."
         );
+    }
+
+    /// Checks that the app export helper returns the export error instead of showing a dialog.
+    #[cfg(unix)]
+    #[test]
+    fn export_active_report_returns_the_export_error_instead_of_showing_a_dialog() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let temp_dir = create_temp_export_dir();
+        let mut permissions = fs::metadata(&temp_dir)
+            .expect("export helper tests should be able to inspect the temp dir.")
+            .permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(&temp_dir, permissions)
+            .expect("export helper tests should be able to make the directory read-only.");
+
+        let report_definition = report_with_queries(vec![report_query("Query 1", "select 1")]);
+        let mut active_report = OpenReportState::new(
+            1,
+            report_definition,
+            None,
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+        active_report.set_active_query_result(Arc::new(sample_query_result()));
+
+        let mut state = AppState::default();
+        state.loaded_reports.push(active_report);
+        state.active_report_id = Some(1);
+
+        let export_path = temp_dir.join("report.csv");
+        let result = export_active_report_result(
+            &state,
+            export_path.as_path(),
+            &ExportRequest::Csv {
+                options: CsvExportOptions::default(),
+            },
+        );
+
+        assert!(
+            result.is_err(),
+            "The export helper should return the filesystem error instead of showing a dialog."
+        );
+
+        let mut restored_permissions = fs::metadata(&temp_dir)
+            .expect("export helper tests should still be able to read the temp dir metadata.")
+            .permissions();
+        restored_permissions.set_mode(0o755);
+        fs::set_permissions(&temp_dir, restored_permissions)
+            .expect("export helper tests should restore the temp directory permissions.");
+        remove_temp_export_dir(&temp_dir);
     }
 
     /// Regression test: Verify query diff payload captures changes correctly.
@@ -1428,8 +1525,13 @@ impl SimpleComponent for AppModel {
             AppInput::SaveReportAs { report_id, path } => {
                 self.save_report_as(report_id, path, &sender);
             }
-            AppInput::ExportReport { path, request } => {
-                self.export_active_report(path, request);
+            AppInput::ExportReport {
+                path,
+                request,
+                result_sender,
+            } => {
+                let result = self.export_active_report(path, request);
+                let _ = result_sender.send(result);
             }
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
@@ -2003,8 +2105,12 @@ impl AppModel {
                         active_report.title(),
                         active_report.report.queries.len() > 1,
                         initial_dir.as_deref(),
-                        move |path, request| {
-                            input_sender.emit(AppInput::ExportReport { path, request });
+                        move |path, request, result_sender| {
+                            input_sender.emit(AppInput::ExportReport {
+                                path,
+                                request,
+                                result_sender,
+                            });
                         },
                     );
                 }
@@ -2847,21 +2953,15 @@ impl AppModel {
     }
 
     /// Exports the active report using the configured export request.
-    fn export_active_report(&mut self, path: PathBuf, request: ExportRequest) {
+    fn export_active_report(&mut self, path: PathBuf, request: ExportRequest) -> Result<(), String> {
         let path = normalize_export_request_path(&path, &request);
-        let result = match &request {
-            ExportRequest::Csv { options } => {
-                self.export_active_report_as_csv(path.clone(), options.clone())
-            }
-            ExportRequest::Xlsx => self.export_active_report_as_xlsx(path.clone()),
-        };
+        let result = export_active_report_result(&self.state, path.as_path(), &request);
 
-        if let Err(error) = result {
-            show_error_dialog(&self.shell_root_window(), "Export Report", &error);
-            return;
+        if result.is_ok() {
+            self.remember_file_dialog_parent("files.last_export_dir", &path);
         }
 
-        self.remember_file_dialog_parent("files.last_export_dir", &path);
+        result
     }
 
     /// Exports the current active result set to a CSV file.
@@ -4902,6 +5002,36 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str
         .with_title(title)
         .with_button_label(trc("dialog.error.ok", "OK"))
         .show_modal(parent);
+}
+
+/// Runs the export writer for the active report state and returns the export result.
+fn export_active_report_result(
+    state: &AppState,
+    path: &Path,
+    request: &ExportRequest,
+) -> Result<(), String> {
+    match request {
+        ExportRequest::Csv { options } => {
+            let Some(query_result) = state
+                .active_report()
+                .and_then(|report| report.active_query_result())
+            else {
+                return Err(String::from(
+                    "No active query result is available to export.",
+                ));
+            };
+
+            export_query_result_to_csv(path, query_result, options)
+        }
+        ExportRequest::Xlsx => {
+            let Some(active_report) = state.active_report() else {
+                return Err(String::from("No active report is available to export."));
+            };
+
+            let worksheets = xlsx_worksheets_for_report(active_report)?;
+            export_query_results_to_xlsx(path, &worksheets)
+        }
+    }
 }
 
 /// Opens the preset/custom zoom dialog used by the View menu.

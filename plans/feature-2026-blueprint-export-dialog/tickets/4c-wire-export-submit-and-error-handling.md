@@ -6,7 +6,7 @@ Depends on: `tickets/3b-add-export-preflight-validation.md`, `tickets/4a-impleme
 
 Make the Export button perform the export and keep the export dialog open when the export fails. The shell must send the selected path and request to the app, wait for the export result, close the export dialog only after success, and show an `AkhErrorDialog` when the export fails.
 
-This ticket also makes the app-side export helper return a `Result` instead of showing the error dialog directly so the export shell can decide whether to close or stay open.
+This ticket also makes the app-side export helper return a `Result` instead of showing the error dialog directly so the export shell can decide whether to close or stay open. The shell uses a standard `std::sync::mpsc` result sender and a GTK idle callback to observe the result on the main thread.
 
 ## Current Behavior
 
@@ -38,7 +38,7 @@ The overwrite confirmation prompt and the export error message are separate flow
 3. If the export attempt fails, show the simplified export failure message.
 4. Keep the export dialog open when the export attempt fails.
 
-The app-side export helper must return `Result<(), String>` so the shell can react to success or failure. The shell must receive that result on the main thread, not from a blocking call.
+The app-side export helper must return `Result<(), String>` so the shell can react to success or failure. The shell must receive that result on the main thread, not from a blocking call. Use a standard `std::sync::mpsc::Sender<Result<(), String>>` for the result handoff and poll the receiver from the GTK main loop.
 
 ## Implementation Inventory
 
@@ -63,9 +63,9 @@ The app-side export helper must return `Result<(), String>` so the shell can rea
   - Kind: helper setup
   - Visibility/export: private
   - Inputs: none
-  - Output/return value: a GLib sender/receiver pair for `Result<(), String>`
+  - Output/return value: a standard `std::sync::mpsc` sender/receiver pair for `Result<(), String>`
   - Behavior:
-    - Deliver the export result back to the shell on the main thread.
+    - Deliver the export result back to the shell on the main thread using a GTK idle callback that polls the receiver.
     - Keep the overwrite-confirmation flow separate from the final export result flow.
 
 #### Update
@@ -73,7 +73,7 @@ The app-side export helper must return `Result<(), String>` so the shell can rea
 - `AppInput::ExportReport` in `src/app.rs`
   - Kind: enum variant
   - Current signature: `ExportReport { path: PathBuf, request: ExportRequest }`
-  - New signature: `ExportReport { path: PathBuf, request: ExportRequest, result_sender: glib::Sender<Result<(), String>> }`
+  - New signature: `ExportReport { path: PathBuf, request: ExportRequest, result_sender: std::sync::mpsc::Sender<Result<(), String>> }`
   - Required changes:
     1. Carry the export result sender so the shell can observe success or failure.
     2. Preserve the existing `path` and `request` fields.
