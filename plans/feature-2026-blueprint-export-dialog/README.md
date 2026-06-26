@@ -93,6 +93,7 @@ Create reusable Blueprint-backed config panels for the CSV and XLSX export forma
 Create the reusable export dialog window shell, connect it to the shared config panels, and make it resize when the active format changes.
 
 - [x] `tickets/2a-akh-export-dialog-shell.md`
+- [ ] `tickets/2b-correct-export-dialog-layout.md`
 
 ### Milestone 3: Sync format selection and validate the export target
 
