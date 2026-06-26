@@ -99,7 +99,7 @@ Create the reusable export dialog window shell, connect it to the shared config 
 
 Keep the filename extension in sync with the selected export format and validate the selected folder and filename before export.
 
-- [ ] `tickets/3a-sync-format-and-filename-extension.md`
+- [x] `tickets/3a-sync-format-and-filename-extension.md`
 - [ ] `tickets/3b-add-export-preflight-validation.md`
 
 ### Milestone 4: Finish the browse and export flows
