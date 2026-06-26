@@ -79,6 +79,7 @@ pub(crate) struct AkhXlsxExportConfigPanel {
     content: AkhXlsxExportConfigPanelContent,
     suffix_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     settings_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(ExportPanelSettings)>>>>,
+    validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
 }
 
 impl AkhXlsxExportConfigPanel {
@@ -89,6 +90,7 @@ impl AkhXlsxExportConfigPanel {
             content,
             suffix_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             settings_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         panel.set_settings(&default_settings());
         panel.install_internal_handlers();
@@ -98,6 +100,11 @@ impl AkhXlsxExportConfigPanel {
     /// Returns a reference to the underlying GTK widget.
     pub(crate) fn widget(&self) -> &gtk::Box {
         self.content.as_ref()
+    }
+
+    /// Returns the underlying Blueprint-backed XLSX content widget.
+    pub(crate) fn content(&self) -> &AkhXlsxExportConfigPanelContent {
+        &self.content
     }
 
     /// Connects a listener for filename suffix changes.
@@ -125,6 +132,17 @@ impl AkhXlsxExportConfigPanel {
         self.emit_settings_changed();
     }
 
+    /// Connects a listener for XLSX panel validity changes.
+    ///
+    /// The listener is invoked immediately with the current validity and then
+    /// again whenever one of the XLSX controls changes.
+    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.validity_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_validity_changed();
+    }
+
     /// Emits the current suffix to every registered listener.
     pub(crate) fn emit_suffix_changed(&self) {
         for callback in self.suffix_changed_callbacks.borrow().iter() {
@@ -137,6 +155,13 @@ impl AkhXlsxExportConfigPanel {
         let settings = self.settings();
         for callback in self.settings_changed_callbacks.borrow().iter() {
             callback(settings.clone());
+        }
+    }
+
+    /// Emits the current XLSX validity state to every registered listener.
+    pub(crate) fn emit_validity_changed(&self) {
+        for callback in self.validity_changed_callbacks.borrow().iter() {
+            callback(self.is_valid());
         }
     }
 
@@ -172,6 +197,7 @@ impl AkhXlsxExportConfigPanel {
             .imp()
             .data_types_switch
             .set_active(self.bool_setting(settings, KEY_INCLUDE_DATA_TYPES, true));
+        self.emit_validity_changed();
     }
 
     /// Returns whether the auto-fit switch is enabled.
@@ -187,6 +213,11 @@ impl AkhXlsxExportConfigPanel {
     /// Returns whether data types preservation is enabled.
     pub(crate) fn data_types_enabled(&self) -> bool {
         self.content.imp().data_types_switch.is_active()
+    }
+
+    /// Returns whether the current XLSX control state is valid.
+    fn is_valid(&self) -> bool {
+        true
     }
 
     /// Reads a boolean keyed setting from the supplied panel settings.
@@ -206,6 +237,7 @@ impl AkhXlsxExportConfigPanel {
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
@@ -215,6 +247,7 @@ impl AkhXlsxExportConfigPanel {
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
@@ -224,6 +257,7 @@ impl AkhXlsxExportConfigPanel {
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
     }
 }
@@ -352,6 +386,31 @@ mod tests {
                 .and_then(|value| value.as_bool()),
             Some(false),
             "Changing a workbook switch should update the emitted keyed settings."
+        );
+    }
+
+    /// Verifies the panel reports its validity immediately and keeps reporting valid control states.
+    #[gtk::test]
+    fn xlsx_export_config_panel_emits_validity_changes() {
+        let panel = AkhXlsxExportConfigPanel::new();
+        let validity_states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        let states_for_callback = validity_states.clone();
+        panel.connect_validity_changed(move |is_valid| {
+            states_for_callback.borrow_mut().push(is_valid);
+        });
+
+        assert_eq!(
+            validity_states.borrow().as_slice(),
+            &[true],
+            "Connecting the listener should immediately report that the default XLSX panel is valid."
+        );
+
+        panel.content.imp().autofit_switch.set_active(false);
+        assert_eq!(
+            validity_states.borrow().last().copied(),
+            Some(true),
+            "Changing XLSX options should continue to report a valid state."
         );
     }
 }

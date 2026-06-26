@@ -3,9 +3,9 @@
 //! This module contains the reusable export dialog shell and the CSV/XLSX
 //! configuration panels that plug into it.
 
+use std::cell::{Cell, RefCell};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
@@ -204,6 +204,11 @@ impl AkhExportDialogContent {
         &self.imp().export_button
     }
 
+    /// Enables or disables the export button.
+    pub(crate) fn set_export_button_enabled(&self, enabled: bool) {
+        self.export_button().set_sensitive(enabled);
+    }
+
     /// Returns whether the exported file should be revealed after a successful export.
     pub(crate) fn is_reveal_enabled(&self) -> bool {
         self.reveal_check_button().is_active()
@@ -359,6 +364,10 @@ pub(crate) struct AkhExportDialog {
     csv_artwork: gtk::gdk::Texture,
     xlsx_artwork: gtk::gdk::Texture,
     export_settings: Rc<RefCell<ExportDialogSettings>>,
+    busy: Cell<bool>,
+    target_valid: Cell<bool>,
+    csv_panel_valid: Cell<bool>,
+    xlsx_panel_valid: Cell<bool>,
 }
 
 impl AkhExportDialog {
@@ -396,8 +405,13 @@ impl AkhExportDialog {
             csv_artwork,
             xlsx_artwork,
             export_settings,
+            busy: Cell::new(false),
+            target_valid: Cell::new(false),
+            csv_panel_valid: Cell::new(true),
+            xlsx_panel_valid: Cell::new(true),
         };
         dialog.install_state_handlers();
+        dialog.install_validity_handlers();
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
         dialog
@@ -425,6 +439,7 @@ impl AkhExportDialog {
 
         self.refresh_filename_suffix();
         self.refresh_export_validation_state();
+        self.sync_export_button_state();
     }
 
     /// Returns a snapshot of the current in-memory export-dialog settings draft.
@@ -468,6 +483,11 @@ impl AkhExportDialog {
             }
         };
 
+        self.target_valid.set(matches!(
+            outcome,
+            ExportTargetValidationOutcome::Valid(_) | ExportTargetValidationOutcome::Warning(_, _)
+        ));
+        self.sync_export_button_state();
         self.content.queue_resize_to_content();
         outcome
     }
@@ -487,6 +507,21 @@ impl AkhExportDialog {
             .connect_changed(move |_| {
                 dialog.refresh_export_validation_state();
             });
+    }
+
+    /// Installs listeners that keep the export button in sync with panel validity.
+    fn install_validity_handlers(&self) {
+        let dialog = self.clone();
+        self.csv_panel.connect_validity_changed(move |is_valid| {
+            dialog.csv_panel_valid.set(is_valid);
+            dialog.sync_export_button_state();
+        });
+
+        let dialog = self.clone();
+        self.xlsx_panel.connect_validity_changed(move |is_valid| {
+            dialog.xlsx_panel_valid.set(is_valid);
+            dialog.sync_export_button_state();
+        });
     }
 
     /// Returns the underlying GTK window.
@@ -543,6 +578,13 @@ impl AkhExportDialog {
         } else {
             self.xlsx_panel.emit_suffix_changed();
         }
+    }
+
+    /// Sets the busy state used while export work is running.
+    pub(crate) fn set_export_busy_state(&self, busy: bool) {
+        self.busy.set(busy);
+        self.content.set_export_busy_state(busy);
+        self.sync_export_button_state();
     }
 
     /// Opens the export folder chooser and applies the selection if accepted.
@@ -627,6 +669,7 @@ impl AkhExportDialog {
         let csv_panel = self.csv_panel.clone();
         let export_settings = self.export_settings.clone();
         let artwork = self.csv_artwork.clone();
+        let csv_dialog = self.clone();
         self.content.csv_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
@@ -638,12 +681,14 @@ impl AkhExportDialog {
             content.set_info_icon_texture(Some(&artwork));
             csv_panel.emit_suffix_changed();
             content.queue_resize_to_content();
+            csv_dialog.sync_export_button_state();
         });
 
         let content = self.content.clone();
         let xlsx_panel = self.xlsx_panel.clone();
         let export_settings = self.export_settings.clone();
         let artwork = self.xlsx_artwork.clone();
+        let xlsx_dialog = self.clone();
         self.content.xlsx_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
@@ -655,7 +700,23 @@ impl AkhExportDialog {
             content.set_info_icon_texture(Some(&artwork));
             xlsx_panel.emit_suffix_changed();
             content.queue_resize_to_content();
+            xlsx_dialog.sync_export_button_state();
         });
+    }
+
+    /// Returns whether the currently visible config panel reports a valid state.
+    fn active_panel_is_valid(&self) -> bool {
+        if self.is_csv_format_active() {
+            self.csv_panel_valid.get()
+        } else {
+            self.xlsx_panel_valid.get()
+        }
+    }
+
+    /// Applies the combined export-button sensitivity rules.
+    fn sync_export_button_state(&self) {
+        let enabled = !self.busy.get() && self.target_valid.get() && self.active_panel_is_valid();
+        self.content.set_export_button_enabled(enabled);
     }
 }
 
@@ -1079,6 +1140,53 @@ mod tests {
             dialog.window().default_height(),
             -1,
             "Hiding the validation row should reset the window height to natural sizing."
+        );
+
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the export button disables when the active panel reports an invalid state.
+    #[gtk::test]
+    fn akh_export_dialog_disables_export_when_the_active_panel_is_invalid() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
+
+        assert!(
+            dialog.content().export_button().is_sensitive(),
+            "The export button should be enabled when the target is valid and the active panel is valid."
+        );
+
+        dialog
+            .csv_panel()
+            .content()
+            .imp()
+            .delimiter_dropdown
+            .set_selected(3);
+        dialog
+            .csv_panel()
+            .content()
+            .imp()
+            .custom_delimiter_entry
+            .set_text("");
+
+        assert!(
+            !dialog.content().export_button().is_sensitive(),
+            "The export button should disable itself when the active CSV panel becomes invalid."
+        );
+        assert_eq!(
+            dialog
+                .csv_panel()
+                .content()
+                .imp()
+                .custom_delimiter_error_label
+                .text()
+                .as_str(),
+            "Enter a custom delimiter.",
+            "The CSV panel's inline error should appear while the export button stays disabled."
         );
 
         remove_temp_export_dir(&temp_dir);

@@ -65,6 +65,19 @@ template $AkhCsvExportConfigPanelContent: Box {
         }
     }
 
+    Box custom_delimiter_error_box {
+        orientation: horizontal;
+        margin-bottom: 16;
+        visible: false;
+
+        Label custom_delimiter_error_label {
+            label: _("Enter a custom delimiter.");
+            styles [
+                "error",
+            ]
+        }
+    }
+
     Box {
         orientation: horizontal;
         spacing: 16;

@@ -184,7 +184,7 @@ fn build_export_continuation(
             }
         });
 
-        export_dialog.content().set_export_busy_state(true);
+        export_dialog.set_export_busy_state(true);
         on_accept(path, request, export_settings, result_sender);
     })
 }
@@ -259,7 +259,7 @@ fn handle_export_result<W: IsA<gtk::Window>>(
             }
         }
         Err(error) => {
-            dialog.content().set_export_busy_state(false);
+            dialog.set_export_busy_state(false);
             show_export_error(parent, target_path, &error);
         }
     }
@@ -531,6 +531,14 @@ mod tests {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "akhsia-export-dialog-busy-state-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("busy-state tests should create a temp dir.");
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
 
         assert!(
             !dialog.content().export_spinner().is_visible(),
@@ -549,7 +557,7 @@ mod tests {
             "The cancel button should be enabled while the dialog is idle."
         );
 
-        dialog.content().set_export_busy_state(true);
+        dialog.set_export_busy_state(true);
 
         assert!(
             dialog.content().export_spinner().is_visible(),
@@ -567,6 +575,8 @@ mod tests {
             !dialog.content().cancel_button().is_sensitive(),
             "The cancel button should be disabled while export is running."
         );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     /// Verifies a failed export restores the footer controls after the spinner is active.
@@ -575,7 +585,15 @@ mod tests {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
-        dialog.content().set_export_busy_state(true);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "akhsia-export-dialog-failed-state-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("busy-state tests should create a temp dir.");
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
+        dialog.set_export_busy_state(true);
 
         handle_export_result(
             &dialog,
@@ -608,5 +626,7 @@ mod tests {
             dialog.window().is_visible(),
             "The export dialog should stay open after a failed export."
         );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

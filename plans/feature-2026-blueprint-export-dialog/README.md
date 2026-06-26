@@ -127,3 +127,9 @@ Add optional post-export file-manager reveal support that runs only after a succ
 - [x] `tickets/6c-parent-overwrite-prompt-to-export-dialog.md`
 - [x] `tickets/6d-persist-export-dialog-settings.md`
 - [x] `tickets/6e-store-export-panel-key-values.md`
+
+### Milestone 7: Gate export on panel validity
+
+Keep the export action disabled until the active config panel, selected folder, and filename are all valid, and show inline CSV custom-delimiter validation feedback when needed.
+
+- [x] `tickets/7a-gate-export-on-panel-validity.md`

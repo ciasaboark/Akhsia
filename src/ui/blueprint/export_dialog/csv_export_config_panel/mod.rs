@@ -84,6 +84,10 @@ pub(crate) mod imp {
         #[template_child]
         pub custom_delimiter_box: TemplateChild<gtk::Box>,
         #[template_child]
+        pub custom_delimiter_error_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub custom_delimiter_error_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub custom_delimiter_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub header_switch: TemplateChild<gtk::Switch>,
@@ -135,6 +139,7 @@ pub(crate) struct AkhCsvExportConfigPanel {
     content: AkhCsvExportConfigPanelContent,
     suffix_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     settings_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(ExportPanelSettings)>>>>,
+    validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
 }
 
 impl AkhCsvExportConfigPanel {
@@ -145,6 +150,7 @@ impl AkhCsvExportConfigPanel {
             content,
             suffix_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             settings_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         panel.set_settings(&default_settings());
         panel.install_internal_handlers();
@@ -154,6 +160,11 @@ impl AkhCsvExportConfigPanel {
     /// Returns a reference to the underlying GTK widget.
     pub(crate) fn widget(&self) -> &gtk::Box {
         self.content.as_ref()
+    }
+
+    /// Returns the underlying Blueprint-backed CSV content widget.
+    pub(crate) fn content(&self) -> &AkhCsvExportConfigPanelContent {
+        &self.content
     }
 
     /// Connects a listener for filename suffix changes.
@@ -181,6 +192,17 @@ impl AkhCsvExportConfigPanel {
         self.emit_settings_changed();
     }
 
+    /// Connects a listener for CSV panel validity changes.
+    ///
+    /// The listener is invoked immediately with the current validity and then
+    /// again whenever the CSV panel becomes valid or invalid.
+    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.validity_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_validity_changed();
+    }
+
     /// Emits the currently selected suffix to every registered listener.
     pub(crate) fn emit_suffix_changed(&self) {
         let suffix = self.preferred_suffix();
@@ -194,6 +216,14 @@ impl AkhCsvExportConfigPanel {
         let settings = self.settings();
         for callback in self.settings_changed_callbacks.borrow().iter() {
             callback(settings.clone());
+        }
+    }
+
+    /// Emits the current CSV validity state to every registered listener.
+    pub(crate) fn emit_validity_changed(&self) {
+        let is_valid = self.is_valid();
+        for callback in self.validity_changed_callbacks.borrow().iter() {
+            callback(is_valid);
         }
     }
 
@@ -274,6 +304,8 @@ impl AkhCsvExportConfigPanel {
             .bom_switch
             .set_active(Self::bool_setting(settings, KEY_INCLUDE_BOM, false));
         self.sync_custom_delimiter_visibility();
+        self.sync_custom_delimiter_error();
+        self.emit_validity_changed();
     }
 
     /// Returns the current CSV options from the panel controls.
@@ -533,6 +565,22 @@ impl AkhCsvExportConfigPanel {
         }
     }
 
+    /// Returns whether the current CSV control state is valid.
+    fn is_valid(&self) -> bool {
+        self.validation_message().is_none()
+    }
+
+    /// Returns the inline validation message for the CSV panel, if any.
+    fn validation_message(&self) -> Option<String> {
+        match self.selected_delimiter() {
+            Ok(_) => None,
+            Err(CsvPanelError::EmptyCustomDelimiter) => {
+                Some(String::from("Enter a custom delimiter."))
+            }
+            Err(CsvPanelError::InvalidCustomDelimiter(error)) => Some(error),
+        }
+    }
+
     /// Reads the quote style from the quote-style dropdown.
     fn selected_quote_style(&self) -> CsvQuoteStyle {
         match self.content.imp().quote_style_dropdown.selected() {
@@ -579,6 +627,20 @@ impl AkhCsvExportConfigPanel {
                 self.active_delimiter_choice(),
                 CsvDelimiterChoice::Custom
             ));
+        self.sync_custom_delimiter_error();
+    }
+
+    /// Keeps the custom-delimiter error row aligned with the current validity state.
+    fn sync_custom_delimiter_error(&self) {
+        let message = self.validation_message();
+        self.content
+            .imp()
+            .custom_delimiter_error_box
+            .set_visible(message.is_some());
+        self.content
+            .imp()
+            .custom_delimiter_error_label
+            .set_text(message.as_deref().unwrap_or(""));
     }
 
     /// Installs internal listeners that keep the Blueprint layout responsive.
@@ -589,8 +651,10 @@ impl AkhCsvExportConfigPanel {
             .delimiter_dropdown
             .connect_selected_notify(move |_| {
                 panel.sync_custom_delimiter_visibility();
+                panel.sync_custom_delimiter_error();
                 panel.emit_suffix_changed();
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
@@ -598,13 +662,16 @@ impl AkhCsvExportConfigPanel {
             .imp()
             .custom_delimiter_entry
             .connect_changed(move |_| {
+                panel.sync_custom_delimiter_error();
                 panel.emit_suffix_changed();
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
         self.content.imp().header_switch.connect_active_notify(move |_| {
             panel.emit_settings_changed();
+            panel.emit_validity_changed();
         });
 
         let panel = self.clone();
@@ -613,6 +680,7 @@ impl AkhCsvExportConfigPanel {
             .quote_style_dropdown
             .connect_selected_notify(move |_| {
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
@@ -621,11 +689,13 @@ impl AkhCsvExportConfigPanel {
             .encoding_dropdown
             .connect_selected_notify(move |_| {
                 panel.emit_settings_changed();
+                panel.emit_validity_changed();
             });
 
         let panel = self.clone();
         self.content.imp().bom_switch.connect_active_notify(move |_| {
             panel.emit_settings_changed();
+            panel.emit_validity_changed();
         });
     }
 }
@@ -854,6 +924,59 @@ mod tests {
                 .delimiter,
             b',',
             "Empty custom delimiters should fall back to comma."
+        );
+    }
+
+    /// Verifies the panel reports its validity immediately and toggles invalid when custom input is empty.
+    #[gtk::test]
+    fn csv_export_config_panel_emits_validity_changes_for_custom_delimiter_state() {
+        let panel = AkhCsvExportConfigPanel::new();
+        let validity_states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        let states_for_callback = validity_states.clone();
+        panel.connect_validity_changed(move |is_valid| {
+            states_for_callback.borrow_mut().push(is_valid);
+        });
+
+        assert_eq!(
+            validity_states.borrow().as_slice(),
+            &[true],
+            "Connecting the listener should immediately report the default valid state."
+        );
+
+        panel.content.imp().delimiter_dropdown.set_selected(3);
+        panel.content.imp().custom_delimiter_entry.set_text("");
+
+        assert_eq!(
+            validity_states.borrow().last().copied(),
+            Some(false),
+            "An empty custom delimiter should mark the panel invalid."
+        );
+        assert!(
+            panel.content.imp().custom_delimiter_error_box.is_visible(),
+            "The custom delimiter error row should become visible when the panel is invalid."
+        );
+        assert_eq!(
+            panel
+                .content
+                .imp()
+                .custom_delimiter_error_label
+                .text()
+                .as_str(),
+            "Enter a custom delimiter.",
+            "The inline error message should tell the user to enter a delimiter."
+        );
+
+        panel.content.imp().custom_delimiter_entry.set_text(";");
+
+        assert_eq!(
+            validity_states.borrow().last().copied(),
+            Some(true),
+            "Entering a valid delimiter should restore the valid state."
+        );
+        assert!(
+            !panel.content.imp().custom_delimiter_error_box.is_visible(),
+            "The custom delimiter error row should hide once the delimiter is valid."
         );
     }
 }
