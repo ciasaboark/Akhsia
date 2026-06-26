@@ -116,4 +116,4 @@ Add folder browsing, overwrite confirmation, and the actual export action with e
 Reset the export dialog to its natural height and ask GTK to renegotiate size whenever the active config panel or inline validation rows change the dialog contents.
 
 - [x] `tickets/5b-merge-export-validation-message-rows.md`
-- [ ] `tickets/5a-resize-export-dialog-on-content-change.md`
+- [x] `tickets/5a-resize-export-dialog-on-content-change.md`

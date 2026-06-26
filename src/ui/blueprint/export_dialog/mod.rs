@@ -246,7 +246,14 @@ impl AkhExportDialogContent {
 
     /// Requests a layout recalculation for the shell.
     pub(crate) fn queue_resize_to_content(&self) {
-        self.queue_resize();
+        let Some(window) = self.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
+
+        glib::idle_add_local_once(move || {
+            window.set_default_size(-1, -1);
+            window.queue_resize();
+        });
     }
 
     /// Replaces the currently hosted config panel with the supplied widget.
@@ -387,7 +394,7 @@ impl AkhExportDialog {
             }
         };
 
-        self.window.queue_resize();
+        self.content.queue_resize_to_content();
         outcome
     }
 
@@ -507,7 +514,6 @@ impl AkhExportDialog {
         let content = self.content.clone();
         let csv_panel = self.csv_panel.clone();
         let artwork = self.csv_artwork.clone();
-        let window = self.window.clone();
         self.content.csv_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
@@ -517,13 +523,12 @@ impl AkhExportDialog {
             content.set_format_info(ExportFormat::Csv);
             content.set_info_icon_texture(Some(&artwork));
             csv_panel.emit_suffix_changed();
-            window.queue_resize();
+            content.queue_resize_to_content();
         });
 
         let content = self.content.clone();
         let xlsx_panel = self.xlsx_panel.clone();
         let artwork = self.xlsx_artwork.clone();
-        let window = self.window.clone();
         self.content.xlsx_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
@@ -533,7 +538,7 @@ impl AkhExportDialog {
             content.set_format_info(ExportFormat::Xlsx);
             content.set_info_icon_texture(Some(&artwork));
             xlsx_panel.emit_suffix_changed();
-            window.queue_resize();
+            content.queue_resize_to_content();
         });
     }
 }
@@ -721,6 +726,16 @@ mod tests {
             .expect("chooser dialog should expose a labeled button for the requested response.")
     }
 
+    /// Flushes the GTK main context so queued idle callbacks can run in tests.
+    fn flush_main_context() {
+        let main_context = glib::MainContext::default();
+        for _ in 0..8 {
+            while main_context.pending() {
+                main_context.iteration(false);
+            }
+        }
+    }
+
     /// Verifies the dialog defaults to CSV format.
     #[gtk::test]
     fn akh_export_dialog_defaults_to_csv_format() {
@@ -822,12 +837,77 @@ mod tests {
     #[gtk::test]
     fn akh_export_dialog_requests_a_resize_after_format_swap() {
         let dialog = AkhExportDialog::new();
+        dialog.window().set_default_size(840, 620);
         dialog.content().xlsx_format_button().set_active(true);
+        flush_main_context();
 
         assert!(
-            dialog.window().is_visible() || !dialog.window().is_visible(),
-            "Toggling the format should not panic while the shell queues a resize."
+            dialog.is_xlsx_format_active(),
+            "The XLSX format should be selected after toggling the format selector."
         );
+        assert_eq!(
+            dialog.window().default_width(),
+            -1,
+            "The shell should reset the dialog width to natural sizing after the panel swap."
+        );
+        assert_eq!(
+            dialog.window().default_height(),
+            -1,
+            "The shell should reset the dialog height to natural sizing after the panel swap."
+        );
+    }
+
+    /// Verifies the dialog requests a resize when validation rows appear and disappear.
+    #[gtk::test]
+    fn akh_export_dialog_requests_a_resize_when_validation_rows_change_visibility() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+
+        dialog.window().set_default_size(830, 610);
+        dialog.content().set_folder_text("");
+        dialog.content().set_filename_text("");
+        let _ = dialog.refresh_export_validation_state();
+        flush_main_context();
+
+        assert_eq!(
+            dialog.content().validation_error_label().text().as_str(),
+            "Select an export folder.",
+            "The invalid folder state should still surface the expected error text."
+        );
+        assert_eq!(
+            dialog.window().default_width(),
+            -1,
+            "Showing the validation row should reset the window width to natural sizing."
+        );
+        assert_eq!(
+            dialog.window().default_height(),
+            -1,
+            "Showing the validation row should reset the window height to natural sizing."
+        );
+
+        dialog.window().set_default_size(820, 600);
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
+        flush_main_context();
+
+        assert_eq!(
+            dialog.content().validation_error_label().text().as_str(),
+            "",
+            "The validation label should clear once the inputs become valid."
+        );
+        assert_eq!(
+            dialog.window().default_width(),
+            -1,
+            "Hiding the validation row should reset the window width to natural sizing."
+        );
+        assert_eq!(
+            dialog.window().default_height(),
+            -1,
+            "Hiding the validation row should reset the window height to natural sizing."
+        );
+
+        remove_temp_export_dir(&temp_dir);
     }
 
     /// Verifies the dialog updates the filename when the active panel emits suffix-changed.
