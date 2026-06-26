@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, TryRecvError};
 
 use relm4::gtk::{self, glib, prelude::*};
 
+use crate::app_settings::ExportDialogSettings;
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
@@ -53,21 +54,21 @@ pub(crate) fn show_export_options_dialog(
     parent: &gtk::ApplicationWindow,
     report_title: &str,
     _is_multi_query_report: bool,
-    initial_dir: Option<&Path>,
-    on_accept: impl Fn(PathBuf, ExportRequest, mpsc::Sender<Result<(), String>>) + Clone + 'static,
+    export_settings: ExportDialogSettings,
+    on_accept: impl Fn(
+        PathBuf,
+        ExportRequest,
+        ExportDialogSettings,
+        mpsc::Sender<Result<(), String>>,
+    ) + Clone
+    + 'static,
 ) {
     let dialog = AkhExportDialog::new();
-    dialog.show_modal(parent);
-
-    if let Some(initial_dir) = initial_dir {
-        dialog
-            .content()
-            .set_folder_text(initial_dir.display().to_string());
-    }
-
     dialog
         .content()
         .set_filename_text(default_export_filename(report_title, "csv"));
+    dialog.set_export_dialog_settings(&export_settings);
+    dialog.show_modal(parent);
     dialog.refresh_filename_suffix();
     dialog.install_validation_handlers();
     let _ = dialog.refresh_export_validation_state();
@@ -86,13 +87,7 @@ pub(crate) fn show_export_options_dialog(
         let export_dialog = dialog.clone();
         let parent = parent.clone();
         let on_accept = on_accept.clone();
-        let reveal_requested = export_dialog.content().is_reveal_enabled();
-        let continue_export = build_export_continuation(
-            &export_dialog,
-            &parent,
-            on_accept.clone(),
-            reveal_requested,
-        );
+        let continue_export = build_export_continuation(&export_dialog, &parent, on_accept.clone());
 
         dialog
             .content()
@@ -104,9 +99,10 @@ pub(crate) fn show_export_options_dialog(
             .export_button()
             .connect_clicked(move |_| {
                 let target = export_dialog.refresh_export_validation_state();
+                let export_settings = export_dialog.export_dialog_settings();
                 match target {
                     crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path) => {
-                        continue_export(path);
+                        continue_export(path, export_settings.clone());
                     }
                     crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
                         path,
@@ -115,7 +111,8 @@ pub(crate) fn show_export_options_dialog(
                         let confirmed_path = path.clone();
                         show_export_overwrite_prompt(&export_dialog, &parent, &path, {
                             let continue_export = continue_export.clone();
-                            move || continue_export(confirmed_path.clone())
+                            let export_settings = export_settings.clone();
+                            move || continue_export(confirmed_path.clone(), export_settings.clone())
                         });
                     }
                     crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Invalid(_) => {
@@ -130,15 +127,20 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(PathBuf, ExportRequest, mpsc::Sender<Result<(), String>>) + Clone + 'static,
-    reveal_requested: bool,
-) -> Rc<dyn Fn(PathBuf)> {
+    on_accept: impl Fn(
+        PathBuf,
+        ExportRequest,
+        ExportDialogSettings,
+        mpsc::Sender<Result<(), String>>,
+    ) + Clone
+    + 'static,
+) -> Rc<dyn Fn(PathBuf, ExportDialogSettings)> {
     let export_dialog = export_dialog.clone();
     let parent = parent.clone();
     let on_accept = on_accept.clone();
 
-    Rc::new(move |path: PathBuf| {
-        let request = match build_export_request(&export_dialog) {
+    Rc::new(move |path: PathBuf, export_settings: ExportDialogSettings| {
+        let request = match build_export_request(&export_settings) {
             Ok(request) => request,
             Err(error) => {
                 show_export_error(&parent, Path::new(&path), &error);
@@ -157,7 +159,7 @@ fn build_export_continuation(
                         &result_dialog,
                         &result_parent,
                         normalized_path.as_path(),
-                        reveal_requested,
+                        export_settings.reveal_enabled,
                         result,
                         |path| {
                             let _ = reveal_exported_file(path);
@@ -171,7 +173,7 @@ fn build_export_continuation(
                         &result_dialog,
                         &result_parent,
                         normalized_path.as_path(),
-                        reveal_requested,
+                        export_settings.reveal_enabled,
                         Err(String::from("The export operation did not complete.")),
                         |path| {
                             let _ = reveal_exported_file(path);
@@ -183,7 +185,7 @@ fn build_export_continuation(
         });
 
         export_dialog.content().set_export_busy_state(true);
-        on_accept(path, request, result_sender);
+        on_accept(path, request, export_settings, result_sender);
     })
 }
 
@@ -222,10 +224,13 @@ fn build_export_overwrite_prompt(
 }
 
 /// Builds the export request represented by the current dialog contents.
-fn build_export_request(dialog: &AkhExportDialog) -> Result<ExportRequest, String> {
-    if dialog.is_csv_format_active() {
+fn build_export_request(export_settings: &ExportDialogSettings) -> Result<ExportRequest, String> {
+    if export_settings.last_format == ExportFormat::Csv {
         return Ok(ExportRequest::Csv {
-            options: dialog.csv_options().map_err(|error| match error {
+            options: crate::ui::blueprint::export_dialog::csv_export_config_panel::AkhCsvExportConfigPanel::options_from_settings(
+                &export_settings.csv_panel,
+            )
+            .map_err(|error| match error {
                 crate::ui::blueprint::export_dialog::csv_export_config_panel::CsvPanelError::EmptyCustomDelimiter => {
                     String::from("Select a custom delimiter before exporting.")
                 }

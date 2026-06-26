@@ -5,9 +5,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
+use crate::app_settings::{ExportDialogSettings, resolve_export_dialog_initial_dir};
 use crate::export::csv::CsvExportOptions;
 use crate::export::format::ExportFormat;
 use crate::i18n::trc;
@@ -174,6 +177,11 @@ impl AkhExportDialogContent {
     /// Returns the reveal checkbox.
     pub(crate) fn reveal_check_button(&self) -> &gtk::CheckButton {
         &self.imp().reveal_check_button
+    }
+
+    /// Sets whether the reveal checkbox is active.
+    pub(crate) fn set_reveal_enabled(&self, enabled: bool) {
+        self.reveal_check_button().set_active(enabled);
     }
 
     /// Returns the browse button.
@@ -350,6 +358,7 @@ pub(crate) struct AkhExportDialog {
     xlsx_panel: xlsx_export_config_panel::AkhXlsxExportConfigPanel,
     csv_artwork: gtk::gdk::Texture,
     xlsx_artwork: gtk::gdk::Texture,
+    export_settings: Rc<RefCell<ExportDialogSettings>>,
 }
 
 impl AkhExportDialog {
@@ -367,6 +376,7 @@ impl AkhExportDialog {
         let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
         let csv_artwork = load_export_texture(DOCUMENT_CSV_BYTES);
         let xlsx_artwork = load_export_texture(DOCUMENT_XLSX_BYTES);
+        let export_settings = Rc::new(RefCell::new(ExportDialogSettings::default()));
 
         content.set_csv_format_icon_texture(Some(&csv_artwork));
         content.set_xlsx_format_icon_texture(Some(&xlsx_artwork));
@@ -385,10 +395,41 @@ impl AkhExportDialog {
             xlsx_panel,
             csv_artwork,
             xlsx_artwork,
+            export_settings,
         };
+        dialog.install_state_handlers();
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
         dialog
+    }
+
+    /// Replaces the in-memory export-dialog settings draft and synchronizes the shell.
+    pub(crate) fn set_export_dialog_settings(&self, settings: &ExportDialogSettings) {
+        *self.export_settings.borrow_mut() = settings.clone();
+
+        let resolved_dir = resolve_export_dialog_initial_dir(settings.last_export_dir.as_deref());
+        if let Some(dir) = resolved_dir {
+            self.content.set_folder_text(dir.display().to_string());
+        } else {
+            self.content.set_folder_text("");
+        }
+
+        self.content.set_reveal_enabled(settings.reveal_enabled);
+        self.csv_panel.set_settings(&settings.csv_panel);
+        self.xlsx_panel.set_settings(&settings.xlsx_panel);
+
+        match settings.last_format {
+            ExportFormat::Csv => self.content.csv_format_button().set_active(true),
+            ExportFormat::Xlsx => self.content.xlsx_format_button().set_active(true),
+        }
+
+        self.refresh_filename_suffix();
+        self.refresh_export_validation_state();
+    }
+
+    /// Returns a snapshot of the current in-memory export-dialog settings draft.
+    pub(crate) fn export_dialog_settings(&self) -> ExportDialogSettings {
+        self.export_settings.borrow().clone()
     }
 
     /// Revalidates the current folder and filename entries and updates the inline feedback.
@@ -542,16 +583,56 @@ impl AkhExportDialog {
         });
     }
 
+    /// Installs listeners that keep the in-memory draft synchronized with the shell.
+    fn install_state_handlers(&self) {
+        let export_settings = self.export_settings.clone();
+        let dialog = self.clone();
+        self.content
+            .folder_entry()
+            .connect_changed(move |entry| {
+                export_settings.borrow_mut().last_export_dir = selected_folder_from_entry(entry.text().to_string())
+                    .map(|path| path.display().to_string());
+                dialog.refresh_export_validation_state();
+            });
+
+        let export_settings = self.export_settings.clone();
+        self.content
+            .reveal_check_button()
+            .connect_active_notify(move |button| {
+                export_settings.borrow_mut().reveal_enabled = button.is_active();
+            });
+
+        let export_settings = self.export_settings.clone();
+        let dialog = self.clone();
+        self.csv_panel.connect_settings_changed(move |panel_settings| {
+            export_settings.borrow_mut().csv_panel = panel_settings;
+            if dialog.is_csv_format_active() {
+                dialog.refresh_filename_suffix();
+            }
+        });
+
+        let export_settings = self.export_settings.clone();
+        let dialog = self.clone();
+        self.xlsx_panel.connect_settings_changed(move |panel_settings| {
+            export_settings.borrow_mut().xlsx_panel = panel_settings;
+            if dialog.is_xlsx_format_active() {
+                dialog.refresh_filename_suffix();
+            }
+        });
+    }
+
     /// Installs listeners that swap the visible panel and info card.
     fn install_format_handlers(&self) {
         let content = self.content.clone();
         let csv_panel = self.csv_panel.clone();
+        let export_settings = self.export_settings.clone();
         let artwork = self.csv_artwork.clone();
         self.content.csv_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
             }
 
+            export_settings.borrow_mut().last_format = ExportFormat::Csv;
             content.set_config_panel(csv_panel.widget());
             content.set_format_info(ExportFormat::Csv);
             content.set_info_icon_texture(Some(&artwork));
@@ -561,12 +642,14 @@ impl AkhExportDialog {
 
         let content = self.content.clone();
         let xlsx_panel = self.xlsx_panel.clone();
+        let export_settings = self.export_settings.clone();
         let artwork = self.xlsx_artwork.clone();
         self.content.xlsx_format_button().connect_toggled(move |button| {
             if !button.is_active() {
                 return;
             }
 
+            export_settings.borrow_mut().last_format = ExportFormat::Xlsx;
             content.set_config_panel(xlsx_panel.widget());
             content.set_format_info(ExportFormat::Xlsx);
             content.set_info_icon_texture(Some(&artwork));
@@ -824,6 +907,64 @@ mod tests {
                 })
                 .unwrap_or(false),
             "The CSV panel should be hosted in the placeholder by default."
+        );
+    }
+
+    /// Verifies the dialog restores the selected format, reveal state, and saved folder.
+    #[gtk::test]
+    fn akh_export_dialog_restores_persisted_export_dialog_settings() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+        let mut settings = ExportDialogSettings::default();
+        settings.last_format = ExportFormat::Xlsx;
+        settings.reveal_enabled = false;
+        settings.last_export_dir = Some(temp_dir.display().to_string());
+
+        dialog.set_export_dialog_settings(&settings);
+
+        assert!(
+            dialog.is_xlsx_format_active(),
+            "The dialog should restore the last selected export format."
+        );
+        assert!(
+            !dialog.content().reveal_check_button().is_active(),
+            "The dialog should restore the reveal checkbox state."
+        );
+        assert_eq!(
+            dialog.content().folder_text(),
+            temp_dir.display().to_string(),
+            "The dialog should restore the saved export folder when it still exists."
+        );
+        assert_eq!(
+            dialog.export_dialog_settings().last_format,
+            ExportFormat::Xlsx,
+            "The in-memory export dialog settings snapshot should reflect the restored format."
+        );
+
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the dialog falls back to a safe folder when the saved export folder is gone.
+    #[gtk::test]
+    fn akh_export_dialog_falls_back_when_the_saved_export_folder_is_missing() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "akhsia-missing-export-folder-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let dialog = AkhExportDialog::new();
+        let mut settings = ExportDialogSettings::default();
+        settings.last_export_dir = Some(missing_dir.display().to_string());
+
+        dialog.set_export_dialog_settings(&settings);
+
+        assert_ne!(
+            dialog.content().folder_text(),
+            missing_dir.display().to_string(),
+            "The export dialog should not reopen on a folder that no longer exists."
+        );
+        assert!(
+            Path::new(&dialog.content().folder_text()).is_dir(),
+            "The export dialog should fall back to a real directory."
         );
     }
 

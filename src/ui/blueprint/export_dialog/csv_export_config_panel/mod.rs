@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
+use crate::app_settings::{ExportPanelSettings, ExportSettingValue};
 use crate::export::csv::{parse_csv_delimiter, CsvExportOptions, CsvQuoteStyle};
 
 /// Validation error returned when the CSV panel cannot be converted into export options.
@@ -26,6 +27,48 @@ enum CsvDelimiterChoice {
     Tab,
     Pipe,
     Custom,
+}
+
+const KEY_DELIMITER_CHOICE: &str = "delimiter_choice";
+const KEY_CUSTOM_DELIMITER: &str = "custom_delimiter";
+const KEY_INCLUDE_HEADERS: &str = "include_headers";
+const KEY_QUOTE_STYLE: &str = "quote_style";
+const KEY_ENCODING: &str = "encoding";
+const KEY_INCLUDE_BOM: &str = "include_bom";
+const VALUE_DELIMITER_COMMA: &str = "comma";
+const VALUE_DELIMITER_TAB: &str = "tab";
+const VALUE_DELIMITER_PIPE: &str = "pipe";
+const VALUE_DELIMITER_CUSTOM: &str = "custom";
+const VALUE_QUOTE_NECESSARY: &str = "necessary";
+const VALUE_QUOTE_ALWAYS: &str = "always";
+const VALUE_QUOTE_NON_NUMERIC: &str = "non_numeric";
+const VALUE_QUOTE_NEVER: &str = "never";
+const VALUE_ENCODING_UTF8: &str = "UTF-8";
+const VALUE_ENCODING_UTF16: &str = "UTF-16";
+const VALUE_ENCODING_ASCII: &str = "ASCII";
+
+/// Returns the default keyed settings used by the CSV panel.
+pub(crate) fn default_settings() -> ExportPanelSettings {
+    let mut settings = ExportPanelSettings::default();
+    settings.set(
+        KEY_DELIMITER_CHOICE,
+        ExportSettingValue::String(VALUE_DELIMITER_COMMA.to_string()),
+    );
+    settings.set(
+        KEY_CUSTOM_DELIMITER,
+        ExportSettingValue::OptionalString(None),
+    );
+    settings.set(KEY_INCLUDE_HEADERS, ExportSettingValue::Bool(true));
+    settings.set(
+        KEY_QUOTE_STYLE,
+        ExportSettingValue::String(VALUE_QUOTE_NECESSARY.to_string()),
+    );
+    settings.set(
+        KEY_ENCODING,
+        ExportSettingValue::String(VALUE_ENCODING_UTF8.to_string()),
+    );
+    settings.set(KEY_INCLUDE_BOM, ExportSettingValue::Bool(false));
+    settings
 }
 
 /// Private module containing the Blueprint-backed widget subclass.
@@ -91,23 +134,19 @@ impl AkhCsvExportConfigPanelContent {
 pub(crate) struct AkhCsvExportConfigPanel {
     content: AkhCsvExportConfigPanelContent,
     suffix_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
+    settings_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(ExportPanelSettings)>>>>,
 }
 
 impl AkhCsvExportConfigPanel {
     /// Constructs a new CSV export configuration panel with the default state.
     pub(crate) fn new() -> Self {
         let content = AkhCsvExportConfigPanelContent::new();
-        content.imp().delimiter_dropdown.set_selected(0);
-        content.imp().custom_delimiter_box.set_visible(false);
-        content.imp().header_switch.set_active(true);
-        content.imp().quote_style_dropdown.set_selected(0);
-        content.imp().encoding_dropdown.set_selected(0);
-        content.imp().bom_switch.set_active(false);
-
         let panel = Self {
             content,
             suffix_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            settings_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
+        panel.set_settings(&default_settings());
         panel.install_internal_handlers();
         panel
     }
@@ -128,6 +167,20 @@ impl AkhCsvExportConfigPanel {
         self.emit_suffix_changed();
     }
 
+    /// Connects a listener for keyed CSV settings changes.
+    ///
+    /// The listener is invoked immediately with the current keyed settings and
+    /// again whenever any control changes.
+    pub(crate) fn connect_settings_changed<F: Fn(ExportPanelSettings) + 'static>(
+        &self,
+        callback: F,
+    ) {
+        self.settings_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_settings_changed();
+    }
+
     /// Emits the currently selected suffix to every registered listener.
     pub(crate) fn emit_suffix_changed(&self) {
         let suffix = self.preferred_suffix();
@@ -136,30 +189,166 @@ impl AkhCsvExportConfigPanel {
         }
     }
 
+    /// Emits the current keyed settings to every registered listener.
+    pub(crate) fn emit_settings_changed(&self) {
+        let settings = self.settings();
+        for callback in self.settings_changed_callbacks.borrow().iter() {
+            callback(settings.clone());
+        }
+    }
+
+    /// Returns the current keyed settings for the CSV panel.
+    pub(crate) fn settings(&self) -> ExportPanelSettings {
+        let mut settings = ExportPanelSettings::default();
+        settings.set(
+            KEY_DELIMITER_CHOICE,
+            ExportSettingValue::String(self.delimiter_choice_value()),
+        );
+        settings.set(
+            KEY_CUSTOM_DELIMITER,
+            ExportSettingValue::OptionalString(self.custom_delimiter_text()),
+        );
+        settings.set(
+            KEY_INCLUDE_HEADERS,
+            ExportSettingValue::Bool(self.content.imp().header_switch.is_active()),
+        );
+        settings.set(
+            KEY_QUOTE_STYLE,
+            ExportSettingValue::String(self.quote_style_value()),
+        );
+        settings.set(
+            KEY_ENCODING,
+            ExportSettingValue::String(self.encoding_value()),
+        );
+        settings.set(
+            KEY_INCLUDE_BOM,
+            ExportSettingValue::Bool(self.content.imp().bom_switch.is_active()),
+        );
+        settings
+    }
+
+    /// Applies keyed settings to the CSV panel controls.
+    pub(crate) fn set_settings(&self, settings: &ExportPanelSettings) {
+        let saved_choice = Self::string_setting(settings, KEY_DELIMITER_CHOICE);
+        let saved_custom_delimiter = Self::optional_string_setting(settings, KEY_CUSTOM_DELIMITER);
+        let delimiter_choice = match saved_choice.as_deref() {
+            Some(VALUE_DELIMITER_TAB) | Some(VALUE_DELIMITER_PIPE) | Some(VALUE_DELIMITER_COMMA) => {
+                saved_choice.as_deref()
+            }
+            Some(VALUE_DELIMITER_CUSTOM)
+                if saved_custom_delimiter
+                    .as_deref()
+                    .is_some_and(|text| parse_csv_delimiter(text).is_ok()) =>
+            {
+                Some(VALUE_DELIMITER_CUSTOM)
+            }
+            _ => Some(VALUE_DELIMITER_COMMA),
+        };
+
+        self.set_delimiter_choice(delimiter_choice);
+        self.set_custom_delimiter_text(if matches!(delimiter_choice, Some(VALUE_DELIMITER_CUSTOM)) {
+            saved_custom_delimiter
+        } else {
+            None
+        });
+        self.content
+            .imp()
+            .header_switch
+            .set_active(Self::bool_setting(settings, KEY_INCLUDE_HEADERS, true));
+        let saved_quote_style = Self::string_setting(settings, KEY_QUOTE_STYLE);
+        self.set_quote_style_by_name(match saved_quote_style.as_deref() {
+            Some(VALUE_QUOTE_ALWAYS) | Some(VALUE_QUOTE_NON_NUMERIC) | Some(VALUE_QUOTE_NEVER) => {
+                saved_quote_style.as_deref()
+            }
+            _ => Some(VALUE_QUOTE_NECESSARY),
+        });
+        let saved_encoding = Self::string_setting(settings, KEY_ENCODING);
+        self.set_encoding_by_name(match saved_encoding.as_deref() {
+            Some(VALUE_ENCODING_UTF16) | Some(VALUE_ENCODING_ASCII) => {
+                saved_encoding.as_deref()
+            }
+            _ => Some(VALUE_ENCODING_UTF8),
+        });
+        self.content
+            .imp()
+            .bom_switch
+            .set_active(Self::bool_setting(settings, KEY_INCLUDE_BOM, false));
+        self.sync_custom_delimiter_visibility();
+    }
+
     /// Returns the current CSV options from the panel controls.
     ///
     /// Returns an error if the custom delimiter option is selected but the
     /// custom delimiter entry is empty or invalid.
     pub(crate) fn options(&self) -> Result<CsvExportOptions, CsvPanelError> {
-        let delimiter = self.selected_delimiter()?;
-        let include_headers = self.content.imp().header_switch.is_active();
-        let quote_style = self.selected_quote_style();
+        Self::options_from_settings(&self.settings())
+    }
+
+    /// Applies the given CSV options to the panel controls.
+    pub(crate) fn set_options(&self, options: &CsvExportOptions) {
+        let mut settings = default_settings();
+        settings.set(
+            KEY_DELIMITER_CHOICE,
+            ExportSettingValue::String(match options.delimiter {
+                b'\t' => VALUE_DELIMITER_TAB.to_string(),
+                b'|' => VALUE_DELIMITER_PIPE.to_string(),
+                b',' => VALUE_DELIMITER_COMMA.to_string(),
+                _ => VALUE_DELIMITER_CUSTOM.to_string(),
+            }),
+        );
+        settings.set(
+            KEY_CUSTOM_DELIMITER,
+            ExportSettingValue::OptionalString(
+                (options.delimiter != b',' && options.delimiter != b'\t' && options.delimiter != b'|')
+                    .then(|| std::str::from_utf8(&[options.delimiter]).unwrap_or("").to_string()),
+            ),
+        );
+        settings.set(
+            KEY_INCLUDE_HEADERS,
+            ExportSettingValue::Bool(options.include_headers),
+        );
+        settings.set(
+            KEY_QUOTE_STYLE,
+            ExportSettingValue::String(match options.quote_style {
+                CsvQuoteStyle::Necessary => VALUE_QUOTE_NECESSARY.to_string(),
+                CsvQuoteStyle::Always => VALUE_QUOTE_ALWAYS.to_string(),
+                CsvQuoteStyle::NonNumeric => VALUE_QUOTE_NON_NUMERIC.to_string(),
+                CsvQuoteStyle::Never => VALUE_QUOTE_NEVER.to_string(),
+            }),
+        );
+        self.set_settings(&settings);
+    }
+
+    /// Converts keyed settings into concrete CSV export options.
+    pub(crate) fn options_from_settings(
+        settings: &ExportPanelSettings,
+    ) -> Result<CsvExportOptions, CsvPanelError> {
+        let delimiter_choice = Self::delimiter_choice_from_settings(settings);
+        let include_headers = Self::bool_setting(settings, KEY_INCLUDE_HEADERS, true);
+        let quote_style = Self::quote_style_from_settings(settings);
+
+        let delimiter = match delimiter_choice {
+            CsvDelimiterChoice::Comma => b',',
+            CsvDelimiterChoice::Tab => b'\t',
+            CsvDelimiterChoice::Pipe => b'|',
+            CsvDelimiterChoice::Custom => {
+                let Some(text) = Self::optional_string_setting(settings, KEY_CUSTOM_DELIMITER)
+                else {
+                    return Ok(CsvExportOptions {
+                        delimiter: b',',
+                        include_headers,
+                        quote_style,
+                    });
+                };
+                parse_csv_delimiter(&text).unwrap_or(b',')
+            }
+        };
 
         Ok(CsvExportOptions {
             delimiter,
             include_headers,
             quote_style,
         })
-    }
-
-    /// Applies the given CSV options to the panel controls.
-    pub(crate) fn set_options(&self, options: &CsvExportOptions) {
-        self.set_delimiter(options.delimiter);
-        self.content
-            .imp()
-            .header_switch
-            .set_active(options.include_headers);
-        self.set_quote_style(options.quote_style);
     }
 
     /// Returns the preferred filename suffix for the currently selected delimiter.
@@ -186,6 +375,144 @@ impl AkhCsvExportConfigPanel {
             2 => CsvDelimiterChoice::Pipe,
             _ => CsvDelimiterChoice::Custom,
         }
+    }
+
+    /// Returns the active delimiter choice from keyed settings or the default.
+    fn delimiter_choice_from_settings(settings: &ExportPanelSettings) -> CsvDelimiterChoice {
+        match settings.get(KEY_DELIMITER_CHOICE).and_then(|value| value.as_str()) {
+            Some(VALUE_DELIMITER_TAB) => CsvDelimiterChoice::Tab,
+            Some(VALUE_DELIMITER_PIPE) => CsvDelimiterChoice::Pipe,
+            Some(VALUE_DELIMITER_CUSTOM)
+                if settings
+                    .get(KEY_CUSTOM_DELIMITER)
+                    .and_then(|value| value.as_optional_string())
+                    .flatten()
+                    .is_some() =>
+            {
+                CsvDelimiterChoice::Custom
+            }
+            Some(VALUE_DELIMITER_CUSTOM) => CsvDelimiterChoice::Comma,
+            _ => CsvDelimiterChoice::Comma,
+        }
+    }
+
+    /// Returns the currently selected delimiter choice as a serializable string.
+    fn delimiter_choice_value(&self) -> String {
+        match self.active_delimiter_choice() {
+            CsvDelimiterChoice::Comma => VALUE_DELIMITER_COMMA,
+            CsvDelimiterChoice::Tab => VALUE_DELIMITER_TAB,
+            CsvDelimiterChoice::Pipe => VALUE_DELIMITER_PIPE,
+            CsvDelimiterChoice::Custom => VALUE_DELIMITER_CUSTOM,
+        }
+        .to_string()
+    }
+
+    /// Returns the currently selected quote style as a serializable string.
+    fn quote_style_value(&self) -> String {
+        match self.selected_quote_style() {
+            CsvQuoteStyle::Necessary => VALUE_QUOTE_NECESSARY,
+            CsvQuoteStyle::Always => VALUE_QUOTE_ALWAYS,
+            CsvQuoteStyle::NonNumeric => VALUE_QUOTE_NON_NUMERIC,
+            CsvQuoteStyle::Never => VALUE_QUOTE_NEVER,
+        }
+        .to_string()
+    }
+
+    /// Returns the currently selected encoding as a serializable string.
+    fn encoding_value(&self) -> String {
+        match self.content.imp().encoding_dropdown.selected() {
+            1 => VALUE_ENCODING_UTF16,
+            2 => VALUE_ENCODING_ASCII,
+            _ => VALUE_ENCODING_UTF8,
+        }
+        .to_string()
+    }
+
+    /// Returns the current custom delimiter entry text when the field is visible.
+    fn custom_delimiter_text(&self) -> Option<String> {
+        if matches!(self.active_delimiter_choice(), CsvDelimiterChoice::Custom) {
+            let text = self.content.imp().custom_delimiter_entry.text().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Chooses the dropdown value that matches a saved delimiter key.
+    fn set_delimiter_choice(&self, delimiter_choice: Option<&str>) {
+        let choice = match delimiter_choice {
+            Some(VALUE_DELIMITER_TAB) => 1,
+            Some(VALUE_DELIMITER_PIPE) => 2,
+            Some(VALUE_DELIMITER_CUSTOM) => 3,
+            _ => 0,
+        };
+        self.content.imp().delimiter_dropdown.set_selected(choice);
+    }
+
+    /// Restores the custom delimiter entry value when a custom delimiter was saved.
+    fn set_custom_delimiter_text(&self, custom_delimiter: Option<String>) {
+        if let Some(text) = custom_delimiter {
+            self.content.imp().custom_delimiter_entry.set_text(&text);
+        } else if !matches!(self.active_delimiter_choice(), CsvDelimiterChoice::Custom) {
+            self.content.imp().custom_delimiter_entry.set_text("");
+        }
+    }
+
+    /// Reads a boolean keyed setting from the supplied panel settings.
+    fn bool_setting(settings: &ExportPanelSettings, key: &str, default: bool) -> bool {
+        settings
+            .get(key)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(default)
+    }
+
+    /// Reads a string keyed setting from the supplied panel settings.
+    fn string_setting(settings: &ExportPanelSettings, key: &str) -> Option<String> {
+        settings.get(key).and_then(|value| value.as_str().map(ToOwned::to_owned))
+    }
+
+    /// Reads an optional string keyed setting from the supplied panel settings.
+    fn optional_string_setting(settings: &ExportPanelSettings, key: &str) -> Option<String> {
+        settings
+            .get(key)
+            .and_then(|value| value.as_optional_string())
+            .flatten()
+            .map(ToOwned::to_owned)
+    }
+
+    /// Returns the quote-style setting from keyed settings or the default.
+    fn quote_style_from_settings(settings: &ExportPanelSettings) -> CsvQuoteStyle {
+        match Self::string_setting(settings, KEY_QUOTE_STYLE).as_deref() {
+            Some(VALUE_QUOTE_ALWAYS) => CsvQuoteStyle::Always,
+            Some(VALUE_QUOTE_NON_NUMERIC) => CsvQuoteStyle::NonNumeric,
+            Some(VALUE_QUOTE_NEVER) => CsvQuoteStyle::Never,
+            _ => CsvQuoteStyle::Necessary,
+        }
+    }
+
+    /// Chooses the quote-style dropdown value that matches a saved name.
+    fn set_quote_style_by_name(&self, quote_style: Option<&str>) {
+        let selected = match quote_style {
+            Some(VALUE_QUOTE_ALWAYS) => 1,
+            Some(VALUE_QUOTE_NON_NUMERIC) => 2,
+            Some(VALUE_QUOTE_NEVER) => 3,
+            _ => 0,
+        };
+        self.content.imp().quote_style_dropdown.set_selected(selected);
+    }
+
+    /// Chooses the encoding dropdown value that matches a saved name.
+    fn set_encoding_by_name(&self, encoding: Option<&str>) {
+        let selected = match encoding {
+            Some(VALUE_ENCODING_UTF16) => 1,
+            Some(VALUE_ENCODING_ASCII) => 2,
+            _ => 0,
+        };
+        self.content.imp().encoding_dropdown.set_selected(selected);
     }
 
     /// Resolves the active delimiter byte and validates the custom delimiter entry.
@@ -263,6 +590,7 @@ impl AkhCsvExportConfigPanel {
             .connect_selected_notify(move |_| {
                 panel.sync_custom_delimiter_visibility();
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
             });
 
         let panel = self.clone();
@@ -271,7 +599,34 @@ impl AkhCsvExportConfigPanel {
             .custom_delimiter_entry
             .connect_changed(move |_| {
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
             });
+
+        let panel = self.clone();
+        self.content.imp().header_switch.connect_active_notify(move |_| {
+            panel.emit_settings_changed();
+        });
+
+        let panel = self.clone();
+        self.content
+            .imp()
+            .quote_style_dropdown
+            .connect_selected_notify(move |_| {
+                panel.emit_settings_changed();
+            });
+
+        let panel = self.clone();
+        self.content
+            .imp()
+            .encoding_dropdown
+            .connect_selected_notify(move |_| {
+                panel.emit_settings_changed();
+            });
+
+        let panel = self.clone();
+        self.content.imp().bom_switch.connect_active_notify(move |_| {
+            panel.emit_settings_changed();
+        });
     }
 }
 
@@ -303,6 +658,79 @@ mod tests {
             options.quote_style,
             CsvQuoteStyle::Necessary,
             "The quote style should default to Necessary."
+        );
+    }
+
+    /// Verifies the keyed CSV settings mirror the panel's built-in defaults.
+    #[gtk::test]
+    fn csv_export_config_panel_defaults_to_keyed_settings() {
+        let panel = AkhCsvExportConfigPanel::new();
+
+        assert_eq!(
+            panel.settings(),
+            default_settings(),
+            "The keyed CSV settings should match the panel's built-in defaults."
+        );
+    }
+
+    /// Verifies invalid saved keyed values fall back to the CSV panel defaults.
+    #[gtk::test]
+    fn csv_export_config_panel_falls_back_to_defaults_for_invalid_saved_values() {
+        let panel = AkhCsvExportConfigPanel::new();
+        let mut settings = ExportPanelSettings::default();
+        settings.set(
+            KEY_DELIMITER_CHOICE,
+            ExportSettingValue::String(String::from("not-a-valid-choice")),
+        );
+        settings.set(
+            KEY_CUSTOM_DELIMITER,
+            ExportSettingValue::OptionalString(None),
+        );
+        settings.set(
+            KEY_INCLUDE_HEADERS,
+            ExportSettingValue::String(String::from("false")),
+        );
+        settings.set(
+            KEY_QUOTE_STYLE,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+        settings.set(
+            KEY_ENCODING,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+        settings.set(
+            KEY_INCLUDE_BOM,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+
+        panel.set_settings(&settings);
+
+        assert_eq!(
+            panel.content.imp().delimiter_dropdown.selected(),
+            0,
+            "Invalid delimiter choices should fall back to the comma default."
+        );
+        assert!(
+            !panel.content.imp().custom_delimiter_box.is_visible(),
+            "The custom delimiter row should stay hidden when the saved choice is invalid."
+        );
+        assert!(
+            panel.content.imp().header_switch.is_active(),
+            "Missing or invalid header values should fall back to enabled."
+        );
+        assert_eq!(
+            panel.content.imp().quote_style_dropdown.selected(),
+            0,
+            "Invalid quote styles should fall back to Necessary."
+        );
+        assert_eq!(
+            panel.content.imp().encoding_dropdown.selected(),
+            0,
+            "Invalid encodings should fall back to UTF-8."
+        );
+        assert!(
+            !panel.content.imp().bom_switch.is_active(),
+            "Invalid BOM values should fall back to disabled."
         );
     }
 
@@ -379,22 +807,53 @@ mod tests {
         );
     }
 
-    /// Verifies that selecting custom delimiters without a value returns a validation error.
+    /// Verifies the keyed settings callback emits the current map immediately and on changes.
     #[gtk::test]
-    fn csv_export_config_panel_rejects_empty_custom_delimiters() {
+    fn csv_export_config_panel_emits_keyed_settings_changes() {
+        let panel = AkhCsvExportConfigPanel::new();
+        let settings_snapshots = Rc::new(RefCell::new(Vec::<ExportPanelSettings>::new()));
+
+        let snapshots_for_callback = settings_snapshots.clone();
+        panel.connect_settings_changed(move |settings| {
+            snapshots_for_callback.borrow_mut().push(settings);
+        });
+
+        assert_eq!(
+            settings_snapshots
+                .borrow()
+                .last()
+                .and_then(|settings| settings.get(KEY_DELIMITER_CHOICE))
+                .and_then(|value| value.as_str()),
+            Some(VALUE_DELIMITER_COMMA),
+            "Connecting the listener should immediately emit the current keyed settings."
+        );
+
+        panel.content.imp().delimiter_dropdown.set_selected(1);
+        assert_eq!(
+            settings_snapshots
+                .borrow()
+                .last()
+                .and_then(|settings| settings.get(KEY_DELIMITER_CHOICE))
+                .and_then(|value| value.as_str()),
+            Some(VALUE_DELIMITER_TAB),
+            "Changing the delimiter should update the emitted keyed settings."
+        );
+    }
+
+    /// Verifies that selecting custom delimiters without a value falls back to the comma default.
+    #[gtk::test]
+    fn csv_export_config_panel_defaults_empty_custom_delimiters_to_comma() {
         let panel = AkhCsvExportConfigPanel::new();
         panel.content.imp().delimiter_dropdown.set_selected(3);
         panel.content.imp().custom_delimiter_entry.set_text("");
 
         let result = panel.options();
-        assert!(
-            result.is_err(),
-            "Reading options with an empty custom delimiter should fail."
-        );
         assert_eq!(
-            result.unwrap_err(),
-            CsvPanelError::EmptyCustomDelimiter,
-            "The panel should reject empty custom delimiters."
+            result
+                .expect("Reading options with an empty custom delimiter should fall back to the default")
+                .delimiter,
+            b',',
+            "Empty custom delimiters should fall back to comma."
         );
     }
 }

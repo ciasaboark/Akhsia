@@ -136,11 +136,11 @@ This ticket does not require the dialog shell to understand the internal shape o
 
 ## Acceptance Criteria
 
-- [ ] The export dialog restores the last used format.
-- [ ] The export dialog restores the last reveal checkbox state.
-- [ ] The export dialog restores the last export folder when it still exists.
-- [ ] The export dialog falls back to Documents, then Home, when the saved folder does not exist.
-- [ ] The preferences file is updated when `Export` is clicked, not on every intermediate control change.
+- [x] The export dialog restores the last used format.
+- [x] The export dialog restores the last reveal checkbox state.
+- [x] The export dialog restores the last export folder when it still exists.
+- [x] The export dialog falls back to Documents, then Home, when the saved folder does not exist.
+- [x] The preferences file is updated when `Export` is clicked, not on every intermediate control change.
 
 ## Out of Scope
 

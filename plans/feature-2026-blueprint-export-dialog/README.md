@@ -125,5 +125,5 @@ Add optional post-export file-manager reveal support that runs only after a succ
 - [x] `tickets/6a-reveal-exported-file.md`
 - [x] `tickets/6b-show-export-spinner.md`
 - [x] `tickets/6c-parent-overwrite-prompt-to-export-dialog.md`
-- [ ] `tickets/6d-persist-export-dialog-settings.md`
-- [ ] `tickets/6e-store-export-panel-key-values.md`
+- [x] `tickets/6d-persist-export-dialog-settings.md`
+- [x] `tickets/6e-store-export-panel-key-values.md`

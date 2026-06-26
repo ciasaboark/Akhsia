@@ -1,8 +1,11 @@
 #[cfg(test)]
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 /// Describes which output format should be written by the export pipeline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ExportFormat {
     /// Comma-separated or delimiter-separated text output.
     Csv,

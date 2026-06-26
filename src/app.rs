@@ -14,7 +14,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::app_settings::{PreferenceStore, PreferenceValue};
+use crate::app_settings::{ExportDialogSettings, PreferenceStore, PreferenceValue};
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
@@ -305,6 +305,7 @@ pub(crate) enum AppInput {
     ExportReport {
         path: PathBuf,
         request: ExportRequest,
+        export_settings: ExportDialogSettings,
         result_sender: std::sync::mpsc::Sender<Result<(), String>>,
     },
     /// Applies edits made in the shared query editor to one existing report.
@@ -1528,8 +1529,12 @@ impl SimpleComponent for AppModel {
             AppInput::ExportReport {
                 path,
                 request,
+                export_settings,
                 result_sender,
             } => {
+                let _ = self
+                    .preference_store
+                    .set_export_dialog_settings(export_settings);
                 let result = self.export_active_report(path, request);
                 let _ = result_sender.send(result);
             }
@@ -2098,17 +2103,16 @@ impl AppModel {
                     && active_report.active_query_result().is_some()
                 {
                     let input_sender = sender.input_sender().clone();
-                    let initial_dir =
-                        configured_dialog_dir(self.state.settings.files.last_export_dir.as_deref());
                     show_export_options_dialog(
                         &self.shell_root_window(),
                         active_report.title(),
                         active_report.report.queries.len() > 1,
-                        initial_dir.as_deref(),
-                        move |path, request, result_sender| {
+                        self.state.settings.export_dialog.clone(),
+                        move |path, request, export_settings, result_sender| {
                             input_sender.emit(AppInput::ExportReport {
                                 path,
                                 request,
+                                export_settings,
                                 result_sender,
                             });
                         },

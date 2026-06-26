@@ -162,11 +162,11 @@ The shell must not inspect individual CSV or XLSX option names. It may store the
 
 ## Acceptance Criteria
 
-- [ ] CSV and XLSX panels load their saved values from typed key/value maps.
-- [ ] Missing or invalid saved values fall back to panel defaults.
-- [ ] The export dialog shell does not know the shape of the CSV or XLSX option fields.
-- [ ] Panel changes update the in-memory settings map while the dialog is open.
-- [ ] Clicking `Export` writes the current settings back before export execution starts.
+- [x] CSV and XLSX panels load their saved values from typed key/value maps.
+- [x] Missing or invalid saved values fall back to panel defaults.
+- [x] The export dialog shell does not know the shape of the CSV or XLSX option fields.
+- [x] Panel changes update the in-memory settings map while the dialog is open.
+- [x] Clicking `Export` writes the current settings back before export execution starts.
 
 ## Out of Scope
 

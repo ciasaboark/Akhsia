@@ -8,6 +8,21 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
+use crate::app_settings::{ExportPanelSettings, ExportSettingValue};
+
+const KEY_AUTOFIT_COLUMNS: &str = "autofit_columns";
+const KEY_APPLY_FORMATTING: &str = "apply_basic_formatting";
+const KEY_INCLUDE_DATA_TYPES: &str = "include_data_types";
+
+/// Returns the default keyed settings used by the XLSX panel.
+pub(crate) fn default_settings() -> ExportPanelSettings {
+    let mut settings = ExportPanelSettings::default();
+    settings.set(KEY_AUTOFIT_COLUMNS, ExportSettingValue::Bool(true));
+    settings.set(KEY_APPLY_FORMATTING, ExportSettingValue::Bool(true));
+    settings.set(KEY_INCLUDE_DATA_TYPES, ExportSettingValue::Bool(true));
+    settings
+}
+
 /// Private module containing the Blueprint-backed widget subclass.
 pub(crate) mod imp {
     use super::*;
@@ -63,20 +78,19 @@ impl AkhXlsxExportConfigPanelContent {
 pub(crate) struct AkhXlsxExportConfigPanel {
     content: AkhXlsxExportConfigPanelContent,
     suffix_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
+    settings_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(ExportPanelSettings)>>>>,
 }
 
 impl AkhXlsxExportConfigPanel {
     /// Constructs a new XLSX export configuration panel with the recommended defaults.
     pub(crate) fn new() -> Self {
         let content = AkhXlsxExportConfigPanelContent::new();
-        content.imp().autofit_switch.set_active(true);
-        content.imp().formatting_switch.set_active(true);
-        content.imp().data_types_switch.set_active(true);
-
         let panel = Self {
             content,
             suffix_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            settings_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
+        panel.set_settings(&default_settings());
         panel.install_internal_handlers();
         panel
     }
@@ -97,11 +111,67 @@ impl AkhXlsxExportConfigPanel {
         self.emit_suffix_changed();
     }
 
+    /// Connects a listener for keyed XLSX settings changes.
+    ///
+    /// The listener is invoked immediately with the current keyed settings and
+    /// again whenever any workbook option changes.
+    pub(crate) fn connect_settings_changed<F: Fn(ExportPanelSettings) + 'static>(
+        &self,
+        callback: F,
+    ) {
+        self.settings_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_settings_changed();
+    }
+
     /// Emits the current suffix to every registered listener.
     pub(crate) fn emit_suffix_changed(&self) {
         for callback in self.suffix_changed_callbacks.borrow().iter() {
             callback(String::from(".xlsx"));
         }
+    }
+
+    /// Emits the current keyed settings to every registered listener.
+    pub(crate) fn emit_settings_changed(&self) {
+        let settings = self.settings();
+        for callback in self.settings_changed_callbacks.borrow().iter() {
+            callback(settings.clone());
+        }
+    }
+
+    /// Returns the current keyed settings for the XLSX panel.
+    pub(crate) fn settings(&self) -> ExportPanelSettings {
+        let mut settings = ExportPanelSettings::default();
+        settings.set(
+            KEY_AUTOFIT_COLUMNS,
+            ExportSettingValue::Bool(self.autofit_enabled()),
+        );
+        settings.set(
+            KEY_APPLY_FORMATTING,
+            ExportSettingValue::Bool(self.formatting_enabled()),
+        );
+        settings.set(
+            KEY_INCLUDE_DATA_TYPES,
+            ExportSettingValue::Bool(self.data_types_enabled()),
+        );
+        settings
+    }
+
+    /// Applies keyed settings to the XLSX panel controls.
+    pub(crate) fn set_settings(&self, settings: &ExportPanelSettings) {
+        self.content
+            .imp()
+            .autofit_switch
+            .set_active(self.bool_setting(settings, KEY_AUTOFIT_COLUMNS, true));
+        self.content
+            .imp()
+            .formatting_switch
+            .set_active(self.bool_setting(settings, KEY_APPLY_FORMATTING, true));
+        self.content
+            .imp()
+            .data_types_switch
+            .set_active(self.bool_setting(settings, KEY_INCLUDE_DATA_TYPES, true));
     }
 
     /// Returns whether the auto-fit switch is enabled.
@@ -119,6 +189,14 @@ impl AkhXlsxExportConfigPanel {
         self.content.imp().data_types_switch.is_active()
     }
 
+    /// Reads a boolean keyed setting from the supplied panel settings.
+    fn bool_setting(&self, settings: &ExportPanelSettings, key: &str, default: bool) -> bool {
+        settings
+            .get(key)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(default)
+    }
+
     /// Installs listeners that re-emit the suffix whenever a workbook option changes.
     fn install_internal_handlers(&self) {
         let panel = self.clone();
@@ -127,6 +205,7 @@ impl AkhXlsxExportConfigPanel {
             .autofit_switch
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
             });
 
         let panel = self.clone();
@@ -135,6 +214,7 @@ impl AkhXlsxExportConfigPanel {
             .formatting_switch
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
             });
 
         let panel = self.clone();
@@ -143,6 +223,7 @@ impl AkhXlsxExportConfigPanel {
             .data_types_switch
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
             });
     }
 }
@@ -170,6 +251,52 @@ mod tests {
         );
     }
 
+    /// Verifies the keyed XLSX settings mirror the panel's built-in defaults.
+    #[gtk::test]
+    fn xlsx_export_config_panel_defaults_to_keyed_settings() {
+        let panel = AkhXlsxExportConfigPanel::new();
+
+        assert_eq!(
+            panel.settings(),
+            default_settings(),
+            "The keyed XLSX settings should match the panel's built-in defaults."
+        );
+    }
+
+    /// Verifies invalid saved keyed values fall back to the XLSX panel defaults.
+    #[gtk::test]
+    fn xlsx_export_config_panel_falls_back_to_defaults_for_invalid_saved_values() {
+        let panel = AkhXlsxExportConfigPanel::new();
+        let mut settings = ExportPanelSettings::default();
+        settings.set(
+            KEY_AUTOFIT_COLUMNS,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+        settings.set(
+            KEY_APPLY_FORMATTING,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+        settings.set(
+            KEY_INCLUDE_DATA_TYPES,
+            ExportSettingValue::String(String::from("invalid")),
+        );
+
+        panel.set_settings(&settings);
+
+        assert!(
+            panel.autofit_enabled(),
+            "Invalid autofit values should fall back to enabled."
+        );
+        assert!(
+            panel.formatting_enabled(),
+            "Invalid formatting values should fall back to enabled."
+        );
+        assert!(
+            panel.data_types_enabled(),
+            "Invalid data type values should fall back to enabled."
+        );
+    }
+
     /// Verifies the panel emits the XLSX suffix immediately and after a switch changes.
     #[gtk::test]
     fn xlsx_export_config_panel_emits_suffix_changes() {
@@ -192,6 +319,39 @@ mod tests {
             suffixes.borrow().last().map(String::as_str),
             Some(".xlsx"),
             "The panel should continue to report .xlsx after option changes."
+        );
+    }
+
+    /// Verifies the keyed settings callback emits the current map immediately and on changes.
+    #[gtk::test]
+    fn xlsx_export_config_panel_emits_keyed_settings_changes() {
+        let panel = AkhXlsxExportConfigPanel::new();
+        let settings_snapshots = Rc::new(RefCell::new(Vec::<ExportPanelSettings>::new()));
+
+        let snapshots_for_callback = settings_snapshots.clone();
+        panel.connect_settings_changed(move |settings| {
+            snapshots_for_callback.borrow_mut().push(settings);
+        });
+
+        assert_eq!(
+            settings_snapshots
+                .borrow()
+                .last()
+                .and_then(|settings| settings.get(KEY_AUTOFIT_COLUMNS))
+                .and_then(|value| value.as_bool()),
+            Some(true),
+            "Connecting the listener should immediately emit the current keyed settings."
+        );
+
+        panel.content.imp().autofit_switch.set_active(false);
+        assert_eq!(
+            settings_snapshots
+                .borrow()
+                .last()
+                .and_then(|settings| settings.get(KEY_AUTOFIT_COLUMNS))
+                .and_then(|value| value.as_bool()),
+            Some(false),
+            "Changing a workbook switch should update the emitted keyed settings."
         );
     }
 }
