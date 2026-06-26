@@ -8,6 +8,7 @@ using Gtk 4.0;
 template $AkhExportDialogContent: Box {
     orientation: vertical;
     spacing: 18;
+    width-request: 700;
     margin-top: 24;
     margin-bottom: 24;
     margin-start: 24;
@@ -89,7 +90,6 @@ template $AkhExportDialogContent: Box {
         vexpand: false;
 
         Frame info_pane {
-            width-request: 220;
             hexpand: false;
             halign: start;
             vexpand: false;
@@ -99,10 +99,10 @@ template $AkhExportDialogContent: Box {
             ]
 
             Box format_info_box {
-                width-request: 220;
                 hexpand: false;
                 halign: start;
                 orientation: vertical;
+                width-request: 220;
                 spacing: 14;
                 margin-top: 18;
                 margin-bottom: 18;
@@ -126,11 +126,10 @@ template $AkhExportDialogContent: Box {
                 }
 
                 Label info_description_label {
-                    label: _("CSV is the standard export format for spreadsheet data. It supports delimiters, headers, and quote styles.");
+                    label: _("CSV is the standard export format for spreadsheet data.\n\nIt supports delimiters, headers, and quote styles.");
                     wrap: true;
                     xalign: 0.5;
                     halign: start;
-                    width-chars: 28;
                     max-width-chars: 28;
                 }
             }
@@ -138,6 +137,7 @@ template $AkhExportDialogContent: Box {
 
         Box config_content {
             orientation: vertical;
+            width-request: 550;
             spacing: 18;
             hexpand: true;
             vexpand: true;
@@ -150,7 +150,7 @@ template $AkhExportDialogContent: Box {
         orientation: vertical;
         spacing: 12;
         margin-top: 18;
-        margin-bottom: 18;
+        margin-bottom: 0;
         margin-start: 18;
         margin-end: 18;
 
@@ -158,7 +158,7 @@ template $AkhExportDialogContent: Box {
             orientation: horizontal;
             hexpand: true;
             spacing: 16;
-            margin-bottom: 16;
+            margin-bottom: 0;
 
             Label {
                 label: _("File name");
@@ -175,16 +175,12 @@ template $AkhExportDialogContent: Box {
             }
         }
 
-        Label filename_validation_label {
-            visible: false;
-            wrap: true;
-            xalign: 0.0;
-        }
 
         Box {
             orientation: horizontal;
             hexpand: true;
             spacing: 16;
+            margin-top: 16;
 
             Label {
                 label: _("Save to");
@@ -205,19 +201,29 @@ template $AkhExportDialogContent: Box {
             }
         }
 
-        Label folder_validation_label {
+        Label validation_error_label {
             visible: false;
+            width-request: 400;
             wrap: true;
             xalign: 0.0;
+            max-width-chars: 40;
+            label: _("Error/Warning message will go here.  this text should wrap if it becomes too long.   Lets test if that is correct.\nBecause this could be a longer message\nWe need to ");
+            styles ["error"]
         }
     }
 
-    Separator {}
+    Separator { margin-top: 16;}
 
     Box {
         orientation: horizontal;
         spacing: 12;
-        halign: end;
+        
+        CheckButton {
+          label: _("Reveal");
+          active: true;
+        }
+        
+        Box {hexpand: true;}
 
         Button cancel_button {
             label: _("Cancel");

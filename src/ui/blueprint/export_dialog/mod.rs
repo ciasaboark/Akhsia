@@ -65,11 +65,9 @@ mod imp {
         #[template_child]
         pub filename_entry: TemplateChild<gtk::Entry>,
         #[template_child]
-        pub filename_validation_label: TemplateChild<gtk::Label>,
-        #[template_child]
         pub folder_entry: TemplateChild<gtk::Entry>,
         #[template_child]
-        pub folder_validation_label: TemplateChild<gtk::Label>,
+        pub validation_error_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub browse_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -159,19 +157,14 @@ impl AkhExportDialogContent {
         &self.imp().filename_entry
     }
 
-    /// Returns the inline filename validation label.
-    pub(crate) fn filename_validation_label(&self) -> &gtk::Label {
-        &self.imp().filename_validation_label
-    }
-
     /// Returns the folder entry.
     pub(crate) fn folder_entry(&self) -> &gtk::Entry {
         &self.imp().folder_entry
     }
 
-    /// Returns the inline folder validation label.
-    pub(crate) fn folder_validation_label(&self) -> &gtk::Label {
-        &self.imp().folder_validation_label
+    /// Returns the shared validation message label.
+    pub(crate) fn validation_error_label(&self) -> &gtk::Label {
+        &self.imp().validation_error_label
     }
 
     /// Returns the browse button.
@@ -209,18 +202,13 @@ impl AkhExportDialogContent {
         self.folder_entry().text().to_string()
     }
 
-    /// Updates the filename validation label and toggles its severity styling.
-    pub(crate) fn set_filename_validation_message(
+    /// Updates the shared validation label and toggles its severity styling.
+    pub(crate) fn set_validation_message(
         &self,
         message: Option<&str>,
         severity: ValidationSeverity,
     ) {
-        set_validation_message(self.filename_validation_label(), message, severity);
-    }
-
-    /// Updates the folder validation label and toggles its severity styling.
-    pub(crate) fn set_folder_validation_message(&self, message: Option<&str>) {
-        set_validation_message(self.folder_validation_label(), message, ValidationSeverity::Error);
+        set_validation_message(self.validation_error_label(), message, severity);
     }
 
     /// Updates the informational card for the selected export format.
@@ -369,46 +357,38 @@ impl AkhExportDialog {
         let filename_text = self.content.filename_text();
 
         let folder_error = validate_output_folder(&folder_text);
-        self.content
-            .set_folder_validation_message(folder_error.as_deref());
-
         let filename_error = validate_output_filename(&filename_text);
-        if let Some(filename_error) = filename_error.as_ref() {
+        let outcome = if let Some(folder_error) = folder_error {
             self.content
-                .set_filename_validation_message(Some(&filename_error), ValidationSeverity::Error);
-        } else if folder_error.is_none() {
-            let folder = Path::new(folder_text.trim());
-            match validate_export_target(folder, &filename_text) {
-                ExportTargetValidationOutcome::Valid(_) => {
-                    self.content
-                        .set_filename_validation_message(None, ValidationSeverity::Error);
-                }
-                ExportTargetValidationOutcome::Warning(_, message) => {
-                    self.content.set_filename_validation_message(
-                        Some(message.as_str()),
-                        ValidationSeverity::Warning,
-                    );
-                }
-                ExportTargetValidationOutcome::Invalid(message) => {
-                    self.content.set_filename_validation_message(
-                        Some(message.as_str()),
-                        ValidationSeverity::Error,
-                    );
-                }
-            }
-        } else {
-            self.content
-                .set_filename_validation_message(None, ValidationSeverity::Error);
-        }
-
-        self.window.queue_resize();
-        if let Some(folder_error) = folder_error {
+                .set_validation_message(Some(&folder_error), ValidationSeverity::Error);
             ExportTargetValidationOutcome::Invalid(folder_error)
         } else if let Some(filename_error) = filename_error {
+            self.content
+                .set_validation_message(Some(&filename_error), ValidationSeverity::Error);
             ExportTargetValidationOutcome::Invalid(filename_error)
         } else {
-            validate_export_target(Path::new(folder_text.trim()), &filename_text)
-        }
+            let folder = Path::new(folder_text.trim());
+            match validate_export_target(folder, &filename_text) {
+                ExportTargetValidationOutcome::Valid(path) => {
+                    self.content
+                        .set_validation_message(None, ValidationSeverity::Error);
+                    ExportTargetValidationOutcome::Valid(path)
+                }
+                ExportTargetValidationOutcome::Warning(path, message) => {
+                    self.content
+                        .set_validation_message(Some(&message), ValidationSeverity::Warning);
+                    ExportTargetValidationOutcome::Warning(path, message)
+                }
+                ExportTargetValidationOutcome::Invalid(message) => {
+                    self.content
+                        .set_validation_message(Some(&message), ValidationSeverity::Error);
+                    ExportTargetValidationOutcome::Invalid(message)
+                }
+            }
+        };
+
+        self.window.queue_resize();
+        outcome
     }
 
     /// Installs listeners that refresh the inline validation whenever the target changes.
@@ -632,12 +612,7 @@ pub(crate) fn validate_export_target(
     folder: &Path,
     filename_text: &str,
 ) -> ExportTargetValidationOutcome {
-    let filename = filename_text.trim();
-    if let Some(message) = validate_output_filename(filename_text) {
-        return ExportTargetValidationOutcome::Invalid(message);
-    }
-
-    let path = folder.join(filename);
+    let path = folder.join(filename_text.trim());
 
     if path.exists() {
         ExportTargetValidationOutcome::Warning(
@@ -934,7 +909,7 @@ mod tests {
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "Select an export folder.",
             "The folder row should show the missing-folder error before selection changes."
         );
@@ -947,7 +922,7 @@ mod tests {
             "The selected folder row should update immediately after the chooser confirms a folder."
         );
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "",
             "The folder validation row should clear after the folder becomes valid."
         );
@@ -995,9 +970,13 @@ mod tests {
             "An empty folder should produce the missing-folder error."
         );
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "Select an export folder.",
             "The folder error label should show the expected guidance."
+        );
+        assert!(
+            dialog.content().validation_error_label().has_css_class("error"),
+            "The shared validation label should use error styling for folder failures."
         );
     }
 
@@ -1015,9 +994,13 @@ mod tests {
             "An empty filename should produce the missing-filename error."
         );
         assert_eq!(
-            dialog.content().filename_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "Enter an output filename.",
             "The filename error label should show the expected guidance."
+        );
+        assert!(
+            dialog.content().validation_error_label().has_css_class("error"),
+            "The shared validation label should use error styling for filename failures."
         );
         remove_temp_export_dir(&temp_dir);
     }
@@ -1046,9 +1029,13 @@ mod tests {
             "A read-only folder should produce the permission error."
         );
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "You do not have permission to write to the selected export folder.",
             "The folder error label should show the permission guidance."
+        );
+        assert!(
+            dialog.content().validation_error_label().has_css_class("error"),
+            "Folder permission failures should use error styling."
         );
 
         let mut restored_permissions = fs::metadata(&temp_dir)
@@ -1079,11 +1066,11 @@ mod tests {
             "Existing targets should be downgraded to a warning."
         );
         assert!(
-            dialog.content().filename_validation_label().has_css_class("warning"),
+            dialog.content().validation_error_label().has_css_class("warning"),
             "Existing-file feedback should use warning styling."
         );
         assert_eq!(
-            dialog.content().filename_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "This file already exists.",
             "The warning text should explain that the file already exists."
         );
@@ -1095,20 +1082,24 @@ mod tests {
             "Folder validation should take precedence over the existing-file warning."
         );
         assert_eq!(
-            dialog.content().filename_validation_label().text().as_str(),
-            "",
-            "The warning text should clear once the folder error takes over."
+            dialog.content().validation_error_label().text().as_str(),
+            "Select an export folder.",
+            "The shared validation label should switch from the warning to the folder error immediately."
         );
         assert!(
-            !dialog.content().filename_validation_label().has_css_class("warning"),
+            dialog.content().validation_error_label().has_css_class("error"),
+            "The shared validation label should use error styling once the folder error takes over."
+        );
+        assert!(
+            !dialog.content().validation_error_label().has_css_class("warning"),
             "The warning styling should be cleared once the warning no longer applies."
         );
         remove_temp_export_dir(&temp_dir);
     }
 
-    /// Verifies the validation rows disappear again once the inputs become valid.
+    /// Verifies the shared validation label disappears again once the inputs become valid.
     #[gtk::test]
-    fn export_dialog_validation_clears_error_rows_after_the_fields_become_valid() {
+    fn export_dialog_validation_hides_the_shared_message_when_inputs_become_valid() {
         let temp_dir = create_temp_export_dir();
         let dialog = AkhExportDialog::new();
 
@@ -1117,14 +1108,13 @@ mod tests {
         let _ = dialog.refresh_export_validation_state();
 
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "Select an export folder.",
             "The folder error should be present for the invalid initial state."
         );
-        assert_eq!(
-            dialog.content().filename_validation_label().text().as_str(),
-            "Enter an output filename.",
-            "The filename error should be present for the invalid initial state."
+        assert!(
+            dialog.content().validation_error_label().has_css_class("error"),
+            "The shared validation label should use error styling for the invalid initial state."
         );
 
         dialog.content().set_folder_text(temp_dir.display().to_string());
@@ -1132,14 +1122,13 @@ mod tests {
         let _ = dialog.refresh_export_validation_state();
 
         assert_eq!(
-            dialog.content().folder_validation_label().text().as_str(),
+            dialog.content().validation_error_label().text().as_str(),
             "",
             "The folder validation row should clear again after the folder becomes valid."
         );
-        assert_eq!(
-            dialog.content().filename_validation_label().text().as_str(),
-            "",
-            "The filename validation row should clear again after the filename becomes valid."
+        assert!(
+            !dialog.content().validation_error_label().get_visible(),
+            "The shared validation label should hide again after the inputs become valid."
         );
 
         remove_temp_export_dir(&temp_dir);
