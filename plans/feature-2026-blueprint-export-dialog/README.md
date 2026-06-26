@@ -139,3 +139,9 @@ Keep the export action disabled until the active config panel, selected folder, 
 Request a dialog resize whenever the active config panel emits a change notification so hidden or shown controls do not leave the window at the wrong height.
 
 - [x] `tickets/8a-resize-on-config-notify.md`
+
+### Milestone 9: Move export controls into the titlebar
+
+Refactor the export dialog shell so the Reveal checkbox and Export button live in a custom titlebar with the close button and centered title.
+
+- [ ] `tickets/9a-custom-titlebar-export-controls.md`
