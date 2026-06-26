@@ -6,6 +6,7 @@
 //! destination path for the rest of the application.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use relm4::gtk::{self, prelude::*};
 
@@ -84,6 +85,7 @@ pub(crate) fn show_export_options_dialog(
         let export_dialog = dialog.clone();
         let parent = parent.clone();
         let on_accept = on_accept.clone();
+        let continue_export = build_export_continuation(&export_dialog, &parent, on_accept.clone());
 
         dialog
             .content()
@@ -95,29 +97,76 @@ pub(crate) fn show_export_options_dialog(
             .export_button()
             .connect_clicked(move |_| {
                 let target = export_dialog.refresh_export_validation_state();
-                let path = match target {
-                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path)
-                    | crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
+                match target {
+                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path) => {
+                        continue_export(path);
+                    }
+                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
                         path,
                         _,
-                    ) => path,
+                    ) => {
+                        let confirmed_path = path.clone();
+                        show_export_overwrite_prompt(&parent, &path, {
+                            let continue_export = continue_export.clone();
+                            move || continue_export(confirmed_path.clone())
+                        });
+                    }
                     crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Invalid(_) => {
                         return;
                     }
-                };
-
-                let request = match build_export_request(&export_dialog) {
-                    Ok(request) => request,
-                    Err(error) => {
-                        show_export_error(&parent, "Export Report", &error);
-                        return;
-                    }
-                };
-
-                export_dialog.window().close();
-                on_accept(path, request);
+                }
             });
     }
+}
+
+/// Builds the continuation that resolves the export request and hands it to the caller.
+fn build_export_continuation(
+    export_dialog: &AkhExportDialog,
+    parent: &gtk::ApplicationWindow,
+    on_accept: impl Fn(PathBuf, ExportRequest) + Clone + 'static,
+) -> Rc<dyn Fn(PathBuf)> {
+    let export_dialog = export_dialog.clone();
+    let parent = parent.clone();
+    let on_accept = on_accept.clone();
+
+    Rc::new(move |path: PathBuf| {
+        let request = match build_export_request(&export_dialog) {
+            Ok(request) => request,
+            Err(error) => {
+                show_export_error(&parent, "Export Report", &error);
+                return;
+            }
+        };
+
+        export_dialog.window().close();
+        on_accept(path, request);
+    })
+}
+
+/// Shows the overwrite confirmation prompt for an existing export target.
+fn show_export_overwrite_prompt(
+    parent: &gtk::ApplicationWindow,
+    target_path: &Path,
+    on_confirm: impl Fn() + 'static,
+) {
+    build_export_overwrite_prompt(target_path, on_confirm).show_modal(parent);
+}
+
+/// Builds the overwrite confirmation prompt so tests can inspect the dialog directly.
+fn build_export_overwrite_prompt(
+    target_path: &Path,
+    on_confirm: impl Fn() + 'static,
+) -> crate::ui::blueprint::alert_dialog::AkhAlertDialog {
+    let message = format!(
+        "The file already exists:\n{}\n\nOverwrite it?",
+        target_path.display()
+    );
+
+    crate::ui::blueprint::alert_dialog::AkhAlertDialog::new()
+        .with_title("Overwrite Existing File")
+        .with_message(message)
+        .with_cancel_button("Cancel", || {})
+        .with_primary_button_destructive("Overwrite", on_confirm)
 }
 
 /// Builds the export request represented by the current dialog contents.
@@ -179,5 +228,47 @@ pub(crate) fn normalize_export_request_path(path: &Path, request: &ExportRequest
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(updated_file_name),
         _ => PathBuf::from(updated_file_name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Verifies the overwrite prompt only continues the export flow when Overwrite is chosen.
+    #[gtk::test]
+    fn export_overwrite_prompt_only_continues_when_overwrite_is_confirmed() {
+        let target_path = PathBuf::from("/tmp/akhsia-export-report.csv");
+        let overwrite_count = Rc::new(Cell::new(0));
+        let dialog = build_export_overwrite_prompt(target_path.as_path(), {
+            let overwrite_count = overwrite_count.clone();
+            move || overwrite_count.set(overwrite_count.get() + 1)
+        });
+
+        let cancel_button = dialog
+            .content()
+            .cancel_button()
+            .expect("The overwrite prompt should expose a cancel button.");
+        let overwrite_button = dialog
+            .content()
+            .primary_button()
+            .expect("The overwrite prompt should expose an overwrite button.");
+
+        cancel_button.emit_clicked();
+        assert_eq!(
+            overwrite_count.get(),
+            0,
+            "Cancel should not continue the overwrite flow."
+        );
+
+        overwrite_button.emit_clicked();
+        assert_eq!(
+            overwrite_count.get(),
+            1,
+            "Overwrite should continue the export flow exactly once."
+        );
     }
 }

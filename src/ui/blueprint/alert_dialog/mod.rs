@@ -307,16 +307,12 @@ impl AkhAlertDialogContent {
         &self,
         role: AlertButtonRole,
         label: &str,
+        style_class: Option<&str>,
         callback: F,
         window: &gtk::Window,
     ) {
         self.remove_single_button(role);
 
-        let style_class = match role {
-            AlertButtonRole::Cancel => None,
-            AlertButtonRole::Primary => Some("suggested-action"),
-            AlertButtonRole::Secondary => unreachable!("secondary buttons are handled separately"),
-        };
         let state = AlertDialogButtonState::new(label, style_class, window.clone());
         state.set_callback(callback);
         self.single_button_host(role).append(&state.button());
@@ -325,12 +321,34 @@ impl AkhAlertDialogContent {
 
     /// Installs or replaces the cancel button.
     pub(crate) fn set_cancel_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
-        self.set_single_button(AlertButtonRole::Cancel, label, callback, window);
+        self.set_single_button(AlertButtonRole::Cancel, label, None, callback, window);
     }
 
     /// Installs or replaces the primary button.
     pub(crate) fn set_primary_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
-        self.set_single_button(AlertButtonRole::Primary, label, callback, window);
+        self.set_single_button(
+            AlertButtonRole::Primary,
+            label,
+            Some("suggested-action"),
+            callback,
+            window,
+        );
+    }
+
+    /// Installs or replaces the primary button with destructive styling.
+    pub(crate) fn set_primary_button_destructive<F: Fn() + 'static>(
+        &self,
+        label: &str,
+        callback: F,
+        window: &gtk::Window,
+    ) {
+        self.set_single_button(
+            AlertButtonRole::Primary,
+            label,
+            Some("destructive-action"),
+            callback,
+            window,
+        );
     }
 
     /// Appends one secondary button in reverse-add visual order.
@@ -496,6 +514,17 @@ impl AkhAlertDialog {
         self
     }
 
+    /// Adds or replaces the primary button with destructive styling.
+    pub(crate) fn with_primary_button_destructive<F: Fn() + 'static>(
+        mut self,
+        label: impl AsRef<str>,
+        callback: F,
+    ) -> Self {
+        self.content
+            .set_primary_button_destructive(label.as_ref(), callback, &self.window);
+        self
+    }
+
     /// Appends one secondary button.
     pub(crate) fn add_secondary_button<F: Fn() + 'static>(
         mut self,
@@ -533,6 +562,13 @@ impl AkhAlertDialog {
 
     /// Presents the dialog window.
     pub(crate) fn present(&self) {
+        self.window.present();
+    }
+
+    /// Presents the dialog modally relative to the supplied parent window.
+    pub(crate) fn show_modal<W: IsA<gtk::Window>>(&self, parent: &W) {
+        self.window.set_modal(true);
+        self.window.set_transient_for(Some(parent));
         self.window.present();
     }
 }
@@ -647,6 +683,21 @@ mod tests {
         assert!(
             !label.uses_markup(),
             "Plain-text alert messages should not enable markup mode."
+        );
+    }
+
+    /// Verifies the primary action can be styled as destructive when the caller needs it.
+    #[gtk::test]
+    fn styles_the_primary_button_as_destructive_when_requested() {
+        let dialog = AkhAlertDialog::new().with_primary_button_destructive("Overwrite", || {});
+
+        assert!(
+            dialog
+                .content()
+                .primary_button()
+                .expect("The destructive primary button should exist.")
+                .has_css_class("destructive-action"),
+            "The destructive primary button should carry GTK's destructive-action styling."
         );
     }
 

@@ -108,5 +108,5 @@ Keep the filename extension in sync with the selected export format and validate
 Add folder browsing, overwrite confirmation, and the actual export action with error handling that keeps the export dialog open on failure.
 
 - [x] `tickets/4a-implement-export-folder-browse.md`
-- [ ] `tickets/4b-add-export-overwrite-prompt.md`
+- [x] `tickets/4b-add-export-overwrite-prompt.md`
 - [ ] `tickets/4c-wire-export-submit-and-error-handling.md`
