@@ -68,6 +68,8 @@ pub(crate) fn show_export_options_dialog(
         .content()
         .set_filename_text(default_export_filename(report_title, "csv"));
     dialog.refresh_filename_suffix();
+    dialog.install_validation_handlers();
+    let _ = dialog.refresh_export_validation_state();
 
     {
         let dialog = dialog.clone();
@@ -93,6 +95,18 @@ pub(crate) fn show_export_options_dialog(
             .content()
             .export_button()
             .connect_clicked(move |_| {
+                let target = export_dialog.refresh_export_validation_state();
+                let path = match target {
+                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path)
+                    | crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
+                        path,
+                        _,
+                    ) => path,
+                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Invalid(_) => {
+                        return;
+                    }
+                };
+
                 let request = match build_export_request(&export_dialog) {
                     Ok(request) => request,
                     Err(error) => {
@@ -101,27 +115,6 @@ pub(crate) fn show_export_options_dialog(
                     }
                 };
 
-                let folder_text = export_dialog.content().folder_text();
-                if folder_text.trim().is_empty() {
-                    show_export_error(
-                        &parent,
-                        "Export Report",
-                        "Select an output folder before exporting.",
-                    );
-                    return;
-                }
-
-                let filename = export_dialog.content().filename_text();
-                if filename.trim().is_empty() {
-                    show_export_error(
-                        &parent,
-                        "Export Report",
-                        "Enter an output filename before exporting.",
-                    );
-                    return;
-                }
-
-                let path = PathBuf::from(folder_text).join(filename);
                 export_dialog.window().close();
                 on_accept(path, request);
             });

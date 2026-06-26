@@ -3,7 +3,8 @@
 //! This module contains the reusable export dialog shell and the CSV/XLSX
 //! configuration panels that plug into it.
 
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
@@ -15,6 +16,27 @@ pub(crate) mod xlsx_export_config_panel;
 
 const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
 const DOCUMENT_XLSX_BYTES: &[u8] = include_bytes!("../../../../assets/document_xlsx.png");
+const MAX_EXPORT_FILENAME_BYTES: usize = 255;
+
+/// Describes the severity used when rendering validation feedback inline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidationSeverity {
+    /// Validation failed and the user must fix the input.
+    Error,
+    /// Validation passed, but the current target already exists.
+    Warning,
+}
+
+/// Describes the resolved export target after the shell validates the current inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExportTargetValidationOutcome {
+    /// The target is valid and ready to use.
+    Valid(PathBuf),
+    /// The target is valid, but the file already exists and should be treated as a warning.
+    Warning(PathBuf, String),
+    /// The target is invalid and the caller must fix the displayed message first.
+    Invalid(String),
+}
 
 mod imp {
     use super::*;
@@ -42,7 +64,11 @@ mod imp {
         #[template_child]
         pub filename_entry: TemplateChild<gtk::Entry>,
         #[template_child]
+        pub filename_validation_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub folder_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub folder_validation_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub browse_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -132,9 +158,19 @@ impl AkhExportDialogContent {
         &self.imp().filename_entry
     }
 
+    /// Returns the inline filename validation label.
+    pub(crate) fn filename_validation_label(&self) -> &gtk::Label {
+        &self.imp().filename_validation_label
+    }
+
     /// Returns the folder entry.
     pub(crate) fn folder_entry(&self) -> &gtk::Entry {
         &self.imp().folder_entry
+    }
+
+    /// Returns the inline folder validation label.
+    pub(crate) fn folder_validation_label(&self) -> &gtk::Label {
+        &self.imp().folder_validation_label
     }
 
     /// Returns the browse button.
@@ -170,6 +206,20 @@ impl AkhExportDialogContent {
     /// Returns the current folder entry text.
     pub(crate) fn folder_text(&self) -> String {
         self.folder_entry().text().to_string()
+    }
+
+    /// Updates the filename validation label and toggles its severity styling.
+    pub(crate) fn set_filename_validation_message(
+        &self,
+        message: Option<&str>,
+        severity: ValidationSeverity,
+    ) {
+        set_validation_message(self.filename_validation_label(), message, severity);
+    }
+
+    /// Updates the folder validation label and toggles its severity styling.
+    pub(crate) fn set_folder_validation_message(&self, message: Option<&str>) {
+        set_validation_message(self.folder_validation_label(), message, ValidationSeverity::Error);
     }
 
     /// Updates the informational card for the selected export format.
@@ -268,6 +318,71 @@ impl AkhExportDialog {
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
         dialog
+    }
+
+    /// Revalidates the current folder and filename entries and updates the inline feedback.
+    pub(crate) fn refresh_export_validation_state(&self) -> ExportTargetValidationOutcome {
+        let folder_text = self.content.folder_text();
+        let filename_text = self.content.filename_text();
+
+        let folder_error = validate_output_folder(&folder_text);
+        self.content
+            .set_folder_validation_message(folder_error.as_deref());
+
+        let filename_error = validate_output_filename(&filename_text);
+        if let Some(filename_error) = filename_error.as_ref() {
+            self.content
+                .set_filename_validation_message(Some(&filename_error), ValidationSeverity::Error);
+        } else if folder_error.is_none() {
+            let folder = Path::new(folder_text.trim());
+            match validate_export_target(folder, &filename_text) {
+                ExportTargetValidationOutcome::Valid(_) => {
+                    self.content
+                        .set_filename_validation_message(None, ValidationSeverity::Error);
+                }
+                ExportTargetValidationOutcome::Warning(_, message) => {
+                    self.content.set_filename_validation_message(
+                        Some(message.as_str()),
+                        ValidationSeverity::Warning,
+                    );
+                }
+                ExportTargetValidationOutcome::Invalid(message) => {
+                    self.content.set_filename_validation_message(
+                        Some(message.as_str()),
+                        ValidationSeverity::Error,
+                    );
+                }
+            }
+        } else {
+            self.content
+                .set_filename_validation_message(None, ValidationSeverity::Error);
+        }
+
+        self.window.queue_resize();
+        if let Some(folder_error) = folder_error {
+            ExportTargetValidationOutcome::Invalid(folder_error)
+        } else if let Some(filename_error) = filename_error {
+            ExportTargetValidationOutcome::Invalid(filename_error)
+        } else {
+            validate_export_target(Path::new(folder_text.trim()), &filename_text)
+        }
+    }
+
+    /// Installs listeners that refresh the inline validation whenever the target changes.
+    pub(crate) fn install_validation_handlers(&self) {
+        let dialog = self.clone();
+        self.content
+            .filename_entry()
+            .connect_changed(move |_| {
+                dialog.refresh_export_validation_state();
+            });
+
+        let dialog = self.clone();
+        self.content
+            .folder_entry()
+            .connect_changed(move |_| {
+                dialog.refresh_export_validation_state();
+            });
     }
 
     /// Returns the underlying GTK window.
@@ -389,6 +504,123 @@ fn load_export_texture(bytes: &'static [u8]) -> gtk::gdk::Texture {
         .expect("bundled export artwork should decode into a GTK texture")
 }
 
+/// Updates a validation label and applies the requested severity styling.
+fn set_validation_message(
+    label: &gtk::Label,
+    message: Option<&str>,
+    severity: ValidationSeverity,
+) {
+    label.remove_css_class("error");
+    label.remove_css_class("warning");
+
+    if let Some(message) = message {
+        label.set_text(message);
+        label.add_css_class(match severity {
+            ValidationSeverity::Error => "error",
+            ValidationSeverity::Warning => "warning",
+        });
+        label.set_visible(true);
+    } else {
+        label.set_text("");
+        label.set_visible(false);
+    }
+}
+
+/// Validates the selected folder text and returns the first problem, if any.
+fn validate_output_folder(folder_text: &str) -> Option<String> {
+    let trimmed = folder_text.trim();
+    if trimmed.is_empty() {
+        return Some(String::from("Select an export folder."));
+    }
+
+    let folder = Path::new(trimmed);
+    if !folder.exists() || !folder.is_dir() {
+        return Some(String::from("The selected export folder does not exist."));
+    }
+
+    if !folder_is_writable(folder) {
+        return Some(String::from(
+            "You do not have permission to write to the selected export folder.",
+        ));
+    }
+
+    None
+}
+
+/// Validates the filename text and returns the first problem, if any.
+fn validate_output_filename(filename_text: &str) -> Option<String> {
+    if filename_has_invalid_host_characters(filename_text) {
+        return Some(String::from(
+            "The output filename is invalid for this operating system.",
+        ));
+    }
+
+    let trimmed = filename_text.trim();
+    if trimmed.is_empty() {
+        return Some(String::from("Enter an output filename."));
+    }
+
+    if trimmed.as_bytes().len() > MAX_EXPORT_FILENAME_BYTES {
+        return Some(String::from("The output filename is too long."));
+    }
+
+    None
+}
+
+/// Validates the resolved export target once folder and filename validation have passed.
+pub(crate) fn validate_export_target(
+    folder: &Path,
+    filename_text: &str,
+) -> ExportTargetValidationOutcome {
+    let filename = filename_text.trim();
+    if let Some(message) = validate_output_filename(filename_text) {
+        return ExportTargetValidationOutcome::Invalid(message);
+    }
+
+    let path = folder.join(filename);
+
+    if path.exists() {
+        ExportTargetValidationOutcome::Warning(
+            path,
+            String::from("This file already exists."),
+        )
+    } else {
+        ExportTargetValidationOutcome::Valid(path)
+    }
+}
+
+/// Returns whether the filename contains characters the host OS cannot accept.
+fn filename_has_invalid_host_characters(filename_text: &str) -> bool {
+    filename_text.chars().any(|character| {
+        matches!(
+            character,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+        )
+    })
+}
+
+/// Returns whether the process can create and remove a file in the folder.
+fn folder_is_writable(folder: &Path) -> bool {
+    let probe_name = format!(
+        ".akhsia-export-permission-check-{}.tmp",
+        uuid::Uuid::new_v4()
+    );
+    let probe_path = folder.join(probe_name);
+
+    match OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe_path)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe_path);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Replaces the tail extension of the current filename with a new suffix.
 pub(crate) fn replace_tail_extension(filename: &str, suffix: &str) -> String {
     let trimmed = filename.trim();
@@ -407,10 +639,27 @@ pub(crate) fn replace_tail_extension(filename: &str, suffix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, File};
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     use super::*;
+
+    /// Creates a unique temporary export directory for validation tests.
+    fn create_temp_export_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-export-dialog-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&path).expect("validation tests should be able to create temp dirs.");
+        path
+    }
+
+    /// Removes a temporary export directory created by a validation test.
+    fn remove_temp_export_dir(path: &PathBuf) {
+        let _ = fs::remove_dir_all(path);
+    }
 
     /// Returns a stable identity for the image's current paintable when one exists.
     fn image_paintable_ptr(image: &gtk::Image) -> Option<usize> {
@@ -571,5 +820,168 @@ mod tests {
             "foo.bar.csv.xlsx",
             "Only the tail extension should be replaced."
         );
+    }
+
+    /// Verifies empty folder input shows the folder validation row.
+    #[gtk::test]
+    fn export_dialog_validation_rejects_missing_folder() {
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_folder_text("");
+        dialog.content().set_filename_text("report.csv");
+
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Invalid(message) if message == "Select an export folder."),
+            "An empty folder should produce the missing-folder error."
+        );
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "Select an export folder.",
+            "The folder error label should show the expected guidance."
+        );
+    }
+
+    /// Verifies an empty filename shows the filename validation row.
+    #[gtk::test]
+    fn export_dialog_validation_rejects_empty_filename() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("");
+
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Invalid(message) if message == "Enter an output filename."),
+            "An empty filename should produce the missing-filename error."
+        );
+        assert_eq!(
+            dialog.content().filename_validation_label().text().as_str(),
+            "Enter an output filename.",
+            "The filename error label should show the expected guidance."
+        );
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the folder validation detects unwritable targets.
+    #[cfg(unix)]
+    #[gtk::test]
+    fn export_dialog_validation_rejects_unwritable_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = create_temp_export_dir();
+        let mut permissions = fs::metadata(&temp_dir)
+            .expect("temp dir should exist.")
+            .permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(&temp_dir, permissions)
+            .expect("validation test should be able to make the folder read-only.");
+
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Invalid(message) if message == "You do not have permission to write to the selected export folder."),
+            "A read-only folder should produce the permission error."
+        );
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "You do not have permission to write to the selected export folder.",
+            "The folder error label should show the permission guidance."
+        );
+
+        let mut restored_permissions = fs::metadata(&temp_dir)
+            .expect("validation test should still be able to read the temp dir metadata.")
+            .permissions();
+        restored_permissions.set_mode(0o755);
+        fs::set_permissions(&temp_dir, restored_permissions)
+            .expect("validation test should restore the temp directory permissions.");
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies existing files are reported as warnings only after the hard checks pass.
+    #[gtk::test]
+    fn export_dialog_validation_reports_existing_targets_as_warnings_only_after_folder_and_filename_checks_pass(
+    ) {
+        let temp_dir = create_temp_export_dir();
+        let existing_file = temp_dir.join("report.csv");
+        File::create(&existing_file)
+            .expect("validation test should be able to create the existing target file.");
+
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Warning(_, message) if message == "This file already exists."),
+            "Existing targets should be downgraded to a warning."
+        );
+        assert!(
+            dialog.content().filename_validation_label().has_css_class("warning"),
+            "Existing-file feedback should use warning styling."
+        );
+        assert_eq!(
+            dialog.content().filename_validation_label().text().as_str(),
+            "This file already exists.",
+            "The warning text should explain that the file already exists."
+        );
+
+        dialog.content().set_folder_text("");
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Invalid(message) if message == "Select an export folder."),
+            "Folder validation should take precedence over the existing-file warning."
+        );
+        assert_eq!(
+            dialog.content().filename_validation_label().text().as_str(),
+            "",
+            "The warning text should clear once the folder error takes over."
+        );
+        assert!(
+            !dialog.content().filename_validation_label().has_css_class("warning"),
+            "The warning styling should be cleared once the warning no longer applies."
+        );
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the validation rows disappear again once the inputs become valid.
+    #[gtk::test]
+    fn export_dialog_validation_clears_error_rows_after_the_fields_become_valid() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+
+        dialog.content().set_folder_text("");
+        dialog.content().set_filename_text("");
+        let _ = dialog.refresh_export_validation_state();
+
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "Select an export folder.",
+            "The folder error should be present for the invalid initial state."
+        );
+        assert_eq!(
+            dialog.content().filename_validation_label().text().as_str(),
+            "Enter an output filename.",
+            "The filename error should be present for the invalid initial state."
+        );
+
+        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
+
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "",
+            "The folder validation row should clear again after the folder becomes valid."
+        );
+        assert_eq!(
+            dialog.content().filename_validation_label().text().as_str(),
+            "",
+            "The filename validation row should clear again after the filename becomes valid."
+        );
+
+        remove_temp_export_dir(&temp_dir);
     }
 }

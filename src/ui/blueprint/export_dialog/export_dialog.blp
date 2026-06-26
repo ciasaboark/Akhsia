@@ -175,6 +175,12 @@ template $AkhExportDialogContent: Box {
             }
         }
 
+        Label filename_validation_label {
+            visible: false;
+            wrap: true;
+            xalign: 0.0;
+        }
+
         Box {
             orientation: horizontal;
             hexpand: true;
@@ -197,6 +203,12 @@ template $AkhExportDialogContent: Box {
             Button browse_button {
                 label: _("Browse…");
             }
+        }
+
+        Label folder_validation_label {
+            visible: false;
+            wrap: true;
+            xalign: 0.0;
         }
     }
 
