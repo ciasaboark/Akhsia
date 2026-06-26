@@ -113,7 +113,7 @@ pub(crate) fn show_export_options_dialog(
                         _,
                     ) => {
                         let confirmed_path = path.clone();
-                        show_export_overwrite_prompt(&parent, &path, {
+                        show_export_overwrite_prompt(&export_dialog, &parent, &path, {
                             let continue_export = continue_export.clone();
                             move || continue_export(confirmed_path.clone())
                         });
@@ -189,10 +189,18 @@ fn build_export_continuation(
 
 /// Shows the overwrite confirmation prompt for an existing export target.
 fn show_export_overwrite_prompt(
-    parent: &gtk::ApplicationWindow,
+    export_dialog: &AkhExportDialog,
+    fallback_parent: &gtk::ApplicationWindow,
     target_path: &Path,
     on_confirm: impl Fn() + 'static,
 ) {
+    let primary_parent = export_dialog.window();
+    let parent: &gtk::Window = if primary_parent.is_visible() {
+        primary_parent
+    } else {
+        fallback_parent.as_ref()
+    };
+
     build_export_overwrite_prompt(target_path, on_confirm).show_modal(parent);
 }
 
@@ -368,6 +376,43 @@ mod tests {
             overwrite_count.get(),
             1,
             "Overwrite should continue the export flow exactly once."
+        );
+    }
+
+    /// Verifies the overwrite prompt is modal when it is shown.
+    #[gtk::test]
+    fn export_overwrite_prompt_is_modal_while_open() {
+        let parent = gtk::Window::builder().build();
+        let dialog = build_export_overwrite_prompt(
+            Path::new("/tmp/akhsia-export-report.csv"),
+            || {},
+        );
+
+        dialog.show_modal(&parent);
+
+        assert!(
+            dialog.window().is_modal(),
+            "The overwrite prompt should remain modal while it is shown."
+        );
+    }
+
+    /// Verifies the overwrite prompt is attached to the export dialog window when available.
+    #[gtk::test]
+    fn export_overwrite_prompt_is_transient_for_the_export_dialog_window() {
+        let parent = gtk::Window::builder().build();
+        let export_dialog = AkhExportDialog::new();
+        export_dialog.show_modal(&parent);
+        let dialog = build_export_overwrite_prompt(
+            Path::new("/tmp/akhsia-export-report.csv"),
+            || {},
+        );
+
+        dialog.show_modal(export_dialog.window());
+
+        assert_eq!(
+            dialog.window().transient_for().as_ref(),
+            Some(export_dialog.window()),
+            "The overwrite prompt should stay attached to the export dialog window."
         );
     }
 
