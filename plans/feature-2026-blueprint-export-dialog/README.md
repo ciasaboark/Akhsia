@@ -85,14 +85,14 @@ Create reusable Blueprint-backed config panels for the CSV and XLSX export forma
 
 - [x] `tickets/1a-csv-export-config-panel.md`
 - [x] `tickets/1b-xlsx-export-config-panel.md`
-- [ ] `tickets/1c-csv-export-config-panel-layout.md`
-- [ ] `tickets/1d-xlsx-export-config-panel-layout.md`
+- [x] `tickets/1c-csv-export-config-panel-layout.md`
+- [x] `tickets/1d-xlsx-export-config-panel-layout.md`
 
 ### Milestone 2: Build the export dialog shell
 
 Create the reusable export dialog window shell, connect it to the shared config panels, and make it resize when the active format changes.
 
-- [ ] `tickets/2a-akh-export-dialog-shell.md`
+- [x] `tickets/2a-akh-export-dialog-shell.md`
 
 ### Milestone 3: Sync format selection and validate the export target
 

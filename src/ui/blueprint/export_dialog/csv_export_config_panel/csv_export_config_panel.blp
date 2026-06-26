@@ -2,8 +2,9 @@ using Gtk 4.0;
 
 /// Blueprint template for the CSV export configuration panel.
 ///
-/// Mirrors the existing imperative CSV controls: delimiter selection,
-/// headers toggle, and quote-style selector.
+/// Mirrors the configuration controls used by the export dialog shell:
+/// delimiter selection, a custom-delimiter row, headers toggle, quote style,
+/// encoding, and the byte-order-marker toggle.
 template $AkhCsvExportConfigPanelContent: Box {
     orientation: vertical;
     spacing: 10;
@@ -11,67 +12,165 @@ template $AkhCsvExportConfigPanelContent: Box {
     margin-bottom: 6;
     margin-start: 6;
     margin-end: 6;
+    width-request: 400;
 
-    Grid {
-        column-spacing: 12;
-        row-spacing: 8;
+    Box {
+        orientation: horizontal;
+        spacing: 16;
 
-        // --- Delimiter row ---
-        Label delimiter_label {
+        Label {
             label: _("Delimiter");
-            xalign: 0.0;
-            valign: start;
+            styles [
+                "title-4",
+            ]
         }
 
-        Box delimiter_box {
-            orientation: vertical;
-            spacing: 4;
-
-            CheckButton comma_delimiter {
-                label: _("Comma (,)");
-                active: true;
-            }
-
-            CheckButton tab_delimiter {
-                label: _("Tab");
-            }
-
-            CheckButton pipe_delimiter {
-                label: _("Pipe (|)");
-            }
-
-            Box other_delimiter_row {
-                orientation: horizontal;
-                spacing: 6;
-
-                CheckButton other_delimiter {
-                    label: _("Other");
-                }
-
-                Entry custom_delimiter_entry {
-                    width-chars: 4;
-                    valign: center;
-                }
-            }
+        Box {
+            hexpand: true;
         }
 
-        // --- Headers row ---
-        Label headers_label {
-            label: _("Include headers");
-            xalign: 0.0;
+        DropDown delimiter_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "Comma",
+                    "Tab",
+                    "Pipe",
+                    "Custom",
+                ]
+            };
+        }
+    }
+
+    Box custom_delimiter_box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+        visible: false;
+
+        Label {
+            label: _("Custom Delimiter");
+            styles [
+                "title-5",
+            ]
         }
 
-        CheckButton headers_check {
-            active: true;
+        Box {
+            hexpand: true;
         }
 
-        // --- Quote style row ---
-        Label quote_label {
-            label: _("Quote style");
-            xalign: 0.0;
+        Entry custom_delimiter_entry {
+            width-chars: 4;
+            valign: center;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Include Headers");
+            styles [
+                "title-4",
+            ]
         }
 
-        ComboBoxText quote_combo {
+        Box {
+            hexpand: true;
         }
+
+        Switch header_switch {}
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Include column names as the first row");
+            styles [
+                "title-5",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Quote Style");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        DropDown quote_style_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "When Required",
+                    "Always",
+                    "Non-Numeric",
+                    "Never",
+                ]
+            };
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Encoding");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        DropDown encoding_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "UTF-8",
+                    "UTF-16",
+                    "ASCII",
+                ]
+            };
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Include Byte Order Marker");
+            styles [
+                "title-5",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch bom_switch {}
     }
 }

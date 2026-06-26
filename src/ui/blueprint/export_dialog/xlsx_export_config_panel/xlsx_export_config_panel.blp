@@ -2,30 +2,110 @@ using Gtk 4.0;
 
 /// Blueprint template for the XLSX export configuration panel.
 ///
-/// This is a minimal informational panel that explains XLSX is the
-/// spreadsheet-oriented export format. It has no editable controls
-/// in this ticket.
+/// This panel intentionally keeps the layout compact while still exposing the
+/// three workbook-oriented switches used by the export dialog shell.
 template $AkhXlsxExportConfigPanelContent: Box {
     orientation: vertical;
-    spacing: 12;
-    margin-top: 12;
-    margin-bottom: 12;
-    margin-start: 12;
-    margin-end: 12;
+    spacing: 10;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 6;
+    margin-end: 6;
+    width-request: 400;
 
     Box {
-        orientation: vertical;
-        spacing: 6;
+        orientation: horizontal;
+        spacing: 16;
 
         Label {
-            label: _("XLSX Export Configuration");
-            xalign: 0.0;
+            label: _("Auto-Fit Columns");
+            styles [
+                "title-4",
+            ]
         }
 
+        Box {
+            hexpand: true;
+        }
+
+        Switch autofit_switch {
+            active: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        margin-bottom: 16;
+
         Label {
-            label: _("XLSX is the spreadsheet-oriented export format for complex data with formulas, multiple sheets, and formatting.");
-            wrap: true;
-            xalign: 0.0;
+            label: _("Automatically adjust column sizes to fit the longest text string");
+            styles [
+                "title-5",
+            ]
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Apply Basic Formatting");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch formatting_switch {
+            active: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Apply number formats and cell styles where appropriate");
+            styles [
+                "title-5",
+            ]
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Include Data Types");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch data_types_switch {
+            active: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Preserve data types where possible");
+            styles [
+                "title-5",
+            ]
         }
     }
 }

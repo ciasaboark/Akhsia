@@ -4216,11 +4216,32 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
 
 /// Normalizes an export path using the extension implied by the selected request.
 fn normalize_export_request_path(path: &Path, request: &ExportRequest) -> PathBuf {
-    if path.extension().is_some() {
-        return path.to_path_buf();
+    let suffix = format!(".{}", request.suggested_extension());
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return path.with_extension(request.suggested_extension());
+    };
+
+    let updated_file_name = replace_tail_extension(file_name, &suffix);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(updated_file_name),
+        _ => PathBuf::from(updated_file_name),
+    }
+}
+
+/// Replaces the tail extension of a filename while preserving earlier dots.
+fn replace_tail_extension(filename: &str, suffix: &str) -> String {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() {
+        return String::new();
     }
 
-    path.with_extension(request.suggested_extension())
+    let path = Path::new(trimmed);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(trimmed);
+
+    format!("{stem}{suffix}")
 }
 
 /// Builds the ordered XLSX worksheet list for every loaded report query.

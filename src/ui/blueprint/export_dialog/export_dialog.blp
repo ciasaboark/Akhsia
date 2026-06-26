@@ -1,0 +1,194 @@
+using Gtk 4.0;
+
+/// Blueprint template for the export dialog shell.
+///
+/// The shell hosts the shared format selector, the per-format info card, the
+/// swappable config panel stack, the filename and folder rows, and the dialog
+/// footer buttons.
+template $AkhExportDialogContent: Box {
+    orientation: vertical;
+    spacing: 18;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    HeaderBar {
+        show-title-buttons: true;
+    }
+
+    Label {
+        label: _("Select a format and configure the export.");
+        wrap: true;
+        xalign: 0.5;
+        halign: center;
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 0;
+        halign: center;
+        margin-start: 30;
+        margin-end: 30;
+        styles [
+            "linked",
+        ]
+
+        CheckButton csv_format_button {
+            label: _("CSV");
+            active: true;
+            hexpand: true;
+        }
+
+        CheckButton xlsx_format_button {
+            label: _("XLSX");
+            hexpand: true;
+        }
+    }
+
+    Box main_body {
+        orientation: horizontal;
+        spacing: 18;
+        hexpand: true;
+        vexpand: true;
+
+        Frame info_pane {
+            width-request: 220;
+            hexpand: false;
+            halign: start;
+            vexpand: true;
+
+            styles [
+                "card",
+            ]
+
+            Box format_info_box {
+                orientation: vertical;
+                spacing: 14;
+                margin-top: 18;
+                margin-bottom: 18;
+                margin-start: 18;
+                margin-end: 18;
+
+                Label info_title_label {
+                    label: _("CSV Export Configuration");
+                    xalign: 0.5;
+                    halign: start;
+                    styles [
+                        "title-4",
+                    ]
+                }
+
+                Image info_icon_image {
+                    icon-name: "document-csv-symbolic";
+                    pixel-size: 96;
+                    margin-bottom: 16;
+                    margin-top: 16;
+                    halign: center;
+                }
+
+                Label info_description_label {
+                    label: _("CSV is the standard export format for spreadsheet data. It supports delimiters, headers, and quote styles.");
+                    wrap: true;
+                    xalign: 0.5;
+                    halign: start;
+                    width-chars: 28;
+                    max-width-chars: 28;
+                }
+            }
+        }
+
+        Box {
+            orientation: vertical;
+            spacing: 18;
+            hexpand: true;
+            vexpand: true;
+
+            Label {
+                label: _("Export Options");
+                xalign: 0.0;
+                styles [
+                    "title-3",
+                ]
+            }
+
+            Stack config_panel_stack {
+                hexpand: true;
+                vexpand: true;
+            }
+        }
+    }
+
+    Box {
+        orientation: vertical;
+        spacing: 12;
+        margin-top: 18;
+        margin-bottom: 18;
+        margin-start: 18;
+        margin-end: 18;
+
+        Box {
+            orientation: horizontal;
+            hexpand: true;
+            spacing: 16;
+            margin-bottom: 16;
+
+            Label {
+                label: _("File name");
+                halign: start;
+                xalign: 0.0;
+                styles [
+                    "title-4",
+                ]
+            }
+
+            Entry filename_entry {
+                hexpand: true;
+                placeholder-text: _("Enter a file name");
+            }
+        }
+
+        Box {
+            orientation: horizontal;
+            hexpand: true;
+            spacing: 16;
+
+            Label {
+                label: _("Save to");
+                halign: start;
+                xalign: 0.0;
+                styles [
+                    "title-4",
+                ]
+            }
+
+            Entry folder_entry {
+                hexpand: true;
+                placeholder-text: _("Choose an export folder");
+            }
+
+            Button browse_button {
+                label: _("Browse…");
+            }
+        }
+    }
+
+    Separator {}
+
+    Box {
+        orientation: horizontal;
+        spacing: 12;
+        halign: end;
+
+        Button cancel_button {
+            label: _("Cancel");
+        }
+
+        Button export_button {
+            label: _("Export");
+            styles [
+                "suggested-action",
+            ]
+        }
+    }
+}

@@ -1,12 +1,19 @@
+//! Export dialog coordination for the report export flow.
+//!
+//! This module bridges the export dialog shell with the app-level export
+//! pipeline. The Blueprint-backed shell owns the interactive controls, while
+//! this module translates the selected values into an `ExportRequest` and a
+//! destination path for the rest of the application.
+
 use std::path::{Path, PathBuf};
 
-use relm4::gtk;
-use relm4::gtk::gio;
-use relm4::gtk::prelude::*;
+use relm4::gtk::{self, gio, prelude::*};
 
-use super::csv::{CsvExportOptions, CsvQuoteStyle, parse_csv_delimiter};
+use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
 use crate::i18n::trc;
+use crate::ui::blueprint::error_dialog::AkhErrorDialog;
+use crate::ui::blueprint::export_dialog::{replace_tail_extension, AkhExportDialog};
 
 /// Captures the export format and format-specific options selected by the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,437 +47,194 @@ impl ExportRequest {
     }
 }
 
-/// Opens the export options window, then asks for the destination path.
+/// Opens the export options window and returns the chosen path and request.
 pub(crate) fn show_export_options_dialog(
     parent: &gtk::ApplicationWindow,
     report_title: &str,
-    is_multi_query_report: bool,
+    _is_multi_query_report: bool,
     initial_dir: Option<&Path>,
     on_accept: impl Fn(PathBuf, ExportRequest) + Clone + 'static,
 ) {
-    install_export_dialog_css();
+    let dialog = AkhExportDialog::new();
+    dialog.show_modal(parent);
 
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title("Export Report")
-        .default_width(460)
-        .default_height(360)
-        .modal(true)
-        .transient_for(parent)
-        .build();
+    if let Some(initial_dir) = initial_dir {
+        dialog
+            .content()
+            .set_folder_text(initial_dir.display().to_string());
+    }
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let format_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let format_label = gtk::Label::new(Some("Export as"));
-    format_label.set_xalign(0.0);
-    let format_combo = gtk::ComboBoxText::new();
-    format_combo.append(Some("xlsx"), "Excel Workbook (.xlsx)");
-    format_combo.append(Some("csv"), "Delimited Text (.csv, .tsv, .psv)");
-    format_combo.set_active_id(Some("xlsx"));
-    format_row.append(&format_label);
-    format_row.append(&format_combo);
-
-    let explanation_label = gtk::Label::new(None);
-    explanation_label.set_xalign(0.0);
-    explanation_label.set_wrap(true);
-
-    let warning_label = gtk::Label::new(None);
-    warning_label.set_xalign(0.0);
-    warning_label.set_wrap(true);
-    warning_label.add_css_class("warning");
-
-    let options_stack = gtk::Stack::new();
-    options_stack.set_hexpand(true);
-    options_stack.set_vexpand(false);
-    let csv_options = CsvOptionsControls::new();
-    let xlsx_options = no_options_message();
-    options_stack.add_named(&xlsx_options, Some("xlsx"));
-    options_stack.add_named(&csv_options.root, Some("csv"));
-    options_stack.set_visible_child_name("xlsx");
-
-    let error_label = gtk::Label::new(None);
-    error_label.set_xalign(0.0);
-    error_label.set_wrap(true);
-    error_label.add_css_class("error");
-
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::Fill);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let export_button = gtk::Button::with_label("Export As");
-    export_button.add_css_class("suggested-action");
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&export_button);
-
-    root.append(&format_row);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&explanation_label);
-    root.append(&warning_label);
-    root.append(&options_stack);
-    root.append(&error_label);
-    root.append(&spacer);
-    root.append(&footer);
-    dialog.set_child(Some(&root));
-
-    update_format_text(
-        &format_combo,
-        &explanation_label,
-        &warning_label,
-        &options_stack,
-        is_multi_query_report,
-    );
+    dialog
+        .content()
+        .set_filename_text(default_export_filename(report_title, "csv"));
+    dialog.refresh_filename_suffix();
 
     {
-        let explanation_label = explanation_label.clone();
-        let warning_label = warning_label.clone();
-        let options_stack = options_stack.clone();
-        format_combo.connect_changed(move |combo| {
-            update_format_text(
-                combo,
-                &explanation_label,
-                &warning_label,
-                &options_stack,
-                is_multi_query_report,
-            );
+        let dialog = dialog.clone();
+        let parent = parent.clone();
+        let browse_button = dialog.content().browse_button().clone();
+        browse_button.connect_clicked(move |_| {
+            show_export_folder_dialog(&parent, &dialog);
         });
     }
 
     {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
-    }
-
-    {
+        let cancel_dialog = dialog.clone();
+        let export_dialog = dialog.clone();
         let parent = parent.clone();
-        let dialog = dialog.clone();
-        let report_title = report_title.to_string();
-        let initial_dir = initial_dir.map(Path::to_path_buf);
-        let error_label = error_label.clone();
-        let format_combo = format_combo.clone();
-        let csv_options = csv_options.clone();
-        export_button.connect_clicked(move |_| {
-            let request = match export_request_from_controls(&format_combo, &csv_options) {
-                Ok(request) => request,
-                Err(error) => {
-                    error_label.set_text(&error);
+        let on_accept = on_accept.clone();
+
+        dialog
+            .content()
+            .cancel_button()
+            .connect_clicked(move |_| cancel_dialog.window().close());
+
+        dialog
+            .content()
+            .export_button()
+            .connect_clicked(move |_| {
+                let request = match build_export_request(&export_dialog) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        show_export_error(&parent, "Export Report", &error);
+                        return;
+                    }
+                };
+
+                let folder_text = export_dialog.content().folder_text();
+                if folder_text.trim().is_empty() {
+                    show_export_error(
+                        &parent,
+                        "Export Report",
+                        "Select an output folder before exporting.",
+                    );
                     return;
                 }
-            };
 
-            error_label.set_text("");
-            dialog.close();
-            show_export_save_dialog(
-                &parent,
-                &report_title,
-                initial_dir.as_deref(),
-                request,
-                on_accept.clone(),
-            );
-        });
+                let filename = export_dialog.content().filename_text();
+                if filename.trim().is_empty() {
+                    show_export_error(
+                        &parent,
+                        "Export Report",
+                        "Enter an output filename before exporting.",
+                    );
+                    return;
+                }
+
+                let path = PathBuf::from(folder_text).join(filename);
+                export_dialog.window().close();
+                on_accept(path, request);
+            });
     }
-
-    dialog.present();
 }
 
-/// Opens the destination chooser after export options are known.
-fn show_export_save_dialog(
-    parent: &gtk::ApplicationWindow,
-    report_title: &str,
-    initial_dir: Option<&Path>,
-    request: ExportRequest,
-    on_accept: impl Fn(PathBuf, ExportRequest) + 'static,
-) {
-    let dialog = gtk::FileChooserDialog::builder()
-        .title(trc("export.save_dialog.title", "Export Report As"))
+/// Opens a folder chooser dialog for the export destination.
+fn show_export_folder_dialog(parent: &gtk::ApplicationWindow, dialog: &AkhExportDialog) {
+    let chooser = gtk::FileChooserDialog::builder()
+        .title(trc("export.folder_dialog.title", "Select Export Folder"))
         .transient_for(parent)
         .modal(true)
-        .action(gtk::FileChooserAction::Save)
+        .action(gtk::FileChooserAction::SelectFolder)
         .build();
-    dialog.add_button(
-        &trc("export.save_dialog.cancel", "Cancel"),
+    chooser.add_button(
+        &trc("export.folder_dialog.cancel", "Cancel"),
         gtk::ResponseType::Cancel,
     );
-    dialog.add_button(
-        &trc("export.save_dialog.export", "Export"),
+    chooser.add_button(
+        &trc("export.folder_dialog.select", "Select"),
         gtk::ResponseType::Accept,
     );
-    dialog.set_default_response(gtk::ResponseType::Accept);
-    dialog.set_current_name(&format!("{report_title}.{}", request.suggested_extension()));
-    set_file_chooser_current_folder(&dialog, initial_dir);
+    chooser.set_default_response(gtk::ResponseType::Accept);
 
-    match request.format() {
-        ExportFormat::Csv => dialog.add_filter(&export_csv_file_filter()),
-        ExportFormat::Xlsx => dialog.add_filter(&export_xlsx_file_filter()),
+    if let Some(folder) = selected_folder_from_entry(dialog.content().folder_text()) {
+        let current = gio::File::for_path(folder);
+        if let Err(error) = chooser.set_current_folder(Some(&current)) {
+            eprintln!("Unable to set export folder chooser folder: {error}");
+        }
     }
-    dialog.add_filter(&all_files_filter());
 
-    dialog.connect_response(move |dialog, response| {
+    let folder_entry = dialog.content().folder_entry().clone();
+    chooser.connect_response(move |chooser, response| {
         if response == gtk::ResponseType::Accept
-            && let Some(file) = dialog.file()
+            && let Some(file) = chooser.file()
             && let Some(path) = file.path()
         {
-            on_accept(path, request.clone());
+            folder_entry.set_text(path.display().to_string().as_str());
         }
-        dialog.close();
+        chooser.close();
     });
-    dialog.present();
+
+    chooser.present();
 }
 
-/// Stores the GTK controls that define CSV export options.
-#[derive(Clone)]
-struct CsvOptionsControls {
-    /// Root widget for the CSV configuration section.
-    root: gtk::Box,
-    /// Delimiter option for comma-separated output.
-    comma_delimiter: gtk::CheckButton,
-    /// Delimiter option for tab-separated output.
-    tab_delimiter: gtk::CheckButton,
-    /// Delimiter option for pipe-separated output.
-    pipe_delimiter: gtk::CheckButton,
-    /// Delimiter option for a custom single-byte delimiter.
-    other_delimiter: gtk::CheckButton,
-    /// Entry used when the custom delimiter option is active.
-    delimiter_entry: gtk::Entry,
-    /// Checkbox controlling whether headers are written.
-    headers_check: gtk::CheckButton,
-    /// Dropdown controlling CSV quote behavior.
-    quote_combo: gtk::ComboBoxText,
-}
-
-impl CsvOptionsControls {
-    /// Builds the CSV configuration controls shown inside the export dialog.
-    fn new() -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-
-        let grid = gtk::Grid::new();
-        grid.set_column_spacing(12);
-        grid.set_row_spacing(8);
-
-        let delimiter_label = gtk::Label::new(Some("Delimiter"));
-        delimiter_label.set_xalign(0.0);
-        delimiter_label.set_valign(gtk::Align::Start);
-
-        let delimiter_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let comma_delimiter = gtk::CheckButton::with_label("Comma (,)");
-        comma_delimiter.set_active(true);
-        let tab_delimiter = gtk::CheckButton::with_label("Tab");
-        tab_delimiter.set_group(Some(&comma_delimiter));
-        let pipe_delimiter = gtk::CheckButton::with_label("Pipe (|)");
-        pipe_delimiter.set_group(Some(&comma_delimiter));
-        let other_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let other_delimiter = gtk::CheckButton::with_label("Other");
-        other_delimiter.set_group(Some(&comma_delimiter));
-        let delimiter_entry = gtk::Entry::new();
-        delimiter_entry.set_width_chars(4);
-        delimiter_entry.set_max_length(1);
-        other_row.append(&other_delimiter);
-        other_row.append(&delimiter_entry);
-
-        delimiter_box.append(&comma_delimiter);
-        delimiter_box.append(&tab_delimiter);
-        delimiter_box.append(&pipe_delimiter);
-        delimiter_box.append(&other_row);
-
-        let headers_label = gtk::Label::new(Some("Include headers"));
-        headers_label.set_xalign(0.0);
-        let headers_check = gtk::CheckButton::new();
-        headers_check.set_active(true);
-
-        let quote_label = gtk::Label::new(Some("Quote style"));
-        quote_label.set_xalign(0.0);
-        let quote_combo = gtk::ComboBoxText::new();
-        quote_combo.append(Some("necessary"), "Necessary");
-        quote_combo.append(Some("always"), "Always");
-        quote_combo.append(Some("never"), "Never");
-        quote_combo.append(Some("non-numeric"), "Non-numeric");
-        quote_combo.set_active_id(Some("necessary"));
-
-        grid.attach(&delimiter_label, 0, 0, 1, 1);
-        grid.attach(&delimiter_box, 1, 0, 1, 1);
-        grid.attach(&headers_label, 0, 1, 1, 1);
-        grid.attach(&headers_check, 1, 1, 1, 1);
-        grid.attach(&quote_label, 0, 2, 1, 1);
-        grid.attach(&quote_combo, 1, 2, 1, 1);
-
-        root.append(&grid);
-
-        Self {
-            root,
-            comma_delimiter,
-            tab_delimiter,
-            pipe_delimiter,
-            other_delimiter,
-            delimiter_entry,
-            headers_check,
-            quote_combo,
-        }
+/// Reads the selected folder text from the entry, ignoring empty strings.
+fn selected_folder_from_entry(folder_text: String) -> Option<PathBuf> {
+    let trimmed = folder_text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
     }
 }
 
-/// Builds the fallback message for formats without configurable options.
-fn no_options_message() -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let label = gtk::Label::new(Some("No configuration options available for this format."));
-    label.set_xalign(0.0);
-    root.append(&label);
-    root
-}
-
-/// Updates the explanatory and warning text for the selected export format.
-fn update_format_text(
-    format_combo: &gtk::ComboBoxText,
-    explanation_label: &gtk::Label,
-    warning_label: &gtk::Label,
-    options_stack: &gtk::Stack,
-    is_multi_query_report: bool,
-) {
-    match selected_format_id(format_combo).as_str() {
-        "csv" => {
-            explanation_label.set_text(
-                "Delimited text exports the active query tab as plain text that can be opened by spreadsheets, scripts, and other tools.",
-            );
-            if is_multi_query_report {
-                warning_label
-                    .set_text("Only the active query tab will be included in this export.");
-                warning_label.set_visible(true);
-            } else {
-                warning_label.set_text("");
-                warning_label.set_visible(false);
-            }
-            options_stack.set_visible_child_name("csv");
-        }
-        _ => {
-            explanation_label.set_text(
-                "Excel workbooks preserve tabular results in a spreadsheet file. Multi-query reports are exported with one worksheet per query tab.",
-            );
-            warning_label.set_text("");
-            warning_label.set_visible(false);
-            options_stack.set_visible_child_name("xlsx");
-        }
-    }
-}
-
-/// Reads the selected format id, defaulting to XLSX.
-fn selected_format_id(format_combo: &gtk::ComboBoxText) -> String {
-    format_combo
-        .active_id()
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| String::from("xlsx"))
-}
-
-/// Builds the export request represented by the current controls.
-fn export_request_from_controls(
-    format_combo: &gtk::ComboBoxText,
-    csv_options: &CsvOptionsControls,
-) -> Result<ExportRequest, String> {
-    if selected_format_id(format_combo) == "csv" {
+/// Builds the export request represented by the current dialog contents.
+fn build_export_request(dialog: &AkhExportDialog) -> Result<ExportRequest, String> {
+    if dialog.is_csv_format_active() {
         return Ok(ExportRequest::Csv {
-            options: CsvExportOptions {
-                delimiter: selected_csv_delimiter(csv_options)?,
-                include_headers: csv_options.headers_check.is_active(),
-                quote_style: selected_csv_quote_style(&csv_options.quote_combo),
-            },
+            options: dialog.csv_options().map_err(|error| match error {
+                crate::ui::blueprint::export_dialog::csv_export_config_panel::CsvPanelError::EmptyCustomDelimiter => {
+                    String::from("Select a custom delimiter before exporting.")
+                }
+                crate::ui::blueprint::export_dialog::csv_export_config_panel::CsvPanelError::InvalidCustomDelimiter(error) => error,
+            })?,
         });
     }
 
     Ok(ExportRequest::Xlsx)
 }
 
-/// Returns the delimiter selected in the CSV options controls.
-fn selected_csv_delimiter(csv_options: &CsvOptionsControls) -> Result<u8, String> {
-    if csv_options.comma_delimiter.is_active() {
-        return Ok(b',');
-    }
-    if csv_options.tab_delimiter.is_active() {
-        return Ok(b'\t');
-    }
-    if csv_options.pipe_delimiter.is_active() {
-        return Ok(b'|');
-    }
-    if csv_options.other_delimiter.is_active() {
-        return parse_csv_delimiter(csv_options.delimiter_entry.text().as_str());
-    }
-
-    Ok(b',')
+/// Shows a simple export error dialog and keeps the export window open.
+fn show_export_error(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
+    AkhErrorDialog::new(message.to_string())
+        .with_title(title.to_string())
+        .show_modal(parent);
 }
 
-/// Returns the selected CSV quote style from the options controls.
-fn selected_csv_quote_style(combo: &gtk::ComboBoxText) -> CsvQuoteStyle {
-    match combo.active_id().as_deref() {
-        Some("always") => CsvQuoteStyle::Always,
-        Some("never") => CsvQuoteStyle::Never,
-        Some("non-numeric") => CsvQuoteStyle::NonNumeric,
-        _ => CsvQuoteStyle::Necessary,
+/// Returns the default filename used when the export dialog first opens.
+fn default_export_filename(report_title: &str, suffix: &str) -> String {
+    let stem = sanitize_export_filename_stem(report_title);
+    if stem.is_empty() {
+        format!("report.{suffix}")
+    } else {
+        format!("{stem}.{suffix}")
     }
 }
 
-/// Installs export-dialog styling that can still follow the active GTK theme.
-fn install_export_dialog_css() {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(
-        "
-        label.warning {
-            color: @warning_color;
-        }
-        ",
-    );
-
-    if let Some(display) = gtk::gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
+/// Removes filename-unsafe characters from a report title.
+fn sanitize_export_filename_stem(report_title: &str) -> String {
+    report_title
+        .chars()
+        .filter(|character| {
+            !matches!(
+                character,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+            )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
-/// Applies an initial folder to a file chooser when the folder is valid.
-fn set_file_chooser_current_folder(dialog: &gtk::FileChooserDialog, folder: Option<&Path>) {
-    let Some(folder) = folder else {
-        return;
+/// Replaces the tail filename extension when the shell needs to normalize a path.
+pub(crate) fn normalize_export_request_path(path: &Path, request: &ExportRequest) -> PathBuf {
+    let suffix = format!(".{}", request.suggested_extension());
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return path.with_extension(request.suggested_extension());
     };
 
-    let file = gio::File::for_path(folder);
-    if let Err(error) = dialog.set_current_folder(Some(&file)) {
-        eprintln!(
-            "Unable to set file chooser folder to {}: {error}",
-            folder.display()
-        );
+    let updated_file_name = replace_tail_extension(file_name, &suffix);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(updated_file_name),
+        _ => PathBuf::from(updated_file_name),
     }
-}
-
-/// Builds the CSV export filter used by the export save dialog.
-fn export_csv_file_filter() -> gtk::FileFilter {
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Delimited Text (*.csv, *.tsv, *.psv)"));
-    filter.add_pattern("*.csv");
-    filter.add_pattern("*.tsv");
-    filter.add_pattern("*.psv");
-    filter
-}
-
-/// Builds the XLSX export filter used by the export save dialog.
-fn export_xlsx_file_filter() -> gtk::FileFilter {
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Excel Workbook (*.xlsx)"));
-    filter.add_pattern("*.xlsx");
-    filter
-}
-
-/// Builds a permissive fallback filter for users who want custom extensions.
-fn all_files_filter() -> gtk::FileFilter {
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("All Files"));
-    filter.add_pattern("*");
-    filter
 }

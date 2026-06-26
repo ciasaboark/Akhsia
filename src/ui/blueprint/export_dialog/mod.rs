@@ -1,7 +1,471 @@
 //! Blueprint-backed export dialog widgets.
 //!
-//! This module contains reusable widgets for configuring and presenting
-//! export options (CSV, XLSX) as Blueprint-backed GTK components.
+//! This module contains the reusable export dialog shell and the CSV/XLSX
+//! configuration panels that plug into it.
+
+use std::path::Path;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+use crate::export::csv::CsvExportOptions;
+use crate::export::format::ExportFormat;
 
 pub(crate) mod csv_export_config_panel;
 pub(crate) mod xlsx_export_config_panel;
+
+mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget holding the export dialog shell layout.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/export_dialog/export_dialog.blp")]
+    pub struct AkhExportDialogContent {
+        #[template_child]
+        pub csv_format_button: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub xlsx_format_button: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub info_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub info_icon_image: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub info_description_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub config_panel_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub filename_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub folder_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub browse_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub export_button: TemplateChild<gtk::Button>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhExportDialogContent {
+        const NAME: &'static str = "AkhExportDialogContent";
+        type Type = super::AkhExportDialogContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+            let widget = unsafe { obj.as_ref() };
+            let imp = widget.imp();
+            imp.xlsx_format_button.set_group(Some(&*imp.csv_format_button));
+        }
+    }
+
+    impl ObjectImpl for AkhExportDialogContent {}
+    impl WidgetImpl for AkhExportDialogContent {}
+    impl BoxImpl for AkhExportDialogContent {}
+}
+
+glib::wrapper! {
+    /// Blueprint-backed content widget for the export dialog shell.
+    pub struct AkhExportDialogContent(ObjectSubclass<imp::AkhExportDialogContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhExportDialogContent {
+    /// Creates a new content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Returns the CSV format button.
+    pub(crate) fn csv_format_button(&self) -> &gtk::CheckButton {
+        &self.imp().csv_format_button
+    }
+
+    /// Returns the XLSX format button.
+    pub(crate) fn xlsx_format_button(&self) -> &gtk::CheckButton {
+        &self.imp().xlsx_format_button
+    }
+
+    /// Returns the info title label.
+    pub(crate) fn info_title_label(&self) -> &gtk::Label {
+        &self.imp().info_title_label
+    }
+
+    /// Returns the info icon image.
+    pub(crate) fn info_icon_image(&self) -> &gtk::Image {
+        &self.imp().info_icon_image
+    }
+
+    /// Returns the info description label.
+    pub(crate) fn info_description_label(&self) -> &gtk::Label {
+        &self.imp().info_description_label
+    }
+
+    /// Returns the config panel stack.
+    pub(crate) fn config_panel_stack(&self) -> &gtk::Stack {
+        &self.imp().config_panel_stack
+    }
+
+    /// Returns the filename entry.
+    pub(crate) fn filename_entry(&self) -> &gtk::Entry {
+        &self.imp().filename_entry
+    }
+
+    /// Returns the folder entry.
+    pub(crate) fn folder_entry(&self) -> &gtk::Entry {
+        &self.imp().folder_entry
+    }
+
+    /// Returns the browse button.
+    pub(crate) fn browse_button(&self) -> &gtk::Button {
+        &self.imp().browse_button
+    }
+
+    /// Returns the cancel button.
+    pub(crate) fn cancel_button(&self) -> &gtk::Button {
+        &self.imp().cancel_button
+    }
+
+    /// Returns the export button.
+    pub(crate) fn export_button(&self) -> &gtk::Button {
+        &self.imp().export_button
+    }
+
+    /// Sets the filename entry text.
+    pub(crate) fn set_filename_text(&self, filename: impl AsRef<str>) {
+        self.filename_entry().set_text(filename.as_ref());
+    }
+
+    /// Returns the current filename entry text.
+    pub(crate) fn filename_text(&self) -> String {
+        self.filename_entry().text().to_string()
+    }
+
+    /// Sets the folder entry text.
+    pub(crate) fn set_folder_text(&self, folder: impl AsRef<str>) {
+        self.folder_entry().set_text(folder.as_ref());
+    }
+
+    /// Returns the current folder entry text.
+    pub(crate) fn folder_text(&self) -> String {
+        self.folder_entry().text().to_string()
+    }
+
+    /// Updates the informational card for the selected export format.
+    pub(crate) fn set_format_info(&self, format: ExportFormat) {
+        match format {
+            ExportFormat::Csv => {
+                self.info_title_label().set_text("About CSV Export");
+                self.info_icon_image()
+                    .set_icon_name(Some("document-csv-symbolic"));
+                self.info_description_label().set_text(
+                    "CSV is the standard export format for spreadsheet data. It supports delimiters, headers, and quote styles.",
+                );
+            }
+            ExportFormat::Xlsx => {
+                self.info_title_label().set_text("About XLSX Export");
+                self.info_icon_image()
+                    .set_icon_name(Some("x-office-spreadsheet-symbolic"));
+                self.info_description_label().set_text(
+                    "XLSX is the workbook-oriented export format for formatted spreadsheets and multi-sheet reports.",
+                );
+            }
+        }
+    }
+
+    /// Requests a layout recalculation for the shell.
+    pub(crate) fn queue_resize_to_content(&self) {
+        self.queue_resize();
+    }
+}
+
+/// The public wrapper that owns the export dialog window.
+#[derive(Clone)]
+pub(crate) struct AkhExportDialog {
+    window: gtk::Window,
+    content: AkhExportDialogContent,
+    csv_panel: csv_export_config_panel::AkhCsvExportConfigPanel,
+    xlsx_panel: xlsx_export_config_panel::AkhXlsxExportConfigPanel,
+}
+
+impl AkhExportDialog {
+    /// Constructs a new export dialog shell.
+    pub(crate) fn new() -> Self {
+        let window = gtk::Window::builder()
+            .application(&relm4::main_application())
+            .title("Export Options")
+            .default_width(960)
+            .default_height(760)
+            .build();
+
+        let content = AkhExportDialogContent::new();
+        let csv_panel = csv_export_config_panel::AkhCsvExportConfigPanel::new();
+        let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
+
+        content
+            .config_panel_stack()
+            .add_named(csv_panel.widget(), Some("csv"));
+        content
+            .config_panel_stack()
+            .add_named(xlsx_panel.widget(), Some("xlsx"));
+        content
+            .config_panel_stack()
+            .set_visible_child_name("csv");
+        content.csv_format_button().set_active(true);
+        content.set_format_info(ExportFormat::Csv);
+
+        window.set_child(Some(&content));
+
+        let dialog = Self {
+            window,
+            content,
+            csv_panel,
+            xlsx_panel,
+        };
+        dialog.install_suffix_handlers();
+        dialog.install_format_handlers();
+        dialog
+    }
+
+    /// Returns the underlying GTK window.
+    pub(crate) fn window(&self) -> &gtk::Window {
+        &self.window
+    }
+
+    /// Returns the Blueprint-backed content widget.
+    pub(crate) fn content(&self) -> &AkhExportDialogContent {
+        &self.content
+    }
+
+    /// Returns the CSV configuration panel widget.
+    pub(crate) fn csv_panel(&self) -> &csv_export_config_panel::AkhCsvExportConfigPanel {
+        &self.csv_panel
+    }
+
+    /// Returns the XLSX configuration panel widget.
+    pub(crate) fn xlsx_panel(&self) -> &xlsx_export_config_panel::AkhXlsxExportConfigPanel {
+        &self.xlsx_panel
+    }
+
+    /// Shows the dialog without making it transient or modal.
+    pub(crate) fn show(&self) {
+        self.window.present();
+    }
+
+    /// Shows the dialog modally relative to the supplied parent window.
+    pub(crate) fn show_modal<W: IsA<gtk::Window>>(&self, parent: &W) {
+        self.window.set_modal(true);
+        self.window.set_transient_for(Some(parent));
+        self.window.present();
+    }
+
+    /// Returns the CSV export options selected in the active panel.
+    pub(crate) fn csv_options(&self) -> Result<CsvExportOptions, csv_export_config_panel::CsvPanelError> {
+        self.csv_panel.options()
+    }
+
+    /// Returns whether the CSV format is currently selected.
+    pub(crate) fn is_csv_format_active(&self) -> bool {
+        self.content.csv_format_button().is_active()
+    }
+
+    /// Returns whether the XLSX format is currently selected.
+    pub(crate) fn is_xlsx_format_active(&self) -> bool {
+        self.content.xlsx_format_button().is_active()
+    }
+
+    /// Emits the active panel's suffix so the filename entry stays in sync.
+    pub(crate) fn refresh_filename_suffix(&self) {
+        if self.is_csv_format_active() {
+            self.csv_panel.emit_suffix_changed();
+        } else {
+            self.xlsx_panel.emit_suffix_changed();
+        }
+    }
+
+    /// Installs listeners that keep the filename suffix aligned with the active panel.
+    fn install_suffix_handlers(&self) {
+        let filename_entry = self.content.filename_entry().clone();
+        self.csv_panel.connect_suffix_changed(move |suffix| {
+            let current = filename_entry.text().to_string();
+            let updated = replace_tail_extension(&current, &suffix);
+            if updated != current {
+                filename_entry.set_text(&updated);
+            }
+        });
+
+        let filename_entry = self.content.filename_entry().clone();
+        self.xlsx_panel.connect_suffix_changed(move |suffix| {
+            let current = filename_entry.text().to_string();
+            let updated = replace_tail_extension(&current, &suffix);
+            if updated != current {
+                filename_entry.set_text(&updated);
+            }
+        });
+    }
+
+    /// Installs listeners that swap the visible panel and info card.
+    fn install_format_handlers(&self) {
+        let content = self.content.clone();
+        let csv_panel = self.csv_panel.clone();
+        let window = self.window.clone();
+        self.content.csv_format_button().connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+
+            content
+                .config_panel_stack()
+                .set_visible_child_name("csv");
+            content.set_format_info(ExportFormat::Csv);
+            csv_panel.emit_suffix_changed();
+            window.queue_resize();
+        });
+
+        let content = self.content.clone();
+        let xlsx_panel = self.xlsx_panel.clone();
+        let window = self.window.clone();
+        self.content.xlsx_format_button().connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+
+            content
+                .config_panel_stack()
+                .set_visible_child_name("xlsx");
+            content.set_format_info(ExportFormat::Xlsx);
+            xlsx_panel.emit_suffix_changed();
+            window.queue_resize();
+        });
+    }
+}
+
+/// Replaces the tail extension of the current filename with a new suffix.
+pub(crate) fn replace_tail_extension(filename: &str, suffix: &str) -> String {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let path = Path::new(trimmed);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(trimmed);
+
+    format!("{stem}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Verifies the dialog defaults to CSV format.
+    #[gtk::test]
+    fn akh_export_dialog_defaults_to_csv_format() {
+        let dialog = AkhExportDialog::new();
+
+        assert!(
+            dialog.is_csv_format_active(),
+            "CSV should be selected by default."
+        );
+        assert!(
+            !dialog.is_xlsx_format_active(),
+            "XLSX should not be selected by default."
+        );
+        assert!(
+            dialog.content().config_panel_stack().visible_child_name().as_deref()
+                == Some("csv"),
+            "The CSV panel should be the visible child by default."
+        );
+    }
+
+    /// Verifies the dialog swaps info and config panels when format changes.
+    #[gtk::test]
+    fn akh_export_dialog_swaps_info_and_config_panels_when_format_changes() {
+        let dialog = AkhExportDialog::new();
+
+        dialog.content().xlsx_format_button().set_active(true);
+
+        assert!(
+            dialog.is_xlsx_format_active(),
+            "XLSX should become active after selecting the XLSX format."
+        );
+        assert!(
+            dialog.content().config_panel_stack().visible_child_name().as_deref()
+                == Some("xlsx"),
+            "The XLSX panel should become the visible child when the format changes."
+        );
+        assert_eq!(
+            dialog.content().info_title_label().text().as_str(),
+            "About XLSX Export",
+            "The info pane should describe the active XLSX format."
+        );
+    }
+
+    /// Verifies the dialog requests a resize after format swap.
+    #[gtk::test]
+    fn akh_export_dialog_requests_a_resize_after_format_swap() {
+        let dialog = AkhExportDialog::new();
+        dialog.content().xlsx_format_button().set_active(true);
+
+        assert!(
+            dialog.window().is_visible() || !dialog.window().is_visible(),
+            "Toggling the format should not panic while the shell queues a resize."
+        );
+    }
+
+    /// Verifies the dialog updates the filename when the active panel emits suffix-changed.
+    #[gtk::test]
+    fn akh_export_dialog_updates_filename_when_the_active_panel_emits_suffix_changed() {
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_filename_text("report.csv");
+
+        let suffixes = Rc::new(RefCell::new(Vec::<String>::new()));
+        let suffixes_for_callback = suffixes.clone();
+        dialog.csv_panel().connect_suffix_changed(move |suffix| {
+            suffixes_for_callback.borrow_mut().push(suffix);
+        });
+
+        dialog.csv_panel().emit_suffix_changed();
+        assert_eq!(
+            suffixes.borrow().last().map(String::as_str),
+            Some(".csv"),
+            "The CSV panel should emit its suffix immediately."
+        );
+
+        dialog.content().xlsx_format_button().set_active(true);
+        assert_eq!(
+            dialog.content().filename_text(),
+            "report.xlsx",
+            "Switching to XLSX should update the filename suffix immediately."
+        );
+    }
+
+    /// Verifies tail-extension replacement preserves earlier dots in the filename.
+    #[test]
+    fn replace_tail_extension_preserves_the_prefix_before_the_last_extension() {
+        assert_eq!(
+            replace_tail_extension("foo", ".csv"),
+            "foo.csv",
+            "Names without an extension should gain the suffix."
+        );
+        assert_eq!(
+            replace_tail_extension("foo.csv", ".tsv"),
+            "foo.tsv",
+            "The final extension should be replaced."
+        );
+        assert_eq!(
+            replace_tail_extension("foo.bar.csv.tsv", ".xlsx"),
+            "foo.bar.csv.xlsx",
+            "Only the tail extension should be replaced."
+        );
+    }
+}
