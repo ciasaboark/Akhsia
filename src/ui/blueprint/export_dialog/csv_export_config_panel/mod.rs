@@ -566,7 +566,7 @@ impl AkhCsvExportConfigPanel {
     }
 
     /// Returns whether the current CSV control state is valid.
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.validation_message().is_none()
     }
 

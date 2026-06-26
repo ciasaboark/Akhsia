@@ -216,7 +216,7 @@ impl AkhXlsxExportConfigPanel {
     }
 
     /// Returns whether the current XLSX control state is valid.
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         true
     }
 
