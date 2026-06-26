@@ -10,6 +10,7 @@ use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::export::csv::CsvExportOptions;
 use crate::export::format::ExportFormat;
+use crate::i18n::trc;
 
 pub(crate) mod csv_export_config_panel;
 pub(crate) mod xlsx_export_config_panel;
@@ -270,6 +271,48 @@ impl AkhExportDialogContent {
     }
 }
 
+/// Builds the folder-only chooser used by the export dialog Browse button.
+pub(crate) fn build_export_folder_chooser_dialog<W: IsA<gtk::Window>>(
+    parent: &W,
+    initial_folder: Option<&Path>,
+) -> gtk::FileChooserDialog {
+    let chooser = gtk::FileChooserDialog::builder()
+        .title(trc("export.folder_dialog.title", "Select Export Folder"))
+        .transient_for(parent)
+        .modal(true)
+        .action(gtk::FileChooserAction::SelectFolder)
+        .build();
+    chooser.add_button(
+        &trc("export.folder_dialog.cancel", "Cancel"),
+        gtk::ResponseType::Cancel,
+    );
+    chooser.add_button(
+        &trc("export.folder_dialog.select", "Select"),
+        gtk::ResponseType::Accept,
+    );
+    chooser.set_default_response(gtk::ResponseType::Accept);
+
+    if let Some(folder) = initial_folder {
+        let current = gtk::gio::File::for_path(folder);
+        if let Err(error) = chooser.set_file(&current) {
+            eprintln!("Unable to set export folder chooser file: {error}");
+            if let Err(error) = chooser.set_current_folder(Some(&current)) {
+                eprintln!("Unable to set export folder chooser folder: {error}");
+            }
+        }
+    }
+
+    chooser
+}
+
+/// Applies the selected export folder to the shell and refreshes validation.
+pub(crate) fn apply_export_folder_selection(dialog: &AkhExportDialog, selected_folder: &Path) {
+    dialog
+        .content()
+        .set_folder_text(selected_folder.display().to_string());
+    let _ = dialog.refresh_export_validation_state();
+}
+
 /// The public wrapper that owns the export dialog window.
 #[derive(Clone)]
 pub(crate) struct AkhExportDialog {
@@ -439,6 +482,23 @@ impl AkhExportDialog {
         } else {
             self.xlsx_panel.emit_suffix_changed();
         }
+    }
+
+    /// Opens the export folder chooser and applies the selection if accepted.
+    pub(crate) fn show_export_folder_chooser(&self, parent: &gtk::ApplicationWindow) {
+        let initial_folder = selected_folder_from_entry(self.content.folder_text());
+        let chooser = build_export_folder_chooser_dialog(parent, initial_folder.as_deref());
+        let dialog = self.clone();
+        chooser.connect_response(move |chooser, response| {
+            if response == gtk::ResponseType::Accept
+                && let Some(file) = chooser.file()
+                && let Some(path) = file.path()
+            {
+                apply_export_folder_selection(&dialog, &path);
+            }
+            chooser.close();
+        });
+        chooser.present();
     }
 
     /// Installs listeners that keep the filename suffix aligned with the active panel.
@@ -621,6 +681,16 @@ fn folder_is_writable(folder: &Path) -> bool {
     }
 }
 
+/// Reads the selected folder text from the entry, ignoring empty strings.
+fn selected_folder_from_entry(folder_text: String) -> Option<PathBuf> {
+    let trimmed = folder_text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
 /// Replaces the tail extension of the current filename with a new suffix.
 pub(crate) fn replace_tail_extension(filename: &str, suffix: &str) -> String {
     let trimmed = filename.trim();
@@ -664,6 +734,16 @@ mod tests {
     /// Returns a stable identity for the image's current paintable when one exists.
     fn image_paintable_ptr(image: &gtk::Image) -> Option<usize> {
         image.paintable().map(|paintable| paintable.as_ptr() as usize)
+    }
+
+    /// Returns the button label for a specific dialog response.
+    fn dialog_button_label(dialog: &gtk::FileChooserDialog, response: gtk::ResponseType) -> String {
+        dialog
+            .widget_for_response(response)
+            .and_then(|widget| widget.downcast::<gtk::Button>().ok())
+            .and_then(|button| button.label())
+            .map(|label| label.to_string())
+            .expect("chooser dialog should expose a labeled button for the requested response.")
     }
 
     /// Verifies the dialog defaults to CSV format.
@@ -800,6 +880,86 @@ mod tests {
             "report.xlsx",
             "Switching to XLSX should update the filename suffix immediately."
         );
+    }
+
+    /// Verifies the folder chooser is configured for folder selection and keeps the initial folder.
+    #[gtk::test]
+    fn export_folder_chooser_dialog_uses_select_folder_action() {
+        let parent = gtk::Window::builder().build();
+        let temp_dir = create_temp_export_dir();
+
+        let chooser = build_export_folder_chooser_dialog(&parent, Some(temp_dir.as_path()));
+        chooser.present();
+        let main_context = glib::MainContext::default();
+        for _ in 0..8 {
+            while main_context.pending() {
+                main_context.iteration(false);
+            }
+        }
+        assert_eq!(
+            chooser.action(),
+            gtk::FileChooserAction::SelectFolder,
+            "The chooser should only allow folder selection."
+        );
+        assert_eq!(
+            dialog_button_label(&chooser, gtk::ResponseType::Cancel),
+            "Cancel",
+            "The chooser should expose a Cancel button."
+        );
+        assert_eq!(
+            dialog_button_label(&chooser, gtk::ResponseType::Accept),
+            "Select",
+            "The chooser should expose a Select button."
+        );
+        assert_eq!(
+            chooser
+                .file()
+                .or_else(|| chooser.current_folder())
+                .and_then(|folder| folder.path())
+                .as_deref(),
+            Some(temp_dir.as_path()),
+            "The chooser should preselect the supplied folder."
+        );
+
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies folder selections update the shell and rerun validation.
+    #[gtk::test]
+    fn export_folder_selection_updates_the_shell_and_revalidates() {
+        let temp_dir = create_temp_export_dir();
+        let dialog = AkhExportDialog::new();
+
+        dialog.content().set_folder_text("");
+        dialog.content().set_filename_text("report.csv");
+        let _ = dialog.refresh_export_validation_state();
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "Select an export folder.",
+            "The folder row should show the missing-folder error before selection changes."
+        );
+
+        apply_export_folder_selection(&dialog, temp_dir.as_path());
+
+        assert_eq!(
+            dialog.content().folder_text(),
+            temp_dir.display().to_string(),
+            "The selected folder row should update immediately after the chooser confirms a folder."
+        );
+        assert_eq!(
+            dialog.content().folder_validation_label().text().as_str(),
+            "",
+            "The folder validation row should clear after the folder becomes valid."
+        );
+        assert!(
+            matches!(
+                dialog.refresh_export_validation_state(),
+                ExportTargetValidationOutcome::Valid(_)
+            ),
+            "The shell should rerun validation after the folder changes."
+        );
+
+        remove_temp_export_dir(&temp_dir);
     }
 
     /// Verifies tail-extension replacement preserves earlier dots in the filename.

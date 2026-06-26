@@ -7,11 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use relm4::gtk::{self, gio, prelude::*};
+use relm4::gtk::{self, prelude::*};
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
-use crate::i18n::trc;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::export_dialog::{replace_tail_extension, AkhExportDialog};
 
@@ -76,7 +75,7 @@ pub(crate) fn show_export_options_dialog(
         let parent = parent.clone();
         let browse_button = dialog.content().browse_button().clone();
         browse_button.connect_clicked(move |_| {
-            show_export_folder_dialog(&parent, &dialog);
+            dialog.show_export_folder_chooser(&parent);
         });
     }
 
@@ -118,55 +117,6 @@ pub(crate) fn show_export_options_dialog(
                 export_dialog.window().close();
                 on_accept(path, request);
             });
-    }
-}
-
-/// Opens a folder chooser dialog for the export destination.
-fn show_export_folder_dialog(parent: &gtk::ApplicationWindow, dialog: &AkhExportDialog) {
-    let chooser = gtk::FileChooserDialog::builder()
-        .title(trc("export.folder_dialog.title", "Select Export Folder"))
-        .transient_for(parent)
-        .modal(true)
-        .action(gtk::FileChooserAction::SelectFolder)
-        .build();
-    chooser.add_button(
-        &trc("export.folder_dialog.cancel", "Cancel"),
-        gtk::ResponseType::Cancel,
-    );
-    chooser.add_button(
-        &trc("export.folder_dialog.select", "Select"),
-        gtk::ResponseType::Accept,
-    );
-    chooser.set_default_response(gtk::ResponseType::Accept);
-
-    if let Some(folder) = selected_folder_from_entry(dialog.content().folder_text()) {
-        let current = gio::File::for_path(folder);
-        if let Err(error) = chooser.set_current_folder(Some(&current)) {
-            eprintln!("Unable to set export folder chooser folder: {error}");
-        }
-    }
-
-    let folder_entry = dialog.content().folder_entry().clone();
-    chooser.connect_response(move |chooser, response| {
-        if response == gtk::ResponseType::Accept
-            && let Some(file) = chooser.file()
-            && let Some(path) = file.path()
-        {
-            folder_entry.set_text(path.display().to_string().as_str());
-        }
-        chooser.close();
-    });
-
-    chooser.present();
-}
-
-/// Reads the selected folder text from the entry, ignoring empty strings.
-fn selected_folder_from_entry(folder_text: String) -> Option<PathBuf> {
-    let trimmed = folder_text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
     }
 }
 
