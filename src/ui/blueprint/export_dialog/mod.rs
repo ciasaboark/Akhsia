@@ -13,6 +13,9 @@ use crate::export::format::ExportFormat;
 pub(crate) mod csv_export_config_panel;
 pub(crate) mod xlsx_export_config_panel;
 
+const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
+const DOCUMENT_XLSX_BYTES: &[u8] = include_bytes!("../../../../assets/document_xlsx.png");
+
 mod imp {
     use super::*;
 
@@ -23,7 +26,11 @@ mod imp {
         #[template_child]
         pub csv_format_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
+        pub csv_format_icon_image: TemplateChild<gtk::Image>,
+        #[template_child]
         pub xlsx_format_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub xlsx_format_icon_image: TemplateChild<gtk::Image>,
         #[template_child]
         pub info_title_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -85,9 +92,19 @@ impl AkhExportDialogContent {
         &self.imp().csv_format_button
     }
 
+    /// Returns the CSV format selector icon image.
+    pub(crate) fn csv_format_icon_image(&self) -> &gtk::Image {
+        &self.imp().csv_format_icon_image
+    }
+
     /// Returns the XLSX format button.
     pub(crate) fn xlsx_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().xlsx_format_button
+    }
+
+    /// Returns the XLSX format selector icon image.
+    pub(crate) fn xlsx_format_icon_image(&self) -> &gtk::Image {
+        &self.imp().xlsx_format_icon_image
     }
 
     /// Returns the info title label.
@@ -160,21 +177,32 @@ impl AkhExportDialogContent {
         match format {
             ExportFormat::Csv => {
                 self.info_title_label().set_text("About CSV Export");
-                self.info_icon_image()
-                    .set_icon_name(Some("document-csv-symbolic"));
                 self.info_description_label().set_text(
                     "CSV is the standard export format for spreadsheet data. It supports delimiters, headers, and quote styles.",
                 );
             }
             ExportFormat::Xlsx => {
                 self.info_title_label().set_text("About XLSX Export");
-                self.info_icon_image()
-                    .set_icon_name(Some("x-office-spreadsheet-symbolic"));
                 self.info_description_label().set_text(
                     "XLSX is the workbook-oriented export format for formatted spreadsheets and multi-sheet reports.",
                 );
             }
         }
+    }
+
+    /// Sets the CSV selector artwork.
+    pub(crate) fn set_csv_format_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
+        self.csv_format_icon_image().set_paintable(texture);
+    }
+
+    /// Sets the XLSX selector artwork.
+    pub(crate) fn set_xlsx_format_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
+        self.xlsx_format_icon_image().set_paintable(texture);
+    }
+
+    /// Sets the info card artwork.
+    pub(crate) fn set_info_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
+        self.info_icon_image().set_paintable(texture);
     }
 
     /// Requests a layout recalculation for the shell.
@@ -199,6 +227,8 @@ pub(crate) struct AkhExportDialog {
     content: AkhExportDialogContent,
     csv_panel: csv_export_config_panel::AkhCsvExportConfigPanel,
     xlsx_panel: xlsx_export_config_panel::AkhXlsxExportConfigPanel,
+    csv_artwork: gtk::gdk::Texture,
+    xlsx_artwork: gtk::gdk::Texture,
 }
 
 impl AkhExportDialog {
@@ -214,10 +244,16 @@ impl AkhExportDialog {
         let content = AkhExportDialogContent::new();
         let csv_panel = csv_export_config_panel::AkhCsvExportConfigPanel::new();
         let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
+        let csv_artwork = load_export_texture(DOCUMENT_CSV_BYTES);
+        let xlsx_artwork = load_export_texture(DOCUMENT_XLSX_BYTES);
+
+        content.set_csv_format_icon_texture(Some(&csv_artwork));
+        content.set_xlsx_format_icon_texture(Some(&xlsx_artwork));
 
         content.set_config_panel(csv_panel.widget());
         content.csv_format_button().set_active(true);
         content.set_format_info(ExportFormat::Csv);
+        content.set_info_icon_texture(Some(&csv_artwork));
 
         window.set_child(Some(&content));
 
@@ -226,6 +262,8 @@ impl AkhExportDialog {
             content,
             csv_panel,
             xlsx_panel,
+            csv_artwork,
+            xlsx_artwork,
         };
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
@@ -313,6 +351,7 @@ impl AkhExportDialog {
     fn install_format_handlers(&self) {
         let content = self.content.clone();
         let csv_panel = self.csv_panel.clone();
+        let artwork = self.csv_artwork.clone();
         let window = self.window.clone();
         self.content.csv_format_button().connect_toggled(move |button| {
             if !button.is_active() {
@@ -321,12 +360,14 @@ impl AkhExportDialog {
 
             content.set_config_panel(csv_panel.widget());
             content.set_format_info(ExportFormat::Csv);
+            content.set_info_icon_texture(Some(&artwork));
             csv_panel.emit_suffix_changed();
             window.queue_resize();
         });
 
         let content = self.content.clone();
         let xlsx_panel = self.xlsx_panel.clone();
+        let artwork = self.xlsx_artwork.clone();
         let window = self.window.clone();
         self.content.xlsx_format_button().connect_toggled(move |button| {
             if !button.is_active() {
@@ -335,10 +376,17 @@ impl AkhExportDialog {
 
             content.set_config_panel(xlsx_panel.widget());
             content.set_format_info(ExportFormat::Xlsx);
+            content.set_info_icon_texture(Some(&artwork));
             xlsx_panel.emit_suffix_changed();
             window.queue_resize();
         });
     }
+}
+
+/// Loads a bundled PNG image into a GTK texture for display in the export dialog.
+fn load_export_texture(bytes: &'static [u8]) -> gtk::gdk::Texture {
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes))
+        .expect("bundled export artwork should decode into a GTK texture")
 }
 
 /// Replaces the tail extension of the current filename with a new suffix.
@@ -364,6 +412,11 @@ mod tests {
 
     use super::*;
 
+    /// Returns a stable identity for the image's current paintable when one exists.
+    fn image_paintable_ptr(image: &gtk::Image) -> Option<usize> {
+        image.paintable().map(|paintable| paintable.as_ptr() as usize)
+    }
+
     /// Verifies the dialog defaults to CSV format.
     #[gtk::test]
     fn akh_export_dialog_defaults_to_csv_format() {
@@ -376,6 +429,38 @@ mod tests {
         assert!(
             !dialog.is_xlsx_format_active(),
             "XLSX should not be selected by default."
+        );
+        assert_eq!(
+            dialog.content().csv_format_icon_image().pixel_size(),
+            32,
+            "The CSV selector icon should render at the smaller selector size."
+        );
+        assert_eq!(
+            dialog.content().xlsx_format_icon_image().pixel_size(),
+            32,
+            "The XLSX selector icon should render at the smaller selector size."
+        );
+        assert_eq!(
+            dialog.content().info_icon_image().pixel_size(),
+            96,
+            "The info card icon should render at the larger preview size."
+        );
+        assert!(
+            dialog.content().csv_format_icon_image().paintable().is_some(),
+            "The CSV selector icon should use the bundled artwork."
+        );
+        assert!(
+            dialog.content().xlsx_format_icon_image().paintable().is_some(),
+            "The XLSX selector icon should use the bundled artwork."
+        );
+        assert!(
+            dialog.content().info_icon_image().paintable().is_some(),
+            "The info card should use the bundled artwork."
+        );
+        assert_eq!(
+            image_paintable_ptr(dialog.content().info_icon_image()),
+            image_paintable_ptr(dialog.content().csv_format_icon_image()),
+            "The default info card artwork should match the CSV selector artwork."
         );
         assert!(
             dialog
@@ -421,6 +506,11 @@ mod tests {
             dialog.content().info_title_label().text().as_str(),
             "About XLSX Export",
             "The info pane should describe the active XLSX format."
+        );
+        assert_eq!(
+            image_paintable_ptr(dialog.content().info_icon_image()),
+            image_paintable_ptr(dialog.content().xlsx_format_icon_image()),
+            "The info card artwork should switch to the XLSX artwork when the format changes."
         );
     }
 

@@ -94,6 +94,7 @@ Create the reusable export dialog window shell, connect it to the shared config 
 
 - [x] `tickets/2a-akh-export-dialog-shell.md`
 - [x] `tickets/2b-correct-export-dialog-layout.md`
+- [x] `tickets/2c-use-export-dialog-artwork.md`
 
 ### Milestone 3: Sync format selection and validate the export target
 
