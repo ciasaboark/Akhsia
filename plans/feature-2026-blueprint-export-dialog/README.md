@@ -117,3 +117,13 @@ Reset the export dialog to its natural height and ask GTK to renegotiate size wh
 
 - [x] `tickets/5b-merge-export-validation-message-rows.md`
 - [x] `tickets/5a-resize-export-dialog-on-content-change.md`
+
+### Milestone 6: Reveal the exported file after success
+
+Add optional post-export file-manager reveal support that runs only after a successful export when the user has enabled the Reveal checkbox.
+
+- [ ] `tickets/6a-reveal-exported-file.md`
+- [ ] `tickets/6b-show-export-spinner.md`
+- [ ] `tickets/6c-parent-overwrite-prompt-to-export-dialog.md`
+- [ ] `tickets/6d-persist-export-dialog-settings.md`
+- [ ] `tickets/6e-store-export-panel-key-values.md`
