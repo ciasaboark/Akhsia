@@ -11,7 +11,6 @@ use std::rc::Rc;
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
 
 use crate::app_settings::{ExportDialogSettings, resolve_export_dialog_initial_dir};
-use crate::export::csv::CsvExportOptions;
 use crate::export::format::ExportFormat;
 use crate::i18n::trc;
 
@@ -590,8 +589,8 @@ impl AkhExportDialog {
         self.window.present();
     }
 
-    /// Returns the CSV export options selected in the active panel.
-    pub(crate) fn csv_options(&self) -> Result<CsvExportOptions, csv_export_config_panel::CsvPanelError> {
+    /// Returns the raw CSV export settings selected in the active panel.
+    pub(crate) fn csv_options(&self) -> crate::app_settings::ExportPanelSettings {
         self.csv_panel.options()
     }
 

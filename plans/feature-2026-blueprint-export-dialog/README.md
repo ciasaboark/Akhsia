@@ -152,3 +152,9 @@ Move the actual export work off the GTK main thread so the export dialog can kee
 
 - [x] `tickets/10a-async-export-workflow.md`
 - [x] `tickets/10b-disable-export-dialog-controls-while-busy.md`
+
+### Milestone 11: Keep CSV snapshots raw
+
+Preserve the CSV panel's raw keyed snapshot even when the current option combination is invalid, and keep validation separate from snapshotting.
+
+- [x] `tickets/11a-raw-csv-panel-snapshots.md`

@@ -308,12 +308,12 @@ impl AkhCsvExportConfigPanel {
         self.emit_validity_changed();
     }
 
-    /// Returns the current CSV options from the panel controls.
+    /// Returns the current raw keyed settings from the panel controls.
     ///
-    /// Returns an error if the custom delimiter option is selected but the
-    /// custom delimiter entry is empty or invalid.
-    pub(crate) fn options(&self) -> Result<CsvExportOptions, CsvPanelError> {
-        Self::options_from_settings(&self.settings())
+    /// The snapshot preserves the user's current selections exactly, even when
+    /// the custom delimiter entry is empty or otherwise invalid.
+    pub(crate) fn options(&self) -> ExportPanelSettings {
+        self.settings()
     }
 
     /// Applies the given CSV options to the panel controls.
@@ -463,12 +463,7 @@ impl AkhCsvExportConfigPanel {
     /// Returns the current custom delimiter entry text when the field is visible.
     fn custom_delimiter_text(&self) -> Option<String> {
         if matches!(self.active_delimiter_choice(), CsvDelimiterChoice::Custom) {
-            let text = self.content.imp().custom_delimiter_entry.text().to_string();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
+            Some(self.content.imp().custom_delimiter_entry.text().to_string())
         } else {
             None
         }
@@ -711,22 +706,25 @@ mod tests {
     #[gtk::test]
     fn csv_export_config_panel_defaults_to_comma_headers_and_necessary_quote_style() {
         let panel = AkhCsvExportConfigPanel::new();
-        let options = panel
-            .options()
-            .expect("The default CSV panel state should produce valid CSV options.");
+        let options = panel.options();
 
         assert_eq!(
-            options.delimiter,
-            b',',
-            "The default delimiter should be comma."
+            options.get(KEY_DELIMITER_CHOICE).and_then(|value| value.as_str()),
+            Some(VALUE_DELIMITER_COMMA),
+            "The default delimiter choice should be comma."
         );
         assert!(
-            options.include_headers,
+            options
+                .get(KEY_INCLUDE_HEADERS)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
             "Headers should be enabled by default."
         );
         assert_eq!(
-            options.quote_style,
-            CsvQuoteStyle::Necessary,
+            options
+                .get(KEY_QUOTE_STYLE)
+                .and_then(|value| value.as_str()),
+            Some(VALUE_QUOTE_NECESSARY),
             "The quote style should default to Necessary."
         );
     }
@@ -917,13 +915,25 @@ mod tests {
         panel.content.imp().delimiter_dropdown.set_selected(3);
         panel.content.imp().custom_delimiter_entry.set_text("");
 
-        let result = panel.options();
+        let settings = panel.options();
         assert_eq!(
-            result
-                .expect("Reading options with an empty custom delimiter should fall back to the default")
-                .delimiter,
-            b',',
-            "Empty custom delimiters should fall back to comma."
+            settings
+                .get(KEY_DELIMITER_CHOICE)
+                .and_then(|value| value.as_str()),
+            Some(VALUE_DELIMITER_CUSTOM),
+            "The raw snapshot should preserve the custom delimiter choice."
+        );
+        assert_eq!(
+            settings
+                .get(KEY_CUSTOM_DELIMITER)
+                .and_then(|value| value.as_optional_string())
+                .flatten(),
+            Some(""),
+            "The raw snapshot should preserve the empty custom delimiter text."
+        );
+        assert!(
+            !panel.is_valid(),
+            "An empty custom delimiter should still be considered invalid."
         );
     }
 
