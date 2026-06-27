@@ -1,0 +1,254 @@
+using Gtk 4.0;
+using Adw 1;
+
+/// Blueprint template for the export dialog shell.
+///
+/// The shell hosts the titlebar, shared format selector, the per-format info
+/// card, the swappable config panel host, and the filename and folder rows.
+template $AkhExportDialogContent: Window {
+    title: _("Export Options");
+    default-width: 960;
+    default-height: 760;
+    resizable: false;
+
+    titlebar: HeaderBar {
+        show-title-buttons: true;
+        decoration-layout: "close:";
+
+        [end]
+        Box titlebar_action_box {
+            orientation: horizontal;
+            spacing: 12;
+
+            CheckButton reveal_check_button {
+                label: _("Reveal");
+                active: true;
+                valign: center;
+            }
+
+            Button export_button {
+                child: Box {
+                    orientation: horizontal;
+                    spacing: 8;
+
+                    Label {
+                        label: _("Export");
+                    }
+
+                    Spinner export_spinner {
+                        visible: false;
+                        valign: center;
+                    }
+                };
+                styles [
+                    "suggested-action",
+                ]
+            }
+        }
+    };
+
+    child: Box dialog_body {
+        orientation: vertical;
+        spacing: 18;
+        margin-top: 24;
+        margin-bottom: 24;
+        margin-start: 24;
+        margin-end: 24;
+
+        Box {
+            orientation: horizontal;
+            spacing: 0;
+            halign: center;
+            margin-start: 30;
+            margin-end: 30;
+            styles [
+                "linked",
+            ]
+
+            ToggleButton csv_format_button {
+                active: true;
+                hexpand: true;
+
+                child: Box {
+                    orientation: horizontal;
+                    spacing: 8;
+                    margin-top: 8;
+                    margin-bottom: 8;
+                    margin-start: 30;
+                    margin-end: 30;
+
+                    Image csv_format_icon_image {
+                        pixel-size: 32;
+                        halign: center;
+                        margin-end: 16;
+                    }
+
+                    Label {
+                        label: _("CSV");
+                        xalign: 0.5;
+                        halign: center;
+                    }
+                };
+            }
+
+            ToggleButton xlsx_format_button {
+                hexpand: true;
+
+                child: Box {
+                    orientation: horizontal;
+                    spacing: 8;
+                    margin-top: 8;
+                    margin-bottom: 8;
+                    margin-start: 30;
+                    margin-end: 30;
+
+                    Image xlsx_format_icon_image {
+                        pixel-size: 32;
+                        halign: center;
+                        margin-end: 16;
+                    }
+
+                    Label {
+                        label: _("XLSX");
+                        xalign: 0.5;
+                        halign: center;
+                    }
+                };
+            }
+        }
+
+        Box main_body {
+            orientation: horizontal;
+            spacing: 18;
+            hexpand: true;
+            vexpand: false;
+
+            Frame info_pane {
+                hexpand: false;
+                halign: start;
+                valign: start;
+                vexpand: false;
+
+                styles [
+                    "card",
+                    "recessed",
+                ]
+
+                Box format_info_box {
+                    hexpand: false;
+                    halign: start;
+                    valign: start;
+                    orientation: vertical;
+                    width-request: 220;
+                    spacing: 14;
+                    margin-top: 18;
+                    margin-bottom: 18;
+                    margin-start: 18;
+                    margin-end: 18;
+
+                    Label info_title_label {
+                        label: _("CSV Export Configuration");
+                        xalign: 0.5;
+                        halign: start;
+                        styles [
+                            "title-4",
+                        ]
+                    }
+
+                    Image info_icon_image {
+                        pixel-size: 96;
+                        margin-bottom: 16;
+                        margin-top: 16;
+                        halign: center;
+                    }
+
+                    Label info_description_label {
+                        label: _("CSV is the standard export format for spreadsheet data.\n\nIt supports delimiters, headers, and quote styles.");
+                        wrap: true;
+                        xalign: 0.5;
+                        halign: start;
+                        max-width-chars: 28;
+                    }
+                }
+            }
+
+            Box config_content {
+                orientation: vertical;
+                width-request: 550;
+                spacing: 18;
+                hexpand: true;
+                vexpand: true;
+                styles [
+                    "card",
+                ]
+            }
+        }
+
+        Box {
+            orientation: vertical;
+            spacing: 12;
+            margin-top: 18;
+            margin-bottom: 0;
+            margin-start: 18;
+            margin-end: 18;
+
+            Box {
+                orientation: horizontal;
+                hexpand: true;
+                spacing: 16;
+                margin-bottom: 0;
+
+                Label {
+                    label: _("File name");
+                    halign: start;
+                    xalign: 0.0;
+                    styles [
+                        "title-4",
+                    ]
+                }
+
+                Entry filename_entry {
+                    hexpand: true;
+                    placeholder-text: _("Enter a file name");
+                }
+            }
+
+            Box {
+                orientation: horizontal;
+                hexpand: true;
+                spacing: 16;
+                margin-top: 16;
+
+                Label {
+                    label: _("Save to");
+                    halign: start;
+                    xalign: 0.0;
+                    styles [
+                        "title-4",
+                    ]
+                }
+
+                Entry folder_entry {
+                    hexpand: true;
+                    placeholder-text: _("Choose an export folder");
+                }
+
+                Button browse_button {
+                    label: _("Browse…");
+                }
+            }
+
+            Label validation_error_label {
+                visible: false;
+                width-request: 400;
+                wrap: true;
+                xalign: 0.0;
+                max-width-chars: 40;
+                label: _("Error/Warning message will go here.  this text should wrap if it becomes too long.   Lets test if that is correct.\nBecause this could be a longer message\nWe need to ");
+                styles [
+                    "error",
+                ]
+            }
+        }
+    };
+}

@@ -1,9 +1,13 @@
 use std::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
+use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+use relm4::gtk::glib::{self, UserDirectory};
 
+use crate::export::format::ExportFormat;
 use crate::state::ConnectionProfile;
 use crate::state::TextAlignmentV1;
 
@@ -24,6 +28,8 @@ pub(crate) struct AppSettings {
     pub(crate) desktop_integration: DesktopIntegrationSettings,
     /// Hidden file picker folder history.
     pub(crate) files: FileSettings,
+    /// Persisted export dialog state.
+    pub(crate) export_dialog: ExportDialogSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
 }
@@ -35,6 +41,7 @@ impl Default for AppSettings {
             view: ViewSettings::default(),
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
+            export_dialog: ExportDialogSettings::default(),
             connection_profiles: Vec::new(),
         }
     }
@@ -251,6 +258,113 @@ impl Default for FileSettings {
     }
 }
 
+/// Stores one typed export-dialog setting value.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub(crate) enum ExportSettingValue {
+    /// Boolean export setting value.
+    Bool(bool),
+    /// String export setting value.
+    String(String),
+    /// Integer export setting value.
+    Integer(i64),
+    /// Floating-point export setting value.
+    Float(f64),
+    /// Optional string export setting value.
+    OptionalString(Option<String>),
+}
+
+impl ExportSettingValue {
+    /// Returns the value as a boolean when the stored type matches.
+    pub(crate) fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns the value as a string slice when the stored type matches.
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value.as_str()),
+            Self::OptionalString(Some(value)) => Some(value.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Returns the value as an integer when the stored type matches.
+    pub(crate) fn as_integer(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns the value as a floating-point number when the stored type matches.
+    pub(crate) fn as_float(&self) -> Option<f64> {
+        match self {
+            Self::Float(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns the value as an optional string when the stored type matches.
+    pub(crate) fn as_optional_string(&self) -> Option<Option<&str>> {
+        match self {
+            Self::OptionalString(value) => Some(value.as_deref()),
+            _ => None,
+        }
+    }
+}
+
+/// Stores one export panel's keyed settings.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct ExportPanelSettings {
+    /// Typed values owned by the export panel.
+    pub(crate) values: HashMap<String, ExportSettingValue>,
+}
+
+impl ExportPanelSettings {
+    /// Returns a keyed setting when it exists.
+    pub(crate) fn get(&self, key: &str) -> Option<&ExportSettingValue> {
+        self.values.get(key)
+    }
+
+    /// Stores or replaces one keyed setting.
+    pub(crate) fn set(&mut self, key: impl Into<String>, value: ExportSettingValue) {
+        self.values.insert(key.into(), value);
+    }
+}
+
+/// Stores the persisted export dialog state.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct ExportDialogSettings {
+    /// Last export format selected by the user.
+    pub(crate) last_format: ExportFormat,
+    /// Whether the reveal checkbox was last enabled.
+    pub(crate) reveal_enabled: bool,
+    /// Last export folder selected in the dialog.
+    pub(crate) last_export_dir: Option<String>,
+    /// Saved CSV panel keyed settings.
+    pub(crate) csv_panel: ExportPanelSettings,
+    /// Saved XLSX panel keyed settings.
+    pub(crate) xlsx_panel: ExportPanelSettings,
+}
+
+impl Default for ExportDialogSettings {
+    fn default() -> Self {
+        Self {
+            last_format: ExportFormat::Csv,
+            reveal_enabled: true,
+            last_export_dir: None,
+            csv_panel: ExportPanelSettings::default(),
+            xlsx_panel: ExportPanelSettings::default(),
+        }
+    }
+}
+
 /// Stores the persisted state used by optional AppImage desktop integration.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -367,6 +481,15 @@ impl PreferenceStore {
         self.settings.desktop_integration.last_ran_utc = last_ran_utc;
         self.settings.desktop_integration.desktop_file_path = desktop_file_path;
         self.settings.desktop_integration.mime_file_path = mime_file_path;
+        self.persist()
+    }
+
+    /// Replaces the persisted export-dialog state and immediately writes the preferences file.
+    pub(crate) fn set_export_dialog_settings(
+        &mut self,
+        export_dialog: ExportDialogSettings,
+    ) -> Result<(), String> {
+        self.settings.export_dialog = export_dialog;
         self.persist()
     }
 
@@ -536,6 +659,30 @@ fn apply_preference_value(
     }
 }
 
+/// Resolves the best initial export folder for the dialog from the saved path and user defaults.
+pub(crate) fn resolve_export_dialog_initial_dir(
+    saved_export_dir: Option<&str>,
+) -> Option<PathBuf> {
+    saved_export_dir
+        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
+        .or_else(|| glib::user_special_dir(UserDirectory::Documents))
+        .or_else(user_home_dir)
+}
+
+/// Returns the current user's home directory for export-dialog fallbacks.
+fn user_home_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// Returns the supplied path when it is an existing directory.
+fn valid_absolute_directory_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() && path.is_dir() {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
 /// Returns whether a dotted preference key is supported by the store.
 #[allow(dead_code)]
 fn is_known_preference_key(key: &str) -> bool {
@@ -650,6 +797,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         view: ViewSettings::default(),
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
+        export_dialog: ExportDialogSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -670,9 +818,12 @@ struct LegacySettingsFile {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppSettings, NullDisplayMode, PreferenceStore, PreferenceValue, TableMinimapMode,
-        TextStyleConfig,
+        resolve_export_dialog_initial_dir, AppSettings, ExportDialogSettings, ExportFormat,
+        ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
+        PreferenceValue, TableMinimapMode, TextStyleConfig,
     };
+    use std::fs;
+    use std::path::Path;
 
     /// Returns a unique preferences path in the system temp directory.
     fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {
@@ -944,6 +1095,150 @@ mod tests {
                 .as_deref(),
             Some("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml"),
             "The installed MIME XML path should round-trip."
+        );
+    }
+
+    /// Checks that the export-dialog settings tree round-trips through the preference store.
+    #[test]
+    fn preference_store_persists_export_dialog_settings() {
+        /*
+         * Export dialog defaults should persist as a coherent tree so the
+         * dialog can reopen with the most recently used settings.
+         */
+        let path = temp_preferences_path("export-dialog");
+        let _ = fs::remove_file(&path);
+
+        let mut csv_panel = ExportPanelSettings::default();
+        csv_panel.set("delimiter_choice", ExportSettingValue::String(String::from("tab")));
+        csv_panel.set(
+            "custom_delimiter",
+            ExportSettingValue::OptionalString(Some(String::from(";"))),
+        );
+        csv_panel.set("include_headers", ExportSettingValue::Bool(false));
+        csv_panel.set("quote_style", ExportSettingValue::String(String::from("always")));
+        csv_panel.set("encoding", ExportSettingValue::String(String::from("UTF-16")));
+        csv_panel.set("include_bom", ExportSettingValue::Bool(true));
+
+        let mut xlsx_panel = ExportPanelSettings::default();
+        xlsx_panel.set("autofit_columns", ExportSettingValue::Bool(false));
+        xlsx_panel.set("apply_basic_formatting", ExportSettingValue::Bool(false));
+        xlsx_panel.set("include_data_types", ExportSettingValue::Bool(false));
+
+        let export_dialog = ExportDialogSettings {
+            last_format: ExportFormat::Xlsx,
+            reveal_enabled: false,
+            last_export_dir: Some(String::from("/tmp/exports")),
+            csv_panel,
+            xlsx_panel,
+        };
+
+        let mut store = PreferenceStore::open_at(path.clone())
+            .expect("A new preference store should open with default values.");
+        store
+            .set_export_dialog_settings(export_dialog.clone())
+            .expect("Export dialog settings should persist successfully.");
+
+        let reloaded = PreferenceStore::open_at(path)
+            .expect("The preferences file written by export dialog settings should reload.");
+
+        assert_eq!(
+            reloaded.settings().export_dialog,
+            export_dialog,
+            "The persisted export-dialog settings should round-trip without losing typed key/value data."
+        );
+    }
+
+    /// Checks that missing export-dialog fields fall back to the built-in defaults.
+    #[test]
+    fn preference_store_uses_default_export_dialog_settings_when_fields_are_missing() {
+        /*
+         * Older preferences.json files will not contain export-dialog data.
+         * The deserializer must still load them by falling back to defaults
+         * instead of rejecting the whole settings file.
+         */
+        let path = temp_preferences_path("export-dialog-missing-fields");
+        let _ = fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .expect("The test should be able to create the temp preferences directory.");
+        }
+        fs::write(&path, "{}").expect("The test should be able to write a minimal settings file.");
+
+        let store = PreferenceStore::open_at(path)
+            .expect("Missing export-dialog fields should load with default values.");
+
+        assert_eq!(
+            store.settings().export_dialog,
+            ExportDialogSettings::default(),
+            "Missing export-dialog fields should deserialize as the default tree."
+        );
+    }
+
+    /// Checks that the export-dialog folder helper respects existing saved folders first.
+    #[test]
+    fn export_dialog_initial_dir_prefers_saved_folder_when_it_exists() {
+        /*
+         * The export dialog should reopen where the user last exported from
+         * when that folder still exists so repeated exports stay frictionless.
+         */
+        let temp_dir = std::env::temp_dir().join(format!(
+            "akhsia-export-dialog-dir-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&temp_dir).expect("The test should be able to create a temp dir.");
+
+        let resolved = resolve_export_dialog_initial_dir(Some(temp_dir.to_str().unwrap()));
+
+        assert_eq!(
+            resolved.as_deref(),
+            Some(temp_dir.as_path()),
+            "An existing saved export folder should be preferred over the fallback folders."
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// Checks that the export-dialog folder helper falls back when the saved folder is gone.
+    #[test]
+    fn export_dialog_initial_dir_falls_back_when_saved_folder_is_missing() {
+        /*
+         * If the saved export folder disappears, the dialog should still open
+         * in a sensible location instead of starting with a dead path.
+         */
+        let missing_dir = std::env::temp_dir().join(format!(
+            "akhsia-missing-export-dialog-dir-{}",
+            std::process::id()
+        ));
+        let resolved = resolve_export_dialog_initial_dir(Some(missing_dir.to_str().unwrap()));
+
+        assert!(
+            resolved.is_some(),
+            "The helper should fall back to a usable existing directory."
+        );
+        assert_ne!(
+            resolved.as_deref(),
+            Some(missing_dir.as_path()),
+            "A missing saved folder should not be used as the initial export directory."
+        );
+    }
+
+    /// Checks that a relative saved export folder is ignored in favor of a safe fallback.
+    #[test]
+    fn export_dialog_initial_dir_ignores_relative_saved_folder() {
+        /*
+         * Relative folders depend on the current process working directory and
+         * therefore are not stable enough to restore as a user-facing export target.
+         */
+        let resolved = resolve_export_dialog_initial_dir(Some("./"));
+
+        assert!(
+            resolved.is_some(),
+            "The helper should still return a usable fallback directory."
+        );
+        assert_ne!(
+            resolved.as_deref(),
+            Some(Path::new("./")),
+            "Relative saved export folders should never be reused verbatim."
         );
     }
 }

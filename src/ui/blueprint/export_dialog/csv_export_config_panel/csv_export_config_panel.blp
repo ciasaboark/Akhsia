@@ -1,0 +1,195 @@
+using Gtk 4.0;
+
+/// Blueprint template for the CSV export configuration panel.
+///
+/// Mirrors the configuration controls used by the export dialog shell:
+/// delimiter selection, a custom-delimiter row, headers toggle, quote style,
+/// encoding, and the byte-order-marker toggle.
+template $AkhCsvExportConfigPanelContent: Box {
+    orientation: vertical;
+    spacing: 10;
+    margin-top: 16;
+    margin-bottom: 16;
+    margin-start: 16;
+    margin-end: 16;
+    width-request: 400;
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Delimiter");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        DropDown delimiter_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "Comma",
+                    "Tab",
+                    "Pipe",
+                    "Custom",
+                ]
+            };
+        }
+    }
+
+    Box custom_delimiter_box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+        visible: false;
+
+        Label {
+            label: _("Custom Delimiter");
+            styles [
+                "title-5",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Entry custom_delimiter_entry {
+            width-chars: 4;
+            valign: center;
+        }
+    }
+
+    Box custom_delimiter_error_box {
+        orientation: horizontal;
+        margin-bottom: 16;
+        visible: false;
+
+        Label custom_delimiter_error_label {
+            label: _("Enter a custom delimiter.");
+            styles [
+                "error",
+            ]
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Include Headers");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch header_switch {}
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Include column names as the first row");
+            styles [
+                "title-5",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+        margin-bottom: 16;
+
+        Label {
+            label: _("Quote Style");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        DropDown quote_style_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "When Required",
+                    "Always",
+                    "Non-Numeric",
+                    "Never",
+                ]
+            };
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Encoding");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        DropDown encoding_dropdown {
+            hexpand: true;
+            model: Gtk.StringList {
+                strings [
+                    "UTF-8",
+                    "UTF-16",
+                    "ASCII",
+                ]
+            };
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Include Byte Order Marker");
+            styles [
+                "title-5",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch bom_switch {}
+    }
+
+    Label {
+        label: _("Useful for Excel interoperability");
+        halign: start;
+        styles ["dimmed"]
+    }
+}

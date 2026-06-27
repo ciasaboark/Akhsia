@@ -1,0 +1,346 @@
+using Gtk 4.0;
+using Adw 1;
+
+Box {
+  orientation: vertical;
+  spacing: 18;
+  margin-top: 24;
+  margin-bottom: 24;
+  margin-start: 24;
+  margin-end: 24;
+
+  HeaderBar {
+    show-title-buttons: true;
+  }
+
+  Label {
+    label: _("Select a format and configure the PDF export.");
+    wrap: true;
+    xalign: 0.5;
+    halign: center;
+  }
+
+  /* Format selector row */
+  Box {
+    orientation: horizontal;
+    spacing: 0;
+    halign: center;
+    margin-start: 30;
+    margin-end: 30;
+    styles [
+      "linked",
+    ]
+
+    ToggleButton {
+      active: true;
+      hexpand: true;
+
+      child: Box {
+        orientation: horizontal;
+        spacing: 8;
+        margin-top: 8;
+        margin-bottom: 8;
+        margin-start: 30;
+        margin-end: 30;
+
+        Image {
+          icon-name: "document-pdf-symbolic";
+          pixel-size: 34;
+          halign: center;
+          margin-end: 16;
+        }
+
+        Label {
+          label: _("PDF");
+          xalign: 0.5;
+          halign: center;
+        }
+      }
+    }
+
+    ToggleButton {
+      hexpand: true;
+
+      child: Box {
+        orientation: horizontal;
+        spacing: 8;
+        margin-top: 8;
+        margin-bottom: 8;
+        margin-start: 30;
+        margin-end: 30;
+
+        Image {
+          icon-name: "document-pdf-symbolic";
+          pixel-size: 34;
+          halign: center;
+          margin-end: 16;
+        }
+
+        Label {
+          label: _("CSV");
+          xalign: 0.5;
+          halign: center;
+        }
+      }
+    }
+
+    ToggleButton {
+      hexpand: true;
+
+      child: Box {
+        orientation: horizontal;
+        spacing: 8;
+        margin-top: 8;
+        margin-bottom: 8;
+        margin-start: 30;
+        margin-end: 30;
+
+        Image {
+          icon-name: "document-pdf-symbolic";
+          pixel-size: 34;
+          halign: center;
+          margin-end: 16;
+        }
+
+        Label {
+          label: _("XLSX");
+          xalign: 0.5;
+          halign: center;
+        }
+      }
+    }
+  }
+
+  /* Main body: format info card on the left, PDF settings on the right */
+  Box main_body {
+    orientation: horizontal;
+    spacing: 18;
+    hexpand: true;
+    vexpand: false;
+
+    Frame info_pane {
+      width-request: 220;
+      hexpand: false;
+      halign: start;
+      vexpand: false;
+
+      styles [
+        "card",
+      ]
+
+      Box format_info_box {
+        width-request: 220;
+        hexpand: false;
+        halign: start;
+        orientation: vertical;
+        spacing: 14;
+        margin-top: 18;
+        margin-bottom: 18;
+        margin-start: 18;
+        margin-end: 18;
+
+        Label {
+          label: _("About PDF Export");
+          xalign: 0.5;
+          halign: start;
+          styles ["title-4"];
+        }
+
+        Image {
+          icon-name: "document-pdf-symbolic";
+          pixel-size: 96;
+          margin-bottom: 16;
+          margin-top: 16;
+          halign: center;
+        }
+
+        Label {
+          label: _("PDF is best for sharing or printing. It preserves layout, formatting, and includes charts and images.");
+          wrap: true;
+          xalign: 0.5;
+          halign: start;
+          width-chars: 28;
+          max-width-chars: 28;
+        }
+      }
+    }
+
+    Box {
+      orientation: vertical;
+      spacing: 18;
+      hexpand: true;
+      vexpand: true;
+
+      Label {
+        label: _("PDF Export Options");
+        xalign: 0.0;
+        styles [
+          "title-3",
+        ]
+      }
+
+      Frame {
+        styles [
+          "card",
+        ]
+        hexpand: true;
+
+        Box format_controls_box {
+          orientation: vertical;
+          spacing: 16;
+          margin-top: 18;
+          margin-bottom: 18;
+          margin-start: 18;
+          margin-end: 18;
+
+          Box {
+            orientation: horizontal;
+            spacing: 16;
+
+            Label {
+              label: _("Page size");
+              halign: start;
+              xalign: 0.0;
+              margin-top: 8;
+            }
+
+            Button {
+              label: _("Letter (8.5 × 11 in)");
+              icon-name: "pan-down-symbolic";
+              halign: fill;
+              hexpand: true;
+            }
+          }
+
+          Box {
+            orientation: horizontal;
+            spacing: 16;
+
+            Label {
+              label: _("Orientation");
+              halign: start;
+              xalign: 0.0;
+            }
+
+            Box {
+              orientation: horizontal;
+              spacing: 0;
+              halign: fill;
+              hexpand: true;
+              styles [
+                "linked",
+              ]
+
+              ToggleButton {
+                active: true;
+                hexpand: true;
+                label: _("Portrait");
+              }
+
+              ToggleButton {
+                hexpand: true;
+                label: _("Landscape");
+              }
+            }
+          }
+
+          Grid {
+            column-spacing: 18;
+            row-spacing: 14;
+            hexpand: true;
+
+            CheckButton {
+              label: _("Include headers and footers");
+              active: true;
+              tooltip-text: _("Add report title, date, and page info.");
+              halign: start;
+            }
+
+            CheckButton {
+              label: _("Include page numbers");
+              active: true;
+              tooltip-text: _("Show page numbers on each page.");
+              halign: start;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 18;
+    margin-bottom: 18;
+    margin-start: 18;
+    margin-end: 18;
+
+    Box {
+      orientation: horizontal;
+      hexpand: true;
+      spacing: 16;
+      margin-bottom: 16;
+
+      Label {
+        label: _("File name");
+        halign: start;
+        xalign: 0.0;
+        styles [
+          "title-4",
+        ]
+      }
+
+      Entry {
+        text: _("sales-report-2025-05-20.pdf");
+        hexpand: true;
+        placeholder-text: _("Enter a file name");
+      }
+    }
+
+    Box {
+      orientation: horizontal;
+      hexpand: true;
+      spacing: 16;
+
+      Label {
+        label: _("Save to");
+        halign: start;
+        xalign: 0.0;
+        styles [
+          "title-4",
+        ]
+      }
+
+      Entry {
+        text: _("Documents/Exports");
+        hexpand: true;
+        placeholder-text: _("Choose an export folder");
+      }
+
+      Button {
+        label: _("Browse…");
+      }
+    }
+  }
+
+  Separator {}
+
+  /* Dialog footer buttons */
+  Box {
+    orientation: horizontal;
+    spacing: 12;
+    halign: end;
+
+    Button {
+      label: _("Cancel");
+    }
+
+    Button {
+      label: _("Export");
+      styles [
+        "suggested-action",
+      ]
+    }
+  }
+}
