@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use directories::BaseDirs;
@@ -308,6 +309,11 @@ pub(crate) enum AppInput {
         export_settings: ExportDialogSettings,
         result_sender: std::sync::mpsc::Sender<Result<(), String>>,
     },
+    /// Applies the result of a background export attempt to app-level state.
+    ExportReportFinished {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
     /// Applies edits made in the shared query editor to one existing report.
     EditReportQuery {
         report_id: u64,
@@ -458,8 +464,8 @@ mod tests {
     use super::{
         export_active_report_result,
         dirty_report_prompt_text, execution_connection_name, missing_query_connection_for_report,
-        partition_report_execution_batches, PostCloseAction, report_definition_for_save,
-        report_sql_text_for_review, unsafe_statement_names_for_report,
+        partition_report_execution_batches, spawn_export_worker, PostCloseAction,
+        report_definition_for_save, report_sql_text_for_review, unsafe_statement_names_for_report,
     };
     use crate::export::dialog::ExportRequest;
     use crate::export::CsvExportOptions;
@@ -889,6 +895,53 @@ mod tests {
         restored_permissions.set_mode(0o755);
         fs::set_permissions(&temp_dir, restored_permissions)
             .expect("export helper tests should restore the temp directory permissions.");
+        remove_temp_export_dir(&temp_dir);
+    }
+
+    /// Verifies the async export worker returns the same synchronous export result from a worker thread.
+    #[test]
+    fn export_active_report_worker_returns_the_synchronous_export_result() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let temp_dir = create_temp_export_dir();
+        let report_definition = report_with_queries(vec![report_query("Query 1", "select 1")]);
+        let mut active_report = OpenReportState::new(
+            1,
+            report_definition,
+            None,
+            None,
+            None,
+            false,
+            HashMap::new(),
+        );
+        active_report.set_active_query_result(Arc::new(sample_query_result()));
+
+        let mut state = AppState::default();
+        state.loaded_reports.push(active_report);
+        state.active_report_id = Some(1);
+
+        let export_path = temp_dir.join("report.csv");
+        let receiver = spawn_export_worker(
+            state,
+            export_path.clone(),
+            ExportRequest::Csv {
+                options: CsvExportOptions::default(),
+            },
+        );
+
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("The async export worker should eventually finish exporting.");
+        assert!(
+            result.is_ok(),
+            "The async export worker should still use the synchronous export core."
+        );
+        assert!(
+            export_path.exists(),
+            "The async export worker should still create the export file at the requested path."
+        );
+
         remove_temp_export_dir(&temp_dir);
     }
 
@@ -1535,8 +1588,12 @@ impl SimpleComponent for AppModel {
                 let _ = self
                     .preference_store
                     .set_export_dialog_settings(export_settings);
-                let result = self.export_active_report(path, request);
-                let _ = result_sender.send(result);
+                self.export_active_report_async(path, request, result_sender, sender.input_sender().clone());
+            }
+            AppInput::ExportReportFinished { path, result } => {
+                if result.is_ok() {
+                    self.remember_file_dialog_parent("files.last_export_dir", &path);
+                }
             }
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
@@ -2966,6 +3023,49 @@ impl AppModel {
         }
 
         result
+    }
+
+    /// Starts the export on a background worker so the GTK main loop stays responsive.
+    fn export_active_report_async(
+        &self,
+        path: PathBuf,
+        request: ExportRequest,
+        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
+        input_sender: relm4::Sender<AppInput>,
+    ) {
+        let normalized_path = normalize_export_request_path(&path, &request);
+        let worker_receiver = spawn_export_worker(
+            self.state.clone(),
+            normalized_path.clone(),
+            request.clone(),
+        );
+
+        glib::timeout_add_local(
+            Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
+            move || match worker_receiver.try_recv() {
+                Ok(result) => {
+                    let result_for_dialog = result.clone();
+                    let _ = result_sender.send(result_for_dialog);
+                    input_sender.emit(AppInput::ExportReportFinished {
+                        path: normalized_path.clone(),
+                        result,
+                    });
+                    glib::ControlFlow::Break
+                }
+                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(TryRecvError::Disconnected) => {
+                    let result = Err(String::from(
+                        "The export operation did not complete.",
+                    ));
+                    let _ = result_sender.send(result.clone());
+                    input_sender.emit(AppInput::ExportReportFinished {
+                        path: normalized_path.clone(),
+                        result,
+                    });
+                    glib::ControlFlow::Break
+                }
+            },
+        );
     }
 
     /// Exports the current active result set to a CSV file.
@@ -5036,6 +5136,22 @@ fn export_active_report_result(
             export_query_results_to_xlsx(path, &worksheets)
         }
     }
+}
+
+/// Starts one export worker thread and returns a receiver that yields the final export result.
+fn spawn_export_worker(
+    state: AppState,
+    path: PathBuf,
+    request: ExportRequest,
+) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    let (worker_sender, worker_receiver) = std::sync::mpsc::channel();
+
+    thread::spawn(move || {
+        let result = export_active_report_result(&state, path.as_path(), &request);
+        let _ = worker_sender.send(result);
+    });
+
+    worker_receiver
 }
 
 /// Opens the preset/custom zoom dialog used by the View menu.

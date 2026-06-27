@@ -83,16 +83,10 @@ pub(crate) fn show_export_options_dialog(
     }
 
     {
-        let cancel_dialog = dialog.clone();
         let export_dialog = dialog.clone();
         let parent = parent.clone();
         let on_accept = on_accept.clone();
         let continue_export = build_export_continuation(&export_dialog, &parent, on_accept.clone());
-
-        dialog
-            .content()
-            .cancel_button()
-            .connect_clicked(move |_| cancel_dialog.window().close());
 
         dialog
             .content()
@@ -525,9 +519,9 @@ mod tests {
         );
     }
 
-    /// Verifies the export footer becomes busy before the export work is handed off.
+    /// Verifies the export action becomes busy before the export work is handed off.
     #[gtk::test]
-    fn export_dialog_sets_the_footer_busy_state_when_export_begins() {
+    fn export_dialog_sets_the_titlebar_busy_state_when_export_begins() {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
@@ -553,8 +547,20 @@ mod tests {
             "The export button should be enabled while the dialog is idle."
         );
         assert!(
-            dialog.content().cancel_button().is_sensitive(),
-            "The cancel button should be enabled while the dialog is idle."
+            dialog.content().dialog_body().is_sensitive(),
+            "The dialog body should be enabled while the dialog is idle."
+        );
+        assert!(
+            dialog.content().titlebar_action_box().is_sensitive(),
+            "The titlebar action area should be enabled while the dialog is idle."
+        );
+        assert!(
+            dialog.content().reveal_check_button().is_sensitive(),
+            "The Reveal checkbox should be enabled while the dialog is idle."
+        );
+        assert!(
+            dialog.window().is_deletable(),
+            "The native close control should be enabled while the dialog is idle."
         );
 
         dialog.set_export_busy_state(true);
@@ -572,16 +578,28 @@ mod tests {
             "The export button should be disabled while export is running."
         );
         assert!(
-            !dialog.content().cancel_button().is_sensitive(),
-            "The cancel button should be disabled while export is running."
+            !dialog.content().dialog_body().is_sensitive(),
+            "The dialog body should be disabled while export is running."
+        );
+        assert!(
+            !dialog.content().titlebar_action_box().is_sensitive(),
+            "The titlebar action area should be disabled while export is running."
+        );
+        assert!(
+            !dialog.content().reveal_check_button().is_sensitive(),
+            "The Reveal checkbox should be disabled while export is running."
+        );
+        assert!(
+            !dialog.window().is_deletable(),
+            "The native close control should be disabled while export is running."
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    /// Verifies a failed export restores the footer controls after the spinner is active.
+    /// Verifies a failed export restores the dialog controls after the spinner is active.
     #[gtk::test]
-    fn export_dialog_restores_the_footer_after_a_failed_export() {
+    fn export_dialog_restores_the_titlebar_after_a_failed_export() {
         let parent = gtk::Window::builder().build();
         let dialog = AkhExportDialog::new();
         dialog.show_modal(&parent);
@@ -619,8 +637,20 @@ mod tests {
             "The export button should be re-enabled after a failed export."
         );
         assert!(
-            dialog.content().cancel_button().is_sensitive(),
-            "The cancel button should be re-enabled after a failed export."
+            dialog.content().dialog_body().is_sensitive(),
+            "The dialog body should be re-enabled after a failed export."
+        );
+        assert!(
+            dialog.content().titlebar_action_box().is_sensitive(),
+            "The titlebar action area should be re-enabled after a failed export."
+        );
+        assert!(
+            dialog.content().reveal_check_button().is_sensitive(),
+            "The Reveal checkbox should be re-enabled after a failed export."
+        );
+        assert!(
+            dialog.window().is_deletable(),
+            "The native close control should be re-enabled after a failed export."
         );
         assert!(
             dialog.window().is_visible(),

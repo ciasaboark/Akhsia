@@ -145,3 +145,10 @@ Request a dialog resize whenever the active config panel emits a change notifica
 Refactor the export dialog shell so the Reveal checkbox and Export button live in a custom titlebar with the close button and centered title.
 
 - [ ] `tickets/9a-custom-titlebar-export-controls.md`
+
+### Milestone 10: Export asynchronously
+
+Move the actual export work off the GTK main thread so the export dialog can keep animating while large files are written.
+
+- [x] `tickets/10a-async-export-workflow.md`
+- [x] `tickets/10b-disable-export-dialog-controls-while-busy.md`

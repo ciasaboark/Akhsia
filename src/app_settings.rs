@@ -664,7 +664,7 @@ pub(crate) fn resolve_export_dialog_initial_dir(
     saved_export_dir: Option<&str>,
 ) -> Option<PathBuf> {
     saved_export_dir
-        .and_then(|path| valid_directory_path(Path::new(path)))
+        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
         .or_else(user_home_dir)
 }
@@ -675,8 +675,12 @@ fn user_home_dir() -> Option<PathBuf> {
 }
 
 /// Returns the supplied path when it is an existing directory.
-fn valid_directory_path(path: &Path) -> Option<PathBuf> {
-    path.is_dir().then(|| path.to_path_buf())
+fn valid_absolute_directory_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() && path.is_dir() {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
 }
 
 /// Returns whether a dotted preference key is supported by the store.
@@ -819,6 +823,7 @@ mod tests {
         PreferenceValue, TableMinimapMode, TextStyleConfig,
     };
     use std::fs;
+    use std::path::Path;
 
     /// Returns a unique preferences path in the system temp directory.
     fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {
@@ -1214,6 +1219,26 @@ mod tests {
             resolved.as_deref(),
             Some(missing_dir.as_path()),
             "A missing saved folder should not be used as the initial export directory."
+        );
+    }
+
+    /// Checks that a relative saved export folder is ignored in favor of a safe fallback.
+    #[test]
+    fn export_dialog_initial_dir_ignores_relative_saved_folder() {
+        /*
+         * Relative folders depend on the current process working directory and
+         * therefore are not stable enough to restore as a user-facing export target.
+         */
+        let resolved = resolve_export_dialog_initial_dir(Some("./"));
+
+        assert!(
+            resolved.is_some(),
+            "The helper should still return a usable fallback directory."
+        );
+        assert_ne!(
+            resolved.as_deref(),
+            Some(Path::new("./")),
+            "Relative saved export folders should never be reused verbatim."
         );
     }
 }

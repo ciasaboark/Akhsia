@@ -50,6 +50,8 @@ mod imp {
     #[template(file = "src/ui/blueprint/export_dialog/export_dialog.blp")]
     pub struct AkhExportDialogContent {
         #[template_child]
+        pub titlebar_action_box: TemplateChild<gtk::Box>,
+        #[template_child]
         pub csv_format_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub csv_format_icon_image: TemplateChild<gtk::Image>,
@@ -66,6 +68,8 @@ mod imp {
         #[template_child]
         pub config_content: TemplateChild<gtk::Box>,
         #[template_child]
+        pub dialog_body: TemplateChild<gtk::Box>,
+        #[template_child]
         pub filename_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub folder_entry: TemplateChild<gtk::Entry>,
@@ -76,8 +80,6 @@ mod imp {
         #[template_child]
         pub browse_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub cancel_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub export_spinner: TemplateChild<gtk::Spinner>,
         #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
@@ -87,7 +89,7 @@ mod imp {
     impl ObjectSubclass for AkhExportDialogContent {
         const NAME: &'static str = "AkhExportDialogContent";
         type Type = super::AkhExportDialogContent;
-        type ParentType = gtk::Box;
+        type ParentType = gtk::Window;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -101,16 +103,24 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for AkhExportDialogContent {}
+    impl ObjectImpl for AkhExportDialogContent {
+        fn dispose(&self) {
+            let window = self.obj();
+            window.set_titlebar(Option::<&gtk::Widget>::None);
+            while let Some(child) = window.first_child() {
+                child.unparent();
+            }
+        }
+    }
     impl WidgetImpl for AkhExportDialogContent {}
-    impl BoxImpl for AkhExportDialogContent {}
+    impl WindowImpl for AkhExportDialogContent {}
 }
 
 glib::wrapper! {
     /// Blueprint-backed content widget for the export dialog shell.
     pub struct AkhExportDialogContent(ObjectSubclass<imp::AkhExportDialogContent>)
-        @extends gtk::Widget, gtk::Box,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+        @extends gtk::Widget, gtk::Window,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
 }
 
 impl AkhExportDialogContent {
@@ -122,6 +132,11 @@ impl AkhExportDialogContent {
     /// Returns the CSV format button.
     pub(crate) fn csv_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().csv_format_button
+    }
+
+    /// Returns the titlebar action container that hosts the Reveal and Export controls.
+    pub(crate) fn titlebar_action_box(&self) -> &gtk::Box {
+        &self.imp().titlebar_action_box
     }
 
     /// Returns the CSV format selector icon image.
@@ -159,6 +174,11 @@ impl AkhExportDialogContent {
         &self.imp().config_content
     }
 
+    /// Returns the main dialog body container.
+    pub(crate) fn dialog_body(&self) -> &gtk::Box {
+        &self.imp().dialog_body
+    }
+
     /// Returns the filename entry.
     pub(crate) fn filename_entry(&self) -> &gtk::Entry {
         &self.imp().filename_entry
@@ -189,11 +209,6 @@ impl AkhExportDialogContent {
         &self.imp().browse_button
     }
 
-    /// Returns the cancel button.
-    pub(crate) fn cancel_button(&self) -> &gtk::Button {
-        &self.imp().cancel_button
-    }
-
     /// Returns the spinner shown inside the export button while work is in flight.
     pub(crate) fn export_spinner(&self) -> &gtk::Spinner {
         &self.imp().export_spinner
@@ -214,10 +229,11 @@ impl AkhExportDialogContent {
         self.reveal_check_button().is_active()
     }
 
-    /// Switches the footer between idle and busy export states.
+    /// Switches the export action between idle and busy states.
     pub(crate) fn set_export_busy_state(&self, busy: bool) {
+        self.dialog_body().set_sensitive(!busy);
+        self.titlebar_action_box().set_sensitive(!busy);
         self.export_button().set_sensitive(!busy);
-        self.cancel_button().set_sensitive(!busy);
 
         if busy {
             self.export_spinner().set_visible(true);
@@ -292,10 +308,7 @@ impl AkhExportDialogContent {
 
     /// Requests a layout recalculation for the shell.
     pub(crate) fn queue_resize_to_content(&self) {
-        let Some(window) = self.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
-            return;
-        };
-
+        let window = self.clone();
         glib::idle_add_local_once(move || {
             window.set_default_size(-1, -1);
             window.queue_resize();
@@ -372,14 +385,15 @@ pub(crate) struct AkhExportDialog {
 impl AkhExportDialog {
     /// Constructs a new export dialog shell.
     pub(crate) fn new() -> Self {
-        let window = gtk::Window::builder()
-            .application(&relm4::main_application())
-            .title("Export Options")
-            .default_width(960)
-            .default_height(760)
-            .build();
-
         let content = AkhExportDialogContent::new();
+        let window: gtk::Window = content.clone().upcast();
+        window.set_application(Some(&relm4::main_application()));
+        window.set_title(Some("Export Options"));
+        window.set_default_width(960);
+        window.set_default_height(760);
+        window.set_deletable(true);
+        window.set_resizable(false);
+
         let csv_panel = csv_export_config_panel::AkhCsvExportConfigPanel::new();
         let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
         let csv_artwork = load_export_texture(DOCUMENT_CSV_BYTES);
@@ -393,8 +407,6 @@ impl AkhExportDialog {
         content.csv_format_button().set_active(true);
         content.set_format_info(ExportFormat::Csv);
         content.set_info_icon_texture(Some(&csv_artwork));
-
-        window.set_child(Some(&content));
 
         let dialog = Self {
             window,
@@ -605,6 +617,7 @@ impl AkhExportDialog {
     /// Sets the busy state used while export work is running.
     pub(crate) fn set_export_busy_state(&self, busy: bool) {
         self.busy.set(busy);
+        self.window.set_deletable(!busy);
         self.content.set_export_busy_state(busy);
         self.sync_export_button_state();
     }
@@ -779,6 +792,12 @@ fn validate_output_folder(folder_text: &str) -> Option<String> {
     }
 
     let folder = Path::new(trimmed);
+    if !folder.is_absolute() {
+        return Some(String::from(
+            "The selected export folder must be an absolute path.",
+        ));
+    }
+
     if !folder.exists() || !folder.is_dir() {
         return Some(String::from("The selected export folder does not exist."));
     }
@@ -864,10 +883,11 @@ fn folder_is_writable(folder: &Path) -> bool {
 /// Reads the selected folder text from the entry, ignoring empty strings.
 fn selected_folder_from_entry(folder_text: String) -> Option<PathBuf> {
     let trimmed = folder_text.trim();
-    if trimmed.is_empty() {
+    let path = Path::new(trimmed);
+    if trimmed.is_empty() || !path.is_absolute() {
         None
     } else {
-        Some(PathBuf::from(trimmed))
+        Some(PathBuf::from(path))
     }
 }
 
@@ -948,6 +968,14 @@ mod tests {
         assert!(
             !dialog.is_xlsx_format_active(),
             "XLSX should not be selected by default."
+        );
+        assert!(
+            !dialog.window().is_resizable(),
+            "The export dialog should not advertise native maximize or resize controls."
+        );
+        assert!(
+            dialog.window().titlebar().is_some(),
+            "The export dialog should attach a custom titlebar to the window."
         );
         assert_eq!(
             dialog.content().csv_format_icon_image().pixel_size(),
@@ -1450,6 +1478,29 @@ mod tests {
         assert!(
             dialog.content().validation_error_label().has_css_class("error"),
             "The shared validation label should use error styling for folder failures."
+        );
+    }
+
+    /// Verifies relative folder input is rejected before export target validation runs.
+    #[gtk::test]
+    fn export_dialog_validation_rejects_relative_folder() {
+        let dialog = AkhExportDialog::new();
+        dialog.content().set_folder_text("./");
+        dialog.content().set_filename_text("report.csv");
+
+        let outcome = dialog.refresh_export_validation_state();
+        assert!(
+            matches!(outcome, ExportTargetValidationOutcome::Invalid(message) if message == "The selected export folder must be an absolute path."),
+            "Relative folders should never be treated as valid export targets."
+        );
+        assert_eq!(
+            dialog.content().validation_error_label().text().as_str(),
+            "The selected export folder must be an absolute path.",
+            "The shared validation label should explain that only absolute folders are allowed."
+        );
+        assert!(
+            dialog.content().validation_error_label().has_css_class("error"),
+            "Relative folder validation failures should use error styling."
         );
     }
 
