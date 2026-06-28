@@ -464,6 +464,34 @@ impl Drop for AkhPromptDialogShell {
 mod tests {
     use super::*;
 
+    /// Builds a numeric prompt that starts valid and can be toggled invalid and valid again.
+    fn sample_number_prompt() -> ReportPrompt {
+        ReportPrompt {
+            variable_name: String::from("printer_id"),
+            prompt_message: String::from("Printer ID"),
+            help_text: None,
+            data_type: PromptDataType::Number(crate::state::PromptNumberConfig {
+                default_value: Some(String::from("0")),
+                min_value: Some(String::from("0")),
+                max_value: Some(String::from("10")),
+            }),
+        }
+    }
+
+    /// Builds a string prompt that starts valid and can be toggled invalid and valid again.
+    fn sample_string_prompt() -> ReportPrompt {
+        ReportPrompt {
+            variable_name: String::from("job_name"),
+            prompt_message: String::from("Job Name"),
+            help_text: None,
+            data_type: PromptDataType::String(crate::state::PromptStringConfig {
+                default_value: Some(String::from("report")),
+                min_length: Some(3),
+                max_length: Some(12),
+            }),
+        }
+    }
+
     /// Verifies the prompt dialog shell is created successfully.
     #[test]
     #[ignore = "requires GTK main thread"]
@@ -471,5 +499,81 @@ mod tests {
         let shell = AkhPromptDialogShell::new();
         let _ = shell.prompt_content_box();
         let _ = shell.run_report_button();
+    }
+
+    /// Verifies the Run Report button follows one widget through invalid and valid states.
+    #[test]
+    #[ignore = "requires GTK main thread"]
+    fn run_report_button_tracks_single_widget_validity() {
+        let shell = AkhPromptDialogShell::new();
+        let prompt = sample_number_prompt();
+        let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
+            &prompt,
+            Some("0"),
+        );
+
+        shell.attach_widget_validity_handler(&widget, &prompt);
+        shell.prompt_content_box().append(widget.widget());
+
+        /*
+         * The button should become sensitive immediately because the widget
+         * starts out valid and emits its current state as soon as we connect it.
+         */
+        assert!(shell.run_report_button().is_sensitive());
+
+        /*
+         * Lower than the configured minimum should disable submission so the
+         * shell cannot launch a report with invalid data.
+         */
+        widget.set_text("-1");
+        assert!(!shell.run_report_button().is_sensitive());
+
+        /*
+         * Returning to a valid value should re-enable the action.
+         */
+        widget.set_text("5");
+        assert!(shell.run_report_button().is_sensitive());
+    }
+
+    /// Verifies the Run Report button stays disabled until every widget is valid.
+    #[test]
+    #[ignore = "requires GTK main thread"]
+    fn run_report_button_requires_all_widgets_to_be_valid() {
+        let shell = AkhPromptDialogShell::new();
+        let number_prompt = sample_number_prompt();
+        let string_prompt = sample_string_prompt();
+        let number_widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
+            &number_prompt,
+            Some("0"),
+        );
+        let string_widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
+            &string_prompt,
+            Some("report"),
+        );
+
+        shell.attach_widget_validity_handler(&number_widget, &number_prompt);
+        shell.prompt_content_box().append(number_widget.widget());
+        shell.attach_widget_validity_handler(&string_widget, &string_prompt);
+        shell.prompt_content_box().append(string_widget.widget());
+
+        /*
+         * Both widgets start valid, so the shell should allow the report to
+         * run after the initial validity emissions are processed.
+         */
+        assert!(shell.run_report_button().is_sensitive());
+
+        /*
+         * One invalid widget must disable the combined action even if the
+         * other widget still has a valid value.
+         */
+        string_widget.set_text("x");
+        assert!(!shell.run_report_button().is_sensitive());
+
+        /*
+         * Once the invalid widget is corrected, the shell can re-enable the
+         * report action because all widgets are valid again.
+         */
+        string_widget.set_text("report-ready");
+        assert!(shell.run_report_button().is_sensitive());
     }
 }
