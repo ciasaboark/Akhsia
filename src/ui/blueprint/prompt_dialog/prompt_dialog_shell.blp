@@ -1,12 +1,14 @@
 using Gtk 4.0;
 
-template $AkhPromptDialogShellContent: Box {
-    orientation: vertical;
-    spacing: 0;
+template $AkhPromptDialogShellContent: Window {
+    title: _("Report Prompts");
+    default-width: 800;
+    default-height: 560;
+    resizable: false;
 
-    HeaderBar header_bar {
+    titlebar: HeaderBar {
         show-title-buttons: true;
-        decoration-layout: "close";
+        decoration-layout: "close:";
 
         title-widget: Label {
             label: _("Report Prompts");
@@ -20,9 +22,9 @@ template $AkhPromptDialogShellContent: Box {
             styles ["suggested-action"]
             sensitive: false;
         }
-    }
+    };
 
-    Box prompt_body_box {
+    child: Box prompt_body_box {
         orientation: vertical;
         spacing: 0;
         hexpand: true;
@@ -64,5 +66,5 @@ template $AkhPromptDialogShellContent: Box {
                 vexpand: false;
             }
         }
-    }
+    };
 }

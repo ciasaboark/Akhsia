@@ -48,7 +48,7 @@ pub(crate) mod imp {
     impl ObjectSubclass for AkhPromptDialogShellContent {
         const NAME: &'static str = "AkhPromptDialogShellContent";
         type Type = super::AkhPromptDialogShellContent;
-        type ParentType = gtk::Box;
+        type ParentType = gtk::Window;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -61,14 +61,14 @@ pub(crate) mod imp {
 
     impl ObjectImpl for AkhPromptDialogShellContent {}
     impl WidgetImpl for AkhPromptDialogShellContent {}
-    impl BoxImpl for AkhPromptDialogShellContent {}
+    impl WindowImpl for AkhPromptDialogShellContent {}
 }
 
 glib::wrapper! {
     /// Blueprint-backed content widget for prompt dialog shell.
     pub struct AkhPromptDialogShellContent(ObjectSubclass<imp::AkhPromptDialogShellContent>)
-        @extends gtk::Widget, gtk::Box,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+        @extends gtk::Widget, gtk::Window,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
 }
 
 impl AkhPromptDialogShellContent {
@@ -130,18 +130,13 @@ pub(crate) struct AkhPromptDialogShell {
 impl AkhPromptDialogShell {
     /// Creates a new prompt dialog shell.
     pub(crate) fn new() -> Self {
-        let window = gtk::Window::builder()
-            .title("Prompt")
-            .modal(true)
-            .default_width(720)
-            .default_height(480)
-            .build();
-
         let content = AkhPromptDialogShellContent::new();
-        window.set_child(Some(&content));
-        window.set_titlebar(Some(content.header_bar()));
+        let window: gtk::Window = content.clone().upcast();
+        window.set_application(Some(&relm4::main_application()));
+        window.set_title(Some("Report Prompts"));
         window.set_default_width(800);
         window.set_default_height(560);
+        window.set_resizable(false);
         window.set_size_request(720, -1);
 
         let self_weak = Rc::new(RefCell::new(None));
