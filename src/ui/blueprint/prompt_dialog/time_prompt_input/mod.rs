@@ -1,0 +1,724 @@
+//! Blueprint-backed runtime input widget for time prompts.
+//!
+//! The widget owns the time-format validation rules, exposes a time picker
+//! popover, and reports its raw text value plus validity back to the prompt
+//! shell.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+use crate::state::PromptTimeConfig;
+
+/// Private module containing the Blueprint-backed widget subclass.
+pub(crate) mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget holding the time prompt input layout.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/prompt_dialog/time_prompt_input/time_prompt_input.blp")]
+    pub struct AkhTimePromptInputContent {
+        #[template_child]
+        pub prompt_value_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub time_popover_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub prompt_error_label: TemplateChild<gtk::Label>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhTimePromptInputContent {
+        const NAME: &'static str = "AkhTimePromptInputContent";
+        type Type = super::AkhTimePromptInputContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhTimePromptInputContent {}
+    impl WidgetImpl for AkhTimePromptInputContent {}
+    impl BoxImpl for AkhTimePromptInputContent {}
+}
+
+glib::wrapper! {
+    /// Blueprint-backed content widget for time prompt input.
+    pub struct AkhTimePromptInputContent(ObjectSubclass<imp::AkhTimePromptInputContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhTimePromptInputContent {
+    /// Creates a new content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+}
+
+/// Reusable runtime input widget for time prompts.
+#[derive(Clone)]
+pub(crate) struct AkhTimePromptInput {
+    content: AkhTimePromptInputContent,
+    time_format: String,
+    value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
+    validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+}
+
+impl AkhTimePromptInput {
+    /// Constructs a new time prompt input widget from the supplied config.
+    pub(crate) fn from_config(config: &PromptTimeConfig, current_value: Option<&str>) -> Self {
+        let content = AkhTimePromptInputContent::new();
+        let input = Self {
+            content,
+            time_format: config.time_format.clone(),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        input.set_text(
+            current_value
+                .map(str::to_string)
+                .or_else(|| optional_trimmed_text(config.default_value.as_deref().unwrap_or_default()))
+                .unwrap_or_default()
+                .as_str(),
+        );
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Returns the underlying GTK widget.
+    pub(crate) fn widget(&self) -> &gtk::Box {
+        self.content.as_ref()
+    }
+
+    /// Returns the underlying Blueprint-backed content widget.
+    pub(crate) fn content(&self) -> &AkhTimePromptInputContent {
+        &self.content
+    }
+
+    /// Returns the current raw text value from the entry.
+    pub(crate) fn value(&self) -> String {
+        self.content.imp().prompt_value_entry.text().to_string()
+    }
+
+    /// Returns whether the current time value satisfies the configured rules.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.validation_message().is_none()
+    }
+
+    /// Connects a listener for raw time text changes.
+    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+        self.value_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_value_changed();
+    }
+
+    /// Connects a listener for validity changes.
+    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.validity_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_validity_changed();
+    }
+
+    /// Sets the raw text shown by the entry.
+    pub(crate) fn set_text(&self, text: &str) {
+        self.content.imp().prompt_value_entry.set_text(text);
+        self.sync_validation_feedback();
+    }
+
+    /// Emits the current value to every registered listener.
+    pub(crate) fn emit_value_changed(&self) {
+        let value = self.value();
+        for callback in self.value_changed_callbacks.borrow().iter() {
+            callback(value.clone());
+        }
+    }
+
+    /// Emits the current validity state to every registered listener.
+    pub(crate) fn emit_validity_changed(&self) {
+        let is_valid = self.is_valid();
+        for callback in self.validity_changed_callbacks.borrow().iter() {
+            callback(is_valid);
+        }
+    }
+
+    /// Returns the inline validation message for the current text, if any.
+    fn validation_message(&self) -> Option<String> {
+        let time_format = self.time_format();
+        if let Err(error) = validate_time_format(&time_format) {
+            return Some(error);
+        }
+
+        let text = self.value();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Some(format!(
+                "Time value is required. Expected format: {time_format}."
+            ));
+        }
+
+        parse_time_with_format(trimmed, &time_format).err()
+    }
+
+    /// Keeps the inline error label aligned with the current validation state.
+    fn sync_validation_feedback(&self) {
+        let message = self.validation_message();
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_visible(message.is_some());
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_text(message.as_deref().unwrap_or(""));
+        self.content
+            .imp()
+            .time_popover_button
+            .set_sensitive(validate_time_format(&self.time_format()).is_ok());
+        self.emit_value_changed();
+        self.emit_validity_changed();
+    }
+
+    /// Installs internal listeners that keep the widget state synchronized.
+    fn install_internal_handlers(&self) {
+        {
+            let input = self.clone();
+            self.content
+                .imp()
+                .prompt_value_entry
+                .connect_changed(move |_| input.sync_validation_feedback());
+        }
+        self.install_time_popover();
+        self.sync_validation_feedback();
+    }
+
+    /// Installs a custom GTK time selector popover on the selector button.
+    fn install_time_popover(&self) {
+        let popover_content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        popover_content.set_margin_top(8);
+        popover_content.set_margin_bottom(8);
+        popover_content.set_margin_start(8);
+        popover_content.set_margin_end(8);
+
+        let controls_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let hour_spin = build_time_spin(0.0, 23.0);
+        let minute_spin = build_time_spin(0.0, 59.0);
+        let second_spin = build_time_spin(0.0, 59.0);
+        let am_pm_selector = gtk::ComboBoxText::new();
+        am_pm_selector.append(Some("am"), "AM");
+        am_pm_selector.append(Some("pm"), "PM");
+        am_pm_selector.set_active_id(Some("am"));
+        let am_pm_group = build_labeled_field("AM/PM", &am_pm_selector);
+        am_pm_group.set_visible(false);
+
+        controls_row.append(&build_labeled_field("Hour", &hour_spin));
+        controls_row.append(&build_labeled_field("Minute", &minute_spin));
+        controls_row.append(&build_labeled_field("Second", &second_spin));
+        controls_row.append(&am_pm_group);
+        popover_content.append(&controls_row);
+
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        footer.set_halign(gtk::Align::End);
+        let apply_button = gtk::Button::with_label("Apply");
+        apply_button.add_css_class("suggested-action");
+        footer.append(&apply_button);
+        popover_content.append(&footer);
+
+        let popover = gtk::Popover::builder()
+            .autohide(true)
+            .has_arrow(true)
+            .child(&popover_content)
+            .build();
+        popover.set_parent(&*self.content().imp().time_popover_button);
+
+        {
+            let entry = self.content().imp().prompt_value_entry.clone();
+            let time_format = self.time_format();
+            let hour_spin = hour_spin.clone();
+            let minute_spin = minute_spin.clone();
+            let second_spin = second_spin.clone();
+            let am_pm_selector = am_pm_selector.clone();
+            let am_pm_group = am_pm_group.clone();
+            let popover = popover.clone();
+            self.content()
+                .imp()
+                .time_popover_button
+                .connect_clicked(move |_| {
+                    let uses_twelve_hour_time = time_format_uses_12_hour(&time_format);
+                    sync_time_controls_from_entry(
+                        &entry,
+                        &time_format,
+                        uses_twelve_hour_time,
+                        &hour_spin,
+                        &minute_spin,
+                        &second_spin,
+                        &am_pm_selector,
+                    );
+                    hour_spin.set_range(
+                        if uses_twelve_hour_time { 1.0 } else { 0.0 },
+                        if uses_twelve_hour_time { 12.0 } else { 23.0 },
+                    );
+                    am_pm_group.set_visible(uses_twelve_hour_time);
+                    popover.popup();
+                });
+        }
+
+        {
+            let entry = self.content().imp().prompt_value_entry.clone();
+            let time_format = self.time_format();
+            let hour_spin = hour_spin.clone();
+            let minute_spin = minute_spin.clone();
+            let second_spin = second_spin.clone();
+            let am_pm_selector = am_pm_selector.clone();
+            let popover = popover.clone();
+            apply_button.connect_clicked(move |_| {
+                let time = SelectedTime {
+                    hour: hour_spin.value_as_int(),
+                    minute: minute_spin.value_as_int(),
+                    second: second_spin.value_as_int(),
+                    is_pm: am_pm_selector
+                        .active_id()
+                        .as_deref()
+                        .map(|value| value == "pm")
+                        .unwrap_or(false),
+                };
+                entry.set_text(&format_time(time, &time_format));
+                popover.popdown();
+            });
+        }
+    }
+
+    /// Returns the current trimmed time format text.
+    fn time_format(&self) -> String {
+        self.time_format.clone()
+    }
+
+    /// Applies a picker selection directly for tests and internal updates.
+    fn apply_time_selection(&self, time: SelectedTime) {
+        self.content
+            .imp()
+            .prompt_value_entry
+            .set_text(&format_time(time, &self.time_format()));
+        self.sync_validation_feedback();
+    }
+}
+
+/// Converts empty strings into absent optional values.
+fn optional_trimmed_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Describes the time format family used by the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HourStyle {
+    TwelveHour,
+    TwentyFourHour,
+}
+
+/// Stores a parsed or selected time value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SelectedTime {
+    hour: i32,
+    minute: i32,
+    second: i32,
+    is_pm: bool,
+}
+
+/// Returns the current local time projected into selector fields.
+fn current_time() -> SelectedTime {
+    if let Ok(now) = glib::DateTime::now_local() {
+        let hour = now.hour();
+        return SelectedTime {
+            hour,
+            minute: now.minute(),
+            second: now.second(),
+            is_pm: hour >= 12,
+        };
+    }
+    SelectedTime::default()
+}
+
+/// Validates the custom prompt time format token language.
+fn validate_time_format(format: &str) -> Result<(), String> {
+    parse_time_format(format).map(|_| ())
+}
+
+/// Parses a time according to the configured prompt time format.
+fn parse_time_with_format(
+    value: &str,
+    format: &str,
+) -> Result<SelectedTime, String> {
+    let (tokens, uses_twelve_hour_time) = parse_time_format(format)?;
+    let parsed = parse_time_tokens(&tokens, value, 0, 0, SelectedTime::default())
+        .ok_or_else(|| format!("Time value must match the expected time format: {format}."))?;
+    if uses_twelve_hour_time && !(1..=12).contains(&parsed.hour) {
+        return Err(String::from("Time hour must be between 1 and 12."));
+    }
+    if !uses_twelve_hour_time && !(0..=23).contains(&parsed.hour) {
+        return Err(String::from("Time hour must be between 0 and 23."));
+    }
+    if !(0..=59).contains(&parsed.minute) {
+        return Err(String::from("Time minute must be between 0 and 59."));
+    }
+    if !(0..=59).contains(&parsed.second) {
+        return Err(String::from("Time second must be between 0 and 59."));
+    }
+    Ok(parsed)
+}
+
+/// Formats a selected time using the configured prompt time format.
+fn format_time(time: SelectedTime, format: &str) -> String {
+    let (tokens, _) = parse_time_format(format).unwrap_or_else(|_| {
+        parse_time_format("HH:mm:ss").expect("the built-in time format should be valid")
+    });
+    let mut output = String::new();
+    for token in tokens {
+        match token {
+            TimeToken::Hour12(2) | TimeToken::Hour24(2) => {
+                output.push_str(&format!("{:02}", time.hour))
+            }
+            TimeToken::Hour12(_) | TimeToken::Hour24(_) => output.push_str(&time.hour.to_string()),
+            TimeToken::Minute(2) => output.push_str(&format!("{:02}", time.minute)),
+            TimeToken::Minute(_) => output.push_str(&time.minute.to_string()),
+            TimeToken::Second(2) => output.push_str(&format!("{:02}", time.second)),
+            TimeToken::Second(_) => output.push_str(&time.second.to_string()),
+            TimeToken::AmPm(2) => output.push_str(if time.is_pm { "PM" } else { "AM" }),
+            TimeToken::AmPm(_) => output.push_str(if time.is_pm { "pm" } else { "am" }),
+            TimeToken::Literal(value) => output.push_str(&value),
+        }
+    }
+    output
+}
+
+/// Returns whether the supplied format uses a 12-hour hour token.
+fn time_format_uses_12_hour(format: &str) -> bool {
+    parse_time_format(format)
+        .map(|(_, uses_twelve_hour_time)| uses_twelve_hour_time)
+        .unwrap_or(false)
+}
+
+/// Represents one parsed time format token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TimeToken {
+    Hour12(usize),
+    Hour24(usize),
+    Minute(usize),
+    Second(usize),
+    AmPm(usize),
+    Literal(String),
+}
+
+/// Parses and validates the custom prompt time format token language.
+fn parse_time_format(format: &str) -> Result<(Vec<TimeToken>, bool), String> {
+    if format.is_empty() {
+        return Err(String::from("Time format is required."));
+    }
+
+    let mut tokens = Vec::new();
+    let mut hour_12_count = 0;
+    let mut hour_24_count = 0;
+    let mut minute_count = 0;
+    let mut second_count = 0;
+    let mut am_pm_count = 0;
+    let chars = format.chars().collect::<Vec<_>>();
+    let mut index = 0;
+    while index < chars.len() {
+        let current = chars[index];
+        if matches!(current, 'h' | 'H' | 'm' | 's' | 'a') {
+            let start = index;
+            while index < chars.len() && chars[index] == current {
+                index += 1;
+            }
+            let length = index - start;
+            match current {
+                'h' if matches!(length, 1 | 2) => {
+                    hour_12_count += 1;
+                    tokens.push(TimeToken::Hour12(length));
+                }
+                'H' if matches!(length, 1 | 2) => {
+                    hour_24_count += 1;
+                    tokens.push(TimeToken::Hour24(length));
+                }
+                'm' if matches!(length, 1 | 2) => {
+                    minute_count += 1;
+                    tokens.push(TimeToken::Minute(length));
+                }
+                's' if matches!(length, 1 | 2) => {
+                    second_count += 1;
+                    tokens.push(TimeToken::Second(length));
+                }
+                'a' if matches!(length, 1 | 2) => {
+                    am_pm_count += 1;
+                    tokens.push(TimeToken::AmPm(length));
+                }
+                'h' => return Err(String::from("12-hour block must be h or hh.")),
+                'H' => return Err(String::from("24-hour block must be H or HH.")),
+                'm' => return Err(String::from("Minute block must be m or mm.")),
+                's' => return Err(String::from("Second block must be s or ss.")),
+                'a' => return Err(String::from("AM/PM block must be a or aa.")),
+                _ => unreachable!(),
+            }
+        } else {
+            let start = index;
+            while index < chars.len() && !matches!(chars[index], 'h' | 'H' | 'm' | 's' | 'a') {
+                index += 1;
+            }
+            tokens.push(TimeToken::Literal(chars[start..index].iter().collect()));
+        }
+    }
+
+    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count != 1 {
+        return Err(String::from(
+            "Time format must contain exactly one hour, minute, and second block.",
+        ));
+    }
+    if hour_12_count == 1 && am_pm_count != 1 {
+        return Err(String::from(
+            "12-hour time formats must contain exactly one AM/PM block.",
+        ));
+    }
+    if hour_24_count == 1 && am_pm_count != 0 {
+        return Err(String::from(
+            "24-hour time formats cannot contain an AM/PM block.",
+        ));
+    }
+    Ok((tokens, hour_12_count == 1))
+}
+
+/// Recursively parses time tokens so one-character fields can consume one or two digits.
+fn parse_time_tokens(
+    tokens: &[TimeToken],
+    value: &str,
+    token_index: usize,
+    value_index: usize,
+    parsed: SelectedTime,
+) -> Option<SelectedTime> {
+    if token_index == tokens.len() {
+        return (value_index == value.len()).then_some(parsed);
+    }
+    match &tokens[token_index] {
+        TimeToken::Literal(literal) => value[value_index..]
+            .starts_with(literal)
+            .then(|| {
+                parse_time_tokens(
+                    tokens,
+                    value,
+                    token_index + 1,
+                    value_index + literal.len(),
+                    parsed,
+                )
+            })
+            .flatten(),
+        TimeToken::Hour12(length) | TimeToken::Hour24(length) => {
+            parse_time_field(value, value_index, *length).and_then(|(hour, next)| {
+                parse_time_tokens(
+                    tokens,
+                    value,
+                    token_index + 1,
+                    next,
+                    SelectedTime { hour, ..parsed },
+                )
+            })
+        }
+        TimeToken::Minute(length) => parse_time_field(value, value_index, *length).and_then(
+            |(minute, next)| {
+                parse_time_tokens(
+                    tokens,
+                    value,
+                    token_index + 1,
+                    next,
+                    SelectedTime { minute, ..parsed },
+                )
+            },
+        ),
+        TimeToken::Second(length) => parse_time_field(value, value_index, *length).and_then(
+            |(second, next)| {
+                parse_time_tokens(
+                    tokens,
+                    value,
+                    token_index + 1,
+                    next,
+                    SelectedTime { second, ..parsed },
+                )
+            },
+        ),
+        TimeToken::AmPm(length) => {
+            let end = value_index.checked_add(*length)?;
+            let slice = value.get(value_index..end)?;
+            let is_pm = match slice.to_ascii_lowercase().as_str() {
+                "am" => false,
+                "pm" => true,
+                _ => return None,
+            };
+            parse_time_tokens(
+                tokens,
+                value,
+                token_index + 1,
+                end,
+                SelectedTime { is_pm, ..parsed },
+            )
+        }
+    }
+}
+
+/// Parses a numeric time field using one or two characters.
+fn parse_time_field(value: &str, start: usize, length: usize) -> Option<(i32, usize)> {
+    let end = start.checked_add(length)?;
+    let slice = value.get(start..end)?;
+    slice
+        .chars()
+        .all(|character| character.is_ascii_digit())
+        .then(|| slice.parse::<i32>().ok().map(|parsed| (parsed, end)))
+        .flatten()
+}
+
+/// Builds a numeric spinner used by the time selector popover.
+fn build_time_spin(min: f64, max: f64) -> gtk::SpinButton {
+    let spin = gtk::SpinButton::with_range(min, max, 1.0);
+    spin.set_digits(0);
+    spin.set_width_chars(4);
+    spin
+}
+
+/// Builds a vertical label/input pair for time selector controls.
+fn build_labeled_field(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let label = gtk::Label::new(Some(label));
+    label.set_xalign(0.0);
+    row.append(&label);
+    row.append(widget);
+    row
+}
+
+/// Updates popover controls from typed text, or falls back to the current local time.
+fn sync_time_controls_from_entry(
+    entry: &gtk::Entry,
+    time_format: &str,
+    uses_twelve_hour_time: bool,
+    hour_spin: &gtk::SpinButton,
+    minute_spin: &gtk::SpinButton,
+    second_spin: &gtk::SpinButton,
+    am_pm_selector: &gtk::ComboBoxText,
+) {
+    let parsed = optional_trimmed_text(&entry.text())
+        .and_then(|value| parse_time_with_format(&value, time_format).ok())
+        .unwrap_or_else(current_time);
+    hour_spin.set_value(parsed.hour as f64);
+    minute_spin.set_value(parsed.minute as f64);
+    second_spin.set_value(parsed.second as f64);
+    am_pm_selector.set_active_id(Some(if parsed.is_pm { "pm" } else { "am" }));
+    if uses_twelve_hour_time && parsed.hour == 0 {
+        hour_spin.set_value(12.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Verifies the time widget defaults to the supplied config value and starts valid.
+    #[gtk::test]
+    fn time_prompt_widget_uses_the_config_default_and_starts_valid() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: Some(String::from("13:45:30")),
+                time_format: String::from("HH:mm:ss"),
+            },
+            None,
+        );
+
+        assert_eq!(
+            widget.value(),
+            "13:45:30",
+            "The widget should use the config default when no current value is supplied."
+        );
+        assert!(
+            widget.is_valid(),
+            "The default time value should satisfy the configured format."
+        );
+    }
+
+    /// Verifies the time widget reports validation changes when the text violates the format.
+    #[gtk::test]
+    fn time_prompt_widget_reports_format_validation_changes() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: None,
+                time_format: String::from("HH:mm:ss"),
+            },
+            Some("13:45:30"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[true],
+            "Connecting the listener should immediately report the current valid state."
+        );
+
+        widget.set_text("99:99:99");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "Out-of-range values should mark the widget invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+
+        widget.set_text("08:15:30");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(true),
+            "A valid time should mark the widget valid again."
+        );
+        assert!(
+            !widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should hide once the widget becomes valid."
+        );
+    }
+
+    /// Verifies the picker helper writes a formatted time back into the entry.
+    #[gtk::test]
+    fn time_prompt_widget_applies_picker_selection() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: None,
+                time_format: String::from("HH:mm:ss"),
+            },
+            Some("13:45:30"),
+        );
+
+        widget.apply_time_selection(SelectedTime {
+            hour: 8,
+            minute: 5,
+            second: 7,
+            is_pm: false,
+        });
+
+        assert_eq!(
+            widget.value(),
+            "08:05:07",
+            "Applying a picker selection should update the entry text."
+        );
+    }
+}

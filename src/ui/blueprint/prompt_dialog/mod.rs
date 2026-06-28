@@ -6,3 +6,4 @@
 pub(crate) mod string_prompt_input;
 pub(crate) mod number_prompt_input;
 pub(crate) mod date_prompt_input;
+pub(crate) mod time_prompt_input;

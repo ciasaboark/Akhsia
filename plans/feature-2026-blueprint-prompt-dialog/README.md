@@ -86,7 +86,7 @@ Create reusable Blueprint-backed runtime input widgets for the supported prompt 
 - [x] `tickets/1a-string-prompt-widget.md`
 - [x] `tickets/1b-number-prompt-widget.md`
 - [x] `tickets/1c-date-prompt-widget.md`
-- [ ] `tickets/1d-time-prompt-widget.md`
+- [x] `tickets/1d-time-prompt-widget.md`
 - [ ] `tickets/1e-date-time-prompt-widget.md`
 - [ ] `tickets/1f-predefined-values-prompt-widget.md`
 

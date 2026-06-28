@@ -1,0 +1,31 @@
+using Gtk 4.0;
+
+template $AkhTimePromptInputContent: Box {
+    orientation: vertical;
+    spacing: 8;
+    width-request: 420;
+
+    Box {
+        orientation: horizontal;
+        spacing: 8;
+
+        Entry prompt_value_entry {
+            hexpand: true;
+            placeholder-text: _("HH:mm:ss");
+        }
+
+        Button time_popover_button {
+            icon-name: "preferences-system-time-symbolic";
+            tooltip-text: _("Pick a time");
+        }
+    }
+
+    Label prompt_error_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles [
+            "error",
+        ]
+    }
+}
