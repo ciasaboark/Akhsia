@@ -133,6 +133,6 @@ Make the prompt dialog shell react to child widget size changes, cap the window 
 
 Polish the runtime prompt window layout and make the Run Report action collect and submit the actual prompt values.
 
-- [ ] `tickets/6a-add-prompt-widget-title-help-error-chrome.md`
-- [ ] `tickets/6b-fix-prompt-dialog-initial-sizing.md`
-- [ ] `tickets/6c-collect-and-submit-prompt-values-on-run-report.md`
+- [x] `tickets/6a-add-prompt-widget-title-help-error-chrome.md`
+- [x] `tickets/6b-fix-prompt-dialog-initial-sizing.md`
+- [x] `tickets/6c-collect-and-submit-prompt-values-on-run-report.md`
