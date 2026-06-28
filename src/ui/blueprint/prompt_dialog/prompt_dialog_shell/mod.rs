@@ -207,7 +207,7 @@ impl AkhPromptDialogShell {
             .set_visible(use_scrolling_layout);
 
         if use_scrolling_layout {
-            self.window.set_default_width(800);
+            self.window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
             self.window.set_default_height(560);
         } else {
             self.window.set_default_size(-1, -1);
@@ -361,7 +361,7 @@ impl AkhPromptDialogShell {
     /// Resets the window to its natural size.
     fn reset_window_to_natural_size(&self) {
         if self.is_scrolling_layout() {
-            self.window.set_default_width(800);
+            self.window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
             self.window.set_default_height(560);
         } else {
             self.window.set_default_size(-1, -1);
