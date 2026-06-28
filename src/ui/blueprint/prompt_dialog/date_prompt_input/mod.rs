@@ -232,7 +232,7 @@ impl AkhDatePromptInput {
 }
 
 /// Resolves the initial text shown by the widget when no current value exists.
-fn default_initial_value(config: &PromptDateConfig) -> Option<String> {
+pub(super) fn default_initial_value(config: &PromptDateConfig) -> Option<String> {
     if config.default_kind.uses_typed_value() {
         return optional_trimmed_text(config.default_value.as_deref().unwrap_or_default());
     }
@@ -258,7 +258,7 @@ fn optional_trimmed_text(value: &str) -> Option<String> {
 
 /// Stores the reference date used when resolving smart defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DateReference {
+pub(super) struct DateReference {
     /// Four-digit year.
     year: i32,
     /// One-based month.
@@ -287,7 +287,7 @@ impl DateReference {
 }
 
 /// Returns the current local date as a reference for smart default resolution.
-fn current_local_date_reference() -> Option<DateReference> {
+pub(super) fn current_local_date_reference() -> Option<DateReference> {
     let now = glib::DateTime::now_local().ok()?;
     Some(DateReference::new(
         now.year(),
@@ -297,34 +297,34 @@ fn current_local_date_reference() -> Option<DateReference> {
 }
 
 /// Resolves the `today` smart date value against a supplied reference date.
-fn resolve_today_date(reference: DateReference, format: &str) -> String {
+pub(super) fn resolve_today_date(reference: DateReference, format: &str) -> String {
     format_reference_date(reference, 0, format)
 }
 
 /// Resolves the `tomorrow` smart date value against a supplied reference date.
-fn resolve_tomorrow_date(reference: DateReference, format: &str) -> String {
+pub(super) fn resolve_tomorrow_date(reference: DateReference, format: &str) -> String {
     format_reference_date(reference, 1, format)
 }
 
 /// Resolves the `yesterday` smart date value against a supplied reference date.
-fn resolve_yesterday_date(reference: DateReference, format: &str) -> String {
+pub(super) fn resolve_yesterday_date(reference: DateReference, format: &str) -> String {
     format_reference_date(reference, -1, format)
 }
 
 /// Resolves the `beginning_of_week` smart date value against a supplied reference date.
-fn resolve_beginning_of_week_date(reference: DateReference, format: &str) -> String {
+pub(super) fn resolve_beginning_of_week_date(reference: DateReference, format: &str) -> String {
     let offset = -reference.weekday_sunday_based();
     format_reference_date(reference, offset, format)
 }
 
 /// Resolves the `end_of_week` smart date value against a supplied reference date.
-fn resolve_end_of_week_date(reference: DateReference, format: &str) -> String {
+pub(super) fn resolve_end_of_week_date(reference: DateReference, format: &str) -> String {
     let offset = 6 - reference.weekday_sunday_based();
     format_reference_date(reference, offset, format)
 }
 
 /// Applies a day offset to a reference date and renders it with the supplied format.
-fn format_reference_date(reference: DateReference, offset: i64, format: &str) -> String {
+pub(super) fn format_reference_date(reference: DateReference, offset: i64, format: &str) -> String {
     let resolved = reference.add_days(offset);
     format_date_value(resolved.year, resolved.month, resolved.day, format)
 }
@@ -400,12 +400,12 @@ fn parse_date_format(format: &str) -> Result<Vec<DateFormatToken>, String> {
 }
 
 /// Validates the custom prompt date format token language.
-fn validate_date_format(format: &str) -> Result<(), String> {
+pub(super) fn validate_date_format(format: &str) -> Result<(), String> {
     parse_date_format(format).map(|_| ())
 }
 
 /// Parses a date according to the configured prompt date format.
-fn parse_date_with_format(value: &str, format: &str) -> Result<(), String> {
+pub(super) fn parse_date_with_format(value: &str, format: &str) -> Result<(), String> {
     let tokens = parse_date_format(format)?;
     let parsed = parse_tokens(&tokens, value, 0, 0, ParsedDate::default())
         .ok_or_else(|| format!("Date value must match the expected date format: {format}."))?;
@@ -526,7 +526,7 @@ fn is_leap_year(year: i32) -> bool {
 }
 
 /// Formats numeric date parts using the configured prompt date format.
-fn format_date_value(year: i32, month: i32, day: i32, format: &str) -> String {
+pub(super) fn format_date_value(year: i32, month: i32, day: i32, format: &str) -> String {
     let tokens = parse_date_format(format).unwrap_or_else(|_| {
         parse_date_format("YYYY-MM-DD").expect("the built-in date format should be valid")
     });

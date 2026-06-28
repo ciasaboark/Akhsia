@@ -1,0 +1,540 @@
+//! Blueprint-backed runtime input widget for date-time prompts.
+//!
+//! The widget owns the date-time validation rules, exposes a combined
+//! calendar/time popover, and reports its raw text value plus validity back to
+//! the prompt shell.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+use crate::state::{PromptDateDefaultKind, PromptDateTimeConfig};
+
+use super::date_prompt_input::{
+    current_local_date_reference, format_date_value, resolve_beginning_of_week_date,
+    parse_date_with_format, resolve_end_of_week_date, resolve_today_date, resolve_tomorrow_date,
+    resolve_yesterday_date, validate_date_format,
+};
+use super::time_prompt_input::{
+    current_time, format_time, parse_time_with_format, time_format_uses_12_hour,
+    validate_time_format, SelectedTime,
+};
+
+/// Private module containing the Blueprint-backed widget subclass.
+pub(crate) mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget holding the date-time prompt input layout.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/prompt_dialog/date_time_prompt_input/date_time_prompt_input.blp")]
+    pub struct AkhDateTimePromptInputContent {
+        #[template_child]
+        pub prompt_value_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub date_time_popover_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub prompt_error_label: TemplateChild<gtk::Label>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhDateTimePromptInputContent {
+        const NAME: &'static str = "AkhDateTimePromptInputContent";
+        type Type = super::AkhDateTimePromptInputContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhDateTimePromptInputContent {}
+    impl WidgetImpl for AkhDateTimePromptInputContent {}
+    impl BoxImpl for AkhDateTimePromptInputContent {}
+}
+
+glib::wrapper! {
+    /// Blueprint-backed content widget for date-time prompt input.
+    pub struct AkhDateTimePromptInputContent(ObjectSubclass<imp::AkhDateTimePromptInputContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhDateTimePromptInputContent {
+    /// Creates a new content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+}
+
+/// Reusable runtime input widget for date-time prompts.
+#[derive(Clone)]
+pub(crate) struct AkhDateTimePromptInput {
+    content: AkhDateTimePromptInputContent,
+    date_time_format: String,
+    value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
+    validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+}
+
+impl AkhDateTimePromptInput {
+    /// Constructs a new date-time prompt input widget from the supplied config.
+    pub(crate) fn from_config(config: &PromptDateTimeConfig, current_value: Option<&str>) -> Self {
+        let content = AkhDateTimePromptInputContent::new();
+        let input = Self {
+            content,
+            date_time_format: config.date_time_format.clone(),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        input.set_text(
+            current_value
+                .map(str::to_string)
+                .or_else(|| default_date_time_value(config))
+                .unwrap_or_default()
+                .as_str(),
+        );
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Returns the underlying GTK widget.
+    pub(crate) fn widget(&self) -> &gtk::Box {
+        self.content.as_ref()
+    }
+
+    /// Returns the underlying Blueprint-backed content widget.
+    pub(crate) fn content(&self) -> &AkhDateTimePromptInputContent {
+        &self.content
+    }
+
+    /// Returns the current raw text value from the entry.
+    pub(crate) fn value(&self) -> String {
+        self.content.imp().prompt_value_entry.text().to_string()
+    }
+
+    /// Returns whether the current date-time value satisfies the configured rules.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.validation_message().is_none()
+    }
+
+    /// Connects a listener for raw date-time text changes.
+    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+        self.value_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_value_changed();
+    }
+
+    /// Connects a listener for validity changes.
+    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.validity_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_validity_changed();
+    }
+
+    /// Sets the raw text shown by the entry.
+    pub(crate) fn set_text(&self, text: &str) {
+        self.content.imp().prompt_value_entry.set_text(text);
+        self.sync_validation_feedback();
+    }
+
+    /// Emits the current value to every registered listener.
+    pub(crate) fn emit_value_changed(&self) {
+        let value = self.value();
+        for callback in self.value_changed_callbacks.borrow().iter() {
+            callback(value.clone());
+        }
+    }
+
+    /// Emits the current validity state to every registered listener.
+    pub(crate) fn emit_validity_changed(&self) {
+        let is_valid = self.is_valid();
+        for callback in self.validity_changed_callbacks.borrow().iter() {
+            callback(is_valid);
+        }
+    }
+
+    /// Returns the inline validation message for the current text, if any.
+    fn validation_message(&self) -> Option<String> {
+        let date_time_format = self.date_time_format();
+        if let Err(error) = split_date_time_format(&date_time_format) {
+            return Some(error);
+        }
+
+        let text = self.value();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Some(format!(
+                "Date-time value is required. Expected format: {date_time_format}."
+            ));
+        }
+
+        parse_date_time(trimmed, &date_time_format).err()
+    }
+
+    /// Keeps the inline error label aligned with the current validation state.
+    fn sync_validation_feedback(&self) {
+        let message = self.validation_message();
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_visible(message.is_some());
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_text(message.as_deref().unwrap_or(""));
+        self.content
+            .imp()
+            .date_time_popover_button
+            .set_sensitive(split_date_time_format(&self.date_time_format()).is_ok());
+        self.emit_value_changed();
+        self.emit_validity_changed();
+    }
+
+    /// Installs internal listeners that keep the widget state synchronized.
+    fn install_internal_handlers(&self) {
+        {
+            let input = self.clone();
+            self.content
+                .imp()
+                .prompt_value_entry
+                .connect_changed(move |_| input.sync_validation_feedback());
+        }
+        self.install_date_time_popover();
+        self.sync_validation_feedback();
+    }
+
+    /// Installs a combined calendar/time popover for date-time prompt values.
+    fn install_date_time_popover(&self) {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        content.set_margin_top(8);
+        content.set_margin_bottom(8);
+        content.set_margin_start(8);
+        content.set_margin_end(8);
+
+        let calendar = gtk::Calendar::new();
+        if let Ok(today) = glib::DateTime::now_local() {
+            calendar.select_day(&today);
+        }
+        content.append(&calendar);
+
+        let time_entry = gtk::Entry::new();
+        let time_button = gtk::Button::from_icon_name("preferences-system-time-symbolic");
+        let time_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        time_row.append(&time_entry);
+        time_row.append(&time_button);
+        content.append(&time_row);
+
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        footer.set_halign(gtk::Align::End);
+        let apply_button = gtk::Button::with_label("Apply");
+        apply_button.add_css_class("suggested-action");
+        footer.append(&apply_button);
+        content.append(&footer);
+
+        let popover = gtk::Popover::builder()
+            .autohide(true)
+            .has_arrow(true)
+            .child(&content)
+            .build();
+        popover.set_parent(&*self.content().imp().date_time_popover_button);
+
+        {
+            let entry = self.content().imp().prompt_value_entry.clone();
+            let time_entry = time_entry.clone();
+            let date_time_format = self.date_time_format();
+            let popover = popover.clone();
+            self.content()
+                .imp()
+                .date_time_popover_button
+                .connect_clicked(move |_| {
+                    if let Ok(parts) = split_date_time_format(&date_time_format) {
+                        let existing = entry.text();
+                        if let Some((_, time_value)) = existing.split_once(&parts.separator) {
+                            time_entry.set_text(time_value);
+                        }
+                        time_entry.set_placeholder_text(Some(&parts.time_format));
+                    }
+                    popover.popup();
+                });
+        }
+        {
+            let entry = self.content().imp().prompt_value_entry.clone();
+            let time_entry = time_entry.clone();
+            let date_time_format = self.date_time_format();
+            let popover = popover.clone();
+            apply_button.connect_clicked(move |_| {
+                let Ok(parts) = split_date_time_format(&date_time_format) else {
+                    return;
+                };
+                let selected = calendar.date();
+                let date_value = format_date_value(
+                    selected.year(),
+                    selected.month(),
+                    selected.day_of_month(),
+                    &parts.date_format,
+                );
+                let time_value = if time_entry.text().trim().is_empty() {
+                    let now = current_time();
+                    format_time(now, &parts.time_format)
+                } else {
+                    time_entry.text().trim().to_string()
+                };
+                entry.set_text(&format!("{}{}{}", date_value, parts.separator, time_value));
+                popover.popdown();
+            });
+        }
+    }
+
+    /// Returns the current trimmed date-time format text.
+    fn date_time_format(&self) -> String {
+        self.date_time_format.clone()
+    }
+
+    /// Applies a picker selection directly for tests and internal updates.
+    pub(super) fn apply_date_time_selection(&self, selection: SelectedDateTime) {
+        self.content.imp().prompt_value_entry.set_text(&format!(
+            "{}{}{}",
+            format_date_value(
+                selection.year,
+                selection.month,
+                selection.day,
+                &selection.date_format,
+            ),
+            selection.separator,
+            format_time(selection.time, &selection.time_format)
+        ));
+        self.sync_validation_feedback();
+    }
+}
+
+/// Resolves the initial text shown by the widget when no current value exists.
+fn default_date_time_value(config: &PromptDateTimeConfig) -> Option<String> {
+    let parts = split_date_time_format(&config.date_time_format).ok()?;
+    let time_value = config.default_time.as_deref()?.trim();
+    if time_value.is_empty() {
+        return None;
+    }
+    let date_value = if config.date_default_kind.uses_typed_value() {
+        config.default_date.as_deref()?.trim().to_string()
+    } else {
+        let reference = current_local_date_reference()?;
+        match config.date_default_kind {
+            PromptDateDefaultKind::Today => {
+                resolve_today_date(reference, &parts.date_format)
+            }
+            PromptDateDefaultKind::Tomorrow => {
+                resolve_tomorrow_date(reference, &parts.date_format)
+            }
+            PromptDateDefaultKind::Yesterday => {
+                resolve_yesterday_date(reference, &parts.date_format)
+            }
+            PromptDateDefaultKind::BeginningOfWeek => {
+                resolve_beginning_of_week_date(reference, &parts.date_format)
+            }
+            PromptDateDefaultKind::EndOfWeek => resolve_end_of_week_date(reference, &parts.date_format),
+            PromptDateDefaultKind::TypeIn => String::new(),
+        }
+    };
+    if date_value.is_empty() {
+        return None;
+    }
+    Some(format!("{}{}{}", date_value, parts.separator, time_value))
+}
+
+/// Stores the split date-time format portions.
+struct DateTimeFormatParts {
+    date_format: String,
+    separator: String,
+    time_format: String,
+}
+
+/// Splits a date-time format into date, separator, and time portions.
+fn split_date_time_format(format: &str) -> Result<DateTimeFormatParts, String> {
+    let format = format.trim();
+    if format.is_empty() {
+        return Err(String::from("Date-time format is required."));
+    }
+
+    let Some(time_start) = format
+        .char_indices()
+        .find(|(_, character)| matches!(character, 'h' | 'H' | 'm' | 's' | 'a'))
+        .map(|(index, _)| index)
+    else {
+        return Err(String::from("Date-time format must include a time format."));
+    };
+    let separator_start = format[..time_start]
+        .char_indices()
+        .rev()
+        .find(|(_, character)| matches!(character, 'Y' | 'M' | 'D'))
+        .map(|(index, character)| index + character.len_utf8())
+        .unwrap_or(time_start);
+
+    let date_format = format[..separator_start].to_string();
+    let separator = format[separator_start..time_start].to_string();
+    let time_format = format[time_start..].to_string();
+    validate_date_format(&date_format)?;
+    validate_time_format(&time_format)?;
+    if time_format
+        .chars()
+        .any(|character| matches!(character, 'Y' | 'M' | 'D'))
+    {
+        return Err(String::from(
+            "Date-time format must place all date fields before time fields.",
+        ));
+    }
+    Ok(DateTimeFormatParts {
+        date_format,
+        separator,
+        time_format,
+    })
+}
+
+/// Parses a complete date-time string using the configured date-time format.
+fn parse_date_time(value: &str, format: &str) -> Result<(), String> {
+    let parts = split_date_time_format(format)?;
+    let Some(separator_index) = value.find(&parts.separator) else {
+        return Err(format!(
+            "Value must match the expected date-time format: {format}."
+        ));
+    };
+    let date_value = &value[..separator_index];
+    let time_value = &value[separator_index + parts.separator.len()..];
+    parse_date_with_format(date_value, &parts.date_format)?;
+    parse_time_with_format(time_value, &parts.time_format)
+        .map(|_| ())
+        .map_err(|error| error)
+}
+
+/// Stores a selected date-time value for tests and helper updates.
+pub(super) struct SelectedDateTime {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+    pub date_format: String,
+    pub separator: String,
+    pub time: SelectedTime,
+    pub time_format: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Verifies the date-time widget defaults to the supplied config value and starts valid.
+    #[gtk::test]
+    fn date_time_prompt_widget_uses_the_config_default_and_starts_valid() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: Some(String::from("2026-06-27")),
+                default_time: Some(String::from("13:45:30")),
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            None,
+        );
+
+        assert_eq!(
+            widget.value(),
+            "2026-06-27 13:45:30",
+            "The widget should use the config default when no current value is supplied."
+        );
+        assert!(
+            widget.is_valid(),
+            "The default date-time value should satisfy the configured format."
+        );
+    }
+
+    /// Verifies the date-time widget reports validation changes when the text violates the format.
+    #[gtk::test]
+    fn date_time_prompt_widget_reports_format_validation_changes() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-06-27 13:45:30"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[true],
+            "Connecting the listener should immediately report the current valid state."
+        );
+
+        widget.set_text("not-a-date-time");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "Bad date-time text should mark the widget invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+
+        widget.set_text("2026-06-30 08:15:30");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(true),
+            "A valid date-time value should mark the widget valid again."
+        );
+        assert!(
+            !widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should hide once the widget becomes valid."
+        );
+    }
+
+    /// Verifies the picker helper writes a formatted date-time back into the entry.
+    #[gtk::test]
+    fn date_time_prompt_widget_applies_picker_selection() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-06-27 13:45:30"),
+        );
+
+        widget.apply_date_time_selection(SelectedDateTime {
+            year: 2026,
+            month: 7,
+            day: 4,
+            date_format: String::from("YYYY-MM-DD"),
+            separator: String::from(" "),
+            time: SelectedTime {
+                hour: 8,
+                minute: 5,
+                second: 7,
+                is_pm: false,
+            },
+            time_format: String::from("HH:mm:ss"),
+        });
+
+        assert_eq!(
+            widget.value(),
+            "2026-07-04 08:05:07",
+            "Applying a picker selection should update the entry text."
+        );
+    }
+}

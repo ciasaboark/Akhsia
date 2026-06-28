@@ -1,0 +1,31 @@
+using Gtk 4.0;
+
+template $AkhDateTimePromptInputContent: Box {
+    orientation: vertical;
+    spacing: 8;
+    width-request: 420;
+
+    Box {
+        orientation: horizontal;
+        spacing: 8;
+
+        Entry prompt_value_entry {
+            hexpand: true;
+            placeholder-text: _("YYYY-MM-DD HH:mm:ss");
+        }
+
+        Button date_time_popover_button {
+            icon-name: "x-office-calendar-symbolic";
+            tooltip-text: _("Pick date and time");
+        }
+    }
+
+    Label prompt_error_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles [
+            "error",
+        ]
+    }
+}

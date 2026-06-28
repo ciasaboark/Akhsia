@@ -200,7 +200,7 @@ impl AkhTimePromptInput {
     }
 
     /// Installs a custom GTK time selector popover on the selector button.
-    fn install_time_popover(&self) {
+    pub(super) fn install_time_popover(&self) {
         let popover_content = gtk::Box::new(gtk::Orientation::Vertical, 10);
         popover_content.set_margin_top(8);
         popover_content.set_margin_bottom(8);
@@ -301,7 +301,7 @@ impl AkhTimePromptInput {
     }
 
     /// Applies a picker selection directly for tests and internal updates.
-    fn apply_time_selection(&self, time: SelectedTime) {
+    pub(super) fn apply_time_selection(&self, time: SelectedTime) {
         self.content
             .imp()
             .prompt_value_entry
@@ -318,22 +318,22 @@ fn optional_trimmed_text(value: &str) -> Option<String> {
 
 /// Describes the time format family used by the parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HourStyle {
+pub(super) enum HourStyle {
     TwelveHour,
     TwentyFourHour,
 }
 
 /// Stores a parsed or selected time value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct SelectedTime {
-    hour: i32,
-    minute: i32,
-    second: i32,
-    is_pm: bool,
+pub(super) struct SelectedTime {
+    pub(super) hour: i32,
+    pub(super) minute: i32,
+    pub(super) second: i32,
+    pub(super) is_pm: bool,
 }
 
 /// Returns the current local time projected into selector fields.
-fn current_time() -> SelectedTime {
+pub(super) fn current_time() -> SelectedTime {
     if let Ok(now) = glib::DateTime::now_local() {
         let hour = now.hour();
         return SelectedTime {
@@ -347,12 +347,12 @@ fn current_time() -> SelectedTime {
 }
 
 /// Validates the custom prompt time format token language.
-fn validate_time_format(format: &str) -> Result<(), String> {
+pub(super) fn validate_time_format(format: &str) -> Result<(), String> {
     parse_time_format(format).map(|_| ())
 }
 
 /// Parses a time according to the configured prompt time format.
-fn parse_time_with_format(
+pub(super) fn parse_time_with_format(
     value: &str,
     format: &str,
 ) -> Result<SelectedTime, String> {
@@ -375,7 +375,7 @@ fn parse_time_with_format(
 }
 
 /// Formats a selected time using the configured prompt time format.
-fn format_time(time: SelectedTime, format: &str) -> String {
+pub(super) fn format_time(time: SelectedTime, format: &str) -> String {
     let (tokens, _) = parse_time_format(format).unwrap_or_else(|_| {
         parse_time_format("HH:mm:ss").expect("the built-in time format should be valid")
     });
@@ -399,7 +399,7 @@ fn format_time(time: SelectedTime, format: &str) -> String {
 }
 
 /// Returns whether the supplied format uses a 12-hour hour token.
-fn time_format_uses_12_hour(format: &str) -> bool {
+pub(super) fn time_format_uses_12_hour(format: &str) -> bool {
     parse_time_format(format)
         .map(|(_, uses_twelve_hour_time)| uses_twelve_hour_time)
         .unwrap_or(false)
