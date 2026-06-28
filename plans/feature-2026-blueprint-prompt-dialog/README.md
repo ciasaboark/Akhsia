@@ -108,4 +108,4 @@ Create the reusable prompt dialog window shell, including the root `Gtk.Window`,
 Connect the prompt dialog shell to the runtime widgets, create the correct widget for each prompt type, and keep `Run Report` disabled until every widget reports a valid value.
 
 - [x] `tickets/3a-wire-prompt-widget-loading.md`
-- [ ] `tickets/3b-gate-run-report-on-validity.md`
+- [x] `tickets/3b-gate-run-report-on-validity.md`

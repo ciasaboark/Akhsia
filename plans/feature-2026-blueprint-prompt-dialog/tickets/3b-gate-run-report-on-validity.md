@@ -19,6 +19,6 @@ Disable the `Run Report` action until every loaded prompt widget reports a valid
 
 ## Checklist
 
-- [ ] The prompt shell tracks validity from every prompt widget.
-- [ ] The `Run Report` action is disabled until all widgets are valid.
-- [ ] Widgets continue to own their own validation messages and rules.
+- [x] The prompt shell tracks validity from every prompt widget.
+- [x] The `Run Report` action is disabled until all widgets are valid.
+- [x] Widgets continue to own their own validation messages and rules.
