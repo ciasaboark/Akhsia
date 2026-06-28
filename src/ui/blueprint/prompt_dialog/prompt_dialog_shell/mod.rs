@@ -29,8 +29,6 @@ pub(crate) mod imp {
     #[template(file = "src/ui/blueprint/prompt_dialog/prompt_dialog_shell.blp")]
     pub struct AkhPromptDialogShellContent {
         #[template_child]
-        pub header_bar: TemplateChild<gtk::HeaderBar>,
-        #[template_child]
         pub prompt_body_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub compact_prompt_container: TemplateChild<gtk::Box>,
@@ -80,11 +78,6 @@ impl AkhPromptDialogShellContent {
     /// Returns the placeholder box for dynamic prompt widgets.
     pub(crate) fn prompt_content_box(&self) -> &gtk::Box {
         self.imp().prompt_content_box.as_ref()
-    }
-
-    /// Returns the prompt dialog header bar.
-    pub(crate) fn header_bar(&self) -> &gtk::HeaderBar {
-        self.imp().header_bar.as_ref()
     }
 
     /// Returns the compact prompt body container.
