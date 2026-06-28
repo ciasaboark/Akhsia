@@ -243,9 +243,13 @@ impl AkhStringPromptInput {
     }
 }
 
-impl super::PromptWidgetValidity for AkhStringPromptInput {
+ impl super::PromptWidgetValidity for AkhStringPromptInput {
     fn is_valid(&self) -> bool {
         self.is_valid()
+    }
+
+    fn value(&self) -> String {
+        self.value()
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {

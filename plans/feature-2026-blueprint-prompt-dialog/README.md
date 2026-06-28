@@ -14,6 +14,7 @@ Completed: content-change notifications for all prompt widget types (ticket 5a)
 Completed: prompt dialog shell with scrolling and resize on content change (ticket 5b)
 Completed: title, help, and error chrome for all prompt widget types (ticket 6a)
 Completed: prompt dialog initial sizing fixes (ticket 6b)
+Completed: prompt value collection and submission on Run Report (ticket 6c)
 
 ## Implementation Context
 

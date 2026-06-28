@@ -764,9 +764,13 @@ mod tests {
     }
 }
 
-impl super::PromptWidgetValidity for AkhDateTimePromptInput {
+ impl super::PromptWidgetValidity for AkhDateTimePromptInput {
     fn is_valid(&self) -> bool {
         self.is_valid()
+    }
+
+    fn value(&self) -> String {
+        self.value()
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {

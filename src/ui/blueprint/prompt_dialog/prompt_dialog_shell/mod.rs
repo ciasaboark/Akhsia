@@ -82,6 +82,10 @@ pub(crate) struct AkhPromptDialogShell {
     self_weak: Rc<RefCell<Option<*const Self>>>,
     /// Track content change callbacks to keep them alive
     content_change_callbacks: Rc<RefCell<Vec<glib::SignalHandlerId>>>,
+    /// Tracks variable names for each prompt widget
+    variable_names: Rc<RefCell<Vec<String>>>,
+    /// Stores references to all prompt widgets for value collection
+    prompt_widgets: Rc<RefCell<Vec<crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper>>>,
 }
 
 impl AkhPromptDialogShell {
@@ -98,12 +102,16 @@ impl AkhPromptDialogShell {
         window.set_child(Some(&content));
 
         let self_weak = Rc::new(RefCell::new(None));
+        let variable_names = Rc::new(RefCell::new(Vec::new()));
+        let prompt_widgets = Rc::new(RefCell::new(Vec::new()));
         Self {
             window,
             content,
             validity_state: Rc::new(RefCell::new(Vec::new())),
             self_weak,
             content_change_callbacks: Rc::new(RefCell::new(Vec::new())),
+            variable_names,
+            prompt_widgets,
         }
     }
 
@@ -154,65 +162,83 @@ impl AkhPromptDialogShell {
             *weak_ref = Some(self as *const Self);
         }
 
-        let widget_wrapper = match &prompt.data_type {
+        let (widget_wrapper, widget_ref) = match &prompt.data_type {
             PromptDataType::String(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::String(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
             PromptDataType::Number(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Number(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
             PromptDataType::Date(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::date_prompt_input::AkhDatePromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Date(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
             PromptDataType::Time(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::time_prompt_input::AkhTimePromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Time(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
             PromptDataType::DateTime(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::date_time_prompt_input::AkhDateTimePromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::DateTime(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
             PromptDataType::PredefinedValues(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::predefined_values_prompt_input::AkhPredefinedValuesPromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::PredefinedValues(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
-                widget.widget().clone()
+                (widget.widget().clone(), widget_ref)
             }
         };
 
         self.content.prompt_content_box().append(&widget_wrapper);
         self.update_run_report_sensitivity();
+        
+        // Track variable name for later value collection
+        {
+            let mut names = self.variable_names.borrow_mut();
+            names.push(prompt.variable_name.clone());
+        }
+        
+        // Store widget reference for later value collection
+        {
+            let mut widgets = self.prompt_widgets.borrow_mut();
+            widgets.push(widget_ref);
+        }
         
         // Reset window to natural size after widgets are loaded
         self.reset_window_to_natural_size();
@@ -282,14 +308,42 @@ impl AkhPromptDialogShell {
         self.set_run_report_sensitive(all_valid);
     }
 
+    /// Validates all prompt widgets.
+    fn validate_all_widgets(&self) -> bool {
+        self.validity_state.borrow().iter().all(|&v| v)
+    }
+
     /// Registers a callback for when the Run Report button is clicked.
     pub(crate) fn connect_run_callback<F: Fn(PromptRunResult) + 'static>(&self, callback: F) {
         let run_button = self.run_report_button().clone();
         let window_clone = self.window.clone();
+        let validity_state = self.validity_state.clone();
+        let variable_names = self.variable_names.clone();
+        let prompt_widgets = self.prompt_widgets.clone();
         
         run_button.connect_clicked(move |_| {
-            // For now, return empty values - the caller should collect values from widgets
-            callback(PromptRunResult::new());
+            // Validate all widgets before submission
+            let all_valid = validity_state.borrow().iter().all(|&v| v);
+            if !all_valid {
+                return;
+            }
+            
+            // Collect values from all prompt widgets
+            let mut result = PromptRunResult::new();
+            let var_names = variable_names.borrow().clone();
+            let widgets = prompt_widgets.borrow().clone();
+            
+            for (index, widget) in widgets.iter().enumerate() {
+                // Get the value from the widget
+                let text = widget.value();
+                // Get the variable name at this index
+                if index < var_names.len() {
+                    let var_name = var_names[index].clone();
+                    result.insert(var_name, text);
+                }
+            }
+            
+            callback(result);
             window_clone.close();
         });
     }
