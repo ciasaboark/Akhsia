@@ -9,7 +9,16 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 
-use crate::state::{PromptDataType, PromptPredefinedValuesConfig, PromptStringConfig, ReportPrompt};
+use crate::state::{PromptDataType, ReportPrompt};
+
+/// Tracks which prompt body presentation the shell is currently using.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PromptBodyLayoutMode {
+    /// Uses a natural-height body for small prompt counts.
+    Compact,
+    /// Uses a capped-height scroller for larger prompt counts.
+    Scrolling,
+}
 
 /// Private module containing the Blueprint-backed widget subclass.
 pub(crate) mod imp {
@@ -20,7 +29,17 @@ pub(crate) mod imp {
     #[template(file = "src/ui/blueprint/prompt_dialog/prompt_dialog_shell.blp")]
     pub struct AkhPromptDialogShellContent {
         #[template_child]
+        pub header_bar: TemplateChild<gtk::HeaderBar>,
+        #[template_child]
+        pub prompt_body_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub compact_prompt_container: TemplateChild<gtk::Box>,
+        #[template_child]
         pub prompt_content_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub prompt_scrolled_window: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub scrolling_prompt_content_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub run_report_button: TemplateChild<gtk::Button>,
     }
@@ -63,6 +82,26 @@ impl AkhPromptDialogShellContent {
         self.imp().prompt_content_box.as_ref()
     }
 
+    /// Returns the prompt dialog header bar.
+    pub(crate) fn header_bar(&self) -> &gtk::HeaderBar {
+        self.imp().header_bar.as_ref()
+    }
+
+    /// Returns the compact prompt body container.
+    pub(crate) fn compact_prompt_container(&self) -> &gtk::Box {
+        self.imp().compact_prompt_container.as_ref()
+    }
+
+    /// Returns the scrolling prompt body container.
+    pub(crate) fn prompt_scrolled_window(&self) -> &gtk::ScrolledWindow {
+        self.imp().prompt_scrolled_window.as_ref()
+    }
+
+    /// Returns the placeholder box used by the scrolling prompt body.
+    pub(crate) fn scrolling_prompt_content_box(&self) -> &gtk::Box {
+        self.imp().scrolling_prompt_content_box.as_ref()
+    }
+
     /// Returns the Run Report button.
     pub(crate) fn run_report_button(&self) -> &gtk::Button {
         self.imp().run_report_button.as_ref()
@@ -80,12 +119,12 @@ pub(crate) struct AkhPromptDialogShell {
     validity_state: Rc<RefCell<Vec<bool>>>,
     /// Weak reference to self for callbacks (using raw pointer for callback)
     self_weak: Rc<RefCell<Option<*const Self>>>,
-    /// Track content change callbacks to keep them alive
-    content_change_callbacks: Rc<RefCell<Vec<glib::SignalHandlerId>>>,
     /// Tracks variable names for each prompt widget
     variable_names: Rc<RefCell<Vec<String>>>,
     /// Stores references to all prompt widgets for value collection
     prompt_widgets: Rc<RefCell<Vec<crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper>>>,
+    /// Tracks whether the compact or scrolling body layout is active.
+    body_layout_mode: Rc<RefCell<PromptBodyLayoutMode>>,
 }
 
 impl AkhPromptDialogShell {
@@ -100,6 +139,10 @@ impl AkhPromptDialogShell {
 
         let content = AkhPromptDialogShellContent::new();
         window.set_child(Some(&content));
+        window.set_titlebar(Some(content.header_bar()));
+        window.set_default_width(800);
+        window.set_default_height(560);
+        window.set_size_request(720, -1);
 
         let self_weak = Rc::new(RefCell::new(None));
         let variable_names = Rc::new(RefCell::new(Vec::new()));
@@ -109,9 +152,9 @@ impl AkhPromptDialogShell {
             content,
             validity_state: Rc::new(RefCell::new(Vec::new())),
             self_weak,
-            content_change_callbacks: Rc::new(RefCell::new(Vec::new())),
             variable_names,
             prompt_widgets,
+            body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
         }
     }
 
@@ -127,7 +170,11 @@ impl AkhPromptDialogShell {
 
     /// Returns the placeholder box for dynamic prompt widgets.
     pub(crate) fn prompt_content_box(&self) -> &gtk::Box {
-        self.content.prompt_content_box()
+        if self.is_scrolling_layout() {
+            self.content.scrolling_prompt_content_box()
+        } else {
+            self.content.prompt_content_box()
+        }
     }
 
     /// Returns the Run Report button.
@@ -150,6 +197,36 @@ impl AkhPromptDialogShell {
         self.window.set_title(Some(title));
     }
 
+    /// Chooses the compact or scrolling body layout based on the prompt count.
+    pub(crate) fn configure_prompt_layout(&self, prompt_count: usize) {
+        let use_scrolling_layout = prompt_count > 4;
+        *self.body_layout_mode.borrow_mut() = if use_scrolling_layout {
+            PromptBodyLayoutMode::Scrolling
+        } else {
+            PromptBodyLayoutMode::Compact
+        };
+
+        self.content
+            .compact_prompt_container()
+            .set_visible(!use_scrolling_layout);
+        self.content
+            .prompt_scrolled_window()
+            .set_visible(use_scrolling_layout);
+
+        if use_scrolling_layout {
+            self.window.set_default_width(800);
+            self.window.set_default_height(560);
+        } else {
+            self.window.set_default_size(-1, -1);
+        }
+        self.window.queue_resize();
+    }
+
+    /// Returns whether the shell is currently using the scrolling body layout.
+    fn is_scrolling_layout(&self) -> bool {
+        matches!(*self.body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling)
+    }
+
     /// Creates and inserts a prompt widget for the given prompt type.
     pub(crate) fn load_prompt_widget(
         &self,
@@ -163,7 +240,7 @@ impl AkhPromptDialogShell {
         }
 
         let (widget_wrapper, widget_ref) = match &prompt.data_type {
-            PromptDataType::String(config) => {
+            PromptDataType::String(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -173,7 +250,7 @@ impl AkhPromptDialogShell {
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
             }
-            PromptDataType::Number(config) => {
+            PromptDataType::Number(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -183,7 +260,7 @@ impl AkhPromptDialogShell {
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
             }
-            PromptDataType::Date(config) => {
+            PromptDataType::Date(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::date_prompt_input::AkhDatePromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -193,7 +270,7 @@ impl AkhPromptDialogShell {
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
             }
-            PromptDataType::Time(config) => {
+            PromptDataType::Time(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::time_prompt_input::AkhTimePromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -203,7 +280,7 @@ impl AkhPromptDialogShell {
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
             }
-            PromptDataType::DateTime(config) => {
+            PromptDataType::DateTime(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::date_time_prompt_input::AkhDateTimePromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -213,7 +290,7 @@ impl AkhPromptDialogShell {
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
             }
-            PromptDataType::PredefinedValues(config) => {
+            PromptDataType::PredefinedValues(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::predefined_values_prompt_input::AkhPredefinedValuesPromptInput::from_prompt(
                     prompt,
                     current_value,
@@ -252,7 +329,6 @@ impl AkhPromptDialogShell {
     ) {
         let validity_state = self.validity_state.clone();
         let self_weak = self.self_weak.clone();
-        let variable_name = prompt.variable_name.clone();
         let widget_index = {
             let mut state = validity_state.borrow_mut();
             let index = state.len();
@@ -282,7 +358,6 @@ impl AkhPromptDialogShell {
     /// Attaches a content change handler to a prompt widget.
     fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
         let self_weak = self.self_weak.clone();
-        let content_change_callbacks = self.content_change_callbacks.clone();
 
         widget.connect_content_changed(move || {
             // Get self from weak reference and reset window size
@@ -298,7 +373,12 @@ impl AkhPromptDialogShell {
 
     /// Resets the window to its natural size.
     fn reset_window_to_natural_size(&self) {
-        self.window.set_default_size(-1, -1);
+        if self.is_scrolling_layout() {
+            self.window.set_default_width(800);
+            self.window.set_default_height(560);
+        } else {
+            self.window.set_default_size(-1, -1);
+        }
         self.window.queue_resize();
     }
 
@@ -350,10 +430,9 @@ impl AkhPromptDialogShell {
 
     /// Registers a callback for when the Cancel button is clicked.
     pub(crate) fn connect_cancel_callback<F: Fn() + 'static>(&self, callback: F) {
-        let window_clone = self.window.clone();
         self.window.connect_close_request(move |_| {
             callback();
-            glib::Propagation::Stop
+            glib::Propagation::Proceed
         });
     }
 }

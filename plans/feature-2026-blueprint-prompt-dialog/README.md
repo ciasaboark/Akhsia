@@ -136,3 +136,16 @@ Polish the runtime prompt window layout and make the Run Report action collect a
 - [x] `tickets/6a-add-prompt-widget-title-help-error-chrome.md`
 - [x] `tickets/6b-fix-prompt-dialog-initial-sizing.md`
 - [x] `tickets/6c-collect-and-submit-prompt-values-on-run-report.md`
+
+### Milestone 7: Fix prompt dialog dismissal behavior
+
+Make the runtime prompt window close correctly from the native window controls.
+
+- [x] `tickets/7a-allow-prompt-dialog-close-request-to-dismiss.md`
+
+### Milestone 8: Fix prompt dialog chrome and adaptive sizing
+
+Remove the duplicate OS window chrome and make the prompt body choose between a natural-height layout and a scrolling layout based on prompt count.
+
+- [x] `tickets/8a-use-real-window-titlebar-for-prompt-dialog.md`
+- [x] `tickets/8b-add-adaptive-prompt-body-scrolling.md`

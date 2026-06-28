@@ -20,6 +20,7 @@ pub(crate) fn show_prompt_runner_window(
     shell.set_title("Report Prompts");
     shell.window().set_transient_for(Some(parent));
     shell.window().set_modal(true);
+    shell.configure_prompt_layout(prompts.len());
 
     // Load all prompt widgets
     for prompt in &prompts {

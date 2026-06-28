@@ -5,8 +5,11 @@ template $AkhPromptDialogShellContent: Box {
     spacing: 0;
 
     HeaderBar header_bar {
+        show-title-buttons: true;
+        decoration-layout: "close";
+
         title-widget: Label {
-            label: _("Prompt");
+            label: _("Report Prompts");
             xalign: 0.5;
         };
 
@@ -19,26 +22,46 @@ template $AkhPromptDialogShellContent: Box {
         }
     }
 
-    ScrolledWindow {
+    Box prompt_body_box {
+        orientation: vertical;
+        spacing: 0;
         hexpand: true;
         vexpand: true;
-        hscrollbar-policy: automatic;
-        vscrollbar-policy: automatic;
+        margin-top: 24;
+        margin-bottom: 24;
+        margin-start: 24;
+        margin-end: 24;
+        width-request: 760;
 
-        Box {
+        Box compact_prompt_container {
             orientation: vertical;
             spacing: 18;
-            margin-top: 24;
-            margin-bottom: 24;
-            margin-start: 24;
-            margin-end: 24;
-            width-request: 600;
+            hexpand: true;
+            vexpand: false;
 
             Box prompt_content_box {
                 orientation: vertical;
                 spacing: 18;
                 hexpand: true;
-                vexpand: true;
+                vexpand: false;
+            }
+        }
+
+        ScrolledWindow prompt_scrolled_window {
+            visible: false;
+            hexpand: true;
+            vexpand: true;
+            hscrollbar-policy: automatic;
+            vscrollbar-policy: automatic;
+            min-content-height: 420;
+            max-content-height: 520;
+            propagate-natural-height: false;
+
+            Box scrolling_prompt_content_box {
+                orientation: vertical;
+                spacing: 18;
+                hexpand: true;
+                vexpand: false;
             }
         }
     }
