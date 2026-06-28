@@ -9,7 +9,7 @@ Startup checks: complete
 Default branch: main
 Feature branch: feature/2026-blueprint-prompt-dialog
 Started from: 158a802
-Completed: 57d430a (tickets 4a)
+Completed: f795de0 (tickets 4a, 4b)
 
 ## Implementation Context
 
@@ -115,7 +115,7 @@ Connect the prompt dialog shell to the runtime widgets, create the correct widge
 Address the review findings that remain in the runtime prompt flow.
 
 - [x] `tickets/4a-wire-prompt-shell-into-app.md`
-- [ ] `tickets/4b-reject-non-finite-number-input.md`
+- [x] `tickets/4b-reject-non-finite-number-input.md`
 
 ### Milestone 5: Resize the prompt dialog on content changes
 

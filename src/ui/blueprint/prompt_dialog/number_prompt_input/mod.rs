@@ -154,20 +154,34 @@ impl AkhNumberPromptInput {
     fn validation_message(&self) -> Option<String> {
         let text = self.value();
         let trimmed = text.trim();
+        
+        // First check if it parses at all
         let parsed = trimmed.parse::<f64>();
-        let error = match parsed {
-            Ok(value) if self.min_value.is_some_and(|min| value < min) => Some(format!(
-                "Value must be at least {}.",
-                self.min_value.unwrap_or_default()
-            )),
-            Ok(value) if self.max_value.is_some_and(|max| value > max) => Some(format!(
-                "Value must be no more than {}.",
-                self.max_value.unwrap_or_default()
-            )),
-            Ok(_) => None,
+        
+        match parsed {
+            Ok(value) => {
+                // Check for non-finite values (NaN, Infinity, -Infinity)
+                if !value.is_finite() {
+                    return Some(String::from("Value must be a finite number."));
+                }
+                
+                // Check min/max bounds
+                if self.min_value.is_some_and(|min| value < min) {
+                    return Some(format!(
+                        "Value must be at least {}.",
+                        self.min_value.unwrap_or_default()
+                    ));
+                }
+                if self.max_value.is_some_and(|max| value > max) {
+                    return Some(format!(
+                        "Value must be no more than {}.",
+                        self.max_value.unwrap_or_default()
+                    ));
+                }
+                None
+            }
             Err(_) => Some(String::from("Value must be a number.")),
-        };
-        error
+        }
     }
 
     /// Keeps the inline error label aligned with the current validation state.
@@ -400,6 +414,107 @@ mod tests {
         assert!(
             widget.is_valid(),
             "A value exactly at the maximum should be valid."
+        );
+    }
+
+    /// Verifies the number widget rejects NaN values.
+    #[gtk::test]
+    fn number_prompt_widget_rejects_nan() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: None,
+                max_value: None,
+            },
+            None,
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // NaN should be invalid
+        widget.set_text("NaN");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "NaN should be rejected as invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear for NaN."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Value must be a finite number.",
+            "The error message should indicate non-finite values are rejected."
+        );
+    }
+
+    /// Verifies the number widget rejects positive infinity.
+    #[gtk::test]
+    fn number_prompt_widget_rejects_positive_infinity() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: None,
+                max_value: None,
+            },
+            None,
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // Infinity should be invalid
+        widget.set_text("Infinity");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "Positive infinity should be rejected as invalid."
+        );
+    }
+
+    /// Verifies the number widget rejects negative infinity.
+    #[gtk::test]
+    fn number_prompt_widget_rejects_negative_infinity() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: None,
+                max_value: None,
+            },
+            None,
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // -Infinity should be invalid
+        widget.set_text("-Infinity");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "Negative infinity should be rejected as invalid."
         );
     }
 }

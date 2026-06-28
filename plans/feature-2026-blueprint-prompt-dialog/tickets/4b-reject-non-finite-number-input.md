@@ -18,7 +18,7 @@ Make the number prompt widget reject non-finite floating-point values such as `N
 
 ## Checklist
 
-- [ ] `NaN` is rejected by the number prompt widget.
-- [ ] Positive infinity is rejected by the number prompt widget.
-- [ ] Negative infinity is rejected by the number prompt widget.
-- [ ] Finite numeric values continue to follow the configured min/max bounds.
+- [x] `NaN` is rejected by the number prompt widget.
+- [x] Positive infinity is rejected by the number prompt widget.
+- [x] Negative infinity is rejected by the number prompt widget.
+- [x] Finite numeric values continue to follow the configured min/max bounds.
