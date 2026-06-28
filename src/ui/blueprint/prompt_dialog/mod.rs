@@ -11,6 +11,8 @@ pub(crate) mod time_prompt_input;
 pub(crate) mod date_time_prompt_input;
 pub(crate) mod predefined_values_prompt_input;
 
+pub(crate) use prompt_dialog_shell::AkhPromptDialogShell;
+
 /// Trait for prompt widgets that can report validity.
 pub(crate) trait PromptWidgetValidity {
     /// Returns whether the widget's current value is valid.

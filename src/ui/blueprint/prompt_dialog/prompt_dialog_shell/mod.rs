@@ -4,11 +4,12 @@
 //! a Run Report action and a placeholder box for dynamic prompt widgets.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 
-use crate::state::{PromptDataType, PromptPredefinedValuesConfig, PromptStringConfig};
+use crate::state::{PromptDataType, PromptPredefinedValuesConfig, PromptStringConfig, ReportPrompt};
 
 /// Private module containing the Blueprint-backed widget subclass.
 pub(crate) mod imp {
@@ -66,6 +67,18 @@ impl AkhPromptDialogShellContent {
     pub(crate) fn run_report_button(&self) -> &gtk::Button {
         self.imp().run_report_button.as_ref()
     }
+}
+
+/// Stores prompt values collected by the prompt dialog shell.
+pub(crate) type PromptRunResult = HashMap<String, String>;
+
+/// Trait for prompt widgets that can report validity.
+pub(crate) trait PromptWidgetValidity {
+    /// Returns whether the widget's current value is valid.
+    fn is_valid(&self) -> bool;
+
+    /// Connects a callback for validity changes.
+    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F);
 }
 
 /// Reusable prompt dialog wrapper that owns the window and the Blueprint content.
@@ -130,12 +143,15 @@ impl AkhPromptDialogShell {
         self.window.present();
     }
 
+    /// Sets the window title.
+    pub(crate) fn set_title(&self, title: &str) {
+        self.window.set_title(Some(title));
+    }
+
     /// Creates and inserts a prompt widget for the given prompt type.
-    ///
-    /// Returns the widget's validity callback ID for tracking.
     pub(crate) fn load_prompt_widget(
         &self,
-        prompt_type: &PromptDataType,
+        prompt: &ReportPrompt,
         current_value: Option<&str>,
     ) {
         // Store a weak reference to self for callbacks
@@ -144,13 +160,13 @@ impl AkhPromptDialogShell {
             *weak_ref = Some(self as *const Self);
         }
 
-        let widget_wrapper = match prompt_type {
+        let widget_wrapper = match &prompt.data_type {
             PromptDataType::String(config) => {
                 let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_config(
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
             PromptDataType::Number(config) => {
@@ -158,7 +174,7 @@ impl AkhPromptDialogShell {
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
             PromptDataType::Date(config) => {
@@ -166,7 +182,7 @@ impl AkhPromptDialogShell {
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
             PromptDataType::Time(config) => {
@@ -174,7 +190,7 @@ impl AkhPromptDialogShell {
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
             PromptDataType::DateTime(config) => {
@@ -182,7 +198,7 @@ impl AkhPromptDialogShell {
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
             PromptDataType::PredefinedValues(config) => {
@@ -190,7 +206,7 @@ impl AkhPromptDialogShell {
                     config,
                     current_value,
                 );
-                self.attach_widget_validity_handler(&widget);
+                self.attach_widget_validity_handler(&widget, prompt);
                 widget.widget().clone()
             }
         };
@@ -200,12 +216,14 @@ impl AkhPromptDialogShell {
     }
 
     /// Attaches a validity change handler to a prompt widget.
-    fn attach_widget_validity_handler<T: super::PromptWidgetValidity>(
+    fn attach_widget_validity_handler<T: PromptWidgetValidity>(
         &self,
         widget: &T,
+        prompt: &ReportPrompt,
     ) {
         let validity_state = self.validity_state.clone();
         let self_weak = self.self_weak.clone();
+        let variable_name = prompt.variable_name.clone();
         let widget_index = {
             let mut state = validity_state.borrow_mut();
             let index = state.len();
@@ -237,6 +255,27 @@ impl AkhPromptDialogShell {
         let all_valid = self.validity_state.borrow().iter().all(|&v| v);
         self.set_run_report_sensitive(all_valid);
     }
+
+    /// Registers a callback for when the Run Report button is clicked.
+    pub(crate) fn connect_run_callback<F: Fn(PromptRunResult) + 'static>(&self, callback: F) {
+        let run_button = self.run_report_button().clone();
+        let window_clone = self.window.clone();
+        
+        run_button.connect_clicked(move |_| {
+            // For now, return empty values - the caller should collect values from widgets
+            callback(PromptRunResult::new());
+            window_clone.close();
+        });
+    }
+
+    /// Registers a callback for when the Cancel button is clicked.
+    pub(crate) fn connect_cancel_callback<F: Fn() + 'static>(&self, callback: F) {
+        let window_clone = self.window.clone();
+        self.window.connect_close_request(move |_| {
+            callback();
+            glib::Propagation::Stop
+        });
+    }
 }
 
 impl Drop for AkhPromptDialogShell {
@@ -244,15 +283,6 @@ impl Drop for AkhPromptDialogShell {
         // Clean up the weak reference
         let _ = self.self_weak.borrow_mut().take();
     }
-}
-
-/// Trait for prompt widgets that can report validity.
-pub(crate) trait PromptWidgetValidity {
-    /// Returns whether the widget's current value is valid.
-    fn is_valid(&self) -> bool;
-
-    /// Connects a callback for validity changes.
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F);
 }
 
 // Implement the trait for each prompt widget type

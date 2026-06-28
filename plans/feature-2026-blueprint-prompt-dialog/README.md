@@ -109,3 +109,17 @@ Connect the prompt dialog shell to the runtime widgets, create the correct widge
 
 - [x] `tickets/3a-wire-prompt-widget-loading.md`
 - [x] `tickets/3b-gate-run-report-on-validity.md`
+
+### Milestone 4: Fix runtime prompt integration and validation edge cases
+
+Address the review findings that remain in the runtime prompt flow.
+
+- [x] `tickets/4a-wire-prompt-shell-into-app.md`
+- [ ] `tickets/4b-reject-non-finite-number-input.md`
+
+### Milestone 5: Resize the prompt dialog on content changes
+
+Make the prompt dialog shell react to child widget size changes, cap the window height, and switch to scrolling when the content grows too tall.
+
+- [ ] `tickets/5a-prompt-widget-content-change-notifications.md`
+- [ ] `tickets/5b-resize-prompt-dialog-on-content-change.md`

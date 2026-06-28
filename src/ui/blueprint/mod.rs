@@ -10,3 +10,5 @@ pub(crate) mod manage_connections;
 pub(crate) mod rename_item_dialog;
 pub(crate) mod export_dialog;
 pub(crate) mod prompt_dialog;
+
+pub(crate) use prompt_dialog::AkhPromptDialogShell;
