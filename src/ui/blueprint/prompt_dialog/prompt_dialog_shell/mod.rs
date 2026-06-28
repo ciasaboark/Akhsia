@@ -295,7 +295,9 @@ impl AkhPromptDialogShell {
             }
         };
 
-        self.content.prompt_content_box().append(&widget_wrapper);
+        // Route the widget into the active body container so compact and
+        // scrolling layouts both receive the same prompt set.
+        self.prompt_content_box().append(&widget_wrapper);
         
         // Track variable name for later value collection
         {
