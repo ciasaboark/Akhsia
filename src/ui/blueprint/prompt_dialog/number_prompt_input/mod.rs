@@ -1,0 +1,277 @@
+//! Blueprint-backed runtime input widget for number prompts.
+//!
+//! The widget owns numeric parsing and min/max validation, and it reports its
+//! raw text value plus validity back to the prompt shell.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+
+use crate::state::PromptNumberConfig;
+
+/// Private module containing the Blueprint-backed widget subclass.
+pub(crate) mod imp {
+    use super::*;
+
+    /// Private Blueprint-backed widget holding the number prompt input layout.
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "src/ui/blueprint/prompt_dialog/number_prompt_input/number_prompt_input.blp")]
+    pub struct AkhNumberPromptInputContent {
+        #[template_child]
+        pub prompt_value_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub prompt_error_label: TemplateChild<gtk::Label>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhNumberPromptInputContent {
+        const NAME: &'static str = "AkhNumberPromptInputContent";
+        type Type = super::AkhNumberPromptInputContent;
+        type ParentType = gtk::Box;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for AkhNumberPromptInputContent {}
+    impl WidgetImpl for AkhNumberPromptInputContent {}
+    impl BoxImpl for AkhNumberPromptInputContent {}
+}
+
+glib::wrapper! {
+    /// Blueprint-backed content widget for number prompt input.
+    pub struct AkhNumberPromptInputContent(ObjectSubclass<imp::AkhNumberPromptInputContent>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AkhNumberPromptInputContent {
+    /// Creates a new content widget backed by the Blueprint template.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+}
+
+/// Reusable runtime input widget for number prompts.
+#[derive(Clone)]
+pub(crate) struct AkhNumberPromptInput {
+    content: AkhNumberPromptInputContent,
+    min_value: Option<f64>,
+    max_value: Option<f64>,
+    value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
+    validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+}
+
+impl AkhNumberPromptInput {
+    /// Constructs a new number prompt input widget from the supplied config.
+    pub(crate) fn from_config(config: &PromptNumberConfig, current_value: Option<&str>) -> Self {
+        let content = AkhNumberPromptInputContent::new();
+        let input = Self {
+            content,
+            min_value: config
+                .min_value
+                .as_deref()
+                .and_then(|value| value.trim().parse::<f64>().ok()),
+            max_value: config
+                .max_value
+                .as_deref()
+                .and_then(|value| value.trim().parse::<f64>().ok()),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        input.set_text(
+            current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()),
+        );
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Returns the underlying GTK widget.
+    pub(crate) fn widget(&self) -> &gtk::Box {
+        self.content.as_ref()
+    }
+
+    /// Returns the underlying Blueprint-backed content widget.
+    pub(crate) fn content(&self) -> &AkhNumberPromptInputContent {
+        &self.content
+    }
+
+    /// Returns the current raw text value from the entry.
+    pub(crate) fn value(&self) -> String {
+        self.content.imp().prompt_value_entry.text().to_string()
+    }
+
+    /// Returns whether the current numeric value satisfies the configured rules.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.validation_message().is_none()
+    }
+
+    /// Connects a listener for raw numeric text changes.
+    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+        self.value_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_value_changed();
+    }
+
+    /// Connects a listener for validity changes.
+    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.validity_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_validity_changed();
+    }
+
+    /// Sets the raw text shown by the entry.
+    pub(crate) fn set_text(&self, text: &str) {
+        self.content.imp().prompt_value_entry.set_text(text);
+        self.sync_validation_feedback();
+    }
+
+    /// Emits the current value to every registered listener.
+    pub(crate) fn emit_value_changed(&self) {
+        let value = self.value();
+        for callback in self.value_changed_callbacks.borrow().iter() {
+            callback(value.clone());
+        }
+    }
+
+    /// Emits the current validity state to every registered listener.
+    pub(crate) fn emit_validity_changed(&self) {
+        let is_valid = self.is_valid();
+        for callback in self.validity_changed_callbacks.borrow().iter() {
+            callback(is_valid);
+        }
+    }
+
+    /// Returns the inline validation message for the current text, if any.
+    fn validation_message(&self) -> Option<String> {
+        let text = self.value();
+        let trimmed = text.trim();
+        let parsed = trimmed.parse::<f64>();
+        let error = match parsed {
+            Ok(value) if self.min_value.is_some_and(|min| value < min) => Some(format!(
+                "Value must be at least {}.",
+                self.min_value.unwrap_or_default()
+            )),
+            Ok(value) if self.max_value.is_some_and(|max| value > max) => Some(format!(
+                "Value must be no more than {}.",
+                self.max_value.unwrap_or_default()
+            )),
+            Ok(_) => None,
+            Err(_) => Some(String::from("Value must be a number.")),
+        };
+        error
+    }
+
+    /// Keeps the inline error label aligned with the current validation state.
+    fn sync_validation_feedback(&self) {
+        let message = self.validation_message();
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_visible(message.is_some());
+        self.content
+            .imp()
+            .prompt_error_label
+            .set_text(message.as_deref().unwrap_or(""));
+        self.emit_value_changed();
+        self.emit_validity_changed();
+    }
+
+    /// Installs internal listeners that keep the widget state synchronized.
+    fn install_internal_handlers(&self) {
+        let input = self.clone();
+        self.content
+            .imp()
+            .prompt_value_entry
+            .connect_changed(move |_| input.sync_validation_feedback());
+        self.sync_validation_feedback();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Verifies the number widget defaults to the supplied config value and starts valid.
+    #[gtk::test]
+    fn number_prompt_widget_uses_the_config_default_and_starts_valid() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: Some(String::from("42")),
+                min_value: Some(String::from("1")),
+                max_value: Some(String::from("99")),
+            },
+            None,
+        );
+
+        assert_eq!(
+            widget.value(),
+            "42",
+            "The widget should use the config default when no current value is supplied."
+        );
+        assert!(
+            widget.is_valid(),
+            "The default numeric value should satisfy the configured bounds."
+        );
+    }
+
+    /// Verifies the number widget reports validation changes when the value is not numeric.
+    #[gtk::test]
+    fn number_prompt_widget_reports_parse_validation_changes() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: Some(String::from("3")),
+                max_value: Some(String::from("8")),
+            },
+            Some("5"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[true],
+            "Connecting the listener should immediately report the current valid state."
+        );
+
+        widget.set_text("abc");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(false),
+            "Non-numeric values should mark the widget invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+
+        widget.set_text("7");
+        assert_eq!(
+            states.borrow().last().copied(),
+            Some(true),
+            "Numeric values inside the bounds should mark the widget valid again."
+        );
+        assert!(
+            !widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should hide once the widget becomes valid."
+        );
+    }
+}
