@@ -22,6 +22,10 @@ pub(crate) mod imp {
     )]
     pub struct AkhPredefinedValuesPromptInputContent {
         #[template_child]
+        pub prompt_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub prompt_help_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub prompt_value_dropdown: TemplateChild<gtk::DropDown>,
         #[template_child]
         pub prompt_error_label: TemplateChild<gtk::Label>,
@@ -68,6 +72,7 @@ pub(crate) struct AkhPredefinedValuesPromptInput {
     values: Vec<String>,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+    content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
 }
 
 impl AkhPredefinedValuesPromptInput {
@@ -88,7 +93,41 @@ impl AkhPredefinedValuesPromptInput {
             values: config.values.clone(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
+        input.select_initial_value(current_value);
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Constructs a new predefined-values prompt input widget with prompt metadata.
+    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+        let config = match &prompt.data_type {
+            crate::state::PromptDataType::PredefinedValues(c) => c,
+            _ => panic!("Expected PredefinedValues prompt type"),
+        };
+        let content = AkhPredefinedValuesPromptInputContent::new();
+        let model = gtk::StringList::new(&[]);
+        for value in &config.values {
+            model.append(value);
+        }
+        content.imp().prompt_value_dropdown.set_model(Some(&model));
+
+        let input = Self {
+            content,
+            values: config.values.clone(),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        // Set title and help text
+        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        if let Some(help_text) = &prompt.help_text {
+            input.content.imp().prompt_help_label.set_text(help_text);
+            input.content.imp().prompt_help_label.set_visible(true);
+        } else {
+            input.content.imp().prompt_help_label.set_visible(false);
+        }
         input.select_initial_value(current_value);
         input.install_internal_handlers();
         input
@@ -130,6 +169,14 @@ impl AkhPredefinedValuesPromptInput {
         self.emit_validity_changed();
     }
 
+    /// Connects a listener for content changes.
+    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.content_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_content_changed();
+    }
+
     /// Emits the current value to every registered listener.
     pub(crate) fn emit_value_changed(&self) {
         let value = self.value();
@@ -143,6 +190,13 @@ impl AkhPredefinedValuesPromptInput {
         let is_valid = self.is_valid();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
+        }
+    }
+
+    /// Emits the current content change to every registered listener.
+    pub(crate) fn emit_content_changed(&self) {
+        for callback in self.content_changed_callbacks.borrow().iter() {
+            callback();
         }
     }
 
@@ -170,6 +224,7 @@ impl AkhPredefinedValuesPromptInput {
             .set_text(message.as_deref().unwrap_or(""));
         self.emit_value_changed();
         self.emit_validity_changed();
+        self.emit_content_changed();
     }
 
     /// Installs internal listeners that keep the widget state synchronized.
@@ -215,6 +270,10 @@ impl super::PromptWidgetValidity for AkhPredefinedValuesPromptInput {
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
         self.connect_validity_changed(callback)
+    }
+
+    fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.connect_content_changed(callback)
     }
 }
 

@@ -10,6 +10,9 @@ Default branch: main
 Feature branch: feature/2026-blueprint-prompt-dialog
 Started from: 158a802
 Completed: f795de0 (tickets 4a, 4b)
+Completed: content-change notifications for all prompt widget types (ticket 5a)
+Completed: prompt dialog shell with scrolling and resize on content change (ticket 5b)
+Completed: title, help, and error chrome for all prompt widget types (ticket 6a)
 
 ## Implementation Context
 
@@ -121,5 +124,13 @@ Address the review findings that remain in the runtime prompt flow.
 
 Make the prompt dialog shell react to child widget size changes, cap the window height, and switch to scrolling when the content grows too tall.
 
-- [ ] `tickets/5a-prompt-widget-content-change-notifications.md`
-- [ ] `tickets/5b-resize-prompt-dialog-on-content-change.md`
+- [x] `tickets/5a-prompt-widget-content-change-notifications.md`
+- [x] `tickets/5b-resize-prompt-dialog-on-content-change.md`
+
+### Milestone 6: Finish prompt dialog presentation and submission
+
+Polish the runtime prompt window layout and make the Run Report action collect and submit the actual prompt values.
+
+- [ ] `tickets/6a-add-prompt-widget-title-help-error-chrome.md`
+- [ ] `tickets/6b-fix-prompt-dialog-initial-sizing.md`
+- [ ] `tickets/6c-collect-and-submit-prompt-values-on-run-report.md`

@@ -19,19 +19,26 @@ template $AkhPromptDialogShellContent: Box {
         }
     }
 
-    Box {
-        orientation: vertical;
-        spacing: 18;
-        margin-top: 24;
-        margin-bottom: 24;
-        margin-start: 24;
-        margin-end: 24;
+    ScrolledWindow {
+        hexpand: true;
+        vexpand: true;
+        hscrollbar-policy: automatic;
+        vscrollbar-policy: automatic;
 
-        Box prompt_content_box {
+        Box {
             orientation: vertical;
             spacing: 18;
-            hexpand: true;
-            vexpand: true;
+            margin-top: 24;
+            margin-bottom: 24;
+            margin-start: 24;
+            margin-end: 24;
+
+            Box prompt_content_box {
+                orientation: vertical;
+                spacing: 18;
+                hexpand: true;
+                vexpand: true;
+            }
         }
     }
 }

@@ -96,7 +96,7 @@
       }
     ],
     "name": "anyhow",
-    "version": "1.0.102"
+    "version": "1.0.103"
   },
   {
     "license": "Apache-2.0 WITH LLVM-exception",
@@ -1728,7 +1728,7 @@
       }
     ],
     "name": "js-sys",
-    "version": "0.3.102"
+    "version": "0.3.103"
   },
   {
     "license": "Apache-2.0 OR MIT",
@@ -1996,7 +1996,7 @@
       }
     ],
     "name": "memmap2",
-    "version": "0.9.10"
+    "version": "0.9.11"
   },
   {
     "license": "MIT",
@@ -2689,7 +2689,7 @@
       }
     ],
     "name": "quote",
-    "version": "1.0.45"
+    "version": "1.0.46"
   },
   {
     "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
@@ -3826,7 +3826,7 @@
       }
     ],
     "name": "uuid",
-    "version": "1.23.3"
+    "version": "1.23.4"
   },
   {
     "license": "BSD-2-Clause",
@@ -3925,7 +3925,7 @@
       }
     ],
     "name": "wasm-bindgen",
-    "version": "0.2.125"
+    "version": "0.2.126"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3936,7 +3936,7 @@
       }
     ],
     "name": "wasm-bindgen-futures",
-    "version": "0.4.75"
+    "version": "0.4.76"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3947,7 +3947,7 @@
       }
     ],
     "name": "wasm-bindgen-macro",
-    "version": "0.2.125"
+    "version": "0.2.126"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3958,7 +3958,7 @@
       }
     ],
     "name": "wasm-bindgen-macro-support",
-    "version": "0.2.125"
+    "version": "0.2.126"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3969,7 +3969,7 @@
       }
     ],
     "name": "wasm-bindgen-shared",
-    "version": "0.2.125"
+    "version": "0.2.126"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3980,7 +3980,7 @@
       }
     ],
     "name": "web-sys",
-    "version": "0.3.102"
+    "version": "0.3.103"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -4409,7 +4409,7 @@
       }
     ],
     "name": "zlib-rs",
-    "version": "0.6.3"
+    "version": "0.6.4"
   },
   {
     "license": "MIT",

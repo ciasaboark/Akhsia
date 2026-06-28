@@ -72,15 +72,6 @@ impl AkhPromptDialogShellContent {
 /// Stores prompt values collected by the prompt dialog shell.
 pub(crate) type PromptRunResult = HashMap<String, String>;
 
-/// Trait for prompt widgets that can report validity.
-pub(crate) trait PromptWidgetValidity {
-    /// Returns whether the widget's current value is valid.
-    fn is_valid(&self) -> bool;
-
-    /// Connects a callback for validity changes.
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F);
-}
-
 /// Reusable prompt dialog wrapper that owns the window and the Blueprint content.
 pub(crate) struct AkhPromptDialogShell {
     window: gtk::Window,
@@ -89,6 +80,8 @@ pub(crate) struct AkhPromptDialogShell {
     validity_state: Rc<RefCell<Vec<bool>>>,
     /// Weak reference to self for callbacks (using raw pointer for callback)
     self_weak: Rc<RefCell<Option<*const Self>>>,
+    /// Track content change callbacks to keep them alive
+    content_change_callbacks: Rc<RefCell<Vec<glib::SignalHandlerId>>>,
 }
 
 impl AkhPromptDialogShell {
@@ -110,6 +103,7 @@ impl AkhPromptDialogShell {
             content,
             validity_state: Rc::new(RefCell::new(Vec::new())),
             self_weak,
+            content_change_callbacks: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -162,61 +156,70 @@ impl AkhPromptDialogShell {
 
         let widget_wrapper = match &prompt.data_type {
             PromptDataType::String(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
             PromptDataType::Number(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
             PromptDataType::Date(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::date_prompt_input::AkhDatePromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::date_prompt_input::AkhDatePromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
             PromptDataType::Time(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::time_prompt_input::AkhTimePromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::time_prompt_input::AkhTimePromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
             PromptDataType::DateTime(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::date_time_prompt_input::AkhDateTimePromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::date_time_prompt_input::AkhDateTimePromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
             PromptDataType::PredefinedValues(config) => {
-                let widget = crate::ui::blueprint::prompt_dialog::predefined_values_prompt_input::AkhPredefinedValuesPromptInput::from_config(
-                    config,
+                let widget = crate::ui::blueprint::prompt_dialog::predefined_values_prompt_input::AkhPredefinedValuesPromptInput::from_prompt(
+                    prompt,
                     current_value,
                 );
                 self.attach_widget_validity_handler(&widget, prompt);
+                self.attach_widget_content_change_handler(&widget);
                 widget.widget().clone()
             }
         };
 
         self.content.prompt_content_box().append(&widget_wrapper);
         self.update_run_report_sensitivity();
+        
+        // Reset window to natural size after widgets are loaded
+        self.reset_window_to_natural_size();
     }
 
     /// Attaches a validity change handler to a prompt widget.
-    fn attach_widget_validity_handler<T: PromptWidgetValidity>(
+    fn attach_widget_validity_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(
         &self,
         widget: &T,
         prompt: &ReportPrompt,
@@ -248,6 +251,29 @@ impl AkhPromptDialogShell {
                 }
             }
         });
+    }
+
+    /// Attaches a content change handler to a prompt widget.
+    fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
+        let self_weak = self.self_weak.clone();
+        let content_change_callbacks = self.content_change_callbacks.clone();
+
+        widget.connect_content_changed(move || {
+            // Get self from weak reference and reset window size
+            if let Some(shell_ptr) = self_weak.borrow().as_ref().copied() {
+                // SAFETY: We're in a callback that's only called while self is alive
+                // and we're holding a strong reference to self via the closure
+                unsafe {
+                    (*shell_ptr).reset_window_to_natural_size();
+                }
+            }
+        });
+    }
+
+    /// Resets the window to its natural size.
+    fn reset_window_to_natural_size(&self) {
+        self.window.set_default_size(-1, -1);
+        self.window.queue_resize();
     }
 
     /// Updates the Run Report button sensitivity based on all widget validity.
@@ -282,67 +308,6 @@ impl Drop for AkhPromptDialogShell {
     fn drop(&mut self) {
         // Clean up the weak reference
         let _ = self.self_weak.borrow_mut().take();
-    }
-}
-
-// Implement the trait for each prompt widget type
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
-    }
-}
-
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
-    }
-}
-
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::date_prompt_input::AkhDatePromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
-    }
-}
-
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::time_prompt_input::AkhTimePromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
-    }
-}
-
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::date_time_prompt_input::AkhDateTimePromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
-    }
-}
-
-impl PromptWidgetValidity for crate::ui::blueprint::prompt_dialog::predefined_values_prompt_input::AkhPredefinedValuesPromptInput {
-    fn is_valid(&self) -> bool {
-        self.is_valid()
-    }
-
-    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
     }
 }
 

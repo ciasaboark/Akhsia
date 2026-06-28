@@ -20,6 +20,10 @@ pub(crate) mod imp {
     #[template(file = "src/ui/blueprint/prompt_dialog/time_prompt_input/time_prompt_input.blp")]
     pub struct AkhTimePromptInputContent {
         #[template_child]
+        pub prompt_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub prompt_help_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub prompt_value_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub time_popover_button: TemplateChild<gtk::Button>,
@@ -68,6 +72,7 @@ pub(crate) struct AkhTimePromptInput {
     time_format: String,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+    content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
 }
 
 impl AkhTimePromptInput {
@@ -79,7 +84,41 @@ impl AkhTimePromptInput {
             time_format: config.time_format.clone(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
+        input.set_text(
+            current_value
+                .map(str::to_string)
+                .or_else(|| optional_trimmed_text(config.default_value.as_deref().unwrap_or_default()))
+                .unwrap_or_default()
+                .as_str(),
+        );
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Constructs a new time prompt input widget with prompt metadata.
+    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+        let config = match &prompt.data_type {
+            crate::state::PromptDataType::Time(c) => c,
+            _ => panic!("Expected Time prompt type"),
+        };
+        let content = AkhTimePromptInputContent::new();
+        let input = Self {
+            content,
+            time_format: config.time_format.clone(),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        // Set title and help text
+        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        if let Some(help_text) = &prompt.help_text {
+            input.content.imp().prompt_help_label.set_text(help_text);
+            input.content.imp().prompt_help_label.set_visible(true);
+        } else {
+            input.content.imp().prompt_help_label.set_visible(false);
+        }
         input.set_text(
             current_value
                 .map(str::to_string)
@@ -127,6 +166,14 @@ impl AkhTimePromptInput {
         self.emit_validity_changed();
     }
 
+    /// Connects a listener for content changes.
+    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.content_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_content_changed();
+    }
+
     /// Sets the raw text shown by the entry.
     pub(crate) fn set_text(&self, text: &str) {
         self.content.imp().prompt_value_entry.set_text(text);
@@ -146,6 +193,13 @@ impl AkhTimePromptInput {
         let is_valid = self.is_valid();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
+        }
+    }
+
+    /// Emits the current content change to every registered listener.
+    pub(crate) fn emit_content_changed(&self) {
+        for callback in self.content_changed_callbacks.borrow().iter() {
+            callback();
         }
     }
 
@@ -184,6 +238,7 @@ impl AkhTimePromptInput {
             .set_sensitive(validate_time_format(&self.time_format()).is_ok());
         self.emit_value_changed();
         self.emit_validity_changed();
+        self.emit_content_changed();
     }
 
     /// Installs internal listeners that keep the widget state synchronized.
@@ -831,5 +886,9 @@ impl super::PromptWidgetValidity for AkhTimePromptInput {
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
         self.connect_validity_changed(callback)
+    }
+
+    fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.connect_content_changed(callback)
     }
 }

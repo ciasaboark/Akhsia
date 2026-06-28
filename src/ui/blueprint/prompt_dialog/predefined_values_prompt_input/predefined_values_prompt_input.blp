@@ -5,6 +5,18 @@ template $AkhPredefinedValuesPromptInputContent: Box {
     spacing: 8;
     width-request: 420;
 
+    Label prompt_title_label {
+        xalign: 0.0;
+        styles ["title-4"]
+    }
+
+    Label prompt_help_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["dimmed"]
+    }
+
     DropDown prompt_value_dropdown {
         hexpand: true;
     }
@@ -13,8 +25,6 @@ template $AkhPredefinedValuesPromptInputContent: Box {
         visible: false;
         wrap: true;
         xalign: 0.0;
-        styles [
-            "error",
-        ]
+        styles ["error"]
     }
 }

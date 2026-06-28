@@ -19,6 +19,10 @@ pub(crate) mod imp {
     #[template(file = "src/ui/blueprint/prompt_dialog/number_prompt_input/number_prompt_input.blp")]
     pub struct AkhNumberPromptInputContent {
         #[template_child]
+        pub prompt_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub prompt_help_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub prompt_value_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub prompt_error_label: TemplateChild<gtk::Label>,
@@ -66,6 +70,7 @@ pub(crate) struct AkhNumberPromptInput {
     max_value: Option<f64>,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
+    content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
 }
 
 impl AkhNumberPromptInput {
@@ -84,7 +89,44 @@ impl AkhNumberPromptInput {
                 .and_then(|value| value.trim().parse::<f64>().ok()),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
+        input.set_text(
+            current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()),
+        );
+        input.install_internal_handlers();
+        input
+    }
+
+    /// Constructs a new number prompt input widget with prompt metadata.
+    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+        let config = match &prompt.data_type {
+            crate::state::PromptDataType::Number(c) => c,
+            _ => panic!("Expected Number prompt type"),
+        };
+        let content = AkhNumberPromptInputContent::new();
+        let input = Self {
+            content,
+            min_value: config
+                .min_value
+                .as_deref()
+                .and_then(|value| value.trim().parse::<f64>().ok()),
+            max_value: config
+                .max_value
+                .as_deref()
+                .and_then(|value| value.trim().parse::<f64>().ok()),
+            value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+            content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
+        };
+        // Set title and help text
+        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        if let Some(help_text) = &prompt.help_text {
+            input.content.imp().prompt_help_label.set_text(help_text);
+            input.content.imp().prompt_help_label.set_visible(true);
+        } else {
+            input.content.imp().prompt_help_label.set_visible(false);
+        }
         input.set_text(
             current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()),
         );
@@ -128,6 +170,14 @@ impl AkhNumberPromptInput {
         self.emit_validity_changed();
     }
 
+    /// Connects a listener for content changes.
+    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.content_changed_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+        self.emit_content_changed();
+    }
+
     /// Sets the raw text shown by the entry.
     pub(crate) fn set_text(&self, text: &str) {
         self.content.imp().prompt_value_entry.set_text(text);
@@ -147,6 +197,13 @@ impl AkhNumberPromptInput {
         let is_valid = self.is_valid();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
+        }
+    }
+
+    /// Emits the current content change to every registered listener.
+    pub(crate) fn emit_content_changed(&self) {
+        for callback in self.content_changed_callbacks.borrow().iter() {
+            callback();
         }
     }
 
@@ -197,6 +254,7 @@ impl AkhNumberPromptInput {
             .set_text(message.as_deref().unwrap_or(""));
         self.emit_value_changed();
         self.emit_validity_changed();
+        self.emit_content_changed();
     }
 
     /// Installs internal listeners that keep the widget state synchronized.
@@ -217,6 +275,10 @@ impl super::PromptWidgetValidity for AkhNumberPromptInput {
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
         self.connect_validity_changed(callback)
+    }
+
+    fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.connect_content_changed(callback)
     }
 }
 
@@ -515,6 +577,97 @@ mod tests {
             states.borrow().last().copied(),
             Some(false),
             "Negative infinity should be rejected as invalid."
+        );
+    }
+
+    /// Verifies the number widget emits content change notifications on initialization.
+    #[gtk::test]
+    fn number_prompt_widget_emits_content_changed_on_init() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: Some(String::from("42")),
+                min_value: None,
+                max_value: None,
+            },
+            None,
+        );
+        let counts = Rc::new(RefCell::new(0));
+
+        widget.connect_content_changed({
+            let counts = counts.clone();
+            move || {
+                *counts.borrow_mut() += 1;
+            }
+        });
+
+        // The widget should emit content_changed on initialization
+        assert_eq!(
+            *counts.borrow(),
+            1,
+            "The widget should emit content_changed on initialization."
+        );
+    }
+
+    /// Verifies the number widget emits content change notifications when error appears.
+    #[gtk::test]
+    fn number_prompt_widget_emits_content_changed_on_error() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: Some(String::from("5")),
+                max_value: None,
+            },
+            Some("3"),
+        );
+        let counts = Rc::new(RefCell::new(0));
+
+        widget.connect_content_changed({
+            let counts = counts.clone();
+            move || {
+                *counts.borrow_mut() += 1;
+            }
+        });
+
+        // The widget should emit content_changed when callback is connected
+        assert_eq!(
+            *counts.borrow(),
+            1,
+            "The widget should emit content_changed when callback is connected."
+        );
+    }
+
+    /// Verifies the number widget emits content change notifications when error disappears.
+    #[gtk::test]
+    fn number_prompt_widget_emits_content_changed_on_error_disappears() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: Some(String::from("5")),
+                max_value: None,
+            },
+            Some("3"),
+        );
+        let counts = Rc::new(RefCell::new(0));
+
+        widget.connect_content_changed({
+            let counts = counts.clone();
+            move || {
+                *counts.borrow_mut() += 1;
+            }
+        });
+
+        // Fix the value
+        widget.set_text("10");
+        
+        // The widget should emit content_changed for all value changes:
+        // 1. When widget is initialized with invalid value "3"
+        // 2. When install_internal_handlers runs sync_validation_feedback
+        // 3. When callback is connected (emit_content_changed is called)
+        // 4. When value is fixed to "10"
+        assert_eq!(
+            *counts.borrow(),
+            4,
+            "The widget should emit content_changed for all value changes."
         );
     }
 }

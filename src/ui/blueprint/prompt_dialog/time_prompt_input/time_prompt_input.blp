@@ -5,6 +5,18 @@ template $AkhTimePromptInputContent: Box {
     spacing: 8;
     width-request: 420;
 
+    Label prompt_title_label {
+        xalign: 0.0;
+        styles ["title-4"]
+    }
+
+    Label prompt_help_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["dimmed"]
+    }
+
     Box {
         orientation: horizontal;
         spacing: 8;
@@ -24,8 +36,6 @@ template $AkhTimePromptInputContent: Box {
         visible: false;
         wrap: true;
         xalign: 0.0;
-        styles [
-            "error",
-        ]
+        styles ["error"]
     }
 }

@@ -13,11 +13,14 @@ pub(crate) mod predefined_values_prompt_input;
 
 pub(crate) use prompt_dialog_shell::AkhPromptDialogShell;
 
-/// Trait for prompt widgets that can report validity.
+/// Trait for prompt widgets that can report validity and content changes.
 pub(crate) trait PromptWidgetValidity {
     /// Returns whether the widget's current value is valid.
     fn is_valid(&self) -> bool;
 
     /// Connects a callback for validity changes.
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F);
+
+    /// Connects a callback for content changes.
+    fn connect_content_changed<F: Fn() + 'static>(&self, callback: F);
 }
