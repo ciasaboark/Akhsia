@@ -296,7 +296,6 @@ impl AkhPromptDialogShell {
         };
 
         self.content.prompt_content_box().append(&widget_wrapper);
-        self.update_run_report_sensitivity();
         
         // Track variable name for later value collection
         {
@@ -359,7 +358,6 @@ impl AkhPromptDialogShell {
                 // and we're holding a strong reference to self via the closure
                 unsafe {
                     (*shell_ptr).reset_window_to_natural_size();
-                    (*shell_ptr).update_run_report_sensitivity();
                 }
             }
         });
