@@ -196,6 +196,16 @@ impl AkhNumberPromptInput {
     }
 }
 
+impl super::PromptWidgetValidity for AkhNumberPromptInput {
+    fn is_valid(&self) -> bool {
+        self.is_valid()
+    }
+
+    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.connect_validity_changed(callback)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

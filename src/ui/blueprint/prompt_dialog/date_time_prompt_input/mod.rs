@@ -708,3 +708,13 @@ mod tests {
         );
     }
 }
+
+impl super::PromptWidgetValidity for AkhDateTimePromptInput {
+    fn is_valid(&self) -> bool {
+        self.is_valid()
+    }
+
+    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.connect_validity_changed(callback)
+    }
+}

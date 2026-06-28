@@ -18,6 +18,6 @@ Teach the new prompt dialog shell to create and insert the correct runtime widge
 
 ## Checklist
 
-- [ ] The prompt shell creates the correct widget for each prompt type.
-- [ ] The prompt shell inserts widgets into the content box in prompt order.
-- [ ] Widget-specific popup behavior remains attached to the widget that owns it.
+- [x] The prompt shell creates the correct widget for each prompt type.
+- [x] The prompt shell inserts widgets into the content box in prompt order.
+- [x] Widget-specific popup behavior remains attached to the widget that owns it.

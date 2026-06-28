@@ -10,3 +10,12 @@ pub(crate) mod date_prompt_input;
 pub(crate) mod time_prompt_input;
 pub(crate) mod date_time_prompt_input;
 pub(crate) mod predefined_values_prompt_input;
+
+/// Trait for prompt widgets that can report validity.
+pub(crate) trait PromptWidgetValidity {
+    /// Returns whether the widget's current value is valid.
+    fn is_valid(&self) -> bool;
+
+    /// Connects a callback for validity changes.
+    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F);
+}

@@ -573,6 +573,16 @@ fn civil_from_days(days: i64) -> (i32, i32, i32) {
     (year as i32, month as i32, day as i32)
 }
 
+impl super::PromptWidgetValidity for AkhDatePromptInput {
+    fn is_valid(&self) -> bool {
+        self.is_valid()
+    }
+
+    fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.connect_validity_changed(callback)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
