@@ -320,7 +320,7 @@ impl AkhPromptDialogShell {
         prompt: &ReportPrompt,
     ) {
         let validity_state = self.validity_state.clone();
-        let self_weak = self.self_weak.clone();
+        let run_report_button = self.run_report_button().clone();
         let widget_index = {
             let mut state = validity_state.borrow_mut();
             let index = state.len();
@@ -336,14 +336,7 @@ impl AkhPromptDialogShell {
             let all_valid = state.iter().all(|&v| v);
             drop(state);
 
-            // Get self from weak reference and update sensitivity
-            if let Some(shell_ptr) = self_weak.borrow().as_ref().copied() {
-                // SAFETY: We're in a callback that's only called while self is alive
-                // and we're holding a strong reference to self via the closure
-                unsafe {
-                    (*shell_ptr).set_run_report_sensitive(all_valid);
-                }
-            }
+            run_report_button.set_sensitive(all_valid);
         });
     }
 
@@ -493,8 +486,7 @@ mod tests {
     }
 
     /// Verifies the prompt dialog shell is created successfully.
-    #[test]
-    #[ignore = "requires GTK main thread"]
+    #[gtk::test]
     fn prompt_dialog_shell_creates_successfully() {
         let shell = AkhPromptDialogShell::new();
         let _ = shell.prompt_content_box();
@@ -502,8 +494,7 @@ mod tests {
     }
 
     /// Verifies the Run Report button follows one widget through invalid and valid states.
-    #[test]
-    #[ignore = "requires GTK main thread"]
+    #[gtk::test]
     fn run_report_button_tracks_single_widget_validity() {
         let shell = AkhPromptDialogShell::new();
         let prompt = sample_number_prompt();
@@ -536,8 +527,7 @@ mod tests {
     }
 
     /// Verifies the Run Report button stays disabled until every widget is valid.
-    #[test]
-    #[ignore = "requires GTK main thread"]
+    #[gtk::test]
     fn run_report_button_requires_all_widgets_to_be_valid() {
         let shell = AkhPromptDialogShell::new();
         let number_prompt = sample_number_prompt();
