@@ -11,6 +11,9 @@ use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{PromptDataType, ReportPrompt};
 
+/// Minimum prompt window width used to keep the body readable without wasting horizontal space.
+const MIN_PROMPT_WINDOW_WIDTH_PX: i32 = 504;
+
 /// Tracks which prompt body presentation the shell is currently using.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PromptBodyLayoutMode {
@@ -130,12 +133,12 @@ impl AkhPromptDialogShell {
         window.set_default_width(800);
         window.set_default_height(560);
         window.set_resizable(false);
-        window.set_size_request(720, -1);
+        window.set_size_request(MIN_PROMPT_WINDOW_WIDTH_PX, -1);
 
         let self_weak = Rc::new(RefCell::new(None));
         let variable_names = Rc::new(RefCell::new(Vec::new()));
         let prompt_widgets = Rc::new(RefCell::new(Vec::new()));
-        Self {
+        let shell = Self {
             window,
             content,
             validity_state: Rc::new(RefCell::new(Vec::new())),
@@ -143,7 +146,9 @@ impl AkhPromptDialogShell {
             variable_names,
             prompt_widgets,
             body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
-        }
+        };
+        shell.install_run_report_shortcut();
+        shell
     }
 
     /// Returns the underlying GTK window for test assertions and presentation.
@@ -354,6 +359,7 @@ impl AkhPromptDialogShell {
                 // and we're holding a strong reference to self via the closure
                 unsafe {
                     (*shell_ptr).reset_window_to_natural_size();
+                    (*shell_ptr).update_run_report_sensitivity();
                 }
             }
         });
@@ -374,6 +380,23 @@ impl AkhPromptDialogShell {
     fn update_run_report_sensitivity(&self) {
         let all_valid = self.validity_state.borrow().iter().all(|&v| v);
         self.set_run_report_sensitive(all_valid);
+    }
+
+    /// Installs Ctrl+Enter handling for the Run Report action.
+    fn install_run_report_shortcut(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let run_button = self.run_report_button().clone();
+        key_controller.connect_key_pressed(move |_, key, _, modifiers| {
+            let is_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            if is_enter && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                if run_button.is_sensitive() {
+                    run_button.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
     }
 
     /// Validates all prompt widgets.
