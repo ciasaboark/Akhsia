@@ -12,7 +12,7 @@ use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 use crate::state::{PromptDataType, ReportPrompt};
 
 /// Minimum prompt window width used to keep the body readable without wasting horizontal space.
-const MIN_PROMPT_WINDOW_WIDTH_PX: i32 = 504;
+const MIN_PROMPT_WINDOW_WIDTH_PX: i32 = 450;
 
 /// Tracks which prompt body presentation the shell is currently using.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -378,7 +378,11 @@ impl AkhPromptDialogShell {
 
     /// Updates the Run Report button sensitivity based on all widget validity.
     fn update_run_report_sensitivity(&self) {
-        let all_valid = self.validity_state.borrow().iter().all(|&v| v);
+        let all_valid = self
+            .prompt_widgets
+            .borrow()
+            .iter()
+            .all(crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::is_valid);
         self.set_run_report_sensitive(all_valid);
     }
 
@@ -414,7 +418,10 @@ impl AkhPromptDialogShell {
         
         run_button.connect_clicked(move |_| {
             // Validate all widgets before submission
-            let all_valid = validity_state.borrow().iter().all(|&v| v);
+            let all_valid = prompt_widgets
+                .borrow()
+                .iter()
+                .all(crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::is_valid);
             if !all_valid {
                 return;
             }
