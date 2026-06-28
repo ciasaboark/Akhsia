@@ -90,8 +90,8 @@ impl AkhPromptDialogShell {
         let window = gtk::Window::builder()
             .title("Prompt")
             .modal(true)
-            .default_width(600)
-            .default_height(400)
+            .default_width(720)
+            .default_height(480)
             .build();
 
         let content = AkhPromptDialogShellContent::new();
