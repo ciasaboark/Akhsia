@@ -1,0 +1,25 @@
+using Gtk 4.0;
+
+template $AkhPredefinedValuesPromptConfigPreview: Box {
+    orientation: vertical;
+    spacing: 12;
+    width-request: 420;
+
+    Label {
+        label: _("Choose a Value");
+        styles [
+            "title-3",
+        ]
+    }
+
+    DropDown {
+        hexpand: true;
+        model: Gtk.StringList {
+            strings [
+                "Option 1",
+                "Option 2",
+                "Option 3",
+            ]
+        };
+    }
+}

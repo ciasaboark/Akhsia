@@ -1,0 +1,19 @@
+using Gtk 4.0;
+
+template $AkhStringPromptConfigPreview: Box {
+    orientation: vertical;
+    spacing: 12;
+    width-request: 420;
+
+    Label {
+        label: _("String Answer");
+        styles [
+            "title-3",
+        ]
+    }
+
+    Entry {
+        hexpand: true;
+        placeholder-text: _("Type your answer here");
+    }
+}

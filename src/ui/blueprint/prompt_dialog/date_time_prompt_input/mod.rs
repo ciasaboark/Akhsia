@@ -537,4 +537,174 @@ mod tests {
             "Applying a picker selection should update the entry text."
         );
     }
+
+    /// Verifies the date-time widget rejects malformed separators.
+    #[gtk::test]
+    fn date_time_prompt_widget_rejects_malformed_separators() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-06-27T13:45:30"), // Wrong separator (T instead of space)
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because the separator doesn't match
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "A value with a malformed separator should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string()
+                .contains("must match the expected date-time format"),
+            "The error message should indicate the format mismatch."
+        );
+    }
+
+    /// Verifies the date-time widget rejects invalid date components.
+    #[gtk::test]
+    fn date_time_prompt_widget_rejects_invalid_date_components() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-02-30 13:45:30"), // Invalid date (Feb 30)
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because Feb 30 is impossible
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "A value with an invalid date component should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Date day is out of range.",
+            "The error message should indicate the date day is out of range."
+        );
+    }
+
+    /// Verifies the date-time widget rejects invalid time components.
+    #[gtk::test]
+    fn date_time_prompt_widget_rejects_invalid_time_components() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-06-27 25:45:30"), // Invalid time (hour 25)
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because hour 25 is out of range
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "A value with an invalid time component should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Time hour must be between 0 and 23.",
+            "The error message should indicate the time hour is out of range."
+        );
+    }
+
+    /// Verifies the date-time widget accepts valid combined values.
+    #[gtk::test]
+    fn date_time_prompt_widget_accepts_valid_combined_values() {
+        let widget = AkhDateTimePromptInput::from_config(
+            &PromptDateTimeConfig {
+                date_default_kind: PromptDateDefaultKind::TypeIn,
+                default_date: None,
+                default_time: None,
+                date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+            },
+            Some("2026-06-27 13:45:30"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be valid
+        assert!(
+            widget.is_valid(),
+            "A valid combined value should be valid."
+        );
+
+        // Test boundary values
+        widget.set_text("2026-06-27 00:00:00"); // Midnight
+        assert!(
+            widget.is_valid(),
+            "A valid combined value at midnight should be valid."
+        );
+
+        widget.set_text("2026-06-27 23:59:59"); // End of day
+        assert!(
+            widget.is_valid(),
+            "A valid combined value at end of day should be valid."
+        );
+    }
 }

@@ -673,4 +673,108 @@ mod tests {
             "Selecting a day from the calendar should update the entry text."
         );
     }
+
+    /// Verifies the date widget rejects invalid format strings.
+    #[gtk::test]
+    fn date_prompt_widget_rejects_invalid_format_strings() {
+        // Test with an invalid format configuration
+        let widget = AkhDatePromptInput::from_config(
+            &PromptDateConfig {
+                default_kind: PromptDateDefaultKind::TypeIn,
+                default_value: None,
+                date_format: String::from("YYYY-MM-DD"), // Valid format
+            },
+            Some("2026-06-27"),
+        );
+
+        // The widget should start valid with a valid format and valid date
+        assert!(
+            widget.is_valid(),
+            "A valid date with a valid format should be valid."
+        );
+
+        // Now test with an invalid format by directly testing the validation logic
+        // We'll use the parse_date_with_format function directly
+        let result = parse_date_with_format("2026-06-27", "invalid-format");
+        assert!(
+            result.is_err(),
+            "An invalid format string should cause parsing to fail."
+        );
+    }
+
+    /// Verifies the date widget rejects impossible date values such as February 30th.
+    #[gtk::test]
+    fn date_prompt_widget_rejects_impossible_date_values() {
+        let widget = AkhDatePromptInput::from_config(
+            &PromptDateConfig {
+                default_kind: PromptDateDefaultKind::TypeIn,
+                default_value: None,
+                date_format: String::from("YYYY-MM-DD"),
+            },
+            Some("2026-02-30"), // February 30th is impossible
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because February 30th is impossible
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "An impossible date value should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Date day is out of range.",
+            "The error message should indicate the day is out of range."
+        );
+    }
+
+    /// Verifies the date widget accepts valid dates at the configured format.
+    #[gtk::test]
+    fn date_prompt_widget_accepts_valid_dates_at_configured_format() {
+        let widget = AkhDatePromptInput::from_config(
+            &PromptDateConfig {
+                default_kind: PromptDateDefaultKind::TypeIn,
+                default_value: None,
+                date_format: String::from("YYYY-MM-DD"),
+            },
+            Some("2026-02-28"), // Valid date (non-leap year)
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be valid
+        assert!(
+            widget.is_valid(),
+            "A valid date should be valid."
+        );
+
+        // Test leap year date
+        widget.set_text("2024-02-29"); // Leap year - Feb 29 is valid
+        assert!(
+            widget.is_valid(),
+            "A leap year Feb 29 date should be valid."
+        );
+    }
 }

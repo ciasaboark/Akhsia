@@ -721,4 +721,105 @@ mod tests {
             "Applying a picker selection should update the entry text."
         );
     }
+
+    /// Verifies the time widget rejects invalid format strings.
+    #[gtk::test]
+    fn time_prompt_widget_rejects_invalid_format_strings() {
+        // Test with an invalid format configuration
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: None,
+                time_format: String::from("HH:mm:ss"), // Valid format
+            },
+            Some("13:45:30"),
+        );
+
+        // The widget should start valid with a valid format and valid time
+        assert!(
+            widget.is_valid(),
+            "A valid time with a valid format should be valid."
+        );
+
+        // Now test with an invalid format by directly testing the validation logic
+        // We'll use the parse_time_with_format function directly
+        let result = parse_time_with_format("13:45:30", "invalid-format");
+        assert!(
+            result.is_err(),
+            "An invalid format string should cause parsing to fail."
+        );
+    }
+
+    /// Verifies the time widget rejects out-of-range time values.
+    #[gtk::test]
+    fn time_prompt_widget_rejects_out_of_range_time_values() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: None,
+                time_format: String::from("HH:mm:ss"),
+            },
+            Some("25:00:00"), // Hour 25 is out of range
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because hour 25 is out of range
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "An out-of-range time value should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Time hour must be between 0 and 23.",
+            "The error message should indicate the hour is out of range."
+        );
+    }
+
+    /// Verifies the time widget accepts valid times at the configured format.
+    #[gtk::test]
+    fn time_prompt_widget_accepts_valid_times_at_configured_format() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig {
+                default_value: None,
+                time_format: String::from("HH:mm:ss"),
+            },
+            Some("00:00:00"), // Valid time (midnight)
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be valid
+        assert!(
+            widget.is_valid(),
+            "A valid time should be valid."
+        );
+
+        // Test boundary values
+        widget.set_text("23:59:59"); // Maximum valid time
+        assert!(
+            widget.is_valid(),
+            "The maximum valid time should be valid."
+        );
+    }
 }

@@ -274,4 +274,122 @@ mod tests {
             "The inline error label should hide once the widget becomes valid."
         );
     }
+
+    /// Verifies the number widget rejects values below the configured minimum.
+    #[gtk::test]
+    fn number_prompt_widget_rejects_values_below_minimum() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: Some(String::from("5")),
+                max_value: None,
+            },
+            Some("4.9"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because 4.9 < 5
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "A value below the minimum should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Value must be at least 5.",
+            "The error message should mention the minimum value."
+        );
+    }
+
+    /// Verifies the number widget rejects values above the configured maximum.
+    #[gtk::test]
+    fn number_prompt_widget_rejects_values_above_maximum() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: None,
+                max_value: Some(String::from("10")),
+            },
+            Some("10.1"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be invalid because 10.1 > 10
+        assert_eq!(
+            states.borrow().as_slice(),
+            &[false],
+            "A value above the maximum should be invalid."
+        );
+        assert!(
+            widget.content().imp().prompt_error_label.is_visible(),
+            "The inline error label should appear when the widget is invalid."
+        );
+        assert_eq!(
+            widget
+                .content()
+                .imp()
+                .prompt_error_label
+                .text()
+                .to_string(),
+            "Value must be no more than 10.",
+            "The error message should mention the maximum value."
+        );
+    }
+
+    /// Verifies the number widget accepts values exactly on the configured boundaries.
+    #[gtk::test]
+    fn number_prompt_widget_accepts_values_on_configured_boundaries() {
+        let widget = AkhNumberPromptInput::from_config(
+            &PromptNumberConfig {
+                default_value: None,
+                min_value: Some(String::from("5")),
+                max_value: Some(String::from("10")),
+            },
+            Some("5"),
+        );
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        widget.connect_validity_changed({
+            let states = states.clone();
+            move |is_valid| {
+                states.borrow_mut().push(is_valid);
+            }
+        });
+
+        // The initial state should be valid because 5 is exactly at the minimum
+        assert!(
+            widget.is_valid(),
+            "A value exactly at the minimum should be valid."
+        );
+
+        // Test maximum boundary (exactly 10)
+        widget.set_text("10");
+        assert!(
+            widget.is_valid(),
+            "A value exactly at the maximum should be valid."
+        );
+    }
 }

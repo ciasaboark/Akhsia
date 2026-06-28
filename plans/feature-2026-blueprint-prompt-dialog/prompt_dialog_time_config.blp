@@ -1,0 +1,29 @@
+using Gtk 4.0;
+
+template $AkhTimePromptConfigPreview: Box {
+    orientation: vertical;
+    spacing: 12;
+    width-request: 420;
+
+    Label {
+        label: _("Time Answer");
+        styles [
+            "title-3",
+        ]
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Entry {
+            hexpand: true;
+            placeholder-text: _("HH:mm:ss");
+        }
+
+        Entry {
+            width-chars: 6;
+            placeholder-text: _("AM/PM");
+        }
+    }
+}
