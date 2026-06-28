@@ -22,6 +22,6 @@ Create the reusable prompt dialog window shell with a `Gtk.Window` root and a pl
 
 ## Checklist
 
-- [ ] Prompt dialog shell exists as a reusable Blueprint-backed window.
-- [ ] Shell exposes a placeholder box for dynamic prompt widgets.
-- [ ] Shell includes a `Run Report` action in the titlebar.
+- [x] Prompt dialog shell exists as a reusable Blueprint-backed window.
+- [x] Shell exposes a placeholder box for dynamic prompt widgets.
+- [x] Shell includes a `Run Report` action in the titlebar.

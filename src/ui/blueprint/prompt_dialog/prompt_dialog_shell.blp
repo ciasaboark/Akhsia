@@ -1,0 +1,37 @@
+using Gtk 4.0;
+
+template $AkhPromptDialogShellContent: Box {
+    orientation: vertical;
+    spacing: 0;
+
+    HeaderBar header_bar {
+        title-widget: Label {
+            label: _("Prompt");
+            xalign: 0.5;
+        };
+
+        [end]
+        Button run_report_button {
+            label: _("Run Report");
+            halign: end;
+            styles ["suggested-action"]
+            sensitive: false;
+        }
+    }
+
+    Box {
+        orientation: vertical;
+        spacing: 18;
+        margin-top: 24;
+        margin-bottom: 24;
+        margin-start: 24;
+        margin-end: 24;
+
+        Box prompt_content_box {
+            orientation: vertical;
+            spacing: 18;
+            hexpand: true;
+            vexpand: true;
+        }
+    }
+}

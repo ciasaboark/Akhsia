@@ -100,7 +100,7 @@ Create reusable Blueprint-backed runtime input widgets for the supported prompt 
 
 Create the reusable prompt dialog window shell, including the root `Gtk.Window`, header bar, and the placeholder area for prompt content.
 
-- [ ] `tickets/2a-prompt-dialog-shell.md`
+- [x] `tickets/2a-prompt-dialog-shell.md`
 
 ### Milestone 3: Wire prompt widget loading and validation
 
