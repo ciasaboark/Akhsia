@@ -1,0 +1,60 @@
+using Gtk 4.0;
+
+template $AkhDatePromptInputContent: Box {
+    orientation: vertical;
+    spacing: 8;
+    width-request: 420;
+
+    Label prompt_title_label {
+        xalign: 0.0;
+        styles ["title-4"]
+    }
+
+    Label prompt_help_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["dimmed"]
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 8;
+
+        Entry prompt_value_entry {
+            hexpand: true;
+            placeholder-text: _("YYYY-MM-DD");
+        }
+
+        MenuButton calendar_popover_button {
+            icon-name: "x-office-calendar-symbolic";
+            tooltip-text: _("Pick a date");
+            popover: calendar_popover;
+        }
+    }
+
+    Label prompt_error_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["error"]
+    }
+}
+
+Popover calendar_popover {
+    has-arrow: true;
+    name: "plain_popover";
+
+    child: Box {
+        orientation: vertical;
+        halign: center;
+
+        Calendar prompt_calendar {
+            show-day-names: true;
+            show-week-numbers: false;
+            show-heading: true;
+
+            day: 1;
+        }
+    };
+}

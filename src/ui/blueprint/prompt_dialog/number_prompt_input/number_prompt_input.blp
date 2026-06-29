@@ -1,0 +1,32 @@
+using Gtk 4.0;
+
+template $AkhNumberPromptInputContent: Box {
+    orientation: vertical;
+    spacing: 8;
+    width-request: 420;
+
+    Label prompt_title_label {
+        xalign: 0.0;
+        styles ["title-4"]
+    }
+
+    Label prompt_help_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["dimmed"]
+    }
+
+    Entry prompt_value_entry {
+        hexpand: true;
+        input-purpose: number;
+        placeholder-text: _("Type a number");
+    }
+
+    Label prompt_error_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+        styles ["error"]
+    }
+}

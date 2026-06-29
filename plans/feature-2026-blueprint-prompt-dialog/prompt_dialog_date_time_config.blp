@@ -1,0 +1,34 @@
+using Gtk 4.0;
+
+template $AkhDateTimePromptConfigPreview: Box {
+    orientation: vertical;
+    spacing: 12;
+    width-request: 420;
+
+    Label {
+        label: _("Date-Time Answer");
+        styles [
+            "title-3",
+        ]
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Entry {
+            hexpand: true;
+            placeholder-text: _("YYYY-MM-DD HH:mm:ss");
+        }
+
+        Entry {
+            width-chars: 6;
+            placeholder-text: _("AM/PM");
+        }
+
+        Button {
+            icon-name: "x-office-calendar-symbolic";
+            tooltip-text: _("Pick date and time");
+        }
+    }
+}

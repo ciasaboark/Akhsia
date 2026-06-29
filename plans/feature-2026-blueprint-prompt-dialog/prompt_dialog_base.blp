@@ -1,0 +1,36 @@
+using Gtk 4.0;
+using Adw 1;
+
+Gtk.Window {
+  default-width: 800;
+  default-height: 600;
+  title: _("Header Bar");
+
+  titlebar: Adw.HeaderBar {
+    [end]
+    Button run_report_button {
+      label: _("Run Report");
+
+      styles [
+        "suggested-action",
+      ]
+    }
+  };
+
+  
+  Box {
+        orientation: vertical;
+        spacing: 18;
+        margin-top: 24;
+        margin-bottom: 24;
+        margin-start: 24;
+        margin-end: 24;
+
+        Box prompt_content_box {
+            orientation: vertical;
+            spacing: 18;
+            hexpand: true;
+            vexpand: true;
+        }
+    }
+}
