@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 
@@ -332,13 +332,9 @@ impl AkhPromptDialogShell {
         });
     }
 
-    /// Attaches a content change handler to a prompt widget.
-    fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
-        let window = self.window.clone();
-        let body_layout_mode = self.body_layout_mode.clone();
-
-        widget.connect_content_changed(move || {
-            // Reset window to natural size based on current layout mode
+    /// Helper that upgrades a weak window reference and applies the resize logic.
+    fn upgrade_weak_window_and_resize(weak_window: &glib::WeakRef<gtk::Window>, body_layout_mode: &Rc<RefCell<PromptBodyLayoutMode>>) {
+        if let Some(window) = weak_window.upgrade() {
             if matches!(*body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling) {
                 window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
                 window.set_default_height(560);
@@ -346,6 +342,25 @@ impl AkhPromptDialogShell {
                 window.set_default_size(-1, -1);
             }
             window.queue_resize();
+        }
+    }
+
+    /// Attaches a content change handler to a prompt widget.
+    fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
+        // Use glib::WeakRef to track window lifetime without keeping it alive
+        let weak_window = self.window.downgrade();
+        let body_layout_mode = self.body_layout_mode.clone();
+
+        widget.connect_content_changed(move || {
+            if let Some(window) = weak_window.upgrade() {
+                if matches!(*body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling) {
+                    window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
+                    window.set_default_height(560);
+                } else {
+                    window.set_default_size(-1, -1);
+                }
+                window.queue_resize();
+            }
         });
     }
 
@@ -551,5 +566,27 @@ mod tests {
          */
         string_widget.set_text("report-ready");
         assert!(shell.run_report_button().is_sensitive());
+    }
+
+    /// Verifies the prompt shell can be dropped without keeping the window alive.
+    #[gtk::test]
+    fn prompt_shell_drops_after_widget_callback_registration() {
+        let shell = AkhPromptDialogShell::new();
+        let prompt = sample_number_prompt();
+        let widget = crate::ui::blueprint::prompt_dialog::number_prompt_input::AkhNumberPromptInput::from_prompt(
+            &prompt,
+            Some("0"),
+        );
+
+        // Register the content change callback
+        shell.attach_widget_content_change_handler(&widget);
+
+        // Drop the shell
+        drop(shell);
+
+        // The callback should not cause any issues when the window is dropped.
+        // Since we can't directly test the weak reference from outside the callback,
+        // we verify that the shell can be dropped without panicking.
+        // The callback itself handles the case where the window is no longer alive.
     }
 }

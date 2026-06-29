@@ -17,6 +17,7 @@ Completed: prompt dialog initial sizing fixes (ticket 6b)
 Completed: prompt value collection and submission on Run Report (ticket 6c)
 Completed: fix prompt widget trait recursion (ticket 9a)
 Completed: remove unsafe prompt shell callbacks (ticket 9b)
+Completed: break prompt shell callback cycle (ticket 9c)
 
 ## Implementation Context
 
@@ -158,3 +159,4 @@ Remove the runtime safety bugs called out by plan review.
 
 - [x] `tickets/9a-fix-prompt-widget-trait-recursion.md`
 - [x] `tickets/9b-remove-unsafe-prompt-shell-callbacks.md`
+- [x] `tickets/9c-break-prompt-shell-callback-cycle.md`
