@@ -8,7 +8,7 @@ use super::browser::{build as build_page_set_browser, install_edit_handler};
 use crate::state::{PageLayoutV1, PageObjectV1};
 use crate::ui::WorkspaceInput;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
-    recompute_page_count_for_page_set, PageSetSummary,
+    PageSetSummary, recompute_page_count_for_page_set,
 };
 use crate::ui::workspace::page_layout::editor::{self, EditorBehaviorState, EditorInputProfile};
 

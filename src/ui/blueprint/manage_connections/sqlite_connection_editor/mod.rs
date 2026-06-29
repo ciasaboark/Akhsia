@@ -8,24 +8,27 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
-use crate::ui::manage_connections::sqlite::{
-    calculate_sqlite_header_size_state, calculate_sqlite_header_size_state_for_path,
-    inspect_database, show_file_picker, update_metadata_label, SqliteHeaderSizeStateV1,
-};
-use crate::ui::manage_connections::update_file_path_display;
 use crate::ui::blueprint::manage_connections::sqlite_table_list::{
     AkhSqliteTableList, SqliteTableListRowV1,
 };
+use crate::ui::manage_connections::sqlite::{
+    SqliteHeaderSizeStateV1, calculate_sqlite_header_size_state,
+    calculate_sqlite_header_size_state_for_path, inspect_database, show_file_picker,
+    update_metadata_label,
+};
+use crate::ui::manage_connections::update_file_path_display;
 
 mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint SQLite connection editor widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/sqlite_connection_editor/sqlite_connection_editor.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/sqlite_connection_editor/sqlite_connection_editor.blp"
+    )]
     pub struct AkhSqliteConnectionEditor {
         #[template_child]
         pub editor_list: TemplateChild<gtk::ListBox>,
@@ -105,7 +108,10 @@ impl AkhSqliteConnectionEditor {
     ///
     /// The widget preserves the existing SQLite file chooser and metadata behavior
     /// from `sqlite.rs` while using a Blueprint template for the visible layout.
-    pub(crate) fn new(parent_window: &gtk::Window, existing_profile: Option<&ConnectionProfile>) -> Self {
+    pub(crate) fn new(
+        parent_window: &gtk::Window,
+        existing_profile: Option<&ConnectionProfile>,
+    ) -> Self {
         let obj: AkhSqliteConnectionEditor = glib::Object::new();
         let imp = obj.imp();
         let table_list = AkhSqliteTableList::new(Vec::new(), 0);
@@ -593,10 +599,18 @@ mod tests {
         widget.set_file_path(Some(test_path.to_string()));
 
         // Verify the file path was set
-        assert_eq!(widget.file_path(), Some(test_path.to_string()), "File path should be set correctly");
+        assert_eq!(
+            widget.file_path(),
+            Some(test_path.to_string()),
+            "File path should be set correctly"
+        );
 
         // Verify the display was updated
-        assert_eq!(widget.file_path_display().text().to_string(), test_path, "File path display should be updated");
+        assert_eq!(
+            widget.file_path_display().text().to_string(),
+            test_path,
+            "File path display should be updated"
+        );
 
         assert_eq!(
             widget.file_size_error().text().to_string(),

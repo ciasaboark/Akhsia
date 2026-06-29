@@ -35,7 +35,10 @@ enum PageThumbnailJobMessageV1 {
         /// One-based page number for the failed or completed tile.
         page_number: usize,
         /// Shared render result, or a render error.
-        result: Result<crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1, String>,
+        result: Result<
+            crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1,
+            String,
+        >,
     },
 }
 
@@ -83,8 +86,7 @@ impl ViewerThumbnailJobQueueV1 {
             page_ref: PreviewPageRefV1::new(&request.page_set_id, request.page_index),
         };
         self.next_job_id = self.next_job_id.saturating_add(1);
-        self.pending_jobs
-            .insert(job.page_ref.clone(), job.job_id);
+        self.pending_jobs.insert(job.page_ref.clone(), job.job_id);
 
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -150,7 +152,9 @@ impl ViewerThumbnailJobQueueV1 {
                         match result {
                             Ok(render_result) => {
                                 match render_page_result_to_thumbnail_bitmap(&render_result) {
-                                    Ok(bitmap) => tile.show_thumbnail(thumbnail_bitmap_to_widget(bitmap)),
+                                    Ok(bitmap) => {
+                                        tile.show_thumbnail(thumbnail_bitmap_to_widget(bitmap))
+                                    }
                                     Err(_) => {
                                         log_thumbnail_failure(
                                             &query_name,
@@ -188,7 +192,10 @@ fn log_thumbnail_failure(
     page_set_name: &str,
     page_number: usize,
 ) {
-    warn!("{}", thumbnail_failure_message(query_name, query_uuid, page_set_name, page_number));
+    warn!(
+        "{}",
+        thumbnail_failure_message(query_name, query_uuid, page_set_name, page_number)
+    );
 }
 
 /// Formats the lightweight warning emitted when thumbnail rendering fails.
@@ -207,7 +214,7 @@ fn thumbnail_failure_message(
 mod tests {
     use super::ViewerThumbnailJobQueueV1;
     use crate::ui::workspace::page_layout::common::layout_adapter::{
-        build_default_page_set_for_query, DefaultQueryPageSetSpecV1,
+        DefaultQueryPageSetSpecV1, build_default_page_set_for_query,
     };
     use crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request;
     use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
@@ -215,12 +222,8 @@ mod tests {
 
     #[test]
     fn thumbnail_failure_message_keeps_the_context_short_and_specific() {
-        let message = super::thumbnail_failure_message(
-            "Query 1",
-            &uuid::Uuid::nil(),
-            "Page Set 1",
-            3,
-        );
+        let message =
+            super::thumbnail_failure_message("Query 1", &uuid::Uuid::nil(), "Page Set 1", 3);
 
         assert!(message.contains("Query 1"));
         assert!(message.contains(&uuid::Uuid::nil().to_string()));
@@ -350,7 +353,9 @@ mod tests {
         let page_ref = PreviewPageRefV1::new(&page_set.page_id, 0);
         let page_tiles: HashMap<
             PreviewPageRefV1,
-            std::rc::Rc<crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1>,
+            std::rc::Rc<
+                crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1,
+            >,
         > = HashMap::new();
 
         let mut failing_request = build_page_thumbnail_request(&page_set, "Report", 0);

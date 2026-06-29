@@ -102,9 +102,11 @@ pub fn page_render_results_for_plan(
     mut results: Vec<PageRenderResultV1>,
 ) -> Vec<PageRenderResultV1> {
     results.sort_by(|a, b| {
-        a.page_index
-            .cmp(&b.page_index)
-            .then_with(|| a.page_target.continuation_index.cmp(&b.page_target.continuation_index))
+        a.page_index.cmp(&b.page_index).then_with(|| {
+            a.page_target
+                .continuation_index
+                .cmp(&b.page_target.continuation_index)
+        })
     });
     results
 }
@@ -123,14 +125,16 @@ mod tests {
                 attachments: Default::default(),
                 report_file_path: None,
                 query_results_by_query_name: Default::default(),
-                pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                }],
+                pages: vec![
+                    crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
             },
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
                 page_id: "page-1".to_string(),
@@ -143,11 +147,7 @@ mod tests {
             PageRenderTargetV1::new("page-1", 0, 0),
         );
 
-        let result = PageRenderResultV1::from_context_and_draw_operations(
-            &context,
-            1,
-            vec![],
-        );
+        let result = PageRenderResultV1::from_context_and_draw_operations(&context, 1, vec![]);
 
         assert_eq!(result.page_target.page_id, "page-1");
         assert_eq!(result.page_target.page_index, 0);
@@ -164,14 +164,16 @@ mod tests {
                 attachments: Default::default(),
                 report_file_path: None,
                 query_results_by_query_name: Default::default(),
-                pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                }],
+                pages: vec![
+                    crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
             },
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
                 page_id: "page-1".to_string(),
@@ -199,11 +201,8 @@ mod tests {
             },
         ];
 
-        let result = PageRenderResultV1::from_context_and_draw_operations(
-            &context,
-            1,
-            operations.clone(),
-        );
+        let result =
+            PageRenderResultV1::from_context_and_draw_operations(&context, 1, operations.clone());
 
         assert_eq!(result.page_id, "page-1");
         assert_eq!(result.page_index, 0);
@@ -222,14 +221,16 @@ mod tests {
                 attachments: Default::default(),
                 report_file_path: None,
                 query_results_by_query_name: Default::default(),
-                pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Continuation,
-                    label: "Page 1 - Continuation 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                }],
+                pages: vec![
+                    crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Continuation,
+                        label: "Page 1 - Continuation 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
             },
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
                 page_id: "page-1".to_string(),
@@ -242,11 +243,7 @@ mod tests {
             PageRenderTargetV1::new("page-1", 1, 1),
         );
 
-        let result = PageRenderResultV1::from_context_and_draw_operations(
-            &context,
-            2,
-            vec![],
-        );
+        let result = PageRenderResultV1::from_context_and_draw_operations(&context, 2, vec![]);
 
         assert_eq!(result.page_target.page_id, "page-1");
         assert_eq!(result.page_target.page_index, 1);
@@ -267,14 +264,16 @@ mod tests {
                 attachments: Default::default(),
                 report_file_path: None,
                 query_results_by_query_name: Default::default(),
-                pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                }],
+                pages: vec![
+                    crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
             },
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
                 page_id: "page-1".to_string(),
@@ -287,15 +286,17 @@ mod tests {
             PageRenderTargetV1::new("page-1", 0, 0),
         );
 
-        let result = PageRenderResultV1::from_context_and_draw_operations(
-            &context,
-            1,
-            vec![],
-        );
+        let result = PageRenderResultV1::from_context_and_draw_operations(&context, 1, vec![]);
 
-        assert_eq!(result.page_target(), &PageRenderTargetV1::new("page-1", 0, 0));
+        assert_eq!(
+            result.page_target(),
+            &PageRenderTargetV1::new("page-1", 0, 0)
+        );
         assert_eq!(result.display_label(), "Page 1");
-        assert_eq!(result.page_setup().paper_size, context.page_setup().paper_size);
+        assert_eq!(
+            result.page_setup().paper_size,
+            context.page_setup().paper_size
+        );
         assert_eq!(result.page_bounds().width, context.page_bounds().width);
     }
 
@@ -308,14 +309,16 @@ mod tests {
                 attachments: Default::default(),
                 report_file_path: None,
                 query_results_by_query_name: Default::default(),
-                pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                }],
+                pages: vec![
+                    crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+                        page_id: "page-1".to_string(),
+                        page_index: 0,
+                        role: PageRenderPageRoleV1::Primary,
+                        label: "Page 1".to_string(),
+                        page_setup: Default::default(),
+                        widgets: vec![],
+                    },
+                ],
             },
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
                 page_id: "page-1".to_string(),
@@ -328,11 +331,7 @@ mod tests {
             PageRenderTargetV1::new("page-1", 0, 0),
         );
 
-        let result = PageRenderResultV1::from_context_and_draw_operations(
-            &context,
-            1,
-            vec![],
-        );
+        let result = PageRenderResultV1::from_context_and_draw_operations(&context, 1, vec![]);
 
         assert_eq!(result.page_target().page_id, "page-1");
         assert_eq!(result.display_label(), "Page 1");
@@ -349,7 +348,12 @@ mod tests {
                 page_role: PageRenderPageRoleV1::Primary,
                 display_label: "Page 1".to_string(),
                 page_setup: Default::default(),
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 1,
                 draw_operations: vec![],
             },
@@ -360,7 +364,12 @@ mod tests {
                 page_role: PageRenderPageRoleV1::Continuation,
                 display_label: "Page 1 - Continuation 1".to_string(),
                 page_setup: Default::default(),
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 1,
                 draw_operations: vec![],
             },
@@ -384,7 +393,12 @@ mod tests {
                 page_role: PageRenderPageRoleV1::Primary,
                 display_label: "Page 2".to_string(),
                 page_setup: Default::default(),
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 1,
                 draw_operations: vec![],
             },
@@ -395,7 +409,12 @@ mod tests {
                 page_role: PageRenderPageRoleV1::Primary,
                 display_label: "Page 1".to_string(),
                 page_setup: Default::default(),
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 1,
                 draw_operations: vec![],
             },
@@ -423,16 +442,19 @@ mod tests {
                     paper_size: PaperSizeV1::Letter,
                     ..Default::default()
                 },
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 2,
-                draw_operations: vec![
-                    PageRenderDrawOperationV1::ClipRect(RectV1::new(
-                        LengthV1::points(0.0),
-                        LengthV1::points(0.0),
-                        LengthV1::points(100.0),
-                        LengthV1::points(100.0),
-                    )),
-                ],
+                draw_operations: vec![PageRenderDrawOperationV1::ClipRect(RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ))],
             },
             PageRenderResultV1 {
                 page_target: PageRenderTargetV1::new("page-1", 0, 0),
@@ -444,7 +466,12 @@ mod tests {
                     paper_size: PaperSizeV1::A4,
                     ..Default::default()
                 },
-                page_bounds: RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(100.0)),
+                page_bounds: RectV1::new(
+                    LengthV1::points(0.0),
+                    LengthV1::points(0.0),
+                    LengthV1::points(100.0),
+                    LengthV1::points(100.0),
+                ),
                 widget_count: 1,
                 draw_operations: vec![
                     PageRenderDrawOperationV1::ClipRect(RectV1::new(

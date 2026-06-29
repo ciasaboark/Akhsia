@@ -7,10 +7,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::app_settings::{ExportPanelSettings, ExportSettingValue};
-use crate::export::csv::{parse_csv_delimiter, CsvExportOptions, CsvQuoteStyle};
+use crate::export::csv::{CsvExportOptions, CsvQuoteStyle, parse_csv_delimiter};
 
 /// Validation error returned when the CSV panel cannot be converted into export options.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +77,9 @@ pub(crate) mod imp {
 
     /// Private Blueprint-backed widget holding the CSV configuration layout.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/export_dialog/csv_export_config_panel/csv_export_config_panel.blp")]
+    #[template(
+        file = "src/ui/blueprint/export_dialog/csv_export_config_panel/csv_export_config_panel.blp"
+    )]
     pub struct AkhCsvExportConfigPanelContent {
         #[template_child]
         pub delimiter_dropdown: TemplateChild<gtk::DropDown>,
@@ -262,9 +264,9 @@ impl AkhCsvExportConfigPanel {
         let saved_choice = Self::string_setting(settings, KEY_DELIMITER_CHOICE);
         let saved_custom_delimiter = Self::optional_string_setting(settings, KEY_CUSTOM_DELIMITER);
         let delimiter_choice = match saved_choice.as_deref() {
-            Some(VALUE_DELIMITER_TAB) | Some(VALUE_DELIMITER_PIPE) | Some(VALUE_DELIMITER_COMMA) => {
-                saved_choice.as_deref()
-            }
+            Some(VALUE_DELIMITER_TAB)
+            | Some(VALUE_DELIMITER_PIPE)
+            | Some(VALUE_DELIMITER_COMMA) => saved_choice.as_deref(),
             Some(VALUE_DELIMITER_CUSTOM)
                 if saved_custom_delimiter
                     .as_deref()
@@ -276,11 +278,13 @@ impl AkhCsvExportConfigPanel {
         };
 
         self.set_delimiter_choice(delimiter_choice);
-        self.set_custom_delimiter_text(if matches!(delimiter_choice, Some(VALUE_DELIMITER_CUSTOM)) {
-            saved_custom_delimiter
-        } else {
-            None
-        });
+        self.set_custom_delimiter_text(
+            if matches!(delimiter_choice, Some(VALUE_DELIMITER_CUSTOM)) {
+                saved_custom_delimiter
+            } else {
+                None
+            },
+        );
         self.content
             .imp()
             .header_switch
@@ -294,15 +298,14 @@ impl AkhCsvExportConfigPanel {
         });
         let saved_encoding = Self::string_setting(settings, KEY_ENCODING);
         self.set_encoding_by_name(match saved_encoding.as_deref() {
-            Some(VALUE_ENCODING_UTF16) | Some(VALUE_ENCODING_ASCII) => {
-                saved_encoding.as_deref()
-            }
+            Some(VALUE_ENCODING_UTF16) | Some(VALUE_ENCODING_ASCII) => saved_encoding.as_deref(),
             _ => Some(VALUE_ENCODING_UTF8),
         });
-        self.content
-            .imp()
-            .bom_switch
-            .set_active(Self::bool_setting(settings, KEY_INCLUDE_BOM, false));
+        self.content.imp().bom_switch.set_active(Self::bool_setting(
+            settings,
+            KEY_INCLUDE_BOM,
+            false,
+        ));
         self.sync_custom_delimiter_visibility();
         self.sync_custom_delimiter_error();
         self.emit_validity_changed();
@@ -331,8 +334,14 @@ impl AkhCsvExportConfigPanel {
         settings.set(
             KEY_CUSTOM_DELIMITER,
             ExportSettingValue::OptionalString(
-                (options.delimiter != b',' && options.delimiter != b'\t' && options.delimiter != b'|')
-                    .then(|| std::str::from_utf8(&[options.delimiter]).unwrap_or("").to_string()),
+                (options.delimiter != b','
+                    && options.delimiter != b'\t'
+                    && options.delimiter != b'|')
+                    .then(|| {
+                        std::str::from_utf8(&[options.delimiter])
+                            .unwrap_or("")
+                            .to_string()
+                    }),
             ),
         );
         settings.set(
@@ -411,7 +420,10 @@ impl AkhCsvExportConfigPanel {
 
     /// Returns the active delimiter choice from keyed settings or the default.
     fn delimiter_choice_from_settings(settings: &ExportPanelSettings) -> CsvDelimiterChoice {
-        match settings.get(KEY_DELIMITER_CHOICE).and_then(|value| value.as_str()) {
+        match settings
+            .get(KEY_DELIMITER_CHOICE)
+            .and_then(|value| value.as_str())
+        {
             Some(VALUE_DELIMITER_TAB) => CsvDelimiterChoice::Tab,
             Some(VALUE_DELIMITER_PIPE) => CsvDelimiterChoice::Pipe,
             Some(VALUE_DELIMITER_CUSTOM)
@@ -499,7 +511,9 @@ impl AkhCsvExportConfigPanel {
 
     /// Reads a string keyed setting from the supplied panel settings.
     fn string_setting(settings: &ExportPanelSettings, key: &str) -> Option<String> {
-        settings.get(key).and_then(|value| value.as_str().map(ToOwned::to_owned))
+        settings
+            .get(key)
+            .and_then(|value| value.as_str().map(ToOwned::to_owned))
     }
 
     /// Reads an optional string keyed setting from the supplied panel settings.
@@ -529,7 +543,10 @@ impl AkhCsvExportConfigPanel {
             Some(VALUE_QUOTE_NEVER) => 3,
             _ => 0,
         };
-        self.content.imp().quote_style_dropdown.set_selected(selected);
+        self.content
+            .imp()
+            .quote_style_dropdown
+            .set_selected(selected);
     }
 
     /// Chooses the encoding dropdown value that matches a saved name.
@@ -554,8 +571,7 @@ impl AkhCsvExportConfigPanel {
                     return Err(CsvPanelError::EmptyCustomDelimiter);
                 }
 
-                parse_csv_delimiter(text.as_str())
-                    .map_err(CsvPanelError::InvalidCustomDelimiter)
+                parse_csv_delimiter(text.as_str()).map_err(CsvPanelError::InvalidCustomDelimiter)
             }
         }
     }
@@ -610,7 +626,10 @@ impl AkhCsvExportConfigPanel {
             CsvQuoteStyle::NonNumeric => 2,
             CsvQuoteStyle::Never => 3,
         };
-        self.content.imp().quote_style_dropdown.set_selected(selected);
+        self.content
+            .imp()
+            .quote_style_dropdown
+            .set_selected(selected);
     }
 
     /// Keeps the custom-delimiter row in sync with the delimiter dropdown.
@@ -664,10 +683,13 @@ impl AkhCsvExportConfigPanel {
             });
 
         let panel = self.clone();
-        self.content.imp().header_switch.connect_active_notify(move |_| {
-            panel.emit_settings_changed();
-            panel.emit_validity_changed();
-        });
+        self.content
+            .imp()
+            .header_switch
+            .connect_active_notify(move |_| {
+                panel.emit_settings_changed();
+                panel.emit_validity_changed();
+            });
 
         let panel = self.clone();
         self.content
@@ -688,10 +710,13 @@ impl AkhCsvExportConfigPanel {
             });
 
         let panel = self.clone();
-        self.content.imp().bom_switch.connect_active_notify(move |_| {
-            panel.emit_settings_changed();
-            panel.emit_validity_changed();
-        });
+        self.content
+            .imp()
+            .bom_switch
+            .connect_active_notify(move |_| {
+                panel.emit_settings_changed();
+                panel.emit_validity_changed();
+            });
     }
 }
 
@@ -709,7 +734,9 @@ mod tests {
         let options = panel.options();
 
         assert_eq!(
-            options.get(KEY_DELIMITER_CHOICE).and_then(|value| value.as_str()),
+            options
+                .get(KEY_DELIMITER_CHOICE)
+                .and_then(|value| value.as_str()),
             Some(VALUE_DELIMITER_COMMA),
             "The default delimiter choice should be comma."
         );
@@ -808,18 +835,10 @@ mod tests {
         let panel = AkhCsvExportConfigPanel::new();
 
         panel.content.imp().delimiter_dropdown.set_selected(1);
-        assert_eq!(
-            panel.preferred_suffix(),
-            ".tsv",
-            "Tab should map to .tsv."
-        );
+        assert_eq!(panel.preferred_suffix(), ".tsv", "Tab should map to .tsv.");
 
         panel.content.imp().delimiter_dropdown.set_selected(2);
-        assert_eq!(
-            panel.preferred_suffix(),
-            ".psv",
-            "Pipe should map to .psv."
-        );
+        assert_eq!(panel.preferred_suffix(), ".psv", "Pipe should map to .psv.");
     }
 
     /// Verifies comma and custom delimiters both report `.csv` as the preferred suffix.

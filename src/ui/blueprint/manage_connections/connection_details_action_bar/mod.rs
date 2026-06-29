@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
 
@@ -15,7 +15,9 @@ mod imp {
 
     /// Private GTK subclass backing the Blueprint connection details action bar widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/connection_details_action_bar/connection_details_action_bar.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/connection_details_action_bar/connection_details_action_bar.blp"
+    )]
     pub struct AkhConnectionDetailsActionBar {
         #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
@@ -75,22 +77,30 @@ impl AkhConnectionDetailsActionBar {
 
     /// Connects the export button to the supplied callback.
     pub(crate) fn connect_export_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_export_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_export_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the clone button to the supplied callback.
     pub(crate) fn connect_clone_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_clone_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_clone_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects edit requests from the edit button to the supplied callback.
     pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_edit_requested
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the delete button to the supplied callback.
     pub(crate) fn connect_delete_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_delete_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_delete_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Returns the export button for testing.
@@ -230,7 +240,9 @@ mod tests {
             "The edit button should remain icon-only and flat."
         );
         assert!(
-            action_bar.delete_button().has_css_class("destructive-action"),
+            action_bar
+                .delete_button()
+                .has_css_class("destructive-action"),
             "The delete button should use the destructive action style class."
         );
         let delete_content = action_bar

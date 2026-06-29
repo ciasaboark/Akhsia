@@ -171,10 +171,14 @@ pub(crate) fn compute_report_editor_query_diff_by_uuid(
     original: &[ReportQuery],
     current: &[ReportQuery],
 ) -> ReportEditorQueryDiffV2 {
-    let original_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
-        original.iter().map(|query| (query.query_uuid, query)).collect();
-    let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
-        current.iter().map(|query| (query.query_uuid, query)).collect();
+    let original_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> = original
+        .iter()
+        .map(|query| (query.query_uuid, query))
+        .collect();
+    let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> = current
+        .iter()
+        .map(|query| (query.query_uuid, query))
+        .collect();
     let original_uuids: HashSet<uuid::Uuid> = original_by_uuid.keys().copied().collect();
     let current_uuids: HashSet<uuid::Uuid> = current_by_uuid.keys().copied().collect();
 
@@ -973,20 +977,22 @@ fn install_report_dialog_close_handlers(
 fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Cell<bool>>) {
     let dialog_for_closure = dialog.clone();
     let dialog_for_show = dialog.clone();
-    AkhDiscardDialog::new("This report has been changed. Are you sure you want to discard the changes?")
-        .with_title("Discard Changes")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard Changes")
-        .with_save_button_visible(false)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            // Just close the discard prompt
-        })
-        .on_discard(move || {
-            close_allowed.set(true);
-            dialog_for_closure.close();
-        })
-        .show_modal(&dialog_for_show);
+    AkhDiscardDialog::new(
+        "This report has been changed. Are you sure you want to discard the changes?",
+    )
+    .with_title("Discard Changes")
+    .with_cancel_label("Cancel")
+    .with_discard_label("Discard Changes")
+    .with_save_button_visible(false)
+    .with_esc_closable(true)
+    .on_cancel(move || {
+        // Just close the discard prompt
+    })
+    .on_discard(move || {
+        close_allowed.set(true);
+        dialog_for_closure.close();
+    })
+    .show_modal(&dialog_for_show);
 }
 
 /// Places the SQL editor cursor at the beginning and focuses the editor widget.
@@ -3257,11 +3263,7 @@ fn build_validation_choice_dialog(
         .with_title("SQL Validation Error")
         .with_message(&message)
         .with_primary_button("Fix Errors", move || {
-            reveal_validation_error(
-                &editor_buffer,
-                &editor_view,
-                validation_error.span,
-            );
+            reveal_validation_error(&editor_buffer, &editor_view, validation_error.span);
             editor_view.grab_focus();
         })
         .add_secondary_button("Continue Anyway", move || {
@@ -3937,14 +3939,14 @@ mod tests {
 
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        build_imported_report_draft, compute_report_editor_query_diff,
-        compute_report_editor_query_diff_by_uuid,
-        show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
-        infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
-        prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
-        validate_report_queries, validate_sql_safety, Location, NewReportDraft,
-        ReportDialogMode, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationError,
-        ValidationErrorKind, build_validation_choice_dialog, Span,
+        Location, NewReportDraft, ReportDialogMode, ReportEditorQueryDiffV1,
+        ReportEditorQueryDiffV2, Span, ValidationError, ValidationErrorKind,
+        build_imported_report_draft, build_validation_choice_dialog,
+        compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
+        infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
+        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
+        query_parts_from_rendered_text, show_edit_query_dialog_at_tab, sql_for_validation,
+        validate_report_queries, validate_sql_safety,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
@@ -4736,10 +4738,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert_eq!(
             diff.removed_query_names,
             vec!["Query 2"],
@@ -4759,10 +4758,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert!(
             diff.removed_query_names.is_empty(),
             "No queries were removed."
@@ -4782,10 +4778,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert!(
             diff.removed_query_names.is_empty(),
             "No queries were removed."

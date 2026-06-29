@@ -1,11 +1,11 @@
-use std::fs;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
 use directories::BaseDirs;
-use serde::{Deserialize, Serialize};
+use directories::ProjectDirs;
 use relm4::gtk::glib::{self, UserDirectory};
+use serde::{Deserialize, Serialize};
 
 use crate::export::format::ExportFormat;
 use crate::state::ConnectionProfile;
@@ -660,9 +660,7 @@ fn apply_preference_value(
 }
 
 /// Resolves the best initial export folder for the dialog from the saved path and user defaults.
-pub(crate) fn resolve_export_dialog_initial_dir(
-    saved_export_dir: Option<&str>,
-) -> Option<PathBuf> {
+pub(crate) fn resolve_export_dialog_initial_dir(saved_export_dir: Option<&str>) -> Option<PathBuf> {
     saved_export_dir
         .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
@@ -818,9 +816,9 @@ struct LegacySettingsFile {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_export_dialog_initial_dir, AppSettings, ExportDialogSettings, ExportFormat,
-        ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
-        PreferenceValue, TableMinimapMode, TextStyleConfig,
+        AppSettings, ExportDialogSettings, ExportFormat, ExportPanelSettings, ExportSettingValue,
+        NullDisplayMode, PreferenceStore, PreferenceValue, TableMinimapMode, TextStyleConfig,
+        resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
@@ -1109,14 +1107,23 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         let mut csv_panel = ExportPanelSettings::default();
-        csv_panel.set("delimiter_choice", ExportSettingValue::String(String::from("tab")));
+        csv_panel.set(
+            "delimiter_choice",
+            ExportSettingValue::String(String::from("tab")),
+        );
         csv_panel.set(
             "custom_delimiter",
             ExportSettingValue::OptionalString(Some(String::from(";"))),
         );
         csv_panel.set("include_headers", ExportSettingValue::Bool(false));
-        csv_panel.set("quote_style", ExportSettingValue::String(String::from("always")));
-        csv_panel.set("encoding", ExportSettingValue::String(String::from("UTF-16")));
+        csv_panel.set(
+            "quote_style",
+            ExportSettingValue::String(String::from("always")),
+        );
+        csv_panel.set(
+            "encoding",
+            ExportSettingValue::String(String::from("UTF-16")),
+        );
         csv_panel.set("include_bom", ExportSettingValue::Bool(true));
 
         let mut xlsx_panel = ExportPanelSettings::default();
@@ -1181,10 +1188,8 @@ mod tests {
          * The export dialog should reopen where the user last exported from
          * when that folder still exists so repeated exports stay frictionless.
          */
-        let temp_dir = std::env::temp_dir().join(format!(
-            "akhsia-export-dialog-dir-{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("akhsia-export-dialog-dir-{}", std::process::id()));
         fs::create_dir_all(&temp_dir).expect("The test should be able to create a temp dir.");
 
         let resolved = resolve_export_dialog_initial_dir(Some(temp_dir.to_str().unwrap()));

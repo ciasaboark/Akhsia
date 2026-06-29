@@ -195,9 +195,9 @@ pub(crate) fn calculate_sqlite_header_size_state_for_path(
             SqliteHeaderSizeStateV1::Ready(human_readable_file_size(metadata.len()))
         }
         Ok(_) => SqliteHeaderSizeStateV1::Error(format!("{database_path} is not a file.")),
-        Err(error) => SqliteHeaderSizeStateV1::Error(format!(
-            "Unable to access {database_path}: {error}"
-        )),
+        Err(error) => {
+            SqliteHeaderSizeStateV1::Error(format!("Unable to access {database_path}: {error}"))
+        }
     }
 }
 

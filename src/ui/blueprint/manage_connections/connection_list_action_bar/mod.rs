@@ -7,14 +7,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint connection list action bar widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/connection_list_action_bar/connection_list_action_bar.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/connection_list_action_bar/connection_list_action_bar.blp"
+    )]
     pub struct AkhConnectionListActionBar {
         #[template_child]
         pub import_button: TemplateChild<gtk::Button>,
@@ -63,7 +65,9 @@ impl AkhConnectionListActionBar {
 
     /// Connects the import button to the supplied callback.
     pub(crate) fn connect_import_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().on_import_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_import_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the add button to the supplied callback.

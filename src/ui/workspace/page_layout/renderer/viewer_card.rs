@@ -59,8 +59,10 @@ impl PageThumbnailTileV1 {
         }
         self.spinner.set_spinning(false);
         self.spinner.set_visible(false);
-        self.frame.remove_css_class("page-layout-renderer-page-pulse-low");
-        self.frame.remove_css_class("page-layout-renderer-page-pulse-high");
+        self.frame
+            .remove_css_class("page-layout-renderer-page-pulse-low");
+        self.frame
+            .remove_css_class("page-layout-renderer-page-pulse-high");
     }
 }
 

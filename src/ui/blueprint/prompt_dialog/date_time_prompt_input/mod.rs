@@ -7,18 +7,18 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{PromptDateDefaultKind, PromptDateTimeConfig};
 
 use super::date_prompt_input::{
-    current_local_date_reference, format_date_value, resolve_beginning_of_week_date,
-    parse_date_with_format, resolve_end_of_week_date, resolve_today_date, resolve_tomorrow_date,
-    resolve_yesterday_date, validate_date_format,
+    current_local_date_reference, format_date_value, parse_date_with_format,
+    resolve_beginning_of_week_date, resolve_end_of_week_date, resolve_today_date,
+    resolve_tomorrow_date, resolve_yesterday_date, validate_date_format,
 };
 use super::time_prompt_input::{
-    current_time, format_time, parse_time_with_format, time_format_uses_12_hour,
-    validate_time_format, SelectedTime,
+    SelectedTime, current_time, format_time, parse_time_with_format, time_format_uses_12_hour,
+    validate_time_format,
 };
 
 /// Private module containing the Blueprint-backed widget subclass.
@@ -27,7 +27,9 @@ pub(crate) mod imp {
 
     /// Private Blueprint-backed widget holding the date-time prompt input layout.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/prompt_dialog/date_time_prompt_input/date_time_prompt_input.blp")]
+    #[template(
+        file = "src/ui/blueprint/prompt_dialog/date_time_prompt_input/date_time_prompt_input.blp"
+    )]
     pub struct AkhDateTimePromptInputContent {
         #[template_child]
         pub prompt_title_label: TemplateChild<gtk::Label>,
@@ -108,7 +110,10 @@ impl AkhDateTimePromptInput {
     }
 
     /// Constructs a new date-time prompt input widget with prompt metadata.
-    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+    pub(crate) fn from_prompt(
+        prompt: &crate::state::ReportPrompt,
+        current_value: Option<&str>,
+    ) -> Self {
         let config = match &prompt.data_type {
             crate::state::PromptDataType::DateTime(c) => c,
             _ => panic!("Expected DateTime prompt type"),
@@ -122,7 +127,11 @@ impl AkhDateTimePromptInput {
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // Set title and help text
-        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        input
+            .content
+            .imp()
+            .prompt_title_label
+            .set_text(&prompt.prompt_message);
         if let Some(help_text) = &prompt.help_text {
             input.content.imp().prompt_help_label.set_text(help_text);
             input.content.imp().prompt_help_label.set_visible(true);
@@ -380,19 +389,17 @@ fn default_date_time_value(config: &PromptDateTimeConfig) -> Option<String> {
     } else {
         let reference = current_local_date_reference()?;
         match config.date_default_kind {
-            PromptDateDefaultKind::Today => {
-                resolve_today_date(reference, &parts.date_format)
-            }
-            PromptDateDefaultKind::Tomorrow => {
-                resolve_tomorrow_date(reference, &parts.date_format)
-            }
+            PromptDateDefaultKind::Today => resolve_today_date(reference, &parts.date_format),
+            PromptDateDefaultKind::Tomorrow => resolve_tomorrow_date(reference, &parts.date_format),
             PromptDateDefaultKind::Yesterday => {
                 resolve_yesterday_date(reference, &parts.date_format)
             }
             PromptDateDefaultKind::BeginningOfWeek => {
                 resolve_beginning_of_week_date(reference, &parts.date_format)
             }
-            PromptDateDefaultKind::EndOfWeek => resolve_end_of_week_date(reference, &parts.date_format),
+            PromptDateDefaultKind::EndOfWeek => {
+                resolve_end_of_week_date(reference, &parts.date_format)
+            }
             PromptDateDefaultKind::TypeIn => String::new(),
         }
     };
@@ -668,12 +675,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Date day is out of range.",
             "The error message should indicate the date day is out of range."
         );
@@ -711,12 +713,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Time hour must be between 0 and 23.",
             "The error message should indicate the time hour is out of range."
         );
@@ -764,7 +761,7 @@ mod tests {
     }
 }
 
- impl super::PromptWidgetValidity for AkhDateTimePromptInput {
+impl super::PromptWidgetValidity for AkhDateTimePromptInput {
     fn is_valid(&self) -> bool {
         self.check_validity()
     }

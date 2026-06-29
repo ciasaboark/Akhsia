@@ -8,24 +8,26 @@
 
 use std::cell::RefCell;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
-use crate::ui::manage_connections::sqlite::{
-    calculate_sqlite_header_size_state, database_file_path, inspect_database,
-    SqliteHeaderSizeStateV1,
-};
-use crate::ui::manage_connections::update_file_path_display;
 use crate::ui::blueprint::manage_connections::sqlite_table_list::{
     AkhSqliteTableList, SqliteTableListRowV1,
 };
+use crate::ui::manage_connections::sqlite::{
+    SqliteHeaderSizeStateV1, calculate_sqlite_header_size_state, database_file_path,
+    inspect_database,
+};
+use crate::ui::manage_connections::update_file_path_display;
 
 mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint SQLite connection display widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/sqlite_connection_display/sqlite_connection_display.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/sqlite_connection_display/sqlite_connection_display.blp"
+    )]
     pub struct AkhSqliteConnectionDisplay {
         #[template_child]
         pub summary_list: TemplateChild<gtk::ListBox>,
@@ -245,8 +247,8 @@ fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::manage_connections::sqlite::human_readable_file_size;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+    use crate::ui::manage_connections::sqlite::human_readable_file_size;
     use rusqlite::Connection;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -372,10 +374,11 @@ mod tests {
             "The display should hand the sampled SQLite rows to the reusable table list widget."
         );
         assert!(
-            table_list.shows_size_column() == summary
-                .sampled_tables
-                .iter()
-                .any(|table| table.table_size_bytes.is_some()),
+            table_list.shows_size_column()
+                == summary
+                    .sampled_tables
+                    .iter()
+                    .any(|table| table.table_size_bytes.is_some()),
             "The table list widget should reflect whether the sampled tables carry size data."
         );
         assert!(
@@ -389,7 +392,10 @@ mod tests {
             "-",
             "The missing state should show a dash."
         );
-        assert!(widget.file_size_value().is_visible(), "The missing state should show the value label.");
+        assert!(
+            widget.file_size_value().is_visible(),
+            "The missing state should show the value label."
+        );
         assert!(
             !widget.file_size_spinner().is_visible(),
             "The missing state should hide the spinner."

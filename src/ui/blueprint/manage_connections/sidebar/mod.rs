@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
 use crate::ui::blueprint::manage_connections::connection_list_action_bar::AkhConnectionListActionBar;
@@ -86,7 +86,10 @@ impl AkhConnectionSidebar {
     /// The widget renders the `Connections` heading, the import/add action bar,
     /// and the saved connection rows that the manage shell will later place on
     /// the left side of the split view.
-    pub(crate) fn new(connection_profiles: &[ConnectionProfile], selected_connection_id: Option<u64>) -> Self {
+    pub(crate) fn new(
+        connection_profiles: &[ConnectionProfile],
+        selected_connection_id: Option<u64>,
+    ) -> Self {
         let obj: AkhConnectionSidebar = glib::Object::new();
         obj.configure_action_buttons();
         obj.set_connection_profiles(connection_profiles);
@@ -120,7 +123,9 @@ impl AkhConnectionSidebar {
 
     /// Connects the import button to the supplied callback.
     pub(crate) fn connect_import_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().on_import_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_import_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the add button to the supplied callback.
@@ -130,12 +135,16 @@ impl AkhConnectionSidebar {
 
     /// Connects the row-selection callback used by the manage shell.
     pub(crate) fn connect_connection_selected<F: Fn(u64) + 'static>(&self, callback: F) {
-        self.imp().on_connection_selected.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_connection_selected
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects edit requests from connection rows to the supplied callback.
     pub(crate) fn connect_edit_requested<F: Fn(u64) + 'static>(&self, callback: F) {
-        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_edit_requested
+            .replace(Some(Box::new(callback)));
     }
 
     /// Returns the sidebar title label for testing.
@@ -223,11 +232,14 @@ impl AkhConnectionSidebar {
             &connection_profiles,
             self.imp().selected_connection_id.get(),
         );
-        self.imp().selected_connection_id.set(selected_connection_id);
+        self.imp()
+            .selected_connection_id
+            .set(selected_connection_id);
 
         for profile in connection_profiles {
             let profile_id = profile.id;
-            let row = AkhConnectionListRow::new(&profile, selected_connection_id == Some(profile.id));
+            let row =
+                AkhConnectionListRow::new(&profile, selected_connection_id == Some(profile.id));
             let sidebar = self.clone();
             let on_connection_selected = self.imp().on_connection_selected.clone();
             let on_edit_requested = self.imp().on_edit_requested.clone();
@@ -284,13 +296,11 @@ fn resolve_selected_connection_id(
     connection_profiles: &[ConnectionProfile],
     selected_connection_id: Option<u64>,
 ) -> Option<u64> {
-    if let Some(selected_connection_id) = selected_connection_id
-        .filter(|selected_connection_id| {
-            connection_profiles
-                .iter()
-                .any(|profile| profile.id == *selected_connection_id)
-        })
-    {
+    if let Some(selected_connection_id) = selected_connection_id.filter(|selected_connection_id| {
+        connection_profiles
+            .iter()
+            .any(|profile| profile.id == *selected_connection_id)
+    }) {
         return Some(selected_connection_id);
     }
 
@@ -300,8 +310,11 @@ fn resolve_selected_connection_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{
+        ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+        ConnectionType,
+    };
     use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
-    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
     fn sample_connection_profiles() -> Vec<ConnectionProfile> {
         vec![
@@ -364,9 +377,9 @@ mod tests {
         let title_label_start = header_row_block
             .find("Label title_label {")
             .expect("The sidebar template should keep the Connections title in the header row.");
-        let action_bar_host_start = header_row_block
-            .find("Box action_bar_host {")
-            .expect("The sidebar template should keep the import/add action bar host in the header row.");
+        let action_bar_host_start = header_row_block.find("Box action_bar_host {").expect(
+            "The sidebar template should keep the import/add action bar host in the header row.",
+        );
 
         assert!(
             title_label_start < action_bar_host_start,
@@ -455,7 +468,8 @@ mod tests {
             .downcast_ref::<AkhConnectionListRow>()
             .expect("The first sidebar child should be a connection list row.");
 
-        let child2 = child1.next_sibling()
+        let child2 = child1
+            .next_sibling()
             .expect("The sidebar should render at least two connection rows.");
         let row2 = child2
             .downcast_ref::<AkhConnectionListRow>()
@@ -479,26 +493,28 @@ mod tests {
         sidebar.set_selected_connection_id(Some(12));
 
         // Verify the same widget instances still exist (not rebuilt).
-        let new_child1 = sidebar
-            .list_box()
-            .first_child()
-            .expect("The sidebar should still render at least one connection row after selection change.");
+        let new_child1 = sidebar.list_box().first_child().expect(
+            "The sidebar should still render at least one connection row after selection change.",
+        );
         let new_row1 = new_child1
             .downcast_ref::<AkhConnectionListRow>()
             .expect("The first sidebar child should still be a connection list row.");
 
-        let new_child2 = new_child1.next_sibling()
-            .expect("The sidebar should still render at least two connection rows after selection change.");
+        let new_child2 = new_child1.next_sibling().expect(
+            "The sidebar should still render at least two connection rows after selection change.",
+        );
         let new_row2 = new_child2
             .downcast_ref::<AkhConnectionListRow>()
             .expect("The second sidebar child should still be a connection list row.");
 
         assert_eq!(
-            new_row1.as_ptr(), row1_ptr,
+            new_row1.as_ptr(),
+            row1_ptr,
             "The first row widget should be the same instance after selection change."
         );
         assert_eq!(
-            new_row2.as_ptr(), row2_ptr,
+            new_row2.as_ptr(),
+            row2_ptr,
             "The second row widget should be the same instance after selection change."
         );
 

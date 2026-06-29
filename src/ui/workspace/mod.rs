@@ -13,8 +13,8 @@ pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
 mod table;
 
-pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 use self::query_execution_card::build_query_execution_card;
+pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
@@ -24,10 +24,10 @@ use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
     ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
-use crate::ui::workspace::page_layout::common::runtime::{
-    publish_report_refresh_invalidation, PageSetRefreshReasonV1, ReportRefreshInvalidationV1,
-};
 use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
+use crate::ui::workspace::page_layout::common::runtime::{
+    PageSetRefreshReasonV1, ReportRefreshInvalidationV1, publish_report_refresh_invalidation,
+};
 
 /// Returns the shell action capabilities for one report layout.
 pub(crate) fn capabilities_for_layout(layout: ReportLayout) -> ReportViewCapabilities {
@@ -501,10 +501,10 @@ impl WorkspaceHostComponent {
         clear_children(&self.overlay_progress_row);
         if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
             let input_sender = self.input_sender.clone();
-            self.overlay_progress_row.append(&build_query_execution_card(
-                batch_state,
-                move || input_sender.emit(WorkspaceInput::CancelActiveReport),
-            ));
+            self.overlay_progress_row
+                .append(&build_query_execution_card(batch_state, move || {
+                    input_sender.emit(WorkspaceInput::CancelActiveReport)
+                }));
         } else if active_overlay_is_error(&self.state) {
             let input_sender = self.input_sender.clone();
             self.overlay_progress_row.append(&AkhErrorOverlayCard::new(
@@ -565,8 +565,12 @@ impl WorkspaceHostComponent {
         let previous_viewports = self.capture_rendered_table_viewports();
         clear_children(&self.active_report_host);
         let query_entries = active_report.report.queries_for_storage();
-        let query_names: Vec<String> = query_entries.iter().map(|query| query.name.clone()).collect();
-        let query_uuids: Vec<uuid::Uuid> = query_entries.iter().map(|query| query.query_uuid).collect();
+        let query_names: Vec<String> = query_entries
+            .iter()
+            .map(|query| query.name.clone())
+            .collect();
+        let query_uuids: Vec<uuid::Uuid> =
+            query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
             active_report.normalized_runtime_zoom_percent(),
@@ -1023,8 +1027,8 @@ fn active_overlay_shows_footer(state: &AppState) -> bool {
             ExecutionState::Running { .. } => true,
             ExecutionState::Failed { actions, .. } => !actions.is_empty(),
             _ => false,
-    })
-    .unwrap_or(false)
+        })
+        .unwrap_or(false)
 }
 
 /// Returns whether the overlay headline should remain visible outside the batch card.
@@ -1067,9 +1071,7 @@ fn overlay_detail(state: &AppState) -> &str {
 }
 
 /// Returns the batch view model shown in the execution overlay, if available.
-fn active_overlay_batch_view_model(
-    state: &AppState,
-) -> Option<&QueryExecutionBatchViewModelV1> {
+fn active_overlay_batch_view_model(state: &AppState) -> Option<&QueryExecutionBatchViewModelV1> {
     state
         .active_report()
         .and_then(|report| report.query_execution_batch_state.as_ref())
@@ -1758,15 +1760,14 @@ mod tests {
     };
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
-        QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
-        QueryExecutionQueryStatusV1,
+        QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
     };
-    use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
     use crate::state::{
         AppState, ExecutionErrorAction, ExecutionState, OpenReportState, QueryPart, QueryResult,
         ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
         ResultColumn,
     };
+    use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 
     /// Builds one open report with a batch execution state for overlay assertions.
     fn app_state_with_batch_overlay() -> AppState {
@@ -2033,9 +2034,7 @@ mod tests {
             "The error card should show the current failure detail text."
         );
         assert!(
-            labels
-                .iter()
-                .any(|label| label.contains("Edit the report")),
+            labels.iter().any(|label| label.contains("Edit the report")),
             "The error card should show the guidance text that explains how to recover from the failure."
         );
         assert!(

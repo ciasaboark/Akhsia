@@ -15,24 +15,23 @@ use crate::connection_storage::{
     normalize_connection_export_path,
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
-use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
+use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
 use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
-use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
+    ConnectionFieldKind, ConnectionFieldTemplate, DialogFieldWidget,
+    DialogFieldWidget as OdbcDialogFieldWidget,
     build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
     build_driver_selector as build_odbc_driver_selector,
     editor_profile_from_controls as build_odbc_editor_profile_from_controls,
-    ConnectionFieldKind, ConnectionFieldTemplate,
-    DialogFieldWidget,
-    DialogFieldWidget as OdbcDialogFieldWidget,
     populate_driver_selector as populate_odbc_driver_selector,
     rebuild_dynamic_fields as rebuild_odbc_dynamic_fields,
     selected_driver_name as selected_odbc_driver_name,
     set_driver_selector_to_name as set_odbc_driver_selector_to_name,
 };
+use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 
 pub(super) mod schemas;
 pub mod sqlite;
@@ -370,16 +369,14 @@ fn show_connection_editor_dialog(
                     .sqlite_editor()
                     .map(|editor| editor.name_entry().text().trim().to_string())
                     .or_else(|| {
-                        dialog_content.odbc_editor().map(|editor| {
-                            editor.name_entry().text().trim().to_string()
-                        })
+                        dialog_content
+                            .odbc_editor()
+                            .map(|editor| editor.name_entry().text().trim().to_string())
                     }) {
                     Some(name) if !name.is_empty() => connection_profiles
                         .borrow()
                         .iter()
-                        .any(|connection| {
-                            connection.name == name && connection.id != profile_id
-                        }),
+                        .any(|connection| connection.name == name && connection.id != profile_id),
                     Some(_) => false,
                     None => {
                         status_label.set_label("No editable connection widget was found.");
@@ -474,7 +471,8 @@ fn show_connection_editor_dialog(
                     let template = widget.template().clone();
                     let value = widget.value();
                     if template.required && value.trim().is_empty() {
-                        status_label.set_label(&format!("{} is required.", template.display_label()));
+                        status_label
+                            .set_label(&format!("{} is required.", template.display_label()));
                         status_label.set_visible(true);
                         return;
                     }
@@ -547,9 +545,9 @@ fn show_connection_editor_dialog(
                 .sqlite_editor()
                 .map(|editor| editor.name_entry().text().trim().to_string())
                 .or_else(|| {
-                    dialog_content.odbc_editor().map(|editor| {
-                        editor.name_entry().text().trim().to_string()
-                    })
+                    dialog_content
+                        .odbc_editor()
+                        .map(|editor| editor.name_entry().text().trim().to_string())
                 }) {
                 Some(name) if !name.is_empty() => connection_profiles
                     .borrow()
@@ -630,7 +628,8 @@ fn show_connection_editor_dialog(
                     let template = widget.template().clone();
                     let value = widget.value();
                     if template.required && value.trim().is_empty() {
-                        status_label.set_label(&format!("{} is required.", template.display_label()));
+                        status_label
+                            .set_label(&format!("{} is required.", template.display_label()));
                         status_label.set_visible(true);
                         return;
                     }

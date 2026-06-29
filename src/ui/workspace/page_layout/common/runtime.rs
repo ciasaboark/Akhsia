@@ -187,9 +187,9 @@ mod tests {
 
     use super::PageLayoutQueryRuntime;
     use super::{
+        PageSetRefreshReasonV1, ReportRefreshInvalidationV1,
         clear_report_refresh_invalidation_hooks, install_report_refresh_invalidation_hooks,
-        publish_report_refresh_invalidation, PageSetRefreshReasonV1,
-        ReportRefreshInvalidationV1,
+        publish_report_refresh_invalidation,
     };
     use crate::state::{
         LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,

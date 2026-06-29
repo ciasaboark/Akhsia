@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use relm4::gtk::glib::types::StaticType;
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::manage_connections::sqlite::{show_file_picker, update_metadata_label};
@@ -27,7 +27,9 @@ mod imp {
 
     /// Private GTK subclass backing the Blueprint ODBC connection editor widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/odbc_connection_editor/odbc_connection_editor.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/odbc_connection_editor/odbc_connection_editor.blp"
+    )]
     pub struct AkhOdbcConnectionEditor {
         #[template_child]
         pub editor_list: TemplateChild<gtk::ListBox>,
@@ -634,7 +636,12 @@ fn snowflake_auth_fields(auth_mode: &str) -> Vec<ConnectionFieldTemplate> {
             text_field_template("user", "User Name", true, "report_user"),
             text_field_template("password", "Password", true, "Required"),
         ],
-        "oauth" => vec![text_field_template("token", "OAuth Token", true, "Required")],
+        "oauth" => vec![text_field_template(
+            "token",
+            "OAuth Token",
+            true,
+            "Required",
+        )],
         "oauth_client_credentials" => vec![
             text_field_template("oauth_client_id", "OAuth Client ID", true, "Required"),
             text_field_template(
@@ -1055,22 +1062,33 @@ mod tests {
         }
     }
 
-    fn find_choice_widget(widget: &AkhOdbcConnectionEditor, key: &str) -> Option<gtk::ComboBoxText> {
-        widget.field_widgets().borrow().iter().find_map(|field| match field {
-            DialogFieldWidget::Choice { template, widget } if template.key == key => {
-                Some(widget.clone())
-            }
-            _ => None,
-        })
+    fn find_choice_widget(
+        widget: &AkhOdbcConnectionEditor,
+        key: &str,
+    ) -> Option<gtk::ComboBoxText> {
+        widget
+            .field_widgets()
+            .borrow()
+            .iter()
+            .find_map(|field| match field {
+                DialogFieldWidget::Choice { template, widget } if template.key == key => {
+                    Some(widget.clone())
+                }
+                _ => None,
+            })
     }
 
     fn find_text_widget(widget: &AkhOdbcConnectionEditor, key: &str) -> Option<gtk::Entry> {
-        widget.field_widgets().borrow().iter().find_map(|field| match field {
-            DialogFieldWidget::Entry { template, widget } if template.key == key => {
-                Some(widget.clone())
-            }
-            _ => None,
-        })
+        widget
+            .field_widgets()
+            .borrow()
+            .iter()
+            .find_map(|field| match field {
+                DialogFieldWidget::Entry { template, widget } if template.key == key => {
+                    Some(widget.clone())
+                }
+                _ => None,
+            })
     }
 
     /// Verifies the shell builds the boxed-list rows and exposes dynamic rows for the selected driver.
@@ -1127,7 +1145,9 @@ mod tests {
             "Switching the driver to SQLite should rebuild the file-path row."
         );
         assert!(
-            !sqlite_labels.iter().any(|label| label == "Authentication Mode *"),
+            !sqlite_labels
+                .iter()
+                .any(|label| label == "Authentication Mode *"),
             "Switching away from Snowflake should remove the Snowflake auth row."
         );
     }
@@ -1167,8 +1187,8 @@ mod tests {
         );
 
         widget.name_entry().set_text(&profile.name);
-        let server_entry = find_text_widget(&widget, "server")
-            .expect("The Snowflake server field should exist.");
+        let server_entry =
+            find_text_widget(&widget, "server").expect("The Snowflake server field should exist.");
         server_entry.set_text("");
         updater();
         assert!(

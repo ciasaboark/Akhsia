@@ -7,8 +7,8 @@ use super::{
     EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
     ReportAttachmentsV1, ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
 };
-use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::prompt_validation::PromptValidationStatus;
+use crate::query_execution::QueryExecutionBatchViewModelV1;
 
 /// Default runtime zoom applied when an open report has not been adjusted.
 pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;

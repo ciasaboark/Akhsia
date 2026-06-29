@@ -250,7 +250,9 @@ pub fn page_render_page_for_target<'a>(
 
     // Now that we know the target is valid, find the matching page
     // (This reuses the lookup logic from render_target.rs)
-    Ok(super::render_target::page_render_page_for_target(plan, target)?)
+    Ok(super::render_target::page_render_page_for_target(
+        plan, target,
+    )?)
 }
 
 /// Returns the display label for a valid page render target.
@@ -278,7 +280,8 @@ pub fn page_render_target_label(
     target: &super::render_target::PageRenderTargetV1,
 ) -> Result<String, PageRenderError> {
     use crate::ui::workspace::page_layout::renderer::render_target::{
-        page_render_continuation_count, page_render_target_display_label, validate_page_render_target,
+        page_render_continuation_count, page_render_target_display_label,
+        validate_page_render_target,
     };
 
     // Reuse the validation logic from ticket 024

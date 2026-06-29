@@ -8,16 +8,16 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
+    AkhOdbcConnectionEditor,
     build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
     editor_profile_from_controls as build_odbc_editor_profile_from_controls,
     rebuild_dynamic_fields as rebuild_odbc_dynamic_fields,
     selected_driver_name as selected_odbc_driver_name,
     set_driver_selector_to_name as set_odbc_driver_selector_to_name,
-    AkhOdbcConnectionEditor,
 };
 use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
 use crate::ui::blueprint::manage_connections::sqlite_connection_editor::AkhSqliteConnectionEditor;
@@ -39,7 +39,9 @@ mod imp {
 
     /// Private Blueprint-backed widget that renders the reusable add-dialog content.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/create_connection_dialog/create_connection_dialog.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/create_connection_dialog/create_connection_dialog.blp"
+    )]
     pub struct AkhCreateConnectionDialogContent {
         #[template_child]
         pub driver_selector: TemplateChild<gtk::ComboBox>,
@@ -183,7 +185,8 @@ impl AkhCreateConnectionDialogContent {
         imp.notebook_host.append(&notebook);
 
         imp.notebook.replace(Some(notebook));
-        imp.connection_editor_host.replace(Some(connection_editor_host));
+        imp.connection_editor_host
+            .replace(Some(connection_editor_host));
         imp.sqlite_editor.replace(Some(sqlite_editor.clone()));
         imp.odbc_editor.replace(Some(odbc_editor.clone()));
         imp.connection_editor.replace(Some(if initial_is_sqlite {
@@ -192,7 +195,8 @@ impl AkhCreateConnectionDialogContent {
             ConnectionEditorVariant::Odbc(odbc_editor.clone())
         }));
         imp.schema_editor.replace(Some(schema_editor.clone()));
-        imp.schema_draft_profiles.replace(Some(schema_draft_profiles.clone()));
+        imp.schema_draft_profiles
+            .replace(Some(schema_draft_profiles.clone()));
         imp.schema_draft_profile_id.set(schema_draft_profile_id);
 
         if initial_is_sqlite {
@@ -592,19 +596,19 @@ fn install_odbc_editor_handlers(
     };
 
     let notebook = dialog.notebook();
-        {
-            let dialog = dialog.clone();
-            let odbc_editor = odbc_editor.clone();
-            let schema_editor = schema_editor.clone();
-            let notebook = notebook.clone();
-            odbc_editor.driver_selector().connect_changed(move |_| {
-                schema_editor.rebuild();
-                dialog.update_schema_tab_visibility_from_active_editor();
-                if notebook.page_num(&schema_editor).is_some() {
-                    schema_editor.refresh_if_needed();
-                }
-            });
-        }
+    {
+        let dialog = dialog.clone();
+        let odbc_editor = odbc_editor.clone();
+        let schema_editor = schema_editor.clone();
+        let notebook = notebook.clone();
+        odbc_editor.driver_selector().connect_changed(move |_| {
+            schema_editor.rebuild();
+            dialog.update_schema_tab_visibility_from_active_editor();
+            if notebook.page_num(&schema_editor).is_some() {
+                schema_editor.refresh_if_needed();
+            }
+        });
+    }
 
     {
         let dialog = dialog.clone();
@@ -673,7 +677,9 @@ mod tests {
 
         let driver_selector = dialog.content().driver_selector().clone();
         set_connection_type_selector_to_odbc(&driver_selector);
-        dialog.content().update_schema_tab_visibility_from_active_editor();
+        dialog
+            .content()
+            .update_schema_tab_visibility_from_active_editor();
 
         assert!(
             dialog.content().odbc_editor().is_some(),
@@ -689,7 +695,9 @@ mod tests {
             .odbc_editor()
             .expect("The ODBC editor should be active after switching types.");
         set_odbc_driver_selector_to_name(odbc_editor.driver_selector(), "SnowflakeDSIIDriver");
-        dialog.content().update_schema_tab_visibility_from_active_editor();
+        dialog
+            .content()
+            .update_schema_tab_visibility_from_active_editor();
 
         let notebook = dialog.content().notebook();
         assert_eq!(
@@ -705,13 +713,15 @@ mod tests {
             .nth_page(Some(1))
             .expect("The second notebook page should exist.");
         assert_eq!(
-            notebook.tab_label_text(&connection_page)
+            notebook
+                .tab_label_text(&connection_page)
                 .expect("The first notebook tab should have a label."),
             "Connection",
             "The first notebook tab should be labeled Connection."
         );
         assert_eq!(
-            notebook.tab_label_text(&schema_page)
+            notebook
+                .tab_label_text(&schema_page)
                 .expect("The second notebook tab should have a label."),
             "Schema",
             "The second notebook tab should be labeled Schema."

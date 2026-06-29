@@ -14,11 +14,11 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
 use relm4::gtk;
 use relm4::gtk::pango;

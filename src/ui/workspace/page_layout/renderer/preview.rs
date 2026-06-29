@@ -29,13 +29,13 @@ use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render
 use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
-    clear_legacy_render_date_texts, install_legacy_render_date_texts,
-    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1,
+    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1, clear_legacy_render_date_texts,
+    install_legacy_render_date_texts,
 };
-use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
-use uuid::Uuid;
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
 use pangocairo::functions as pangocairo;
+use uuid::Uuid;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
@@ -172,9 +172,9 @@ fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDate
             continue;
         };
 
-        current_date_texts_by_format.entry(current_date.format.clone()).or_insert_with(|| {
-            legacy_current_date_text_for_gtk(&current_date.format)
-        });
+        current_date_texts_by_format
+            .entry(current_date.format.clone())
+            .or_insert_with(|| legacy_current_date_text_for_gtk(&current_date.format));
     }
 
     LegacyRenderDateTextsV1 {
@@ -211,9 +211,8 @@ pub(crate) fn render_page_result_to_thumbnail_bitmap(
     let pango_context = pango::Context::new();
     let pdf_bytes = render_page_result_to_pdf_bytes(result, &pango_context)
         .map_err(|error| format!("{error:?}"))?;
-    let pdfium = Pdfium::new(
-        Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?,
-    );
+    let pdfium =
+        Pdfium::new(Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?);
     let document = pdfium
         .load_pdf_from_byte_vec(pdf_bytes, None)
         .map_err(|error| format!("{error:?}"))?;

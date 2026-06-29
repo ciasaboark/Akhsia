@@ -7,7 +7,10 @@ use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1, TextFrameO
 use super::render_context::PageRenderContextV1;
 use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
 use super::render_target::PageRenderTargetV1;
-use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget, render_page_widget_with_legacy_fallback};
+use super::widget_dispatch::{
+    PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget,
+    render_page_widget_with_legacy_fallback,
+};
 use super::widget_render_contract::{
     PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
 };

@@ -8,9 +8,7 @@ use crate::state::{
     LengthUnitV1, LengthV1, PageDefinitionV1, PageOrientationV1, PageSetupV1, PageUnitSystemV1,
     PaperSizeV1,
 };
-use crate::ui::workspace::page_layout::common::layout_adapter::{
-    PageSetSummary, page_size_points,
-};
+use crate::ui::workspace::page_layout::common::layout_adapter::{PageSetSummary, page_size_points};
 use crate::ui::workspace::page_layout::editor::page_sets::conversion_dialog::{
     show_page_size_conversion_warning, show_unit_system_conversion_warning,
 };

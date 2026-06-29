@@ -11,7 +11,7 @@ use crate::state::{
 use crate::ui::WorkspaceInput;
 use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
-    recompute_page_count_for_page_set, PageSetSummary,
+    PageSetSummary, recompute_page_count_for_page_set,
 };
 use crate::ui::workspace::page_layout::editor::page_set_card;
 

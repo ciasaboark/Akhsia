@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::ui::manage_connections::sqlite::{human_readable_file_size, human_readable_row_count};
 
@@ -16,7 +16,9 @@ mod imp {
 
     /// Private GTK subclass backing the reusable SQLite table list widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/sqlite_table_list/sqlite_table_list.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/sqlite_table_list/sqlite_table_list.blp"
+    )]
     pub struct AkhSqliteTableList {
         #[template_child]
         pub heading_label: TemplateChild<gtk::Label>,
@@ -216,7 +218,8 @@ impl AkhSqliteTableList {
     fn attach_row(&self, row_index: i32, row: &SqliteTableListRowV1, show_size_column: bool) {
         let imp = self.imp();
         let table_name = self.build_data_label(&row.name, gtk::Align::Fill);
-        let row_count = self.build_data_label(&human_readable_row_count(row.row_count), gtk::Align::End);
+        let row_count =
+            self.build_data_label(&human_readable_row_count(row.row_count), gtk::Align::End);
 
         imp.table_grid.attach(&table_name, 0, row_index, 1, 1);
         imp.table_grid.attach(&row_count, 1, row_index, 1, 1);

@@ -154,11 +154,22 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
                 return ReportLayoutV5::Page(page_layout);
             }
 
-            let query_names: Vec<String> = report.queries.iter().map(|query| query.name.clone()).collect();
-            let query_uuids: Vec<uuid::Uuid> = report.queries.iter().map(|query| query.query_uuid).collect();
+            let query_names: Vec<String> = report
+                .queries
+                .iter()
+                .map(|query| query.name.clone())
+                .collect();
+            let query_uuids: Vec<uuid::Uuid> = report
+                .queries
+                .iter()
+                .map(|query| query.query_uuid)
+                .collect();
 
             // Older in-memory reports may not yet have a concrete page layout.
-            ReportLayoutV5::Page(build_default_page_layout_for_queries(&query_names, &query_uuids))
+            ReportLayoutV5::Page(build_default_page_layout_for_queries(
+                &query_names,
+                &query_uuids,
+            ))
         }
     }
 }
@@ -2094,11 +2105,11 @@ mod tests {
                 description: None,
                 author: None,
                 safe_mode: true,
-            queries: vec![ReportQuery {
-                query_uuid: ReportQuery::new_uuid(),
-                name: String::from("Query 1"),
-                sql_variant: String::from("SQLite"),
-                query_text: String::from("select 1"),
+                queries: vec![ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
+                    name: String::from("Query 1"),
+                    sql_variant: String::from("SQLite"),
+                    query_text: String::from("select 1"),
                     query_parts: QueryPart::from_query_text(String::from("select 1")),
                     connection_name: None,
                 }],

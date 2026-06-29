@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::app_settings::{ExportDialogSettings, resolve_export_dialog_initial_dir};
 use crate::export::format::ExportFormat;
@@ -98,7 +98,8 @@ mod imp {
             obj.init_template();
             let widget = unsafe { obj.as_ref() };
             let imp = widget.imp();
-            imp.xlsx_format_button.set_group(Some(&*imp.csv_format_button));
+            imp.xlsx_format_button
+                .set_group(Some(&*imp.csv_format_button));
         }
     }
 
@@ -514,20 +515,16 @@ impl AkhExportDialog {
     /// Installs listeners that refresh the inline validation whenever the target changes.
     pub(crate) fn install_validation_handlers(&self) {
         let dialog = self.clone();
-        self.content
-            .filename_entry()
-            .connect_changed(move |_| {
-                dialog.export_path_valid.set(false);
-                dialog.refresh_export_validation_state();
-            });
+        self.content.filename_entry().connect_changed(move |_| {
+            dialog.export_path_valid.set(false);
+            dialog.refresh_export_validation_state();
+        });
 
         let dialog = self.clone();
-        self.content
-            .folder_entry()
-            .connect_changed(move |_| {
-                dialog.export_path_valid.set(false);
-                dialog.refresh_export_validation_state();
-            });
+        self.content.folder_entry().connect_changed(move |_| {
+            dialog.export_path_valid.set(false);
+            dialog.refresh_export_validation_state();
+        });
     }
 
     /// Installs listeners that keep the export button in sync with panel validity.
@@ -663,13 +660,12 @@ impl AkhExportDialog {
     fn install_state_handlers(&self) {
         let export_settings = self.export_settings.clone();
         let dialog = self.clone();
-        self.content
-            .folder_entry()
-            .connect_changed(move |entry| {
-                export_settings.borrow_mut().last_export_dir = selected_folder_from_entry(entry.text().to_string())
+        self.content.folder_entry().connect_changed(move |entry| {
+            export_settings.borrow_mut().last_export_dir =
+                selected_folder_from_entry(entry.text().to_string())
                     .map(|path| path.display().to_string());
-                dialog.refresh_export_validation_state();
-            });
+            dialog.refresh_export_validation_state();
+        });
 
         let export_settings = self.export_settings.clone();
         self.content
@@ -680,27 +676,29 @@ impl AkhExportDialog {
 
         let export_settings = self.export_settings.clone();
         let dialog = self.clone();
-        self.csv_panel.connect_settings_changed(move |panel_settings| {
-            export_settings.borrow_mut().csv_panel = panel_settings;
-            if dialog.is_csv_format_active() {
-                dialog.refresh_filename_suffix();
-                dialog.options_valid.set(dialog.csv_panel.is_valid());
-                dialog.sync_export_button_state();
-            }
-            dialog.content.queue_resize_to_content();
-        });
+        self.csv_panel
+            .connect_settings_changed(move |panel_settings| {
+                export_settings.borrow_mut().csv_panel = panel_settings;
+                if dialog.is_csv_format_active() {
+                    dialog.refresh_filename_suffix();
+                    dialog.options_valid.set(dialog.csv_panel.is_valid());
+                    dialog.sync_export_button_state();
+                }
+                dialog.content.queue_resize_to_content();
+            });
 
         let export_settings = self.export_settings.clone();
         let dialog = self.clone();
-        self.xlsx_panel.connect_settings_changed(move |panel_settings| {
-            export_settings.borrow_mut().xlsx_panel = panel_settings;
-            if dialog.is_xlsx_format_active() {
-                dialog.refresh_filename_suffix();
-                dialog.options_valid.set(dialog.xlsx_panel.is_valid());
-                dialog.sync_export_button_state();
-            }
-            dialog.content.queue_resize_to_content();
-        });
+        self.xlsx_panel
+            .connect_settings_changed(move |panel_settings| {
+                export_settings.borrow_mut().xlsx_panel = panel_settings;
+                if dialog.is_xlsx_format_active() {
+                    dialog.refresh_filename_suffix();
+                    dialog.options_valid.set(dialog.xlsx_panel.is_valid());
+                    dialog.sync_export_button_state();
+                }
+                dialog.content.queue_resize_to_content();
+            });
     }
 
     /// Installs listeners that swap the visible panel and info card.
@@ -710,42 +708,46 @@ impl AkhExportDialog {
         let export_settings = self.export_settings.clone();
         let artwork = self.csv_artwork.clone();
         let csv_dialog = self.clone();
-        self.content.csv_format_button().connect_toggled(move |button| {
-            if !button.is_active() {
-                return;
-            }
+        self.content
+            .csv_format_button()
+            .connect_toggled(move |button| {
+                if !button.is_active() {
+                    return;
+                }
 
-            export_settings.borrow_mut().last_format = ExportFormat::Csv;
-            csv_dialog.options_valid.set(false);
-            content.set_config_panel(csv_panel.widget());
-            content.set_format_info(ExportFormat::Csv);
-            content.set_info_icon_texture(Some(&artwork));
-            csv_panel.emit_validity_changed();
-            csv_panel.emit_suffix_changed();
-            content.queue_resize_to_content();
-            csv_dialog.sync_export_button_state();
-        });
+                export_settings.borrow_mut().last_format = ExportFormat::Csv;
+                csv_dialog.options_valid.set(false);
+                content.set_config_panel(csv_panel.widget());
+                content.set_format_info(ExportFormat::Csv);
+                content.set_info_icon_texture(Some(&artwork));
+                csv_panel.emit_validity_changed();
+                csv_panel.emit_suffix_changed();
+                content.queue_resize_to_content();
+                csv_dialog.sync_export_button_state();
+            });
 
         let content = self.content.clone();
         let xlsx_panel = self.xlsx_panel.clone();
         let export_settings = self.export_settings.clone();
         let artwork = self.xlsx_artwork.clone();
         let xlsx_dialog = self.clone();
-        self.content.xlsx_format_button().connect_toggled(move |button| {
-            if !button.is_active() {
-                return;
-            }
+        self.content
+            .xlsx_format_button()
+            .connect_toggled(move |button| {
+                if !button.is_active() {
+                    return;
+                }
 
-            export_settings.borrow_mut().last_format = ExportFormat::Xlsx;
-            xlsx_dialog.options_valid.set(false);
-            content.set_config_panel(xlsx_panel.widget());
-            content.set_format_info(ExportFormat::Xlsx);
-            content.set_info_icon_texture(Some(&artwork));
-            xlsx_panel.emit_validity_changed();
-            xlsx_panel.emit_suffix_changed();
-            content.queue_resize_to_content();
-            xlsx_dialog.sync_export_button_state();
-        });
+                export_settings.borrow_mut().last_format = ExportFormat::Xlsx;
+                xlsx_dialog.options_valid.set(false);
+                content.set_config_panel(xlsx_panel.widget());
+                content.set_format_info(ExportFormat::Xlsx);
+                content.set_info_icon_texture(Some(&artwork));
+                xlsx_panel.emit_validity_changed();
+                xlsx_panel.emit_suffix_changed();
+                content.queue_resize_to_content();
+                xlsx_dialog.sync_export_button_state();
+            });
     }
 
     /// Applies the combined export-button sensitivity rules.
@@ -762,11 +764,7 @@ fn load_export_texture(bytes: &'static [u8]) -> gtk::gdk::Texture {
 }
 
 /// Updates a validation label and applies the requested severity styling.
-fn set_validation_message(
-    label: &gtk::Label,
-    message: Option<&str>,
-    severity: ValidationSeverity,
-) {
+fn set_validation_message(label: &gtk::Label, message: Option<&str>, severity: ValidationSeverity) {
     label.remove_css_class("error");
     label.remove_css_class("warning");
 
@@ -838,10 +836,7 @@ pub(crate) fn validate_export_target(
     let path = folder.join(filename_text.trim());
 
     if path.exists() {
-        ExportTargetValidationOutcome::Warning(
-            path,
-            String::from("This file already exists."),
-        )
+        ExportTargetValidationOutcome::Warning(path, String::from("This file already exists."))
     } else {
         ExportTargetValidationOutcome::Valid(path)
     }
@@ -908,8 +903,8 @@ pub(crate) fn replace_tail_extension(filename: &str, suffix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
     use std::cell::RefCell;
+    use std::fs::{self, File};
     use std::path::PathBuf;
     use std::rc::Rc;
 
@@ -917,10 +912,8 @@ mod tests {
 
     /// Creates a unique temporary export directory for validation tests.
     fn create_temp_export_dir() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "akhsia-export-dialog-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("akhsia-export-dialog-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).expect("validation tests should be able to create temp dirs.");
         path
     }
@@ -932,7 +925,9 @@ mod tests {
 
     /// Returns a stable identity for the image's current paintable when one exists.
     fn image_paintable_ptr(image: &gtk::Image) -> Option<usize> {
-        image.paintable().map(|paintable| paintable.as_ptr() as usize)
+        image
+            .paintable()
+            .map(|paintable| paintable.as_ptr() as usize)
     }
 
     /// Returns the button label for a specific dialog response.
@@ -992,11 +987,19 @@ mod tests {
             "The info card icon should render at the larger preview size."
         );
         assert!(
-            dialog.content().csv_format_icon_image().paintable().is_some(),
+            dialog
+                .content()
+                .csv_format_icon_image()
+                .paintable()
+                .is_some(),
             "The CSV selector icon should use the bundled artwork."
         );
         assert!(
-            dialog.content().xlsx_format_icon_image().paintable().is_some(),
+            dialog
+                .content()
+                .xlsx_format_icon_image()
+                .paintable()
+                .is_some(),
             "The XLSX selector icon should use the bundled artwork."
         );
         assert!(
@@ -1014,7 +1017,12 @@ mod tests {
                 .config_content()
                 .first_child()
                 .map(|child| {
-                    child.as_ptr() == dialog.csv_panel().widget().upcast_ref::<gtk::Widget>().as_ptr()
+                    child.as_ptr()
+                        == dialog
+                            .csv_panel()
+                            .widget()
+                            .upcast_ref::<gtk::Widget>()
+                            .as_ptr()
                 })
                 .unwrap_or(false),
             "The CSV panel should be hosted in the placeholder by default."
@@ -1171,7 +1179,9 @@ mod tests {
         );
 
         dialog.window().set_default_size(820, 600);
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
         flush_main_context();
@@ -1230,7 +1240,14 @@ mod tests {
             .content()
             .imp()
             .autofit_switch
-            .set_active(!dialog.xlsx_panel().content().imp().autofit_switch.is_active());
+            .set_active(
+                !dialog
+                    .xlsx_panel()
+                    .content()
+                    .imp()
+                    .autofit_switch
+                    .is_active(),
+            );
         flush_main_context();
 
         assert_eq!(
@@ -1251,7 +1268,9 @@ mod tests {
         let temp_dir = create_temp_export_dir();
         let dialog = AkhExportDialog::new();
 
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
 
@@ -1475,7 +1494,10 @@ mod tests {
             "The folder error label should show the expected guidance."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "The shared validation label should use error styling for folder failures."
         );
     }
@@ -1498,7 +1520,10 @@ mod tests {
             "The shared validation label should explain that only absolute folders are allowed."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "Relative folder validation failures should use error styling."
         );
     }
@@ -1508,7 +1533,9 @@ mod tests {
     fn export_dialog_validation_rejects_empty_filename() {
         let temp_dir = create_temp_export_dir();
         let dialog = AkhExportDialog::new();
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("");
 
         let outcome = dialog.refresh_export_validation_state();
@@ -1522,7 +1549,10 @@ mod tests {
             "The filename error label should show the expected guidance."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "The shared validation label should use error styling for filename failures."
         );
         remove_temp_export_dir(&temp_dir);
@@ -1543,7 +1573,9 @@ mod tests {
             .expect("validation test should be able to make the folder read-only.");
 
         let dialog = AkhExportDialog::new();
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
 
         let outcome = dialog.refresh_export_validation_state();
@@ -1557,7 +1589,10 @@ mod tests {
             "The folder error label should show the permission guidance."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "Folder permission failures should use error styling."
         );
 
@@ -1572,15 +1607,17 @@ mod tests {
 
     /// Verifies existing files are reported as warnings only after the hard checks pass.
     #[gtk::test]
-    fn export_dialog_validation_reports_existing_targets_as_warnings_only_after_folder_and_filename_checks_pass(
-    ) {
+    fn export_dialog_validation_reports_existing_targets_as_warnings_only_after_folder_and_filename_checks_pass()
+     {
         let temp_dir = create_temp_export_dir();
         let existing_file = temp_dir.join("report.csv");
         File::create(&existing_file)
             .expect("validation test should be able to create the existing target file.");
 
         let dialog = AkhExportDialog::new();
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
 
         let outcome = dialog.refresh_export_validation_state();
@@ -1589,7 +1626,10 @@ mod tests {
             "Existing targets should be downgraded to a warning."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("warning"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("warning"),
             "Existing-file feedback should use warning styling."
         );
         assert_eq!(
@@ -1610,11 +1650,17 @@ mod tests {
             "The shared validation label should switch from the warning to the folder error immediately."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "The shared validation label should use error styling once the folder error takes over."
         );
         assert!(
-            !dialog.content().validation_error_label().has_css_class("warning"),
+            !dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("warning"),
             "The warning styling should be cleared once the warning no longer applies."
         );
         remove_temp_export_dir(&temp_dir);
@@ -1636,11 +1682,16 @@ mod tests {
             "The folder error should be present for the invalid initial state."
         );
         assert!(
-            dialog.content().validation_error_label().has_css_class("error"),
+            dialog
+                .content()
+                .validation_error_label()
+                .has_css_class("error"),
             "The shared validation label should use error styling for the invalid initial state."
         );
 
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
 

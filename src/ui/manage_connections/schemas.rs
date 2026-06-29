@@ -137,10 +137,13 @@ fn compact_schema_summary(names: &[String], preview_limit: usize) -> String {
 }
 
 /// Builds the reusable schema manager panel for a connection profile.
-/// 
+///
 /// This function returns a Blueprint-backed widget that contains the schema
 /// management UI. The Blueprint widget internally manages the schema panel.
-pub(super) fn build_manager_panel(profile_id: u64, context: SchemaUiContext) -> AkhConnectionSchemaEditor {
+pub(super) fn build_manager_panel(
+    profile_id: u64,
+    context: SchemaUiContext,
+) -> AkhConnectionSchemaEditor {
     AkhConnectionSchemaEditor::new(profile_id, context)
 }
 

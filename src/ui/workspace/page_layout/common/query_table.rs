@@ -163,10 +163,7 @@ where
 }
 
 /// Applies measured query-table widths back into the saved model.
-pub(crate) fn apply_query_table_column_widths(
-    table: &mut QueryTableObjectV1,
-    widths: Vec<f64>,
-) {
+pub(crate) fn apply_query_table_column_widths(table: &mut QueryTableObjectV1, widths: Vec<f64>) {
     for (column, width) in table
         .columns
         .iter_mut()
@@ -382,8 +379,8 @@ mod tests {
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
-        PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
+        PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1, ReportAssetsV1,
+        ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
         reconcile_query_table_columns, saved_query_table_column_from_current,
     };
     use crate::ui::workspace::page_layout::common::query_table_defaults::{

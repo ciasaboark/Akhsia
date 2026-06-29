@@ -5,20 +5,20 @@ Plan folder: `plans/feature-2026-june-code-audit/`
 
 ## Implementation Context
 
-- Language: Unknown. Inspect `package.json` or project configuration to determine the primary language(s).
-- Runtime: Unknown. Inspect `package.json` or project configuration.
-- UI framework: Unknown. Inspect `src/` or project structure to determine framework.
-- UI toolkit: Unknown. Inspect existing components to determine toolkit.
-- Package manager: Unknown. Inspect `package.json`, `pnpm-lock.yaml`, `yarn.lock`, or `package-lock.json`.
-- Test runner: Unknown. Inspect `package.json` scripts or project configuration.
-- E2E test runner: Unknown. Inspect `package.json` or project configuration.
-- Build command: Unknown. Inspect `package.json` scripts.
-- Unit test command: Unknown. Inspect `package.json` scripts.
-- Typecheck command: Unknown. Inspect `package.json` scripts or project configuration.
-- Lint command: Unknown. Inspect `package.json` scripts or project configuration.
-- Application entry point: Unknown. Inspect project structure.
-- Main source directory: Unknown. Inspect project structure.
-- Test file convention: Unknown. Inspect existing test files.
+- Language: Rust
+- Runtime: GTK desktop application
+- UI framework: Relm4
+- UI toolkit: GTK 4 with Blueprint templates and libadwaita support
+- Package manager: Cargo
+- Test runner: `cargo test`
+- E2E test runner: None
+- Build command: `cargo build`
+- Unit test command: `cargo test`
+- Typecheck command: None
+- Lint command: `cargo clippy`
+- Application entry point: `src/main.rs`
+- Main source directory: `src/`
+- Test file convention: Module-local `#[cfg(test)]` unit tests in the affected Rust source file unless a ticket explicitly calls for a separate test module
 
 ## Instructions for Implementing Agent
 
@@ -58,10 +58,15 @@ If verification cannot be made to pass without going beyond the current ticket, 
 
 ## Milestones
 
-### Milestone 1: Code smell audit and analysis
+### Milestone 1: Apply the code audit cleanup findings
 
-Run code quality tools and perform manual review to identify code smell and cleanup opportunities across the project. Results from this audit will drive all subsequent milestones.
+Group the audit findings into mechanical cleanup, structural Clippy cleanup, and a final formatting pass. Preserve runtime behavior unless a ticket explicitly says otherwise.
 
 - [x] `tickets/1a-audit-code-smell.md`
-- [ ] `tickets/1b-cleanup-issues-from-audit.md`
-- [ ] `tickets/1c-manual-code-review.md`
+- [ ] `tickets/1b-backend-core-cleanup.md`
+- [ ] `tickets/1c-ui-shell-cleanup.md`
+- [ ] `tickets/1d-page-layout-mechanical-cleanup.md`
+- [ ] `tickets/1e-page-layout-renderer-cleanup.md`
+- [ ] `tickets/1f-structural-dialog-cleanup.md`
+- [ ] `tickets/1g-structural-page-layout-cleanup.md`
+- [ ] `tickets/1h-rustfmt-final-pass.md`

@@ -8,9 +8,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
-use crate::ui::manage_connections::schemas::{SchemaUiContext, rebuild_schema_list, SchemaListState, set_all_schema_entries_enabled, show_add_schema_dialog, refresh_found_schemas, refresh_parent_panes, set_schema_entry_enabled, delete_schema_entry, add_user_schema, should_auto_fetch_schemas};
+use crate::ui::manage_connections::schemas::{
+    SchemaListState, SchemaUiContext, add_user_schema, delete_schema_entry, rebuild_schema_list,
+    refresh_found_schemas, refresh_parent_panes, set_all_schema_entries_enabled,
+    set_schema_entry_enabled, should_auto_fetch_schemas, show_add_schema_dialog,
+};
 
 mod imp {
     use super::*;
@@ -110,7 +114,12 @@ impl AkhConnectionSchemaEditor {
                 set_all_schema_entries_enabled(profile_id.get().unwrap(), true, context_ref);
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                rebuild_schema_list(profile_id.get().unwrap(), list_box.upcast_ref::<gtk::Box>(), context_ref, SchemaListState::Ready);
+                rebuild_schema_list(
+                    profile_id.get().unwrap(),
+                    list_box.upcast_ref::<gtk::Box>(),
+                    context_ref,
+                    SchemaListState::Ready,
+                );
                 refresh_parent_panes(context_ref);
             });
         }
@@ -125,7 +134,12 @@ impl AkhConnectionSchemaEditor {
                 set_all_schema_entries_enabled(profile_id.get().unwrap(), false, context_ref);
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                rebuild_schema_list(profile_id.get().unwrap(), list_box.upcast_ref::<gtk::Box>(), context_ref, SchemaListState::Ready);
+                rebuild_schema_list(
+                    profile_id.get().unwrap(),
+                    list_box.upcast_ref::<gtk::Box>(),
+                    context_ref,
+                    SchemaListState::Ready,
+                );
                 refresh_parent_panes(context_ref);
             });
         }
@@ -137,7 +151,11 @@ impl AkhConnectionSchemaEditor {
             imp.add_button.connect_clicked(move |_| {
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                show_add_schema_dialog(profile_id.get().unwrap(), context_ref.clone(), list_box.clone());
+                show_add_schema_dialog(
+                    profile_id.get().unwrap(),
+                    context_ref.clone(),
+                    list_box.clone(),
+                );
             });
         }
 

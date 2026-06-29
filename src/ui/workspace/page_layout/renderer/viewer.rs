@@ -12,8 +12,7 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
     derive_page_render_plan, render_plan_pages,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_card::{
-    build_placeholder_page_tile, install_page_click_handler,
-    PageThumbnailTileV1,
+    PageThumbnailTileV1, build_placeholder_page_tile, install_page_click_handler,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
 use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
@@ -68,9 +67,10 @@ pub(crate) fn build(
     let visible_rows_by_page_set = Rc::new(RefCell::new(HashMap::<String, usize>::new()));
     let canvas_state = Rc::new(RefCell::new(PreviewCanvasStateV1::new()));
     let ordered_pages = Rc::new(RefCell::new(Vec::<PreviewPageRefV1>::new()));
-    let page_widgets = Rc::new(RefCell::new(
-        HashMap::<PreviewPageRefV1, Rc<PageThumbnailTileV1>>::new(),
-    ));
+    let page_widgets = Rc::new(RefCell::new(HashMap::<
+        PreviewPageRefV1,
+        Rc<PageThumbnailTileV1>,
+    >::new()));
     let thumbnail_jobs = Rc::new(RefCell::new(ViewerThumbnailJobQueueV1::new()));
     let page_sets_for_refresh = page_sets.clone();
     let report_title = report_title.to_string();
@@ -561,10 +561,9 @@ fn build_page_grid(
                     refresh_clone,
                 );
 
-                page_widgets_clone.borrow_mut().insert(
-                    PreviewPageRefV1::new(page_set_id, page_index),
-                    tile.clone(),
-                );
+                page_widgets_clone
+                    .borrow_mut()
+                    .insert(PreviewPageRefV1::new(page_set_id, page_index), tile.clone());
 
                 let thumbnail_request = crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request(
                     page_set,

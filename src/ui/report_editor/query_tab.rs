@@ -663,10 +663,7 @@ fn show_delete_query_confirmation_dialog<F>(
 }
 
 /// Builds the discard-style dialog used before deleting one query.
-fn build_delete_query_confirmation_dialog<F>(
-    query: &ReportQuery,
-    on_confirm: F,
-) -> AkhDiscardDialog
+fn build_delete_query_confirmation_dialog<F>(query: &ReportQuery, on_confirm: F) -> AkhDiscardDialog
 where
     F: Fn() + 'static,
 {
@@ -788,12 +785,20 @@ mod tests {
             "The dialog should preserve the short warning when the query has no SQL text."
         );
         assert_eq!(
-            dialog_without_sql.content().cancel_button().label().as_deref(),
+            dialog_without_sql
+                .content()
+                .cancel_button()
+                .label()
+                .as_deref(),
             Some("Cancel"),
             "The cancel button label should stay the same."
         );
         assert_eq!(
-            dialog_without_sql.content().discard_button().label().as_deref(),
+            dialog_without_sql
+                .content()
+                .discard_button()
+                .label()
+                .as_deref(),
             Some("Delete"),
             "The destructive button should keep the delete label."
         );

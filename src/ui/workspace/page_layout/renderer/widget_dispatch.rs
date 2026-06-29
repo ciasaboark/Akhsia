@@ -245,10 +245,9 @@ fn legacy_generated_date_text() -> String {
 
 /// Formats the current date using the saved format string used by the legacy bridge.
 fn legacy_current_date_text(format: &Option<String>) -> String {
-    if let Some(text) = legacy_render_date_texts(|texts| {
-        texts.current_date_texts_by_format.get(format).cloned()
-    })
-    .flatten()
+    if let Some(text) =
+        legacy_render_date_texts(|texts| texts.current_date_texts_by_format.get(format).cloned())
+            .flatten()
     {
         return text;
     }
@@ -328,8 +327,12 @@ fn render_legacy_watermark(
         font_size,
     );
     for position in positions {
-        let x = LengthV1::points(widget.bounds.x.value + (widget.bounds.width.value / 2.0) + position.x);
-        let y = LengthV1::points(widget.bounds.y.value + (widget.bounds.height.value / 2.0) + position.y);
+        let x = LengthV1::points(
+            widget.bounds.x.value + (widget.bounds.width.value / 2.0) + position.x,
+        );
+        let y = LengthV1::points(
+            widget.bounds.y.value + (widget.bounds.height.value / 2.0) + position.y,
+        );
         draw_sink.draw_text(&text, x, y, LengthV1::points(font_size));
     }
 }
@@ -343,7 +346,13 @@ fn render_legacy_line(
     // A line still needs a visible fallback frame so the page preview keeps a
     // stable placeholder shape even when the line itself is too thin to see.
     draw_legacy_widget_bounds(widget, draw_sink);
-    draw_sink.draw_line(line.start.x, line.start.y, line.end.x, line.end.y, line.stroke.width);
+    draw_sink.draw_line(
+        line.start.x,
+        line.start.y,
+        line.end.x,
+        line.end.y,
+        line.stroke.width,
+    );
 }
 
 /// Renders one image frame using the stored image reference and frame bounds.
@@ -377,10 +386,18 @@ fn render_legacy_query_table(
     let page_height = widget.bounds.height.value;
     let column_slices = paginate_query_table_columns(&query_table.table.columns, page_width);
     let row_slices = paginate_query_table_rows(&query_result.rows, page_height);
-    let total_page_count =
-        query_table_total_page_count(&query_table.table.columns, &query_result.rows, page_width, page_height);
-    let column_slice_index = slice_context.column_slice_index().min(column_slices.len().saturating_sub(1));
-    let row_slice_index = slice_context.row_slice_index().min(row_slices.len().saturating_sub(1));
+    let total_page_count = query_table_total_page_count(
+        &query_table.table.columns,
+        &query_result.rows,
+        page_width,
+        page_height,
+    );
+    let column_slice_index = slice_context
+        .column_slice_index()
+        .min(column_slices.len().saturating_sub(1));
+    let row_slice_index = slice_context
+        .row_slice_index()
+        .min(row_slices.len().saturating_sub(1));
     let page_columns = column_slices
         .get(column_slice_index)
         .map(|columns| columns.as_slice())
@@ -737,9 +754,15 @@ mod tests {
             &mut sink,
         );
 
-        assert!(result.is_ok(), "Legacy fallback should work for Watermark widget");
+        assert!(
+            result.is_ok(),
+            "Legacy fallback should work for Watermark widget"
+        );
         let operations = sink.operations();
-        assert!(!operations.is_empty(), "Should have generated draw operations");
+        assert!(
+            !operations.is_empty(),
+            "Should have generated draw operations"
+        );
     }
 
     #[test]
@@ -1062,9 +1085,15 @@ mod tests {
         );
 
         // The fallback path should succeed for Watermark
-        assert!(result.is_ok(), "Legacy fallback should work for Watermark widget");
+        assert!(
+            result.is_ok(),
+            "Legacy fallback should work for Watermark widget"
+        );
         let operations = sink.operations();
-        assert!(!operations.is_empty(), "Should have generated draw operations");
+        assert!(
+            !operations.is_empty(),
+            "Should have generated draw operations"
+        );
     }
 
     #[test]
