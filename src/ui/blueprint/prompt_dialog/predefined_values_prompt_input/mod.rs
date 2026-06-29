@@ -149,7 +149,7 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     /// Returns whether the current selection satisfies the configured rules.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn check_validity(&self) -> bool {
         self.validation_message().is_none()
     }
 
@@ -187,7 +187,7 @@ impl AkhPredefinedValuesPromptInput {
 
     /// Emits the current validity state to every registered listener.
     pub(crate) fn emit_validity_changed(&self) {
-        let is_valid = self.is_valid();
+        let is_valid = self.check_validity();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
         }
@@ -265,7 +265,7 @@ impl AkhPredefinedValuesPromptInput {
 
  impl super::PromptWidgetValidity for AkhPredefinedValuesPromptInput {
     fn is_valid(&self) -> bool {
-        self.is_valid()
+        self.check_validity()
     }
 
     fn value(&self) -> String {
@@ -304,7 +304,7 @@ mod tests {
             "The widget should use the first configured value when no current value is supplied."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "The widget should start valid when at least one choice is configured."
         );
     }
@@ -340,7 +340,7 @@ mod tests {
             "Changing the dropdown selection should update the reported value."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid selection should keep the widget valid."
         );
     }
@@ -405,7 +405,7 @@ mod tests {
 
         // The initial state should be valid
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid selection should be valid."
         );
 
@@ -454,21 +454,21 @@ mod tests {
 
         // The initial state should be valid
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid selection should be valid."
         );
 
         // Test selecting the first option
         widget.content().imp().prompt_value_dropdown.set_selected(0);
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "Selecting the first option should be valid."
         );
 
         // Test selecting the last option
         widget.content().imp().prompt_value_dropdown.set_selected(2);
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "Selecting the last option should be valid."
         );
     }

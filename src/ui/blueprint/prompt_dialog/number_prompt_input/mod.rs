@@ -150,7 +150,7 @@ impl AkhNumberPromptInput {
     }
 
     /// Returns whether the current numeric value satisfies the configured rules.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn check_validity(&self) -> bool {
         self.validation_message().is_none()
     }
 
@@ -194,7 +194,7 @@ impl AkhNumberPromptInput {
 
     /// Emits the current validity state to every registered listener.
     pub(crate) fn emit_validity_changed(&self) {
-        let is_valid = self.is_valid();
+        let is_valid = self.check_validity();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
         }
@@ -270,7 +270,7 @@ impl AkhNumberPromptInput {
 
  impl super::PromptWidgetValidity for AkhNumberPromptInput {
     fn is_valid(&self) -> bool {
-        self.is_valid()
+        self.check_validity()
     }
 
     fn value(&self) -> String {
@@ -311,7 +311,7 @@ mod tests {
             "The widget should use the config default when no current value is supplied."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "The default numeric value should satisfy the configured bounds."
         );
     }
@@ -471,14 +471,14 @@ mod tests {
 
         // The initial state should be valid because 5 is exactly at the minimum
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A value exactly at the minimum should be valid."
         );
 
         // Test maximum boundary (exactly 10)
         widget.set_text("10");
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A value exactly at the maximum should be valid."
         );
     }

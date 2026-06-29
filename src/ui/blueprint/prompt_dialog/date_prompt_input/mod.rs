@@ -150,7 +150,7 @@ impl AkhDatePromptInput {
     }
 
     /// Returns whether the current date value satisfies the configured rules.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn check_validity(&self) -> bool {
         self.validation_message().is_none()
     }
 
@@ -194,7 +194,7 @@ impl AkhDatePromptInput {
 
     /// Emits the current validity state to every registered listener.
     pub(crate) fn emit_validity_changed(&self) {
-        let is_valid = self.is_valid();
+        let is_valid = self.check_validity();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
         }
@@ -630,7 +630,7 @@ fn civil_from_days(days: i64) -> (i32, i32, i32) {
 
  impl super::PromptWidgetValidity for AkhDatePromptInput {
     fn is_valid(&self) -> bool {
-        self.is_valid()
+        self.check_validity()
     }
 
     fn value(&self) -> String {
@@ -671,7 +671,7 @@ mod tests {
             "The widget should use the config default when no current value is supplied."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "The default date value should satisfy the configured format."
         );
     }
@@ -762,7 +762,7 @@ mod tests {
 
         // The widget should start valid with a valid format and valid date
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid date with a valid format should be valid."
         );
 
@@ -839,14 +839,14 @@ mod tests {
 
         // The initial state should be valid
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid date should be valid."
         );
 
         // Test leap year date
         widget.set_text("2024-02-29"); // Leap year - Feb 29 is valid
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A leap year Feb 29 date should be valid."
         );
     }

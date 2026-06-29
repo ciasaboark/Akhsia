@@ -134,7 +134,7 @@ impl AkhStringPromptInput {
     }
 
     /// Returns whether the current string value satisfies the configured rules.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn check_validity(&self) -> bool {
         self.validation_message().is_none()
     }
 
@@ -184,7 +184,7 @@ impl AkhStringPromptInput {
 
     /// Emits the current validity state to every registered listener.
     pub(crate) fn emit_validity_changed(&self) {
-        let is_valid = self.is_valid();
+        let is_valid = self.check_validity();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
         }
@@ -245,7 +245,7 @@ impl AkhStringPromptInput {
 
  impl super::PromptWidgetValidity for AkhStringPromptInput {
     fn is_valid(&self) -> bool {
-        self.is_valid()
+        self.check_validity()
     }
 
     fn value(&self) -> String {
@@ -286,7 +286,7 @@ mod tests {
             "The widget should use the config default when no current value is supplied."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "The default value should satisfy the configured length bounds."
         );
     }
@@ -446,14 +446,14 @@ mod tests {
 
         // The initial state should be valid because "abc" is exactly at the minimum length
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A value exactly at the minimum length should be valid."
         );
 
         // Test maximum boundary (exactly 5 characters)
         widget.set_text("abcde");
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A value exactly at the maximum length should be valid."
         );
     }

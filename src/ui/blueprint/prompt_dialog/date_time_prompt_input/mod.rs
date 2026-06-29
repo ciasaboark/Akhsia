@@ -156,7 +156,7 @@ impl AkhDateTimePromptInput {
     }
 
     /// Returns whether the current date-time value satisfies the configured rules.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn check_validity(&self) -> bool {
         self.validation_message().is_none()
     }
 
@@ -200,7 +200,7 @@ impl AkhDateTimePromptInput {
 
     /// Emits the current validity state to every registered listener.
     pub(crate) fn emit_validity_changed(&self) {
-        let is_valid = self.is_valid();
+        let is_valid = self.check_validity();
         for callback in self.validity_changed_callbacks.borrow().iter() {
             callback(is_valid);
         }
@@ -503,7 +503,7 @@ mod tests {
             "The widget should use the config default when no current value is supplied."
         );
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "The default date-time value should satisfy the configured format."
         );
     }
@@ -745,20 +745,20 @@ mod tests {
 
         // The initial state should be valid
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid combined value should be valid."
         );
 
         // Test boundary values
         widget.set_text("2026-06-27 00:00:00"); // Midnight
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid combined value at midnight should be valid."
         );
 
         widget.set_text("2026-06-27 23:59:59"); // End of day
         assert!(
-            widget.is_valid(),
+            widget.check_validity(),
             "A valid combined value at end of day should be valid."
         );
     }
@@ -766,7 +766,7 @@ mod tests {
 
  impl super::PromptWidgetValidity for AkhDateTimePromptInput {
     fn is_valid(&self) -> bool {
-        self.is_valid()
+        self.check_validity()
     }
 
     fn value(&self) -> String {
