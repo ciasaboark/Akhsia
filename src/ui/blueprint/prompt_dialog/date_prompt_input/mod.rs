@@ -145,7 +145,7 @@ impl AkhDatePromptInput {
     }
 
     /// Returns the current raw text value from the entry.
-    pub(crate) fn value(&self) -> String {
+    pub(crate) fn raw_value(&self) -> String {
         self.content.imp().prompt_value_entry.text().to_string()
     }
 
@@ -155,7 +155,7 @@ impl AkhDatePromptInput {
     }
 
     /// Connects a listener for raw date text changes.
-    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_value_changed_listener<F: Fn(String) + 'static>(&self, callback: F) {
         self.value_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -163,7 +163,7 @@ impl AkhDatePromptInput {
     }
 
     /// Connects a listener for validity changes.
-    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_validity_changed_listener<F: Fn(bool) + 'static>(&self, callback: F) {
         self.validity_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -171,7 +171,7 @@ impl AkhDatePromptInput {
     }
 
     /// Connects a listener for content changes.
-    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+    pub(crate) fn connect_content_changed_listener<F: Fn() + 'static>(&self, callback: F) {
         self.content_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -186,7 +186,7 @@ impl AkhDatePromptInput {
 
     /// Emits the current value to every registered listener.
     pub(crate) fn emit_value_changed(&self) {
-        let value = self.value();
+        let value = self.raw_value();
         for callback in self.value_changed_callbacks.borrow().iter() {
             callback(value.clone());
         }
@@ -214,7 +214,7 @@ impl AkhDatePromptInput {
             return Some(error);
         }
 
-        let text = self.value();
+        let text = self.raw_value();
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Some(format!(
@@ -634,15 +634,15 @@ fn civil_from_days(days: i64) -> (i32, i32, i32) {
     }
 
     fn value(&self) -> String {
-        self.value()
+        self.raw_value()
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
+        self.connect_validity_changed_listener(callback)
     }
 
     fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
-        self.connect_content_changed(callback)
+        self.connect_content_changed_listener(callback)
     }
 }
 
@@ -666,7 +666,7 @@ mod tests {
         );
 
         assert_eq!(
-            widget.value(),
+            widget.raw_value(),
             "2026-06-27",
             "The widget should use the config default when no current value is supplied."
         );
@@ -689,7 +689,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -741,7 +741,7 @@ mod tests {
         calendar.select_day(&glib::DateTime::from_local(2026, 7, 4, 0, 0, 0.0).expect("valid date"));
 
         assert_eq!(
-            widget.value(),
+            widget.raw_value(),
             "2026-07-04",
             "Selecting a day from the calendar should update the entry text."
         );
@@ -788,7 +788,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -830,7 +830,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);

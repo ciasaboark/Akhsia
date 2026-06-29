@@ -160,3 +160,10 @@ Remove the runtime safety bugs called out by plan review.
 - [x] `tickets/9a-fix-prompt-widget-trait-recursion.md`
 - [x] `tickets/9b-remove-unsafe-prompt-shell-callbacks.md`
 - [x] `tickets/9c-break-prompt-shell-callback-cycle.md`
+
+### Milestone 10: Fix remaining prompt shell review findings
+
+Remove the last prompt-dialog review findings that can still cause runtime failures or unreliable shell resizing.
+
+- [x] `tickets/10a-fix-prompt-widget-trait-method-collisions.md`
+- [x] `tickets/10b-use-shared-prompt-shell-resize-helper.md`

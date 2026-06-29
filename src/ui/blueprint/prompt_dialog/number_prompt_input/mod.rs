@@ -145,7 +145,7 @@ impl AkhNumberPromptInput {
     }
 
     /// Returns the current raw text value from the entry.
-    pub(crate) fn value(&self) -> String {
+    pub(crate) fn raw_value(&self) -> String {
         self.content.imp().prompt_value_entry.text().to_string()
     }
 
@@ -155,7 +155,7 @@ impl AkhNumberPromptInput {
     }
 
     /// Connects a listener for raw numeric text changes.
-    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_value_changed_listener<F: Fn(String) + 'static>(&self, callback: F) {
         self.value_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -163,7 +163,7 @@ impl AkhNumberPromptInput {
     }
 
     /// Connects a listener for validity changes.
-    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_validity_changed_listener<F: Fn(bool) + 'static>(&self, callback: F) {
         self.validity_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -171,7 +171,7 @@ impl AkhNumberPromptInput {
     }
 
     /// Connects a listener for content changes.
-    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+    pub(crate) fn connect_content_changed_listener<F: Fn() + 'static>(&self, callback: F) {
         self.content_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -186,7 +186,7 @@ impl AkhNumberPromptInput {
 
     /// Emits the current value to every registered listener.
     pub(crate) fn emit_value_changed(&self) {
-        let value = self.value();
+        let value = self.raw_value();
         for callback in self.value_changed_callbacks.borrow().iter() {
             callback(value.clone());
         }
@@ -209,7 +209,7 @@ impl AkhNumberPromptInput {
 
     /// Returns the inline validation message for the current text, if any.
     fn validation_message(&self) -> Option<String> {
-        let text = self.value();
+        let text = self.raw_value();
         let trimmed = text.trim();
         
         // First check if it parses at all
@@ -274,15 +274,15 @@ impl AkhNumberPromptInput {
     }
 
     fn value(&self) -> String {
-        self.value()
+        self.raw_value()
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
+        self.connect_validity_changed_listener(callback)
     }
 
     fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
-        self.connect_content_changed(callback)
+        self.connect_content_changed_listener(callback)
     }
 }
 
@@ -306,7 +306,7 @@ mod tests {
         );
 
         assert_eq!(
-            widget.value(),
+            widget.raw_value(),
             "42",
             "The widget should use the config default when no current value is supplied."
         );
@@ -329,7 +329,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -378,7 +378,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -420,7 +420,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -462,7 +462,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -496,7 +496,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -539,7 +539,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -568,7 +568,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -597,7 +597,7 @@ mod tests {
         );
         let counts = Rc::new(RefCell::new(0));
 
-        widget.connect_content_changed({
+        widget.connect_content_changed_listener({
             let counts = counts.clone();
             move || {
                 *counts.borrow_mut() += 1;
@@ -625,7 +625,7 @@ mod tests {
         );
         let counts = Rc::new(RefCell::new(0));
 
-        widget.connect_content_changed({
+        widget.connect_content_changed_listener({
             let counts = counts.clone();
             move || {
                 *counts.borrow_mut() += 1;
@@ -653,7 +653,7 @@ mod tests {
         );
         let counts = Rc::new(RefCell::new(0));
 
-        widget.connect_content_changed({
+        widget.connect_content_changed_listener({
             let counts = counts.clone();
             move || {
                 *counts.borrow_mut() += 1;

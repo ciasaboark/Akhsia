@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 
@@ -352,15 +352,7 @@ impl AkhPromptDialogShell {
         let body_layout_mode = self.body_layout_mode.clone();
 
         widget.connect_content_changed(move || {
-            if let Some(window) = weak_window.upgrade() {
-                if matches!(*body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling) {
-                    window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
-                    window.set_default_height(560);
-                } else {
-                    window.set_default_size(-1, -1);
-                }
-                window.queue_resize();
-            }
+            Self::upgrade_weak_window_and_resize(&weak_window, &body_layout_mode);
         });
     }
 
@@ -577,16 +569,14 @@ mod tests {
             &prompt,
             Some("0"),
         );
+        let window_ref_count_before = shell.window().ref_count();
 
         // Register the content change callback
         shell.attach_widget_content_change_handler(&widget);
 
-        // Drop the shell
-        drop(shell);
-
-        // The callback should not cause any issues when the window is dropped.
-        // Since we can't directly test the weak reference from outside the callback,
-        // we verify that the shell can be dropped without panicking.
-        // The callback itself handles the case where the window is no longer alive.
+        assert!(
+            shell.window().ref_count() == window_ref_count_before,
+            "The content-change callback must not add a strong reference to the prompt window."
+        );
     }
 }

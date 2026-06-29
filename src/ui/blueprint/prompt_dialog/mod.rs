@@ -51,12 +51,12 @@ impl PromptWidgetWrapper {
     /// Returns the current value as a string.
     pub(crate) fn value(&self) -> String {
         match self {
-            PromptWidgetWrapper::String(w) => w.value(),
-            PromptWidgetWrapper::Number(w) => w.value(),
-            PromptWidgetWrapper::Date(w) => w.value(),
-            PromptWidgetWrapper::Time(w) => w.value(),
-            PromptWidgetWrapper::DateTime(w) => w.value(),
-            PromptWidgetWrapper::PredefinedValues(w) => w.value(),
+            PromptWidgetWrapper::String(w) => w.raw_value(),
+            PromptWidgetWrapper::Number(w) => w.raw_value(),
+            PromptWidgetWrapper::Date(w) => w.raw_value(),
+            PromptWidgetWrapper::Time(w) => w.raw_value(),
+            PromptWidgetWrapper::DateTime(w) => w.raw_value(),
+            PromptWidgetWrapper::PredefinedValues(w) => w.raw_value(),
         }
     }
 
@@ -75,24 +75,24 @@ impl PromptWidgetWrapper {
     /// Connects a callback for validity changes.
     pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
         match self {
-            PromptWidgetWrapper::String(w) => w.connect_validity_changed(callback),
-            PromptWidgetWrapper::Number(w) => w.connect_validity_changed(callback),
-            PromptWidgetWrapper::Date(w) => w.connect_validity_changed(callback),
-            PromptWidgetWrapper::Time(w) => w.connect_validity_changed(callback),
-            PromptWidgetWrapper::DateTime(w) => w.connect_validity_changed(callback),
-            PromptWidgetWrapper::PredefinedValues(w) => w.connect_validity_changed(callback),
+            PromptWidgetWrapper::String(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::Number(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::Date(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::Time(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::DateTime(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::PredefinedValues(w) => w.connect_validity_changed_listener(callback),
         }
     }
 
     /// Connects a callback for content changes.
     pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
         match self {
-            PromptWidgetWrapper::String(w) => w.connect_content_changed(callback),
-            PromptWidgetWrapper::Number(w) => w.connect_content_changed(callback),
-            PromptWidgetWrapper::Date(w) => w.connect_content_changed(callback),
-            PromptWidgetWrapper::Time(w) => w.connect_content_changed(callback),
-            PromptWidgetWrapper::DateTime(w) => w.connect_content_changed(callback),
-            PromptWidgetWrapper::PredefinedValues(w) => w.connect_content_changed(callback),
+            PromptWidgetWrapper::String(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::Number(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::Date(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::Time(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::DateTime(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::PredefinedValues(w) => w.connect_content_changed_listener(callback),
         }
     }
 }

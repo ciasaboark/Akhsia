@@ -144,7 +144,7 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     /// Returns the current selected value from the dropdown.
-    pub(crate) fn value(&self) -> String {
+    pub(crate) fn raw_value(&self) -> String {
         self.selected_value().unwrap_or_default()
     }
 
@@ -154,7 +154,7 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     /// Connects a listener for raw selection changes.
-    pub(crate) fn connect_value_changed<F: Fn(String) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_value_changed_listener<F: Fn(String) + 'static>(&self, callback: F) {
         self.value_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -162,7 +162,7 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     /// Connects a listener for validity changes.
-    pub(crate) fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+    pub(crate) fn connect_validity_changed_listener<F: Fn(bool) + 'static>(&self, callback: F) {
         self.validity_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -170,7 +170,7 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     /// Connects a listener for content changes.
-    pub(crate) fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
+    pub(crate) fn connect_content_changed_listener<F: Fn() + 'static>(&self, callback: F) {
         self.content_changed_callbacks
             .borrow_mut()
             .push(Box::new(callback));
@@ -179,7 +179,7 @@ impl AkhPredefinedValuesPromptInput {
 
     /// Emits the current value to every registered listener.
     pub(crate) fn emit_value_changed(&self) {
-        let value = self.value();
+        let value = self.raw_value();
         for callback in self.value_changed_callbacks.borrow().iter() {
             callback(value.clone());
         }
@@ -269,15 +269,15 @@ impl AkhPredefinedValuesPromptInput {
     }
 
     fn value(&self) -> String {
-        self.value()
+        self.raw_value()
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
-        self.connect_validity_changed(callback)
+        self.connect_validity_changed_listener(callback)
     }
 
     fn connect_content_changed<F: Fn() + 'static>(&self, callback: F) {
-        self.connect_content_changed(callback)
+        self.connect_content_changed_listener(callback)
     }
 }
 
@@ -299,7 +299,7 @@ mod tests {
         );
 
         assert_eq!(
-            widget.value(),
+            widget.raw_value(),
             "Alpha",
             "The widget should use the first configured value when no current value is supplied."
         );
@@ -320,7 +320,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -335,7 +335,7 @@ mod tests {
 
         widget.content().imp().prompt_value_dropdown.set_selected(1);
         assert_eq!(
-            widget.value(),
+            widget.raw_value(),
             "Beta",
             "Changing the dropdown selection should update the reported value."
         );
@@ -356,7 +356,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -396,7 +396,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
@@ -445,7 +445,7 @@ mod tests {
         );
         let states = Rc::new(RefCell::new(Vec::<bool>::new()));
 
-        widget.connect_validity_changed({
+        widget.connect_validity_changed_listener({
             let states = states.clone();
             move |is_valid| {
                 states.borrow_mut().push(is_valid);
