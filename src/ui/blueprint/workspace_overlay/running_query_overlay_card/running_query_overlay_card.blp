@@ -1,0 +1,61 @@
+using Gtk 4.0;
+
+template $AkhRunningQueryOverlayCard: Frame {
+    styles ["card"]
+
+    Box {
+        orientation: vertical;
+        spacing: 16;
+        width-request: 550;
+
+        Box {
+            orientation: vertical;
+            spacing: 12;
+            margin-top: 20;
+            margin-bottom: 20;
+            margin-start: 20;
+            margin-end: 20;
+
+            Label title_label {
+                label: _("Fetching Data");
+                xalign: 0.0;
+                halign: start;
+                styles ["title-2"]
+            }
+
+            Label status_label {
+                label: "";
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+                width-chars: 60;
+                max-width-chars: 50;
+                styles ["dimmed"]
+            }
+
+            Box connection_rows {
+                orientation: vertical;
+                spacing: 8;
+            }
+
+            Box query_rows {
+                orientation: vertical;
+                spacing: 8;
+            }
+            
+            Separator {
+              margin-top: 16;
+            }
+
+            Box {
+                orientation: horizontal;
+                spacing: 8;
+                halign: end;
+
+                Button cancel_button {
+                    label: _("Cancel");
+                }
+            }
+        }
+    }
+}

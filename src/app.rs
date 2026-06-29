@@ -1014,7 +1014,7 @@ mod tests {
         );
 
         let (connection_order, pending_batches, batch_view_model) =
-            partition_report_execution_batches(&open_report, &[0, 1, 2]);
+            partition_report_execution_batches(&open_report, 11, &[0, 1, 2]);
 
         assert_eq!(
             connection_order.into_iter().collect::<Vec<_>>(),
@@ -1081,7 +1081,7 @@ mod tests {
         );
 
         let (_connection_order, pending_batches, batch_view_model) =
-            partition_report_execution_batches(&report, &[0, 1, 2]);
+            partition_report_execution_batches(&report, 11, &[0, 1, 2]);
         let mut pending_execution_batches = pending_batches
             .into_iter()
             .map(|(connection_name, mut queue)| {
@@ -1180,6 +1180,7 @@ mod tests {
          * see which connection is opening and which one is already running.
          */
         let mut batch_state = Some(QueryExecutionBatchViewModelV1 {
+            execution_token: 11,
             headline: String::from("Fetching Data"),
             status_message: String::from("Preparing query batch"),
             connection_sections: vec![
@@ -1269,6 +1270,7 @@ mod tests {
          * readable when one query finishes before another connection drains.
          */
         let mut batch_state = Some(QueryExecutionBatchViewModelV1 {
+            execution_token: 12,
             headline: String::from("Fetching Data"),
             status_message: String::from("Running queries..."),
             connection_sections: vec![
@@ -3464,7 +3466,7 @@ impl AppModel {
 
         let (connection_order, connection_batches, batch_view_model) = {
             let report = &self.state.loaded_reports[report_index];
-            partition_report_execution_batches(report, &execution_order)
+            partition_report_execution_batches(report, execution_token, &execution_order)
         };
 
         self.inflight_results
@@ -4098,6 +4100,7 @@ fn execution_connection_name_for_batch(report: &OpenReportState, query_index: us
 /// Partitions one report's execution order into connection-local batch queues.
 fn partition_report_execution_batches(
     report: &OpenReportState,
+    execution_token: u64,
     execution_order: &[usize],
 ) -> (
     VecDeque<String>,
@@ -4142,6 +4145,7 @@ fn partition_report_execution_batches(
         connection_order,
         pending_batches,
         QueryExecutionBatchViewModelV1 {
+            execution_token,
             headline: String::from("Fetching Data"),
             status_message: String::from("Preparing query batch"),
             connection_sections,

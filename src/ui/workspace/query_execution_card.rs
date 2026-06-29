@@ -5,58 +5,21 @@ use crate::query_execution::{
     QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
 };
+use crate::ui::blueprint::workspace_overlay::AkhRunningQueryOverlayCard;
 
 /// Character budget reserved for one query row label before the status icon starts to collide.
 const QUERY_ROW_LABEL_CHARACTER_BUDGET: usize = 48;
 
 /// Builds the batch execution card shell used by the workspace overlay.
-pub(crate) fn build_query_execution_card(batch: &QueryExecutionBatchViewModelV1) -> gtk::Widget {
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    card.set_hexpand(true);
-    card.set_vexpand(false);
-    card.set_widget_name("query-execution-card");
-    card.add_css_class("query-execution-card");
-
-    let title = gtk::Label::new(Some("Fetching Data"));
-    title.add_css_class("title-3");
-    title.add_css_class("query-execution-card-title");
-    title.set_halign(gtk::Align::Start);
-    title.set_xalign(0.0);
-    card.append(&title);
-
-    let status = gtk::Label::new(Some(&batch.status_message));
-    status.add_css_class("query-execution-card-status");
-    status.set_halign(gtk::Align::Start);
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    status.set_justify(gtk::Justification::Left);
-    status.set_selectable(true);
-    card.append(&status);
-
-    let connection_rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    connection_rows.add_css_class("query-execution-card-connections");
-    connection_rows.set_hexpand(true);
-    for section in &batch.connection_sections {
-        connection_rows.append(&build_query_execution_connection_row(section));
-    }
-    card.append(&connection_rows);
-
-    let query_rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    query_rows.add_css_class("query-execution-card-rows");
-    query_rows.set_hexpand(true);
-    for row in &batch.query_rows {
-        query_rows.append(&build_query_execution_query_row(
-            row,
-            QUERY_ROW_LABEL_CHARACTER_BUDGET,
-        ));
-    }
-    card.append(&query_rows);
-
-    card.upcast()
+pub(crate) fn build_query_execution_card<F: Fn() + 'static>(
+    batch: &QueryExecutionBatchViewModelV1,
+    on_cancel_clicked: F,
+) -> gtk::Widget {
+    AkhRunningQueryOverlayCard::new(batch, on_cancel_clicked).upcast()
 }
 
 /// Builds one connection status row for the batch execution card.
-fn build_query_execution_connection_row(
+pub(crate) fn build_query_execution_connection_row(
     section: &QueryExecutionConnectionSectionV1,
 ) -> gtk::Widget {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -79,7 +42,7 @@ fn build_query_execution_connection_row(
 }
 
 /// Builds one query row for the batch execution card.
-fn build_query_execution_query_row(
+pub(crate) fn build_query_execution_query_row(
     row: &QueryExecutionQueryRowV1,
     available_character_budget: usize,
 ) -> gtk::Widget {
@@ -113,7 +76,9 @@ fn build_query_execution_query_row(
 }
 
 /// Builds the status indicator widget for one query row.
-fn build_query_execution_query_status_widget(status: &QueryExecutionQueryStatusV1) -> gtk::Widget {
+pub(crate) fn build_query_execution_query_status_widget(
+    status: &QueryExecutionQueryStatusV1,
+) -> gtk::Widget {
     match status {
         QueryExecutionQueryStatusV1::Queued | QueryExecutionQueryStatusV1::Running => {
             let spinner = gtk::Spinner::new();
@@ -203,6 +168,7 @@ mod tests {
     #[gtk::test]
     fn build_query_execution_card_renders_the_title_and_connection_rows() {
         let batch = QueryExecutionBatchViewModelV1 {
+            execution_token: 12,
             headline: String::from("Fetching Data"),
             status_message: String::from("Running queries..."),
             connection_sections: vec![
@@ -224,7 +190,7 @@ mod tests {
             }],
         };
 
-        let widget = build_query_execution_card(&batch);
+        let widget = build_query_execution_card(&batch, || {});
         let mut labels = Vec::new();
         collect_label_texts(&widget, &mut labels);
 
