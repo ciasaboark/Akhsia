@@ -16,6 +16,7 @@ Completed: title, help, and error chrome for all prompt widget types (ticket 6a)
 Completed: prompt dialog initial sizing fixes (ticket 6b)
 Completed: prompt value collection and submission on Run Report (ticket 6c)
 Completed: fix prompt widget trait recursion (ticket 9a)
+Completed: remove unsafe prompt shell callbacks (ticket 9b)
 
 ## Implementation Context
 
@@ -156,4 +157,4 @@ Remove the duplicate OS window chrome and make the prompt body choose between a 
 Remove the runtime safety bugs called out by plan review.
 
 - [x] `tickets/9a-fix-prompt-widget-trait-recursion.md`
-- [ ] `tickets/9b-remove-unsafe-prompt-shell-callbacks.md`
+- [x] `tickets/9b-remove-unsafe-prompt-shell-callbacks.md`

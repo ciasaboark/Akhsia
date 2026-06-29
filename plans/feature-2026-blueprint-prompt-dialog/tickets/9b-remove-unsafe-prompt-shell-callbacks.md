@@ -143,9 +143,9 @@ The user-facing behavior must stay the same; only the unsafe callback mechanism 
 
 ## Acceptance Criteria
 
-- [ ] The prompt shell no longer uses raw pointers or `unsafe` in the content-change callback path.
-- [ ] The prompt dialog still resizes when prompt widgets show or hide inline content that changes height.
-- [ ] The prompt dialog still works in both compact and scrolling layouts.
+- [x] The prompt shell no longer uses raw pointers or `unsafe` in the content-change callback path.
+- [x] The prompt dialog still resizes when prompt widgets show or hide inline content that changes height.
+- [x] The prompt dialog still works in both compact and scrolling layouts.
 
 ## Out of Scope
 

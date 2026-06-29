@@ -113,8 +113,6 @@ pub(crate) struct AkhPromptDialogShell {
     content: AkhPromptDialogShellContent,
     /// Tracks validity of each loaded prompt widget
     validity_state: Rc<RefCell<Vec<bool>>>,
-    /// Weak reference to self for callbacks (using raw pointer for callback)
-    self_weak: Rc<RefCell<Option<*const Self>>>,
     /// Tracks variable names for each prompt widget
     variable_names: Rc<RefCell<Vec<String>>>,
     /// Stores references to all prompt widgets for value collection
@@ -135,14 +133,12 @@ impl AkhPromptDialogShell {
         window.set_resizable(false);
         window.set_size_request(MIN_PROMPT_WINDOW_WIDTH_PX, -1);
 
-        let self_weak = Rc::new(RefCell::new(None));
         let variable_names = Rc::new(RefCell::new(Vec::new()));
         let prompt_widgets = Rc::new(RefCell::new(Vec::new()));
         let shell = Self {
             window,
             content,
             validity_state: Rc::new(RefCell::new(Vec::new())),
-            self_weak,
             variable_names,
             prompt_widgets,
             body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
@@ -226,12 +222,6 @@ impl AkhPromptDialogShell {
         prompt: &ReportPrompt,
         current_value: Option<&str>,
     ) {
-        // Store a weak reference to self for callbacks
-        {
-            let mut weak_ref = self.self_weak.borrow_mut();
-            *weak_ref = Some(self as *const Self);
-        }
-
         let (widget_wrapper, widget_ref) = match &prompt.data_type {
             PromptDataType::String(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
@@ -344,17 +334,18 @@ impl AkhPromptDialogShell {
 
     /// Attaches a content change handler to a prompt widget.
     fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
-        let self_weak = self.self_weak.clone();
+        let window = self.window.clone();
+        let body_layout_mode = self.body_layout_mode.clone();
 
         widget.connect_content_changed(move || {
-            // Get self from weak reference and reset window size
-            if let Some(shell_ptr) = self_weak.borrow().as_ref().copied() {
-                // SAFETY: We're in a callback that's only called while self is alive
-                // and we're holding a strong reference to self via the closure
-                unsafe {
-                    (*shell_ptr).reset_window_to_natural_size();
-                }
+            // Reset window to natural size based on current layout mode
+            if matches!(*body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling) {
+                window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
+                window.set_default_height(560);
+            } else {
+                window.set_default_size(-1, -1);
             }
+            window.queue_resize();
         });
     }
 
@@ -445,13 +436,6 @@ impl AkhPromptDialogShell {
             callback();
             glib::Propagation::Proceed
         });
-    }
-}
-
-impl Drop for AkhPromptDialogShell {
-    fn drop(&mut self) {
-        // Clean up the weak reference
-        let _ = self.self_weak.borrow_mut().take();
     }
 }
 
