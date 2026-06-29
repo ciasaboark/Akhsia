@@ -1,0 +1,72 @@
+using Gtk 4.0;
+
+template $OverlayErrorPreview: Frame {
+    styles ["card"]
+    width-request: 600;
+
+    Box {
+        orientation: vertical;
+        spacing: 16;
+        width-request: 00;
+
+        Box {
+            orientation: vertical;
+            spacing: 12;
+            margin-top: 20;
+            margin-bottom: 20;
+            margin-start: 20;
+            margin-end: 20;
+
+            Label {
+                label: _("Error Fetching Data");
+                xalign: 0.0;
+                halign: start;
+                styles ["title-2"]
+            }
+
+            Label {
+                label: _("Placeholder error text shown when report execution fails.");
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+                styles ["error"]
+            }
+
+            Label {
+                label: _("Use this area for more detailed failure information or recovery guidance.");
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+                styles ["dimmed"]
+            }
+            
+            Separator {
+              margin-top: 16;
+            }
+
+            Box {
+                orientation: horizontal;
+                spacing: 8;
+                
+
+                Button button_cancel {
+                    label: _("Cancel");
+                }
+                
+                Box {
+                  hexpand: true;
+                }
+
+
+                Button {
+                    label: _("Edit Report");
+                }
+
+                Button {
+                    label: _("Retry");
+                    styles ["suggested-action"]
+                }
+            }
+        }
+    }
+}

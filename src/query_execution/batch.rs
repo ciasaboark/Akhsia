@@ -54,6 +54,8 @@ pub(crate) const DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION: usize = 3;
 /// The complete data needed to render the multi-query execution card.
 #[derive(Debug, Clone)]
 pub(crate) struct QueryExecutionBatchViewModelV1 {
+    /// Stable execution token that identifies the in-flight batch.
+    pub(crate) execution_token: u64,
     /// Headline shown at the top of the popup card.
     pub(crate) headline: String,
     /// Current status message shown below the headline.
@@ -223,6 +225,7 @@ mod tests {
     #[test]
     fn batch_view_model_clones_cleanly_and_exports_the_default_limit() {
         let batch = QueryExecutionBatchViewModelV1 {
+            execution_token: 17,
             headline: String::from("Running queries"),
             status_message: String::from("Executing"),
             connection_sections: vec![QueryExecutionConnectionSectionV1 {
@@ -240,6 +243,7 @@ mod tests {
         let cloned = batch.clone();
 
         assert_eq!(cloned.headline, batch.headline);
+        assert_eq!(cloned.execution_token, batch.execution_token);
         assert_eq!(cloned.status_message, batch.status_message);
         assert_eq!(cloned.connection_sections.len(), batch.connection_sections.len());
         assert_eq!(cloned.query_rows.len(), batch.query_rows.len());

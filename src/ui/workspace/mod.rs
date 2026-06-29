@@ -10,7 +10,7 @@ use relm4::prelude::*;
 
 mod common;
 pub(crate) mod page_layout;
-mod query_execution_card;
+pub(crate) mod query_execution_card;
 mod table;
 
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -27,6 +27,7 @@ use crate::state::{
 use crate::ui::workspace::page_layout::common::runtime::{
     publish_report_refresh_invalidation, PageSetRefreshReasonV1, ReportRefreshInvalidationV1,
 };
+use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 
 /// Returns the shell action capabilities for one report layout.
 pub(crate) fn capabilities_for_layout(layout: ReportLayout) -> ReportViewCapabilities {
@@ -126,14 +127,7 @@ pub(crate) struct WorkspaceHostComponent {
     active_report_host: gtk::Box,
     empty_workspace_frame: gtk::Frame,
     overlay_box: gtk::Box,
-    overlay_headline_label: gtk::Label,
     overlay_progress_row: gtk::Box,
-    overlay_footer: gtk::Box,
-    edit_query_button: gtk::Button,
-    manage_prompts_button: gtk::Button,
-    manage_connections_button: gtk::Button,
-    cancel_button: gtk::Button,
-    retry_button: gtk::Button,
 }
 
 /// Defines the messages consumed by the workspace host.
@@ -287,90 +281,18 @@ impl SimpleComponent for WorkspaceHostComponent {
         content_host.append(&empty_workspace_frame);
 
         let overlay_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        overlay_box.set_widget_name("workspace-overlay-card");
         overlay_box.set_halign(gtk::Align::Center);
         overlay_box.set_valign(gtk::Align::Center);
         overlay_box.set_margin_top(24);
         overlay_box.set_margin_bottom(24);
         overlay_box.set_margin_start(24);
         overlay_box.set_margin_end(24);
-        overlay_box.add_css_class("workspace-overlay-card");
         overlay_box.set_width_request(640);
-
-        let overlay_headline_label = gtk::Label::new(None);
-        overlay_headline_label.add_css_class("title-3");
-        overlay_headline_label.add_css_class("workspace-overlay-headline");
-        overlay_headline_label.set_halign(gtk::Align::Center);
-        overlay_box.append(&overlay_headline_label);
 
         let overlay_progress_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         overlay_progress_row.set_halign(gtk::Align::Center);
 
         overlay_box.append(&overlay_progress_row);
-
-        let overlay_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        overlay_footer.set_halign(gtk::Align::Fill);
-        overlay_footer.set_hexpand(true);
-        overlay_footer.add_css_class("workspace-overlay-footer");
-        let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        footer_spacer.set_hexpand(true);
-        overlay_footer.append(&footer_spacer);
-
-        let edit_query_button = gtk::Button::with_label("Edit Report");
-        edit_query_button.set_halign(gtk::Align::End);
-        edit_query_button.add_css_class("workspace-overlay-secondary");
-        {
-            let input_sender = sender.input_sender().clone();
-            edit_query_button.connect_clicked(move |_| {
-                input_sender.emit(WorkspaceInput::EditQuery);
-            });
-        }
-        overlay_footer.append(&edit_query_button);
-
-        let manage_prompts_button = gtk::Button::with_label("Manage Prompts");
-        manage_prompts_button.set_halign(gtk::Align::End);
-        manage_prompts_button.add_css_class("workspace-overlay-secondary");
-        {
-            let input_sender = sender.input_sender().clone();
-            manage_prompts_button.connect_clicked(move |_| {
-                input_sender.emit(WorkspaceInput::ManagePrompts);
-            });
-        }
-        overlay_footer.append(&manage_prompts_button);
-
-        let manage_connections_button = gtk::Button::with_label("Manage Connections");
-        manage_connections_button.set_halign(gtk::Align::End);
-        manage_connections_button.add_css_class("workspace-overlay-secondary");
-        {
-            let input_sender = sender.input_sender().clone();
-            manage_connections_button.connect_clicked(move |_| {
-                input_sender.emit(WorkspaceInput::ManageConnections);
-            });
-        }
-        overlay_footer.append(&manage_connections_button);
-
-        let cancel_button = gtk::Button::with_label("Cancel");
-        cancel_button.set_halign(gtk::Align::End);
-        cancel_button.add_css_class("workspace-overlay-secondary");
-        {
-            let input_sender = sender.input_sender().clone();
-            cancel_button.connect_clicked(move |_| {
-                input_sender.emit(WorkspaceInput::CancelActiveReport);
-            });
-        }
-        overlay_footer.append(&cancel_button);
-
-        let retry_button = gtk::Button::with_label("Try again");
-        retry_button.set_halign(gtk::Align::End);
-        retry_button.add_css_class("workspace-overlay-retry");
-        {
-            let input_sender = sender.input_sender().clone();
-            retry_button.connect_clicked(move |_| {
-                input_sender.emit(WorkspaceInput::RetryActiveReport);
-            });
-        }
-        overlay_footer.append(&retry_button);
-        overlay_box.append(&overlay_footer);
         overlay.add_overlay(&overlay_box);
 
         let mut model = WorkspaceHostComponent {
@@ -395,14 +317,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             active_report_host,
             empty_workspace_frame,
             overlay_box,
-            overlay_headline_label,
             overlay_progress_row,
-            overlay_footer,
-            edit_query_button,
-            manage_prompts_button,
-            manage_connections_button,
-            cancel_button,
-            retry_button,
         };
         model.refresh_view();
 
@@ -583,45 +498,34 @@ impl WorkspaceHostComponent {
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
             .set_visible(active_overlay_visible(&self.state));
-        if active_overlay_is_error(&self.state) {
-            self.overlay_box
-                .add_css_class("workspace-overlay-card-error");
-        } else {
-            self.overlay_box
-                .remove_css_class("workspace-overlay-card-error");
-        }
-        self.overlay_headline_label
-            .set_label(&overlay_headline(&self.state));
-        self.overlay_headline_label
-            .set_visible(overlay_headline_visible(&self.state));
         clear_children(&self.overlay_progress_row);
-        self.overlay_progress_row
-            .append(&build_active_overlay_progress_content(&self.state));
+        if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
+            let input_sender = self.input_sender.clone();
+            self.overlay_progress_row.append(&build_query_execution_card(
+                batch_state,
+                move || input_sender.emit(WorkspaceInput::CancelActiveReport),
+            ));
+        } else if active_overlay_is_error(&self.state) {
+            let input_sender = self.input_sender.clone();
+            self.overlay_progress_row.append(&AkhErrorOverlayCard::new(
+                overlay_detail(&self.state),
+                overlay_explanation(&self.state),
+                {
+                    let input_sender = input_sender.clone();
+                    move || input_sender.emit(WorkspaceInput::CancelActiveReport)
+                },
+                {
+                    let input_sender = input_sender.clone();
+                    move || input_sender.emit(WorkspaceInput::EditQuery)
+                },
+                move || input_sender.emit(WorkspaceInput::RetryActiveReport),
+            ));
+        } else {
+            self.overlay_progress_row
+                .append(&build_active_overlay_progress_content(&self.state));
+        }
         self.overlay_progress_row
             .set_visible(active_overlay_shows_progress(&self.state));
-        self.overlay_footer
-            .set_visible(active_overlay_shows_footer(&self.state));
-        self.edit_query_button
-            .set_visible(active_overlay_shows_action(
-                &self.state,
-                ExecutionErrorAction::EditQuery,
-            ));
-        self.manage_prompts_button
-            .set_visible(active_overlay_shows_action(
-                &self.state,
-                ExecutionErrorAction::ManagePrompts,
-            ));
-        self.manage_connections_button
-            .set_visible(active_overlay_shows_action(
-                &self.state,
-                ExecutionErrorAction::ManageConnections,
-            ));
-        self.cancel_button
-            .set_visible(active_overlay_shows_cancel(&self.state));
-        self.retry_button.set_visible(active_overlay_shows_action(
-            &self.state,
-            ExecutionErrorAction::Retry,
-        ));
 
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
@@ -1173,10 +1077,6 @@ fn active_overlay_batch_view_model(
 
 /// Builds the overlay progress body for the current execution state.
 fn build_active_overlay_progress_content(state: &AppState) -> gtk::Widget {
-    if let Some(batch_state) = active_overlay_batch_view_model(state) {
-        return build_query_execution_card(batch_state);
-    }
-
     let progress_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     progress_row.set_halign(gtk::Align::Center);
 
@@ -1185,7 +1085,6 @@ fn build_active_overlay_progress_content(state: &AppState) -> gtk::Widget {
     progress_row.append(&spinner);
 
     let detail_label = gtk::Label::new(Some(overlay_detail(state)));
-    detail_label.add_css_class("workspace-overlay-detail");
     detail_label.set_wrap(true);
     detail_label.set_justify(gtk::Justification::Left);
     detail_label.set_selectable(true);
@@ -1195,6 +1094,15 @@ fn build_active_overlay_progress_content(state: &AppState) -> gtk::Widget {
     progress_row.append(&detail_label);
 
     progress_row.upcast()
+}
+
+/// Returns the optional explanation shown under one execution error.
+fn overlay_explanation(state: &AppState) -> Option<&'static str> {
+    if active_overlay_is_error(state) {
+        Some("Edit the report to resolve the error, then retry.")
+    } else {
+        None
+    }
 }
 
 /// Returns whether the legacy overlay row should show a spinner.
@@ -1496,54 +1404,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
-        #workspace-overlay-card,
-        box.workspace-overlay-card {
-            background-image: none;
-            background-color: @theme_bg_color;
-            border: 1px solid alpha(@theme_fg_color, 0.14);
-            border-radius: 14px;
-            box-shadow: 0 10px 28px alpha(black, 0.18);
-            padding: 20px 24px;
-        }
-
-        #workspace-overlay-card.workspace-overlay-card-error,
-        box.workspace-overlay-card.workspace-overlay-card-error {
-            background-image: none;
-            background-color: alpha(@error_bg_color, 1);
-            border: 1px solid alpha(@error_fg_color, 0.28);
-            box-shadow: 0 10px 28px alpha(@error_fg_color, 0.16);
-        }
-
-        #workspace-overlay-card label.workspace-overlay-headline,
-        box.workspace-overlay-card label.workspace-overlay-headline {
-            color: @theme_fg_color;
-            font-weight: 700;
-        }
-
-        #workspace-overlay-card label.workspace-overlay-detail,
-        box.workspace-overlay-card label.workspace-overlay-detail {
-            color: alpha(@theme_fg_color, 0.92);
-        }
-
-        #workspace-overlay-card.workspace-overlay-card-error label.workspace-overlay-detail,
-        box.workspace-overlay-card.workspace-overlay-card-error label.workspace-overlay-detail {
-            color: alpha(@theme_fg_color, 0.96);
-        }
-
-        #workspace-overlay-card box.workspace-overlay-footer,
-        box.workspace-overlay-card box.workspace-overlay-footer {
-            margin-top: 8px;
-            padding-top: 8px;
-            border-top: 1px solid alpha(@theme_fg_color, 0.1);
-        }
-
-        #workspace-overlay-card button.workspace-overlay-retry,
-        #workspace-overlay-card button.workspace-overlay-secondary,
-        box.workspace-overlay-card button.workspace-overlay-retry,
-        box.workspace-overlay-card button.workspace-overlay-secondary {
-            margin-top: 0;
-        }
-
         box.workspace-unsafe-report {
             background-image: none;
             background-color: #fff0f3;
@@ -1889,6 +1749,9 @@ fn build_empty_workspace_action(
 mod tests {
     use std::sync::Arc;
 
+    use relm4::gtk;
+    use relm4::gtk::prelude::*;
+
     use super::{
         PreviewDimensions, changed_query_names_for_query_result_update, overlay_detail,
         overlay_headline, overlay_headline_visible, scaled_preview_dimensions,
@@ -1898,9 +1761,11 @@ mod tests {
         QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
         QueryExecutionQueryStatusV1,
     };
+    use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
     use crate::state::{
-        AppState, ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1,
-        ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery, ResultColumn,
+        AppState, ExecutionErrorAction, ExecutionState, OpenReportState, QueryPart, QueryResult,
+        ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
+        ResultColumn,
     };
 
     /// Builds one open report with a batch execution state for overlay assertions.
@@ -1943,6 +1808,7 @@ mod tests {
             detail: String::from("Preparing query batch"),
         };
         open_report.query_execution_batch_state = Some(QueryExecutionBatchViewModelV1 {
+            execution_token: 7,
             headline: String::from("Fetching Data"),
             status_message: String::from("Preparing query batch"),
             connection_sections: vec![QueryExecutionConnectionSectionV1 {
@@ -1961,6 +1827,69 @@ mod tests {
         state.loaded_reports.push(open_report);
         state.active_report_id = Some(1);
         state
+    }
+
+    /// Builds one open report with a failed execution state for overlay assertions.
+    fn app_state_with_failed_overlay() -> AppState {
+        let report = ReportDefinition {
+            title: String::from("Workspace Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: Some(String::from("Production DB")),
+            queries: vec![ReportQuery::default_from_legacy(
+                String::from("Generic SQL"),
+                String::from("select 1"),
+                QueryPart::from_query_text(String::from("select 1")),
+                Some(String::from("Production DB")),
+            )],
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+
+        let mut open_report = OpenReportState::new(
+            1,
+            report,
+            Some(String::from("Production DB")),
+            None,
+            None,
+            false,
+            std::collections::HashMap::new(),
+        );
+        open_report.execution_state = ExecutionState::Failed {
+            headline: String::from("Prompt Error"),
+            message: String::from("Query \"select 1\": Missing prompt value."),
+            actions: vec![
+                ExecutionErrorAction::EditQuery,
+                ExecutionErrorAction::ManagePrompts,
+            ],
+        };
+
+        let mut state = AppState::default();
+        state.loaded_reports.push(open_report);
+        state.active_report_id = Some(1);
+        state
+    }
+
+    /// Collects label text from one widget tree for overlay-card assertions.
+    fn collect_label_texts(widget: &gtk::Widget, labels: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            labels.push(label.text().to_string());
+        }
+
+        let mut child = widget.first_child();
+        while let Some(current_child) = child {
+            collect_label_texts(&current_child, labels);
+            child = current_child.next_sibling();
+        }
     }
 
     #[test]
@@ -2080,6 +2009,38 @@ mod tests {
         assert!(
             super::active_overlay_shows_progress(&state),
             "The execution overlay should still be considered visible while the batch is active."
+        );
+    }
+
+    /// Confirms the overlay body swaps to the error card when execution fails.
+    #[gtk::test]
+    fn active_overlay_progress_content_uses_error_card_when_execution_fails() {
+        let state = app_state_with_failed_overlay();
+        let widget = AkhErrorOverlayCard::new(
+            overlay_detail(&state),
+            Some("Edit the report to resolve the error, then retry."),
+            || {},
+            || {},
+            || {},
+        );
+        let mut labels = Vec::new();
+        collect_label_texts(widget.upcast_ref::<gtk::Widget>(), &mut labels);
+
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Query \"select 1\": Missing prompt value."),
+            "The error card should show the current failure detail text."
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Edit the report")),
+            "The error card should show the guidance text that explains how to recover from the failure."
+        );
+        assert!(
+            super::active_overlay_is_error(&state),
+            "The overlay should still be marked as an error state while the failure card is visible."
         );
     }
 }

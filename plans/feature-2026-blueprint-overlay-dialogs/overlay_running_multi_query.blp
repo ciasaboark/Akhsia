@@ -1,0 +1,105 @@
+using Gtk 4.0;
+
+template $OverlayRunningMultiQueryPreview: Frame {
+    styles ["card"]
+
+    Box {
+        orientation: vertical;
+        spacing: 16;
+        margin-top: 24;
+        margin-bottom: 24;
+        margin-start: 24;
+        margin-end: 24;
+        width-request: 550;
+
+        Box {
+            orientation: vertical;
+            spacing: 12;
+            margin-top: 20;
+            margin-bottom: 20;
+            margin-start: 20;
+            margin-end: 20;
+
+            Label {
+                label: _("Fetching Data");
+                xalign: 0.0;
+                halign: start;
+                styles ["title-2"]
+            }
+
+            Label  status_message {
+                label: _("Running several queries across multiple connections what does this look like when the text is very long.  does this wrap coorrectly?  I see some strange cutoff spacing..");
+                xalign: 0.0;
+                wrap: true;
+                halign: start;
+                width-chars: 60;
+                max-width-chars: 50;
+                styles ["dimmed"]
+            }
+
+            Box {
+                orientation: vertical;
+                spacing: 8;
+
+                Box {
+                    orientation: horizontal;
+                    spacing: 10;
+
+                    Spinner {
+                        spinning: true;
+                    }
+
+                    Label {
+                        label: _("Placeholder connection row for Query Group 1.");
+                        xalign: 0.0;
+                        wrap: true;
+                        halign: start;
+                    }
+                }
+
+                Box {
+                    orientation: horizontal;
+                    spacing: 10;
+
+                    Spinner {
+                        spinning: true;
+                    }
+
+                    Label {
+                        label: _("Placeholder connection row for Query Group 2.");
+                        xalign: 0.0;
+                        wrap: true;
+                        halign: start;
+                    }
+                }
+
+                Box {
+                    orientation: horizontal;
+                    spacing: 10;
+
+                    Spinner {
+                        spinning: true;
+                    }
+
+                    Label {
+                        label: _("Placeholder status row for an individual query.");
+                        xalign: 0.0;
+                        wrap: true;
+                        halign: start;
+                    }
+                }
+            }
+
+            Box {
+                orientation: horizontal;
+                spacing: 8;
+                halign: end;
+
+                Button {
+                    label: _("Cancel");
+                }
+
+            }
+        }
+    }
+}
