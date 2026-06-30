@@ -20,7 +20,6 @@ use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
 use crate::export::{
-    CsvExportOptions,
     csv::export_query_result_to_csv,
     dialog::{ExportRequest, show_export_options_dialog},
     xlsx::{XlsxWorksheetExport, export_query_results_to_xlsx},
@@ -46,10 +45,9 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, PageLayoutV1, QueryPageSetReconciliationResultV1, QueryPart,
-    QueryResult, ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout,
-    ReportPreview, ReportPrompt, ReportQuery, ReportSelection, next_select_all_target,
-    selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::reconcile_query_page_sets;
@@ -3008,22 +3006,6 @@ impl AppModel {
         }
     }
 
-    /// Exports the active report using the configured export request.
-    fn export_active_report(
-        &mut self,
-        path: PathBuf,
-        request: ExportRequest,
-    ) -> Result<(), String> {
-        let path = normalize_export_request_path(&path, &request);
-        let result = export_active_report_result(&self.state, path.as_path(), &request);
-
-        if result.is_ok() {
-            self.remember_file_dialog_parent("files.last_export_dir", &path);
-        }
-
-        result
-    }
-
     /// Starts the export on a background worker so the GTK main loop stays responsive.
     fn export_active_report_async(
         &self,
@@ -3060,35 +3042,6 @@ impl AppModel {
                 }
             },
         );
-    }
-
-    /// Exports the current active result set to a CSV file.
-    fn export_active_report_as_csv(
-        &self,
-        path: PathBuf,
-        options: CsvExportOptions,
-    ) -> Result<(), String> {
-        let Some(query_result) = self
-            .state
-            .active_report()
-            .and_then(|report| report.active_query_result())
-        else {
-            return Err(String::from(
-                "No active query result is available to export.",
-            ));
-        };
-
-        export_query_result_to_csv(&path, query_result, &options)
-    }
-
-    /// Exports every loaded query result to an XLSX workbook.
-    fn export_active_report_as_xlsx(&self, path: PathBuf) -> Result<(), String> {
-        let Some(active_report) = self.state.active_report() else {
-            return Err(String::from("No active report is available to export."));
-        };
-
-        let worksheets = xlsx_worksheets_for_report(active_report)?;
-        export_query_results_to_xlsx(&path, &worksheets)
     }
 
     /// Begins the close flow for the currently active report.
@@ -4854,7 +4807,7 @@ fn current_import_timestamp() -> String {
 
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
-    parent: &gtk::ApplicationWindow,
+    _parent: &gtk::ApplicationWindow,
     query_name: &str,
     connection_name: &str,
     path: PathBuf,
@@ -5333,7 +5286,6 @@ fn show_dirty_report_dialog(
 ) {
     use std::sync::Arc;
 
-    let parent_for_closure = parent.clone();
     let parent_for_show = parent.clone();
     let report_title = report_title.to_string();
 
@@ -5389,7 +5341,6 @@ fn show_dirty_reports_exit_dialog(
 ) {
     use std::sync::Arc;
 
-    let parent_for_closure = parent.clone();
     let parent_for_show = parent.clone();
     let input_sender_cancel = Arc::new(input_sender.clone());
     let input_sender_discard = Arc::new(input_sender.clone());

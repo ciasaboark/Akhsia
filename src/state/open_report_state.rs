@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use super::{
     EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
-    ReportAttachmentsV1, ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
+    ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
 use crate::query_execution::QueryExecutionBatchViewModelV1;

@@ -4,7 +4,7 @@ use relm4::gtk::glib;
 use std::path::{Path, PathBuf};
 
 use crate::state::{
-    ImageAssetV1, ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1,
+    ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1,
 };
 
 /// Maximum size for image imports in bytes (100 MB).
@@ -65,13 +65,6 @@ impl DecodedImageV1 {
     pub(crate) fn as_rgba_image(&self) -> Option<RgbaImage> {
         RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
     }
-}
-
-/// Decodes one embedded image asset into RGBA pixels.
-pub(crate) fn decode_image_asset(asset: &ImageAssetV1) -> Result<DecodedImageV1, String> {
-    let bytes = glib::base64_decode(&asset.data_base64);
-
-    decode_image_bytes(&bytes, &asset.mime_type, asset.original_filename.as_deref())
 }
 
 /// Returns a MIME type for image bytes when the file chooser needs to persist a new asset.
@@ -357,7 +350,7 @@ pub(crate) fn get_default_resize_preset(
     }
 
     // Calculate pixel area to determine if standard sizes would exceed original
-    let original_pixels = (original_width as f64) * (original_height as f64);
+    let _original_pixels = (original_width as f64) * (original_height as f64);
 
     // Check each preset in descending order (largest first)
     // Only include presets that don't exceed original dimensions
