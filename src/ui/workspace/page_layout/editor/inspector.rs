@@ -15,7 +15,7 @@ use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::
 use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
 
-use super::selection::{SelectionPropertyStateV1, SelectionStateV1};
+use super::selection::{SelectionPropertyStateV1, SelectionState};
 use super::{EditorViewportState, PageEditorEdit, record_page_editor_edit, set_object_frame};
 
 /// Shows the empty editor sidebar when no editable object is selected.
@@ -35,7 +35,7 @@ pub(crate) fn show_selected_object_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     report_file_path: Option<PathBuf>,
@@ -199,7 +199,7 @@ fn show_multi_object_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     assets: Rc<RefCell<ReportAssetsV1>>,
     assets_changed: Rc<dyn Fn()>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
@@ -501,7 +501,7 @@ pub(crate) fn field_label(label: &str) -> gtk::Label {
 pub(crate) fn build_delete_object_button(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -534,7 +534,7 @@ pub(crate) fn build_delete_object_button(
 pub(crate) fn delete_selected_object(
     state: &Rc<RefCell<EditorViewportState>>,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: &Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: &Rc<dyn Fn()>,

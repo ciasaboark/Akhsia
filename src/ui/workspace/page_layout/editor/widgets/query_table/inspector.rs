@@ -18,7 +18,7 @@ use crate::ui::workspace::page_layout::editor::inspector::{
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::{
-    SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
+    SelectionPropertyStateV1, SelectionState, SelectionTargetV1,
 };
 use crate::ui::workspace::page_layout::editor::widget_tree;
 use crate::ui::workspace::page_layout::editor::{
@@ -30,7 +30,7 @@ pub(crate) fn build_query_table_widget_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     _assets: Rc<RefCell<crate::state::ReportAssetsV1>>,
     _attachments: Rc<RefCell<crate::state::ReportAttachmentsV1>>,
     _report_file_path: Option<PathBuf>,
@@ -154,7 +154,7 @@ pub(crate) fn build_query_table_child_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     assets: Rc<RefCell<crate::state::ReportAssetsV1>>,
     attachments: Rc<RefCell<crate::state::ReportAttachmentsV1>>,
     report_file_path: Option<PathBuf>,

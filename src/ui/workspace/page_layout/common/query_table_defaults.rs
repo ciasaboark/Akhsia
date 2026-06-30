@@ -1,4 +1,3 @@
-use crate::state::LengthV1;
 
 /// Hard-coded typography and spacing defaults for query-table rendering.
 ///

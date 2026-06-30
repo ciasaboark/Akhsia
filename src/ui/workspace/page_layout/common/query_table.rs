@@ -68,11 +68,11 @@ pub(crate) fn query_table_column_text_candidates(
 
         // Add visible cell values for this column
         for row in rows {
-            // Find the cell that maps to this column using last_seen_index
-            if let Some(index) = column.last_seen_index {
-                if let Some(cell) = row.values.get(index) {
-                    column_candidates.push(cell.text_or_null().to_string());
-                }
+            // Find the cell that maps to this column using last_seen_index.
+            if let Some(index) = column.last_seen_index
+                && let Some(cell) = row.values.get(index)
+            {
+                column_candidates.push(cell.text_or_null().to_string());
             }
         }
 
@@ -170,7 +170,7 @@ pub(crate) fn apply_query_table_column_widths(table: &mut QueryTableObjectV1, wi
         .columns
         .iter_mut()
         .filter(|column| column.visible)
-        .zip(widths.into_iter())
+        .zip(widths)
     {
         column.width = width.max(1.0);
     }
@@ -234,12 +234,21 @@ pub(crate) fn query_table_total_page_count(
         .max(1)
 }
 
+/// Returns the total width consumed by a column slice in page points.
+///
+/// This helper is test-only and keeps the page-slice assertions aligned with
+/// the same normalized column width logic used by the paginator.
+#[cfg(test)]
+pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
+    columns.iter().map(|column| normalized_column_width(column)).sum()
+}
+
 /// Returns the rows assigned to one vertical page slice.
-pub(crate) fn query_table_rows_for_page_slice<'a>(
-    rows: &'a [ResultRow],
+pub(crate) fn query_table_rows_for_page_slice(
+    rows: &[ResultRow],
     table_height_points: f64,
     page_index: usize,
-) -> Vec<&'a ResultRow> {
+) -> Vec<&ResultRow> {
     paginate_query_table_rows(rows, table_height_points)
         .into_iter()
         .nth(page_index)
@@ -247,10 +256,10 @@ pub(crate) fn query_table_rows_for_page_slice<'a>(
 }
 
 /// Slices visible query-table rows into the pages they fit on.
-pub(crate) fn paginate_query_table_rows<'a>(
-    rows: &'a [ResultRow],
+pub(crate) fn paginate_query_table_rows(
+    rows: &[ResultRow],
     table_height_points: f64,
-) -> Vec<Vec<&'a ResultRow>> {
+) -> Vec<Vec<&ResultRow>> {
     let rows_per_page = query_table_rows_per_page(table_height_points);
     if rows.is_empty() {
         return vec![Vec::new()];
@@ -365,12 +374,12 @@ mod tests {
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1, ReportAssetsV1,
-        ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
-        reconcile_query_table_columns, saved_query_table_column_from_current,
+        ResultCell, ResultColumn, ResultRow, reconcile_query_table_columns,
+        saved_query_table_column_from_current,
     };
     use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
     use crate::ui::workspace::page_layout::renderer::render_plan::{
-        PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan, render_plan_pages,
+        derive_page_render_plan,
     };
     use relm4::gtk::pango;
 
@@ -465,11 +474,13 @@ mod tests {
     /// Confirms preview and PDF output use the same query-table slices and page order.
     #[test]
     fn preview_and_pdf_use_the_same_query_table_page_slices() {
-        let mut layout = PageLayoutV1::default();
-        layout.page_definitions = vec![PageDefinitionV1::new_default(
-            "page-1".to_string(),
-            "Page 1".to_string(),
-        )];
+        let mut layout = PageLayoutV1 {
+            page_definitions: vec![PageDefinitionV1::new_default(
+                "page-1".to_string(),
+                "Page 1".to_string(),
+            )],
+            ..PageLayoutV1::default()
+        };
 
         let columns = vec![
             query_column("a", 120.0),

@@ -20,7 +20,7 @@ use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
+use crate::ui::workspace::page_layout::editor::selection::SelectionState;
 use crate::ui::workspace::page_layout::editor::{
     EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
 };
@@ -114,7 +114,7 @@ pub(crate) fn build_text_frame_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,

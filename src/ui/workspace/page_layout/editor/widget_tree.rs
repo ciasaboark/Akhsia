@@ -9,7 +9,7 @@ use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1, TextFrameObjectV1,
     TextRunV1,
 };
-use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 
 /// Identifies a new widget the page-tree popup can create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(crate) fn build_widget_tree_sidebar(
     objects: &[PageObjectV1],
     query_result_column_names: &[String],
     query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
     on_move_selection_z: impl Fn(i32) + Clone + 'static,
@@ -159,7 +159,7 @@ pub(crate) fn build_widget_tree_sidebar(
 
 /// Builds the widget-tree header line with move and add controls.
 fn build_widget_tree_header(
-    _selection_state: Rc<RefCell<SelectionStateV1>>,
+    _selection_state: Rc<RefCell<SelectionState>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
     on_move_selection_z: impl Fn(i32) + Clone + 'static,
 ) -> gtk::Box {
@@ -497,7 +497,7 @@ fn append_tree_node(
     list: &gtk::Box,
     node: &SelectableNodeV1,
     is_last_sibling: bool,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     expanded_widget_ids: &Rc<RefCell<BTreeSet<String>>>,
     flattened_targets: &[SelectionTargetV1],
     on_tree_changed: impl Fn() + Clone + 'static,

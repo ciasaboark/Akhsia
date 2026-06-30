@@ -4,18 +4,15 @@ use std::rc::Rc;
 
 use crate::state::{
     ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1, QueryResult,
-    QueryTableFrameObjectV1, reconcile_query_table_columns,
+    QueryTableFrameObjectV1,
 };
+use crate::ui::workspace::page_layout::common::query_table_matching::reconcile_query_table_columns;
 
 /// Reasons a page-set browser preview may need to refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PageSetRefreshReasonV1 {
-    /// The report query list changed after an editor apply action.
-    QueryDelta,
     /// A query result changed after a rerun or refresh.
     QueryResultUpdate,
-    /// A thumbnail request should be retried after an earlier failure.
-    ThumbnailRetry,
 }
 
 /// Payload published when page-set rendering needs to be invalidated.
@@ -29,15 +26,19 @@ pub(crate) struct ReportRefreshInvalidationV1 {
     pub(crate) reason: PageSetRefreshReasonV1,
 }
 
+/// Callback used to publish report refresh invalidations during tests and live refresh flows.
+type ReportRefreshInvalidationHookV1 = Rc<dyn Fn(ReportRefreshInvalidationV1)>;
+
 thread_local! {
     /// Stores the currently installed report refresh invalidation hook.
-    static REPORT_REFRESH_INVALIDATION_HOOK: RefCell<Option<Rc<dyn Fn(ReportRefreshInvalidationV1)>>> =
+    static REPORT_REFRESH_INVALIDATION_HOOK: RefCell<Option<ReportRefreshInvalidationHookV1>> =
         const { RefCell::new(None) };
 }
 
 /// Installs the callback used to publish report refresh invalidations.
+#[allow(dead_code)]
 pub(crate) fn install_report_refresh_invalidation_hooks(
-    on_invalidate: Rc<dyn Fn(ReportRefreshInvalidationV1)>,
+    on_invalidate: ReportRefreshInvalidationHookV1,
 ) {
     REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
         hook.replace(Some(on_invalidate));
@@ -45,6 +46,7 @@ pub(crate) fn install_report_refresh_invalidation_hooks(
 }
 
 /// Clears the current report refresh invalidation hook.
+#[allow(dead_code)]
 pub(crate) fn clear_report_refresh_invalidation_hooks() {
     REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
         hook.replace(None);
@@ -123,13 +125,13 @@ impl PageLayoutQueryRuntime {
         fallback_query_result_column_names: &[String],
     ) -> Vec<String> {
         let query_name = query_table_frame.query_name.trim();
-        if !query_name.is_empty() {
-            if let Some(names) = self.query_result_column_names_by_query_name.get(query_name) {
-                return names.clone();
-            }
+        if query_name.is_empty() {
+            return fallback_query_result_column_names.to_vec();
         }
-
-        fallback_query_result_column_names.to_vec()
+        self.query_result_column_names_by_query_name
+            .get(query_name)
+            .cloned()
+            .unwrap_or_else(|| fallback_query_result_column_names.to_vec())
     }
 
     /// Converts the live query result names for one query table into runtime metadata.
@@ -192,11 +194,9 @@ mod tests {
         publish_report_refresh_invalidation,
     };
     use crate::state::{
-        LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
-        PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
-        RectV1, ReportAssetsV1, ReportAttachmentsV1, ResultColumn,
+        LengthV1, PageObjectKindV1, PageObjectV1, QueryResult, QueryTableColumnV1,
+        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ResultColumn,
     };
-    use crate::state::{PageDefinitionV1, PageLayoutV1};
 
     /// Confirms the runtime keeps query results keyed by the saved query name.
     #[test]
@@ -319,7 +319,7 @@ mod tests {
         let published = publish_report_refresh_invalidation(ReportRefreshInvalidationV1 {
             report_id: 1,
             changed_query_names: vec![],
-            reason: PageSetRefreshReasonV1::QueryDelta,
+            reason: PageSetRefreshReasonV1::QueryResultUpdate,
         });
 
         assert!(!published);

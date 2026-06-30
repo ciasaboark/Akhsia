@@ -36,7 +36,7 @@ use crate::ui::workspace::page_layout::editor::input::{
     EditorInputProfile, install_editor_input_handlers,
 };
 use crate::ui::workspace::page_layout::editor::interaction::clear_box_children;
-use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKindV1;
 use crate::ui::workspace::page_layout::editor::widgets::image::set_image_frame_snapshot;
 use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
@@ -46,23 +46,9 @@ use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark
 use crate::state::FrameOriginV1;
 #[cfg(test)]
 use crate::ui::workspace::page_layout::editor::interaction::{
-    PointRect, cursor_names_for_drag_mode, drag_snap_point_for_rect, handle_size_points,
-    hit_test_objects, nearby_object_edges, page_height_points, page_width_points,
-    rect_contains_point, rect_from_points, rect_to_points, resize_handle_centers, resized_rect,
-    select_object_at, selected_object_drag_mode, selected_object_interaction,
-    selected_resize_handle, set_cursor_from_names, set_pan_cursor, snap_drag_rect,
-    snap_margin_axis, snap_moving_rect, snap_position_to_object_edges, snap_resizing_rect,
-    snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
-    update_object_frame_from_inspector,
+    PointRect, drag_snap_point_for_rect, hit_test_objects, rect_from_points, select_object_at,
+    snap_margin_axis, snap_moving_rect,
 };
-#[cfg(test)]
-use crate::ui::workspace::page_layout::editor::selection::SelectionPropertyStateV1;
-#[cfg(test)]
-use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
-#[cfg(test)]
-use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
-#[cfg(test)]
-use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 
 const FIT_MARGIN_PX: f64 = 32.0;
 const INSPECTOR_WIDTH_PX: i32 = 280;
@@ -209,7 +195,7 @@ fn build_editor_page(
         page_height,
     )));
     let objects = Rc::new(RefCell::new(page_set.objects));
-    let selection_state = Rc::new(RefCell::new(SelectionStateV1::new()));
+    let selection_state = Rc::new(RefCell::new(SelectionState::new()));
     let assets_changed: Rc<dyn Fn()> = {
         let assets = assets.clone();
         let input_sender = input_sender.clone();
@@ -652,7 +638,7 @@ fn refresh_editor_sidebars(
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     assets: &Rc<RefCell<ReportAssetsV1>>,
     attachments: &Rc<RefCell<ReportAttachmentsV1>>,
     assets_changed: &Rc<dyn Fn()>,
@@ -1017,7 +1003,7 @@ fn refresh_selected_object_inspector(
             .iter()
             .any(|object| object.id == selected_object_id);
         if selected_exists {
-            let mut selection_state = SelectionStateV1::new();
+            let mut selection_state = SelectionState::new();
             selection_state.replace(SelectionTargetV1::Widget {
                 widget_id: selected_object_id.to_string(),
             });
@@ -1065,7 +1051,7 @@ fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObject
 /// Appends a newly created page widget to the current page and refreshes the editor state.
 fn add_widget_to_page(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     objects_changed: &Rc<dyn Fn()>,
     area: &gtk::DrawingArea,
     page_id: &str,
@@ -1096,7 +1082,7 @@ fn add_widget_to_page(
 /// Moves the selected widget up or down in z order.
 fn move_selected_widget_z_index(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     objects_changed: &Rc<dyn Fn()>,
     area: &gtk::DrawingArea,
     delta: i32,

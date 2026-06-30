@@ -16,7 +16,7 @@ use crate::ui::workspace::page_layout::editor::interaction::{
     set_cursor_from_names, set_pan_cursor, snap_drag_rect, transformed_drag_rect,
     update_object_frame_from_drag,
 };
-use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::{
     EditorBehaviorState, EditorViewportState, ObjectDragMode, PageEditorEdit,
     record_page_editor_edit,
@@ -44,7 +44,7 @@ pub(crate) fn install_editor_input_handlers(
     state: Rc<RefCell<EditorViewportState>>,
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     report_file_path: Option<PathBuf>,
@@ -83,7 +83,7 @@ fn install_mouse_keyboard_input_handlers(
     state: Rc<RefCell<EditorViewportState>>,
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     report_file_path: Option<PathBuf>,
@@ -143,7 +143,7 @@ fn install_primary_selection(
     area: &gtk::DrawingArea,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -190,7 +190,7 @@ fn install_primary_object_drag(
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<
-        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionState>,
     >,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
@@ -403,7 +403,7 @@ fn install_keyboard_navigation(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<
-        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionState>,
     >,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
