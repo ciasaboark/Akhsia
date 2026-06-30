@@ -1041,7 +1041,7 @@ mod tests {
         ReportAssetsV1, TextFrameObjectV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
-    use relm4::gtk::{pango, pango::Context};
+    use relm4::gtk::pango::Context;
 
     /// Builds a text frame page object for PDF export fixtures.
     fn text_object(id: &str, page_id: &str, label: &str) -> PageObjectV1 {
@@ -1061,11 +1061,13 @@ mod tests {
     /// Confirms PDF output preserves the same page order contract as the derived render plan.
     #[test]
     fn page_preview_and_pdf_rendering_share_one_page_order_contract() {
-        let mut layout = PageLayoutV1::default();
-        layout.page_definitions = vec![
-            PageDefinitionV1::new_default("page-a".to_string(), "Page A".to_string()),
-            PageDefinitionV1::new_default("page-b".to_string(), "Page B".to_string()),
-        ];
+        let mut layout = PageLayoutV1 {
+            page_definitions: vec![
+                PageDefinitionV1::new_default("page-a".to_string(), "Page A".to_string()),
+                PageDefinitionV1::new_default("page-b".to_string(), "Page B".to_string()),
+            ],
+            ..Default::default()
+        };
         layout.objects.push(text_object("a", "page-a", "Alpha"));
         layout.objects.push(text_object("b", "page-b", "Beta"));
         let assets = ReportAssetsV1::default();
@@ -1095,8 +1097,8 @@ mod tests {
     #[test]
     fn build_watermark_content_uses_measured_layout_width_for_tiling() {
         use crate::state::{
-            LengthUnitV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1,
-            TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+            PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextStyleV1,
+            WatermarkObjectV1, WatermarkPresetV1,
         };
         use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 

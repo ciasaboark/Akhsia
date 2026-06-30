@@ -32,14 +32,17 @@ impl PageRenderTargetV1 {
     }
 
     /// Returns `true` if this target is the primary slice (continuation index is zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_primary(&self) -> bool {
         self.continuation_index == 0
     }
 
     /// Returns `true` if this target is a continuation slice (continuation index is non-zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_continuation(&self) -> bool {
         self.continuation_index > 0
     }
+
 }
 
 /// Derives a display label for the page render target.

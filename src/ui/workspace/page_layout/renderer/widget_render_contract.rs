@@ -37,6 +37,7 @@ pub trait PageRenderDrawSinkV1 {
     /// # Arguments
     ///
     /// * `rect` - The clipping rectangle in page coordinates.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn set_clip_rect(&mut self, rect: RectV1);
 
     /// Draws a text string at the specified position.
@@ -109,6 +110,7 @@ impl PageRenderDrawSinkRecordingV1 {
 }
 
 impl PageRenderDrawSinkV1 for PageRenderDrawSinkRecordingV1 {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn set_clip_rect(&mut self, rect: RectV1) {
         self.operations
             .push(PageRenderDrawOperationV1::ClipRect(rect));
@@ -156,6 +158,7 @@ impl PageRenderDrawSinkV1 for PageRenderDrawSinkRecordingV1 {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRenderDrawOperationV1 {
     /// A clipping region was set.
+    #[cfg_attr(not(test), allow(dead_code))]
     ClipRect(RectV1),
     /// Text was drawn.
     Text {

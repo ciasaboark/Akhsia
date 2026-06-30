@@ -682,10 +682,6 @@ fn install_viewer_css() {
 mod tests {
     use super::*;
 
-    fn make_page(page_set_id: &str, index: usize) -> PreviewPageRefV1 {
-        PreviewPageRefV1::new(page_set_id, index)
-    }
-
     #[test]
     fn collect_ordered_pages_returns_each_page_once_across_multiple_page_sets() {
         let page_sets = vec![

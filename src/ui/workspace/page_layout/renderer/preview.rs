@@ -912,8 +912,7 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 mod tests {
     use super::*;
     use crate::state::{
-        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextOverflowModeV1,
-        TextStyleV1, WatermarkPresetV1,
+        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextStyleV1, WatermarkPresetV1,
     };
     use relm4::gtk;
     use std::cell::RefCell;
@@ -948,22 +947,6 @@ mod tests {
 
     #[test]
     fn preview_text_frame_clips_text_to_widget_bounds() {
-        let text_frame = TextFrameObjectV1 {
-            runs: vec![],
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -979,22 +962,6 @@ mod tests {
 
     #[test]
     fn preview_current_date_preserves_alignment_with_clipped_bounds() {
-        let current_date = CurrentDateObjectV1 {
-            format: Some("%Y-%m-%d".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(10.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Right,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -1029,7 +996,7 @@ mod tests {
         let text = watermark.resolved_text();
         let font_size = 24.0;
         let layout_spec = PangoTextLayoutSpec {
-            text: text,
+            text,
             width_points: f64::INFINITY,
             font_family: Some(watermark.style.font_family),
             font_size_pt: font_size,
@@ -1053,22 +1020,6 @@ mod tests {
 
     #[test]
     fn preview_watermark_clips_rotated_text_to_the_frame() {
-        let watermark = WatermarkObjectV1 {
-            preset: WatermarkPresetV1::Custom,
-            text: Some("CLIP TEST".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            opacity_percent: 100,
-            repeat: false,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),

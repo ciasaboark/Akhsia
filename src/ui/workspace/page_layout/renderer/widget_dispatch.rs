@@ -80,6 +80,7 @@ impl PageRenderableWidgetRegistryV1 {
     ///
     /// * `kind` - The widget kind to register.
     /// * `renderer` - The boxed renderer implementation.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn insert(
         &mut self,
         kind: PageRenderWidgetKindV1,

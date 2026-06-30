@@ -11,8 +11,6 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
 };
 
 #[cfg(test)]
-use std::collections::HashMap;
-#[cfg(test)]
 use crate::state::{LengthV1, RectV1, TextFrameObjectV1};
 #[cfg(test)]
 use super::widget_render_contract::PageRenderDrawOperationV1;

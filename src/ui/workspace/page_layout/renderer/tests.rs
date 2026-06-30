@@ -4,7 +4,7 @@ use super::page_renderer::render_page_layout_target;
 use super::pdf::render_page_result_to_pdf_bytes;
 use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
-use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
+use super::render_result::PageRenderResultV1;
 use super::render_target::{
     PageRenderTargetV1, page_render_page_for_target, validate_page_render_target,
 };
@@ -13,8 +13,7 @@ use super::widget_render_contract::{
     PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
     PageRenderableWidgetV1,
 };
-use super::widget_slice_context::PageRenderWidgetSliceContextV1;
-use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1};
+use crate::state::{LengthV1, PageSetupV1, RectV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
@@ -1426,7 +1425,6 @@ mod tests {
     /// Integration tests for the shared render-result type.
     #[cfg(test)]
     mod shared_render_result_tests {
-        use super::*;
         use crate::state::{LengthV1, PageSetupV1, RectV1};
         use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
         use crate::ui::workspace::page_layout::renderer::render_plan::{
@@ -1634,7 +1632,6 @@ mod tests {
         use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
         use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
         use crate::ui::workspace::page_layout::renderer::widget_slice_context;
-        use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
 
         /// Creates a sample render context for testing.
         fn sample_context() -> PageRenderContextV1 {
@@ -1661,31 +1658,6 @@ mod tests {
             )
         }
 
-        /// Creates a continuation sample render context for testing.
-        fn sample_continuation_context() -> PageRenderContextV1 {
-            let plan = PageRenderPlanV1 {
-                report_title: "Test Report".to_string(),
-                assets: Default::default(),
-                attachments: Default::default(),
-                report_file_path: None,
-                query_results_by_query_name: Default::default(),
-                pages: vec![PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 1,
-                    role: PageRenderPageRoleV1::Continuation,
-                    label: "Page 1 - Continuation 1".to_string(),
-                    page_setup: PageSetupV1::default(),
-                    widgets: vec![],
-                }],
-            };
-
-            PageRenderContextV1::from_plan_page_target(
-                &plan,
-                &plan.pages[0],
-                PageRenderTargetV1::new("page-1", 1, 1),
-            )
-        }
-
         /// Creates a simple widget renderer for testing.
         struct SimpleWidgetRenderer;
 
@@ -1698,25 +1670,6 @@ mod tests {
             ) {
                 draw_sink.draw_rect(RectV1::new(
                     LengthV1::points(10.0),
-                    LengthV1::points(10.0),
-                    LengthV1::points(50.0),
-                    LengthV1::points(50.0),
-                ));
-            }
-        }
-
-        /// Creates an overflow-aware widget renderer for testing.
-        struct OverflowAwareWidgetRenderer;
-
-        impl PageRenderableWidgetV1 for OverflowAwareWidgetRenderer {
-            fn render(
-                &self,
-                _context: &PageRenderContextV1,
-                _slice_context: &widget_slice_context::PageRenderWidgetSliceContextV1,
-                draw_sink: &mut dyn PageRenderDrawSinkV1,
-            ) {
-                draw_sink.draw_rect(RectV1::new(
-                    LengthV1::points(60.0),
                     LengthV1::points(10.0),
                     LengthV1::points(50.0),
                     LengthV1::points(50.0),
@@ -1871,18 +1824,13 @@ mod tests {
             PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1,
             PageRenderWidgetV1,
         };
-        use crate::ui::workspace::page_layout::renderer::widget_dispatch::render_page_widget_with_legacy_fallback;
-
         /// A widget renderer that uses the new shared contract
         struct SharedContractWidgetV1 {
-            object_id: String,
         }
 
         impl SharedContractWidgetV1 {
-            fn new(id: impl Into<String>) -> Self {
-                Self {
-                    object_id: id.into(),
-                }
+            fn new() -> Self {
+                Self {}
             }
         }
 
@@ -2135,7 +2083,7 @@ mod tests {
             let mut registry = PageRenderableWidgetRegistryV1::new();
             registry.insert(
                 PageRenderWidgetKindV1::QueryTable,
-                Box::new(SharedContractWidgetV1::new("shared-widget")),
+                Box::new(SharedContractWidgetV1::new()),
             );
             // ImageFrame is NOT registered - it will use legacy fallback bridge
             let mut sink = PageRenderDrawSinkRecordingV1::new();
@@ -2315,7 +2263,7 @@ mod tests {
             let mut registry = PageRenderableWidgetRegistryV1::new();
             registry.insert(
                 PageRenderWidgetKindV1::QueryTable,
-                Box::new(SharedContractWidgetV1::new("shared-widget")),
+                Box::new(SharedContractWidgetV1::new()),
             );
             // ImageFrame is NOT registered - it will use legacy fallback bridge
             let mut sink = PageRenderDrawSinkRecordingV1::new();

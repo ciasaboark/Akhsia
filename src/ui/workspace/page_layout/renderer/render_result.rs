@@ -1,6 +1,6 @@
 //! Shared render-result type and helpers.
 
-use crate::state::{PageSetupV1, PaperSizeV1, RectV1};
+use crate::state::{PageSetupV1, RectV1};
 
 use super::render_context::PageRenderContextV1;
 use super::render_plan::PageRenderPageRoleV1;
@@ -15,20 +15,26 @@ use super::widget_render_contract::PageRenderDrawOperationV1;
 #[derive(Debug, Clone)]
 pub struct PageRenderResultV1 {
     /// The page target that was rendered.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page_target: PageRenderTargetV1,
     /// The page ID that was rendered.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page_id: String,
     /// The page index that was rendered.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page_index: usize,
     /// The page role within a horizontal continuation sequence.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page_role: PageRenderPageRoleV1,
     /// The display label for the rendered page.
     pub display_label: String,
     /// The page setup used to render this page.
     pub page_setup: PageSetupV1,
     /// The page bounds used to render this page.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub page_bounds: RectV1,
     /// The number of widgets rendered on this page.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub widget_count: usize,
     /// The list of draw operations that were emitted.
     pub draw_operations: Vec<PageRenderDrawOperationV1>,
@@ -64,21 +70,25 @@ impl PageRenderResultV1 {
     }
 
     /// Returns the page target that was rendered.
+    #[cfg(test)]
     pub fn page_target(&self) -> &PageRenderTargetV1 {
         &self.page_target
     }
 
     /// Returns the display label for the rendered page.
+    #[cfg(test)]
     pub fn display_label(&self) -> &str {
         &self.display_label
     }
 
     /// Returns the page setup used to render this page.
+    #[cfg(test)]
     pub fn page_setup(&self) -> &PageSetupV1 {
         &self.page_setup
     }
 
     /// Returns the page bounds used to render this page.
+    #[cfg(test)]
     pub fn page_bounds(&self) -> &RectV1 {
         &self.page_bounds
     }
@@ -98,6 +108,7 @@ impl PageRenderResultV1 {
 ///
 /// Returns a vector of results sorted into render order by `page_index` first,
 /// then by `continuation_index` within each page.
+#[cfg(test)]
 pub fn page_render_results_for_plan(
     mut results: Vec<PageRenderResultV1>,
 ) -> Vec<PageRenderResultV1> {
@@ -114,7 +125,7 @@ pub fn page_render_results_for_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::LengthV1;
+    use crate::state::{LengthV1, PaperSizeV1};
 
     #[test]
     fn page_render_result_carries_target_identity_and_label() {
