@@ -8,16 +8,12 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::render_plan::{
-    derive_page_render_plan, render_plan_pages,
-};
 use crate::ui::workspace::page_layout::renderer::viewer_card::{
     PageThumbnailTileV1, build_placeholder_page_tile, install_page_click_handler,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
 use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
-    PreviewNavigationDirectionV1, build_rendered_page_order, install_preview_key_controller,
-    move_focus_by_direction,
+    build_rendered_page_order, install_preview_key_controller,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_state::{
     PreviewCanvasStateV1, PreviewPageRefV1, PreviewZoomPresetV1,
@@ -127,7 +123,7 @@ pub(crate) fn build(
             let page_tiles = page_widgets.borrow();
             thumbnail_jobs
                 .borrow_mut()
-                .drain_completed_jobs(&*page_tiles);
+                .drain_completed_jobs(&page_tiles);
             gtk::glib::ControlFlow::Continue
         });
     }
@@ -384,10 +380,10 @@ fn rebuild_viewer_sections(
             report_title,
             visible_rows,
             zoom_percent,
-            &canvas_state,
+            canvas_state,
             rebuild_again.clone(),
             rebuild_again,
-            &page_widgets,
+            page_widgets,
             thumbnail_jobs,
         );
         content.append(&section);
@@ -406,11 +402,11 @@ fn rebuild_viewer_sections(
     }
 
     let canvas_state_ref = canvas_state.borrow();
-    if let Some(focused_page) = &canvas_state_ref.selection.focused_page {
-        if let Some(tile) = page_widgets.borrow().get(focused_page) {
-            let tile_widget: gtk::Widget = tile.frame().upcast();
-            ensure_focused_page_visible(scroller, &tile_widget, &canvas_state_ref.viewport);
-        }
+    if let Some(focused_page) = &canvas_state_ref.selection.focused_page
+        && let Some(tile) = page_widgets.borrow().get(focused_page)
+    {
+        let tile_widget: gtk::Widget = tile.frame().upcast();
+        ensure_focused_page_visible(scroller, &tile_widget, &canvas_state_ref.viewport);
     }
 }
 

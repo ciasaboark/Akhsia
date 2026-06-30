@@ -28,11 +28,3 @@ pub(crate) const DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1: QueryTableTypographyV1 =
         column_padding_points: 10.0,
         minimum_column_width_points: 50.0,
     };
-
-/// Returns the default query-table row height implied by the hard-coded typography.
-pub(crate) fn default_query_table_row_height_points() -> f64 {
-    let typography = DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
-    LengthV1::points(typography.body_font_size_points + typography.row_padding_points * 2.0)
-        .value
-        .max(1.0)
-}

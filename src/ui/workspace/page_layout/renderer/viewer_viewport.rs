@@ -11,27 +11,18 @@ pub(crate) fn scroll_page_into_view(
     align_top: bool,
 ) {
     let allocation = page_widget.allocation();
-    let widget_x = allocation.x();
-    let widget_y = allocation.y();
-    let widget_width = allocation.width();
-    let widget_height = allocation.height();
-
-    let viewport_width = scroller.allocation().width() as f64;
-    let viewport_height = scroller.allocation().height() as f64;
-
-    let current_x = scroller.hadjustment().value() as f64;
-    let current_y = scroller.vadjustment().value() as f64;
-    let (target_x, target_y) = compute_scroll_target(
-        current_x,
-        current_y,
-        widget_x as f64,
-        widget_y as f64,
-        widget_width as f64,
-        widget_height as f64,
-        viewport_width,
-        viewport_height,
-        align_top,
+    let widget = (
+        allocation.x() as f64,
+        allocation.y() as f64,
+        allocation.width() as f64,
+        allocation.height() as f64,
     );
+    let viewport = (
+        scroller.allocation().width() as f64,
+        scroller.allocation().height() as f64,
+    );
+    let current = (scroller.hadjustment().value(), scroller.vadjustment().value());
+    let (target_x, target_y) = compute_scroll_target(current, widget, viewport, align_top);
 
     scroller.hadjustment().set_value(target_x);
     scroller.vadjustment().set_value(target_y);
@@ -49,42 +40,36 @@ pub(crate) fn ensure_focused_page_visible(
     scroll_page_into_view(scroller, focused_widget, align_top);
 }
 
+fn compute_scroll_axis_target(
+    current: f64,
+    widget_position: f64,
+    widget_size: f64,
+    viewport_size: f64,
+    align_start: bool,
+) -> f64 {
+    if widget_size <= viewport_size {
+        if align_start {
+            widget_position
+        } else if widget_position < current {
+            widget_position
+        } else if widget_position + widget_size >= current + viewport_size {
+            widget_position + widget_size - viewport_size
+        } else {
+            current
+        }
+    } else {
+        current
+    }
+}
+
 pub(crate) fn compute_scroll_target(
-    current_x: f64,
-    current_y: f64,
-    widget_x: f64,
-    widget_y: f64,
-    widget_width: f64,
-    widget_height: f64,
-    viewport_width: f64,
-    viewport_height: f64,
+    current: (f64, f64),
+    widget: (f64, f64, f64, f64),
+    viewport: (f64, f64),
     align_top: bool,
 ) -> (f64, f64) {
-    let target_x = if widget_width <= viewport_width {
-        if widget_x < current_x {
-            widget_x
-        } else if widget_x + widget_width >= current_x + viewport_width {
-            widget_x + widget_width - viewport_width
-        } else {
-            current_x
-        }
-    } else {
-        current_x
-    };
-
-    let target_y = if widget_height <= viewport_height {
-        if align_top {
-            widget_y
-        } else if widget_y < current_y {
-            widget_y
-        } else if widget_y + widget_height >= current_y + viewport_height {
-            widget_y + widget_height - viewport_height
-        } else {
-            current_y
-        }
-    } else {
-        current_y
-    };
+    let target_x = compute_scroll_axis_target(current.0, widget.0, widget.2, viewport.0, false);
+    let target_y = compute_scroll_axis_target(current.1, widget.1, widget.3, viewport.1, align_top);
 
     (target_x, target_y)
 }
@@ -96,7 +81,7 @@ mod tests {
     #[test]
     fn compute_scroll_target_keeps_widget_visible_when_it_is_visible() {
         let (target_x, target_y) =
-            compute_scroll_target(50.0, 100.0, 100.0, 200.0, 50.0, 75.0, 800.0, 600.0, false);
+            compute_scroll_target((50.0, 100.0), (100.0, 200.0, 50.0, 75.0), (800.0, 600.0), false);
 
         assert_eq!(target_x, 50.0);
         assert_eq!(target_y, 100.0);
@@ -105,7 +90,7 @@ mod tests {
     #[test]
     fn compute_scroll_target_keeps_widget_visible_when_partially_hidden() {
         let (target_x, target_y) =
-            compute_scroll_target(0.0, 0.0, 750.0, 550.0, 50.0, 75.0, 800.0, 600.0, false);
+            compute_scroll_target((0.0, 0.0), (750.0, 550.0, 50.0, 75.0), (800.0, 600.0), false);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 25.0);
@@ -114,7 +99,7 @@ mod tests {
     #[test]
     fn compute_scroll_target_aligns_widget_to_top_when_align_top_is_true() {
         let (target_x, target_y) =
-            compute_scroll_target(0.0, 0.0, 750.0, 550.0, 50.0, 75.0, 800.0, 600.0, true);
+            compute_scroll_target((0.0, 0.0), (750.0, 550.0, 50.0, 75.0), (800.0, 600.0), true);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 550.0);
@@ -123,7 +108,7 @@ mod tests {
     #[test]
     fn compute_scroll_target_does_not_scroll_when_widget_is_already_visible() {
         let (target_x, target_y) =
-            compute_scroll_target(50.0, 100.0, 100.0, 200.0, 50.0, 75.0, 800.0, 600.0, false);
+            compute_scroll_target((50.0, 100.0), (100.0, 200.0, 50.0, 75.0), (800.0, 600.0), false);
 
         assert_eq!(target_x, 50.0);
         assert_eq!(target_y, 100.0);
@@ -132,7 +117,7 @@ mod tests {
     #[test]
     fn compute_scroll_target_returns_current_values_when_widget_is_larger_than_viewport() {
         let (target_x, target_y) =
-            compute_scroll_target(0.0, 0.0, 100.0, 100.0, 1000.0, 800.0, 800.0, 600.0, true);
+            compute_scroll_target((0.0, 0.0), (100.0, 100.0, 1000.0, 800.0), (800.0, 600.0), true);
 
         assert_eq!(target_x, 0.0);
         assert_eq!(target_y, 0.0);

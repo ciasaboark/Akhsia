@@ -85,12 +85,6 @@ pub(crate) fn build_page_layout_widget(
     root.upcast()
 }
 
-pub(crate) use renderer::render_plan::derive_page_render_plan;
-pub(crate) use renderer::render_plan::{
-    PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1,
-    PageRenderWidgetV1,
-};
-
 pub(crate) use editor::{
     mark_active_page_editor_saved, redo_active_page_editor, undo_active_page_editor,
 };

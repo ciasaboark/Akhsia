@@ -239,6 +239,7 @@ pub(crate) fn render_plan_pages(plan: &PageRenderPlanV1) -> &[PageRenderPageV1] 
 ///
 /// Returns `Ok(&PageRenderPageV1)` with the matching derived page, or
 /// `Err(PageRenderError)` if the target is invalid.
+#[cfg(test)]
 pub fn page_render_page_for_target<'a>(
     plan: &'a PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
@@ -275,6 +276,7 @@ pub fn page_render_page_for_target<'a>(
 ///
 /// Returns `Ok(String)` with the display label, or `Err(PageRenderError)` if
 /// the target is invalid.
+#[cfg(test)]
 pub fn page_render_target_label(
     plan: &PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
@@ -305,6 +307,7 @@ pub fn page_render_target_label(
 /// # Returns
 ///
 /// Returns `PageRenderError` if the page target does not exist in the plan.
+#[cfg(test)]
 pub fn render_plan_context_for_target(
     plan: &PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
@@ -328,10 +331,10 @@ pub fn render_plan_context_for_target(
 /// Returns `Ok(Vec<PageRenderContextV1>)` with all derived render contexts
 /// in the same order as the pages in the plan, or `Err(PageRenderError)` if
 /// any context resolution fails.
+#[cfg(test)]
 pub fn render_plan_contexts_in_render_order(
     plan: &PageRenderPlanV1,
 ) -> Result<Vec<super::render_context::PageRenderContextV1>, PageRenderError> {
-    use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
     use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 
     let targets = page_render_targets_for_plan(plan);
@@ -525,8 +528,7 @@ mod tests {
         ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1, TextRunV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
-    use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
-    use relm4::gtk::{pango, pango::Context};
+    use relm4::gtk::pango::Context;
 
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]

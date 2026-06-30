@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1,
+    PageDefinitionV1, PageLayoutV1, PageSetupV1,
     QueryPageSetReconciliationResultV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
     ReportQuery,
 };
@@ -262,12 +262,7 @@ pub(crate) fn reconcile_query_page_sets(
         .filter_map(|query_uuid| current_query_names_by_uuid.get(query_uuid).cloned())
         .collect();
 
-    let mut created_page_set_names: Vec<String> = Vec::new();
-    let mut removed_page_set_names: Vec<String> = Vec::new();
-    let mut reset_query_table_count: usize = 0;
-
-    // Create default page sets for newly added queries
-    created_page_set_names = append_default_page_sets_for_added_queries(
+    let created_page_set_names: Vec<String> = append_default_page_sets_for_added_queries(
         page_sets,
         &added_query_uuids,
         &added_query_names,
@@ -275,6 +270,8 @@ pub(crate) fn reconcile_query_page_sets(
         attachments,
         report_file_path,
     );
+    let mut removed_page_set_names: Vec<String> = Vec::new();
+    let mut reset_query_table_count: usize = 0;
 
     // Process existing page sets
     let mut surviving_page_sets: Vec<PageSetSummary> = Vec::new();
@@ -607,38 +604,6 @@ pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -
     );
     page_set.page_count = page_count;
     page_count
-}
-
-/// Builds a generated default page layout with one page set per query name.
-fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
-    let mut layout = PageLayoutV1::default();
-    layout.page_setup = PageSetupV1::default_letter_portrait();
-
-    for (index, query_name) in query_names.iter().enumerate() {
-        let page_number = index + 1;
-        let page_id = format!("page-{page_number}");
-        let page_name = if query_name.trim().is_empty() {
-            format!("Page Set {page_number}")
-        } else {
-            query_name.clone()
-        };
-        let mut query_layout =
-            crate::state::default_page_report::build_default_page_layout_for_query(
-                query_name.clone(),
-            );
-
-        layout
-            .page_definitions
-            .push(PageDefinitionV1::new_default(page_id.clone(), page_name));
-
-        for object in &mut query_layout.objects {
-            object.page_id = page_id.clone();
-            object.id = format!("{}-{page_number}", object.id);
-        }
-        layout.objects.extend(query_layout.objects);
-    }
-
-    layout
 }
 
 #[cfg(test)]

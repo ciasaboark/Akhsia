@@ -6,8 +6,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::state::{
-    EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, QueryTableFrameObjectV1,
-    ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
+    EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::widgets::current_date::build_current_date_inspector;

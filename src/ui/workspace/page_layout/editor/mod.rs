@@ -18,63 +18,59 @@ pub(crate) mod widget_tree;
 pub(crate) mod widgets;
 pub(crate) mod windows;
 
-use crate::image_support::{
-    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
-};
-use crate::state::FrameOriginV1;
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, PageUnitSystemV1, QueryResult,
-    QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentsV1,
-    StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
-    TextRunV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+    ImageSourceV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit, PageObjectKindV1,
+    PageObjectV1, PageSetupV1, QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
+    ReportAssetsV1, ReportAttachmentsV1, StrokeV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, parse_hex_color, rgba_from_hex,
-};
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     PageSetSummary, length_to_points, page_size_points,
 };
 use crate::ui::workspace::page_layout::editor::canvas::{
-    draw_editor_view, draw_page, ordered_page_objects_for_draw,
+    draw_editor_view,
     update_editor_canvas_extent as canvas_update_editor_canvas_extent,
 };
 use crate::ui::workspace::page_layout::editor::input::{
     EditorInputProfile, install_editor_input_handlers,
 };
-use crate::ui::workspace::page_layout::editor::interaction::{
-    PointRect, clear_box_children, cursor_names_for_drag_mode, drag_snap_point_for_rect,
-    handle_size_points, hit_test_objects, nearby_object_edges, page_height_points,
-    page_width_points, rect_contains_point, rect_from_points, rect_to_points,
-    resize_handle_centers, resized_rect, select_object_at, selected_object_drag_mode,
-    selected_object_interaction, selected_resize_handle, set_cursor_from_names, set_pan_cursor,
-    snap_drag_rect, snap_margin_axis, snap_moving_rect, snap_position_to_object_edges,
-    snap_resizing_rect, snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
-    update_object_frame_from_inspector,
-};
-use crate::ui::workspace::page_layout::editor::selection::{
-    SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
-};
+use crate::ui::workspace::page_layout::editor::interaction::clear_box_children;
+use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKindV1;
-use crate::ui::workspace::page_layout::editor::widgets::image::{
-    build_image_frame_inspector, set_image_frame_snapshot,
-};
+use crate::ui::workspace::page_layout::editor::widgets::image::set_image_frame_snapshot;
 use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark_snapshot;
 
+#[cfg(test)]
+use crate::state::FrameOriginV1;
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::interaction::{
+    PointRect, cursor_names_for_drag_mode, drag_snap_point_for_rect, handle_size_points,
+    hit_test_objects, nearby_object_edges, page_height_points, page_width_points,
+    rect_contains_point, rect_from_points, rect_to_points, resize_handle_centers, resized_rect,
+    select_object_at, selected_object_drag_mode, selected_object_interaction,
+    selected_resize_handle, set_cursor_from_names, set_pan_cursor, snap_drag_rect,
+    snap_margin_axis, snap_moving_rect, snap_position_to_object_edges, snap_resizing_rect,
+    snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
+    update_object_frame_from_inspector,
+};
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::selection::SelectionPropertyStateV1;
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
+
 const FIT_MARGIN_PX: f64 = 32.0;
-const HANDLE_SIZE_PX: f64 = 8.0;
 const INSPECTOR_WIDTH_PX: i32 = 280;
 const MAX_ZOOM: f64 = 5.0;
 pub(crate) const MIN_OBJECT_SIZE_PT: f64 = 4.0;
 const MIN_ZOOM: f64 = 0.10;
 const PAN_KEY_STEP_PX: f64 = 32.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
-const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const ZOOM_STEP: f64 = 1.12;
 
 thread_local! {
@@ -273,7 +269,6 @@ fn build_editor_page(
     {
         let state = state.clone();
         let objects = objects.clone();
-        let assets = assets.clone();
         let attachments = attachments.clone();
         let report_file_path = report_file_path.clone();
         let report_title = report_title.clone();
@@ -1297,28 +1292,14 @@ pub(crate) fn set_object_frame(
     }
 }
 
-/// Replaces the current-date payload for one object when it is still a current-date widget.
-fn set_current_date_snapshot(
-    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    object_id: &str,
-    current_date: CurrentDateObjectV1,
-) {
-    let mut objects = objects.borrow_mut();
-    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
-        return;
-    };
-    if let PageObjectKindV1::CurrentDate(saved_current_date) = &mut object.kind {
-        *saved_current_date = current_date;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::PageWidgetCreationKindV1;
     use super::*;
     use crate::state::{LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1};
+    use crate::state::{PageUnitSystemV1, WatermarkPresetV1};
     use crate::ui::workspace::page_layout::editor::canvas::{
-        editor_grid_step_points, frame_origin_point,
+        editor_grid_step_points, frame_origin_point, ordered_page_objects_for_draw,
     };
     use crate::ui::workspace::page_layout::editor::windows::image_source_wizard::{
         clamp_dimensions_to_source, estimate_embedded_png_bytes_from_dimensions,

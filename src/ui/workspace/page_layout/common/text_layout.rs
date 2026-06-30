@@ -1,6 +1,5 @@
 //! Shared Pango text layout helpers used by editor and renderer preview paths.
 
-use relm4::gtk;
 use relm4::gtk::pango;
 
 use crate::state::TextAlignmentV1;

@@ -1,6 +1,6 @@
 use crate::state::{QueryTableColumnV1, QueryTableObjectV1, ResultRow};
 use crate::ui::workspace::page_layout::common::query_table_defaults::{
-    DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
+    QueryTableTypographyV1,
 };
 
 /// Height of the query-table header row in page points.
@@ -53,6 +53,7 @@ pub(crate) fn required_query_table_column_width(
 ///
 /// Returns one candidate list per visible column, in visible column order.
 /// Each candidate list starts with the column label, followed by visible cell values.
+#[cfg(test)]
 pub(crate) fn query_table_column_text_candidates(
     columns: &[QueryTableColumnV1],
     rows: &[ResultRow],
@@ -85,6 +86,7 @@ pub(crate) fn query_table_column_text_candidates(
 ///
 /// The helper uses `widest_text_and_width` to find the widest measured string in each column,
 /// then applies padding and minimum width rules using `required_query_table_column_width`.
+#[cfg(test)]
 pub(crate) fn query_table_column_widths<F>(
     columns: &[QueryTableColumnV1],
     rows: &[ResultRow],
@@ -232,26 +234,6 @@ pub(crate) fn query_table_total_page_count(
         .max(1)
 }
 
-/// Returns the total width consumed by a column slice in page points.
-pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
-    columns
-        .iter()
-        .map(|column| normalized_column_width(column))
-        .sum()
-}
-
-/// Returns one page slice from a paginated query-table column set.
-pub(crate) fn query_table_columns_for_page_slice<'a>(
-    columns: &'a [QueryTableColumnV1],
-    table_width_points: f64,
-    page_index: usize,
-) -> Vec<&'a QueryTableColumnV1> {
-    paginate_query_table_columns(columns, table_width_points)
-        .into_iter()
-        .nth(page_index)
-        .unwrap_or_default()
-}
-
 /// Returns the rows assigned to one vertical page slice.
 pub(crate) fn query_table_rows_for_page_slice<'a>(
     rows: &'a [ResultRow],
@@ -303,6 +285,7 @@ fn normalized_column_width(column: &QueryTableColumnV1) -> f64 {
 /// This context is used by query-table widgets that can overflow
 /// across multiple physical page slices. It carries information about
 /// which horizontal and vertical slice is being rendered.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryTableSliceContextV1<'a> {
     /// Zero-based column slice index.
@@ -336,6 +319,7 @@ pub struct QueryTableSliceContextV1<'a> {
 ///
 /// Returns `Some(QueryTableSliceContextV1)` when the page index is valid,
 /// or `None` when the page index exceeds the available slice combinations.
+#[cfg(test)]
 pub fn query_table_slice_context_for_page_index<'a>(
     columns: &'a [QueryTableColumnV1],
     rows: &'a [ResultRow],
@@ -377,15 +361,14 @@ mod tests {
 
     use crate::app_settings::TableTextStylePreference;
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
+    use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1, ReportAssetsV1,
         ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
         reconcile_query_table_columns, saved_query_table_column_from_current,
     };
-    use crate::ui::workspace::page_layout::common::query_table_defaults::{
-        DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
-    };
+    use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
     use crate::ui::workspace::page_layout::renderer::render_plan::{
         PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan, render_plan_pages,
     };

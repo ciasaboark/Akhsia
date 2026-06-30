@@ -164,23 +164,6 @@ pub(crate) fn install_page_click_handler(
     tile.add_controller(gesture);
 }
 
-pub(crate) fn apply_placeholder_page_tile_state(
-    tile: &gtk::Frame,
-    is_focused: bool,
-    is_selected: bool,
-) {
-    tile.remove_css_class("page-layout-renderer-page-selected");
-    tile.remove_css_class("page-layout-renderer-page-focused");
-
-    if is_selected {
-        tile.add_css_class("page-layout-renderer-page-selected");
-    }
-
-    if is_focused {
-        tile.add_css_class("page-layout-renderer-page-focused");
-    }
-}
-
 /// Installs the slow pulse animation used while page thumbnails are loading.
 pub(crate) fn install_placeholder_pulse(tile: &gtk::Frame) -> gtk::glib::SourceId {
     let weak_tile = tile.downgrade();

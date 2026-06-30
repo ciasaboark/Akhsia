@@ -9,12 +9,10 @@ use relm4::gtk::prelude::*;
 use crate::image_support::{
     decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
-use crate::state::TextRunV1;
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1,
-    PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextFrameObjectV1,
-    TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
-    length_to_points,
+    PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, TextFrameObjectV1,
+    TextRenderContextV1, WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::text_layout::{
@@ -30,6 +28,8 @@ use crate::ui::workspace::page_layout::editor::widgets::query_table::{
     draw_query_table_widget, page_continuation_count,
 };
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
+#[cfg(test)]
+use crate::state::{TextAlignmentV1, TextOverflowModeV1, TextRunV1, TextStyleV1, WatermarkPresetV1};
 
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
@@ -266,7 +266,7 @@ fn text_frame_layout<'a>(
     });
 
     let spec = PangoTextLayoutSpec {
-        text: text,
+        text,
         width_points: length_to_points(rect.width),
         font_family: Some(text_frame.style.font_family.clone()),
         font_size_pt: length_to_points(text_frame.style.font_size),
@@ -345,7 +345,7 @@ fn current_date_layout_spec(
     let text = current_date_text(&current_date.format);
 
     PangoTextLayoutSpec {
-        text: text,
+        text,
         width_points: length_to_points(rect.width),
         font_family: Some(current_date.style.font_family.clone()),
         font_size_pt: length_to_points(current_date.style.font_size),
@@ -418,7 +418,7 @@ fn watermark_layout_spec(rect: &RectV1, watermark: &WatermarkObjectV1) -> PangoT
     let text = watermark.resolved_text();
 
     PangoTextLayoutSpec {
-        text: text,
+        text,
         width_points: length_to_points(rect.width),
         font_family: Some(watermark.style.font_family.clone()),
         font_size_pt: length_to_points(watermark.style.font_size),
@@ -850,6 +850,7 @@ fn resize_handle_centers(rect: &RectV1) -> [(f64, f64); 8] {
 }
 
 /// Builds a Pango layout specification for a text frame.
+#[cfg(test)]
 fn text_frame_layout_spec(
     rect: &RectV1,
     text_frame: &TextFrameObjectV1,
@@ -862,7 +863,7 @@ fn text_frame_layout_spec(
     });
 
     PangoTextLayoutSpec {
-        text: text,
+        text,
         width_points: length_to_points(rect.width),
         font_family: Some(text_frame.style.font_family.clone()),
         font_size_pt: length_to_points(text_frame.style.font_size),

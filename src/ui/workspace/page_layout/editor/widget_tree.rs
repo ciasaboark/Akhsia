@@ -6,8 +6,8 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::state::{
-    PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
-    TextFrameObjectV1, TextRunV1,
+    PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1, TextFrameObjectV1,
+    TextRunV1,
 };
 use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
 
@@ -84,8 +84,6 @@ pub(crate) enum TreeRowKindV1 {
     QueryTableHeader,
     /// One query-table body-column row.
     QueryTableBodyColumn,
-    /// The expand/collapse control associated with a parent row.
-    ExpandCollapse,
 }
 
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
