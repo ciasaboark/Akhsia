@@ -64,7 +64,7 @@ Group the audit findings into mechanical cleanup, structural Clippy cleanup, and
 
 - [x] `tickets/1a-audit-code-smell.md`
 - [x] `tickets/1b-backend-core-cleanup.md`
-- [ ] `tickets/1c-ui-shell-cleanup.md`
+- [x] `tickets/1c-ui-shell-cleanup.md`
 - [ ] `tickets/1d-page-layout-mechanical-cleanup.md`
 - [ ] `tickets/1e-page-layout-renderer-cleanup.md`
 - [ ] `tickets/1f-structural-dialog-cleanup.md`

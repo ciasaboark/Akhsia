@@ -640,7 +640,7 @@ fn show_rename_query_dialog<F>(parent: &gtk::Window, current_name: &str, on_acce
 where
     F: Fn(String) + 'static,
 {
-    let dialog = AkhRenameItemDialog::new(current_name, move |new_name| {
+    AkhRenameItemDialog::new(current_name, move |new_name| {
         // The dialog widget now validates that the name is non-empty
         // and different from the original before invoking the callback
         on_accept(new_name);

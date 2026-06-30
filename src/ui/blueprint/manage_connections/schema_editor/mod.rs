@@ -40,7 +40,7 @@ mod imp {
         /// Connection profile id represented by this panel.
         pub profile_id: std::cell::Cell<Option<u64>>,
         /// Shared schema editing context.
-        pub context: std::cell::RefCell<Option<SchemaUiContext>>,
+        pub(crate) context: std::cell::RefCell<Option<SchemaUiContext>>,
     }
 
     #[glib::object_subclass]

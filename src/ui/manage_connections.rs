@@ -1,12 +1,9 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use odbc_api::Environment;
 use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::glib;
-use relm4::gtk::glib::types::StaticType;
 use relm4::gtk::prelude::*;
 
 use crate::app_settings::save_connection_profiles;
@@ -14,34 +11,24 @@ use crate::connection_storage::{
     default_connection_export_filename, export_connection, import_connection,
     normalize_connection_export_path,
 };
-use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchemaSource};
+use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
 use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
 pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
-    ConnectionFieldKind, ConnectionFieldTemplate, DialogFieldWidget,
-    DialogFieldWidget as OdbcDialogFieldWidget,
-    build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
-    build_driver_selector as build_odbc_driver_selector,
     editor_profile_from_controls as build_odbc_editor_profile_from_controls,
-    populate_driver_selector as populate_odbc_driver_selector,
-    rebuild_dynamic_fields as rebuild_odbc_dynamic_fields,
-    selected_driver_name as selected_odbc_driver_name,
-    set_driver_selector_to_name as set_odbc_driver_selector_to_name,
 };
-use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
-
 pub(super) mod schemas;
 pub mod sqlite;
 
 /// Human-readable driver label used for the built-in SQLite connection type.
-const SQLITE_DRIVER_NAME: &str = "SQLite";
+const _: &str = "SQLite";
 /// Model column index containing the displayed driver name.
-const DRIVER_MODEL_NAME_COLUMN: u32 = 0;
+const _: u32 = 0;
 /// Model column index containing the separator marker flag.
-const DRIVER_MODEL_IS_SEPARATOR_COLUMN: u32 = 1;
+const _: u32 = 1;
 
 /// Describes whether the connection editor is creating a new profile or editing an existing one.
 #[derive(Clone)]
@@ -205,7 +192,7 @@ pub(crate) fn show_manage_connections_window(
             let connection_name = profile.name.clone();
             show_delete_confirmation_dialog(&dialog_window, &connection_name, {
                 let connection_profiles = connection_profiles.clone();
-                let next_connection_id = next_connection_id.clone();
+                let _next_connection_id = next_connection_id.clone();
                 let on_changed = on_changed.clone();
                 let selected_connection_id = selected_connection_id.clone();
                 let refresh_dialog = refresh_dialog.clone();
@@ -356,7 +343,7 @@ fn show_connection_editor_dialog(
             let dialog_content = dialog_content.clone();
             let status_label = status_label.clone();
             let connection_profiles = connection_profiles.clone();
-            let next_connection_id = next_connection_id.clone();
+            let _next_connection_id = next_connection_id.clone();
             let on_changed = on_changed.clone();
             let selected_connection_id = selected_connection_id.clone();
             let refresh_ui = refresh_ui.clone();
@@ -410,17 +397,16 @@ fn show_connection_editor_dialog(
                         return;
                     };
 
-                    let mut fields = Vec::new();
-                    fields.push(ConnectionFieldValue {
+                    let fields = vec![ConnectionFieldValue {
                         key: String::from("database_file"),
                         label: String::from("Database File"),
                         value: database_file,
                         required: true,
                         mask_in_ui: false,
                         exclude_from_export: false,
-                    });
+                    }];
 
-                    let mut updated_profile = ConnectionProfile {
+                    let updated_profile = ConnectionProfile {
                         id: profile_id,
                         name,
                         description: optional_text(sqlite_editor.description_entry().text().trim()),
@@ -586,15 +572,14 @@ fn show_connection_editor_dialog(
                     return;
                 };
 
-                let mut fields = Vec::new();
-                fields.push(ConnectionFieldValue {
+                let fields = vec![ConnectionFieldValue {
                     key: String::from("database_file"),
                     label: String::from("Database File"),
                     value: database_file,
                     required: true,
                     mask_in_ui: false,
                     exclude_from_export: false,
-                });
+                }];
 
                 let new_id = next_connection_id.get();
                 next_connection_id.set(new_id + 1);
@@ -1284,18 +1269,6 @@ fn should_mask_connection_field_in_ui(key: &str) -> bool {
     key.contains("password") || key.contains("secret") || key.contains("token")
 }
 
-/// Returns whether a field should be stripped from exported connection definitions.
-fn should_exclude_connection_field_from_export(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-
-    /*
-     * Exported connection definitions should only contain structural
-     * connectivity data, never secrets, usernames, or machine-specific key
-     * file paths.
-     */
-    should_mask_connection_field_in_ui(&key) || key == "user" || key == "private_key_file"
-}
-
 /// Saves the current in-memory connection profiles back to the application settings file.
 fn persist_connection_profiles(connection_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>) {
     if let Err(error) = save_connection_profiles(&connection_profiles.borrow()) {
@@ -1312,15 +1285,6 @@ fn connection_name_exists(
     connection_profiles
         .iter()
         .any(|connection| connection.name == connection_name && excluded_id != Some(connection.id))
-}
-
-/// Converts one saved connection profile into a key/value map for editor prefilling.
-fn profile_field_values(profile: &ConnectionProfile) -> HashMap<String, String> {
-    profile
-        .fields
-        .iter()
-        .map(|field| (field.key.clone(), field.value.clone()))
-        .collect()
 }
 
 /// Converts an optional text field into an owned optional string.
@@ -1415,56 +1379,5 @@ mod tests {
             !dialog.window().is_visible(),
             "The delete-connection dialog should close after cancel is clicked."
         );
-    }
-}
-
-/// Replaces non-schema draft profile fields while preserving schema edits.
-fn update_schema_draft_profile(
-    profile_id: u64,
-    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
-    mut updated_profile: ConnectionProfile,
-) {
-    if let Some(profile) = schema_draft_profiles
-        .borrow_mut()
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        updated_profile.schemas = profile.schemas.clone();
-        updated_profile.schemas_fetched = profile.schemas_fetched;
-        *profile = updated_profile;
-    }
-}
-
-/// Clears auto-discovered schemas after the selected driver changes.
-fn reset_discovered_schema_draft(
-    profile_id: u64,
-    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
-) {
-    if let Some(profile) = schema_draft_profiles
-        .borrow_mut()
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        profile
-            .schemas
-            .retain(|schema| schema.source == ConnectionSchemaSource::User);
-        profile.schemas_fetched = false;
-    }
-}
-
-/// Shows or removes the schema tab based on the editor checkbox state.
-fn update_schema_tab_visibility(
-    notebook: &gtk::Notebook,
-    schema_page: &AkhConnectionSchemaEditor,
-    supports_schemas: bool,
-) {
-    let widget: &gtk::Widget = schema_page.upcast_ref();
-    let page_num = notebook.page_num(widget);
-    if supports_schemas {
-        if page_num.is_none() {
-            notebook.append_page(widget, Some(&gtk::Label::new(Some("Schemas"))));
-        }
-    } else if let Some(page_num) = page_num {
-        notebook.remove_page(Some(page_num));
     }
 }

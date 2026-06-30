@@ -22,7 +22,6 @@ use crate::state::{
 };
 use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
-use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
 use super::manage_prompts::build_prompt_manager_panel;
 use super::report_editor::query_tab::{
@@ -84,6 +83,7 @@ pub(crate) struct NewReportDraft {
 ///
 /// This payload is computed only when the user clicks Apply Changes and carries
 /// the query delta back to the main window without doing field-level diffing.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct ReportEditorQueryDiffV1 {
     /// Names of queries that were added in the editor.
@@ -99,6 +99,7 @@ pub(crate) struct ReportEditorQueryDiffV1 {
 /// - Names present only in `current` go into `added_query_names`
 /// - Names present only in `original` go into `removed_query_names`
 /// - Names present in both but with a different `ReportQuery` value go into `edited_query_names`
+#[cfg(test)]
 pub(crate) fn compute_report_editor_query_diff(
     original: &[ReportQuery],
     current: &[ReportQuery],
@@ -147,6 +148,7 @@ pub(crate) fn compute_report_editor_query_diff(
 /// persisted UUID migration field. UUIDs are therefore ignored here so the
 /// legacy Apply Changes path does not treat a stable query as edited merely
 /// because the UUID was introduced later in the file format.
+#[cfg(test)]
 fn report_queries_match_for_legacy_diff(original: &ReportQuery, current: &ReportQuery) -> bool {
     original.name == current.name
         && original.sql_variant == current.sql_variant
@@ -826,7 +828,6 @@ fn show_report_query_dialog(
          * so keyboard users can begin reviewing from the top of the statement.
          */
         let title_entry = title_entry.clone();
-        let initial_tab = initial_tab;
         let notebook = notebook.clone();
         let buffer = editor_buffer.clone();
         let view = editor_view.clone();
@@ -3747,8 +3748,8 @@ fn apply_inferred_sql_variant(
 }
 
 /// Infers the SQL variant that best matches the selected saved connection.
-fn infer_sql_variant_for_connection_name<'a>(
-    connection_profiles: &'a [ConnectionProfile],
+fn infer_sql_variant_for_connection_name(
+    connection_profiles: &[ConnectionProfile],
     connection_name: Option<&str>,
 ) -> Option<&'static str> {
     let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
@@ -3939,14 +3940,13 @@ mod tests {
 
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        Location, NewReportDraft, ReportDialogMode, ReportEditorQueryDiffV1,
-        ReportEditorQueryDiffV2, Span, ValidationError, ValidationErrorKind,
-        build_imported_report_draft, build_validation_choice_dialog,
+        Location, NewReportDraft, ReportDialogMode, Span, ValidationError,
+        ValidationErrorKind, build_imported_report_draft, build_validation_choice_dialog,
         compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
         infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
         infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
-        query_parts_from_rendered_text, show_edit_query_dialog_at_tab, sql_for_validation,
-        validate_report_queries, validate_sql_safety,
+        query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
+        validate_sql_safety,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
