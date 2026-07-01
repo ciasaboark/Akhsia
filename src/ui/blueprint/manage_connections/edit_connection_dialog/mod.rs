@@ -45,11 +45,11 @@ mod imp {
         /// Notebook shown in the dialog.
         pub notebook: RefCell<Option<gtk::Notebook>>,
         /// Currently active editor widget.
-        pub connection_editor: RefCell<Option<ConnectionEditorVariant>>,
+        pub(super) connection_editor: RefCell<Option<ConnectionEditorVariant>>,
         /// Schema editor shown in the tabbed shell.
         pub schema_editor: RefCell<Option<AkhConnectionSchemaEditor>>,
         /// Draft profile used by the schema editor.
-        pub schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
+        pub(super) schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
         /// Profile id represented by the schema draft.
         pub schema_draft_profile_id: Cell<Option<u64>>,
     }
@@ -173,6 +173,7 @@ impl AkhEditConnectionDialogContent {
         obj
     }
 
+    #[cfg(test)]
     /// Returns the notebook for testing.
     pub(crate) fn notebook(&self) -> gtk::Notebook {
         self.imp()
@@ -222,6 +223,7 @@ impl AkhEditConnectionDialogContent {
             })
     }
 
+    #[cfg(test)]
     /// Returns the schema editor widget.
     pub(crate) fn schema_editor(&self) -> Option<AkhConnectionSchemaEditor> {
         self.imp().schema_editor.borrow().as_ref().cloned()
@@ -238,20 +240,6 @@ impl AkhEditConnectionDialogContent {
             .iter()
             .find(|profile| profile.id == profile_id)
             .cloned()
-    }
-
-    /// Writes a validation message into the dialog status line.
-    pub(crate) fn set_status_text(&self, message: Option<&str>) {
-        match message {
-            Some(message) if !message.trim().is_empty() => {
-                self.status_label().set_label(message);
-                self.status_label().set_visible(true);
-            }
-            _ => {
-                self.status_label().set_label("");
-                self.status_label().set_visible(false);
-            }
-        }
     }
 
     /// Connects the cancel button to the supplied callback.

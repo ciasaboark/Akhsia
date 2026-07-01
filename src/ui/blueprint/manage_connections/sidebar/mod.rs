@@ -18,6 +18,7 @@ mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint manage-connections sidebar widget.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
     #[template(file = "src/ui/blueprint/manage_connections/sidebar/sidebar.blp")]
     pub struct AkhConnectionSidebar {
@@ -30,19 +31,19 @@ mod imp {
         #[template_child]
         pub list_box: TemplateChild<gtk::Box>,
         /// Saved connection profiles currently shown in the sidebar.
-        pub connection_profiles: RefCell<Vec<ConnectionProfile>>,
+        pub(super) connection_profiles: RefCell<Vec<ConnectionProfile>>,
         /// Currently selected connection id, if any.
-        pub selected_connection_id: Cell<Option<u64>>,
+        pub(super) selected_connection_id: Cell<Option<u64>>,
         /// Callback for connection selection changes.
-        pub on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        pub(super) on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for edit requests from a connection row double-click.
-        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        pub(super) on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for the import button.
-        pub on_import_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+        pub(super) on_import_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Callback for the add button.
-        pub on_add_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+        pub(super) on_add_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
         /// Reusable import/add action bar embedded in the sidebar.
-        pub action_bar: RefCell<Option<AkhConnectionListActionBar>>,
+        pub(super) action_bar: RefCell<Option<AkhConnectionListActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -147,21 +148,13 @@ impl AkhConnectionSidebar {
             .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the sidebar title label for testing.
     pub(crate) fn title_label(&self) -> &gtk::Label {
         &self.imp().title_label
     }
 
-    /// Returns the sidebar header row for testing.
-    pub(crate) fn header_row(&self) -> &gtk::Box {
-        &self.imp().header_row
-    }
-
-    /// Returns the action bar host for testing.
-    pub(crate) fn action_bar_host(&self) -> &gtk::Box {
-        &self.imp().action_bar_host
-    }
-
+    #[cfg(test)]
     /// Returns the import button for testing.
     pub(crate) fn import_button(&self) -> gtk::Button {
         self.imp()
@@ -173,6 +166,7 @@ impl AkhConnectionSidebar {
             .clone()
     }
 
+    #[cfg(test)]
     /// Returns the add button for testing.
     pub(crate) fn add_button(&self) -> gtk::Button {
         self.imp()
@@ -184,6 +178,7 @@ impl AkhConnectionSidebar {
             .clone()
     }
 
+    #[cfg(test)]
     /// Returns the list container for testing.
     pub(crate) fn list_box(&self) -> &gtk::Box {
         &self.imp().list_box

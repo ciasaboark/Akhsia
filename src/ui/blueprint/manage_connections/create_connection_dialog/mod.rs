@@ -13,9 +13,8 @@ use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
     AkhOdbcConnectionEditor,
-    build_connection_editor_validation_updater as build_odbc_connection_editor_validation_updater,
     editor_profile_from_controls as build_odbc_editor_profile_from_controls,
-    rebuild_dynamic_fields as rebuild_odbc_dynamic_fields,
+    installed_odbc_drivers,
     selected_driver_name as selected_odbc_driver_name,
     set_driver_selector_to_name as set_odbc_driver_selector_to_name,
 };
@@ -26,8 +25,6 @@ use crate::ui::manage_connections::schemas::SchemaUiContext;
 const DEFAULT_WINDOW_TITLE: &str = "Add Connection";
 const DEFAULT_WINDOW_WIDTH: i32 = 720;
 const DEFAULT_WINDOW_HEIGHT: i32 = 640;
-const CONNECTION_TYPE_LABEL_COLUMN: u32 = 0;
-
 #[derive(Clone)]
 enum ConnectionEditorVariant {
     Sqlite(AkhSqliteConnectionEditor),
@@ -44,7 +41,7 @@ mod imp {
     )]
     pub struct AkhCreateConnectionDialogContent {
         #[template_child]
-        pub driver_selector: TemplateChild<gtk::ComboBox>,
+        pub driver_selector: TemplateChild<gtk::DropDown>,
         #[template_child]
         pub notebook_host: TemplateChild<gtk::Box>,
         #[template_child]
@@ -53,6 +50,8 @@ mod imp {
         pub cancel_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub create_button: TemplateChild<gtk::Button>,
+        /// String model backing the connection type dropdown.
+        pub driver_selector_model: gtk::StringList,
         /// Notebook shown in the dialog.
         pub notebook: RefCell<Option<gtk::Notebook>>,
         /// Host box where the active editor widget is swapped in.
@@ -62,11 +61,11 @@ mod imp {
         /// ODBC editor kept alive even when the SQLite editor is active.
         pub odbc_editor: RefCell<Option<AkhOdbcConnectionEditor>>,
         /// Currently active editor widget.
-        pub connection_editor: RefCell<Option<ConnectionEditorVariant>>,
+        pub(super) connection_editor: RefCell<Option<ConnectionEditorVariant>>,
         /// Schema editor shown in the tabbed shell.
         pub schema_editor: RefCell<Option<AkhConnectionSchemaEditor>>,
         /// Draft profile used by the schema editor.
-        pub schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
+        pub(super) schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
         /// Profile id represented by the schema draft.
         pub schema_draft_profile_id: Cell<u64>,
     }
@@ -120,8 +119,10 @@ impl AkhCreateConnectionDialogContent {
     pub(crate) fn new(parent: &gtk::Window, initial_driver: Option<&str>) -> Self {
         let obj: AkhCreateConnectionDialogContent = glib::Object::new();
         let imp = obj.imp();
-        configure_connection_type_selector(&imp.driver_selector);
-        populate_connection_type_selector(&imp.driver_selector);
+        imp.driver_selector_model
+            .splice(0, imp.driver_selector_model.n_items(), &["SQLite", "ODBC"]);
+        imp.driver_selector
+            .set_model(Some(&imp.driver_selector_model));
         set_initial_connection_type(&imp.driver_selector, initial_driver);
 
         let notebook = gtk::Notebook::new();
@@ -203,7 +204,11 @@ impl AkhCreateConnectionDialogContent {
             obj.swap_active_editor(ConnectionEditorVariant::Sqlite(sqlite_editor));
         } else {
             if !initial_driver.is_empty() {
-                set_odbc_driver_selector_to_name(odbc_editor.driver_selector(), &initial_driver);
+                set_odbc_driver_selector_to_name(
+                    odbc_editor.driver_selector(),
+                    odbc_editor.driver_selector_model(),
+                    &initial_driver,
+                );
             } else {
                 set_initial_odbc_driver(&odbc_editor);
             }
@@ -227,7 +232,7 @@ impl AkhCreateConnectionDialogContent {
     }
 
     /// Returns the outer driver selector for testing and wiring.
-    pub(crate) fn driver_selector(&self) -> &gtk::ComboBox {
+    pub(crate) fn driver_selector(&self) -> &gtk::DropDown {
         &self.imp().driver_selector
     }
 
@@ -288,20 +293,6 @@ impl AkhCreateConnectionDialogContent {
             .cloned()
     }
 
-    /// Writes a validation message into the dialog status line.
-    pub(crate) fn set_status_text(&self, message: Option<&str>) {
-        match message {
-            Some(message) if !message.trim().is_empty() => {
-                self.status_label().set_label(message);
-                self.status_label().set_visible(true);
-            }
-            _ => {
-                self.status_label().set_label("");
-                self.status_label().set_visible(false);
-            }
-        }
-    }
-
     /// Connects the cancel button to the supplied callback.
     pub(crate) fn connect_cancel_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.cancel_button().connect_clicked(move |_| callback());
@@ -346,34 +337,36 @@ impl AkhCreateConnectionDialogContent {
     /// Connects the type selector to editor swapping and schema visibility updates.
     fn install_driver_change_handlers(&self) {
         let this = self.clone();
-        self.driver_selector().connect_changed(move |selector| {
-            let selected_label = selected_type_label(selector);
-            if is_sqlite_driver_type(&selected_label) {
-                let sqlite_editor = this
+        self.driver_selector()
+            .connect_selected_notify(move |selector| {
+                let selected_label = selected_type_label(selector);
+                if is_sqlite_driver_type(&selected_label) {
+                    let sqlite_editor = this
+                        .imp()
+                        .sqlite_editor
+                        .borrow()
+                        .as_ref()
+                        .cloned()
+                        .expect("The SQLite editor should be initialized.");
+                    this.swap_active_editor(ConnectionEditorVariant::Sqlite(sqlite_editor));
+                    this.update_schema_tab_visibility_from_active_editor();
+                    return;
+                }
+
+                let odbc_editor = this
                     .imp()
-                    .sqlite_editor
+                    .odbc_editor
                     .borrow()
                     .as_ref()
                     .cloned()
-                    .expect("The SQLite editor should be initialized.");
-                this.swap_active_editor(ConnectionEditorVariant::Sqlite(sqlite_editor));
+                    .expect("The ODBC editor should be initialized.");
+                let driver_name = selected_odbc_driver_name(odbc_editor.driver_selector());
+                if is_sqlite_driver_type(&driver_name) {
+                    set_initial_odbc_driver(&odbc_editor);
+                }
+                this.swap_active_editor(ConnectionEditorVariant::Odbc(odbc_editor.clone()));
                 this.update_schema_tab_visibility_from_active_editor();
-                return;
-            }
-
-            let odbc_editor = this
-                .imp()
-                .odbc_editor
-                .borrow()
-                .as_ref()
-                .cloned()
-                .expect("The ODBC editor should be initialized.");
-            if is_sqlite_driver_type(&selected_odbc_driver_name(odbc_editor.driver_selector())) {
-                set_initial_odbc_driver(&odbc_editor);
-            }
-            this.swap_active_editor(ConnectionEditorVariant::Odbc(odbc_editor.clone()));
-            this.update_schema_tab_visibility_from_active_editor();
-        });
+            });
     }
 }
 
@@ -471,23 +464,6 @@ fn build_schema_draft_profile(
     }
 }
 
-/// Updates a temporary draft profile while preserving schema edits.
-fn update_schema_draft_profile(
-    profile_id: u64,
-    schema_draft_profiles: &Rc<RefCell<Vec<ConnectionProfile>>>,
-    mut updated_profile: ConnectionProfile,
-) {
-    if let Some(profile) = schema_draft_profiles
-        .borrow_mut()
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        updated_profile.schemas = profile.schemas.clone();
-        updated_profile.schemas_fetched = profile.schemas_fetched;
-        *profile = updated_profile;
-    }
-}
-
 /// Removes any auto-discovered schemas after the driver changes.
 /// Shows or removes the schema tab based on the editor checkbox state.
 fn update_schema_tab_visibility(
@@ -516,72 +492,41 @@ fn normalize_driver_type_label(driver_type: &str) -> String {
     driver_type.trim().to_string()
 }
 
-/// Configures the outer editor-type selector.
-fn configure_connection_type_selector(selector: &gtk::ComboBox) {
-    let model = gtk::ListStore::new(&[String::static_type()]);
-    selector.set_model(Some(&model));
-    let renderer = gtk::CellRendererText::new();
-    selector.pack_start(&renderer, true);
-    selector.add_attribute(&renderer, "text", CONNECTION_TYPE_LABEL_COLUMN as i32);
-}
-
-/// Populates the outer editor-type selector with SQLite and ODBC choices.
-fn populate_connection_type_selector(selector: &gtk::ComboBox) {
-    let model = selector
-        .model()
-        .and_then(|model| model.downcast::<gtk::ListStore>().ok())
-        .expect("The connection type selector should always be backed by a gtk::ListStore.");
-    model.clear();
-
-    for label in ["SQLite", "ODBC"] {
-        let iter = model.append();
-        model.set(&iter, &[(CONNECTION_TYPE_LABEL_COLUMN, &label)]);
-    }
-}
-
 /// Returns the currently selected editor type label.
-fn selected_type_label(selector: &gtk::ComboBox) -> String {
+fn selected_type_label(selector: &gtk::DropDown) -> String {
     selector
-        .active_iter()
-        .and_then(|iter| {
-            let model = selector.model()?;
-            Some(model.get::<String>(&iter, CONNECTION_TYPE_LABEL_COLUMN as i32))
-        })
-        .filter(|value| !value.is_empty())
+        .selected_item()
+        .and_then(|item| item.downcast::<gtk::StringObject>().ok())
+        .map(|value| value.string().to_string())
+        .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| String::from("SQLite"))
 }
 
 /// Selects the initial active editor within the outer selector.
-fn set_initial_connection_type(selector: &gtk::ComboBox, initial_driver: Option<&str>) {
+fn set_initial_connection_type(selector: &gtk::DropDown, initial_driver: Option<&str>) {
     if let Some(driver) = initial_driver {
         if !is_sqlite_driver_type(driver) {
-            selector.set_active(Some(1));
+            selector.set_selected(1);
             return;
         }
     }
-    selector.set_active(Some(0));
+    selector.set_selected(0);
 }
 
 /// Selects the first non-SQLite ODBC driver in the editor when one is available.
 fn set_initial_odbc_driver(editor: &AkhOdbcConnectionEditor) {
     let selector = editor.driver_selector();
-    let model = selector
-        .model()
-        .and_then(|model| model.downcast::<gtk::ListStore>().ok())
-        .expect("The ODBC editor should be backed by a gtk::ListStore.");
-
-    if let Some(iter) = model.iter_first() {
-        loop {
-            let driver_name: String = model.get(&iter, 0);
-            if !driver_name.trim().is_empty() && !is_sqlite_driver_type(&driver_name) {
-                selector.set_active_iter(Some(&iter));
-                return;
-            }
-
-            if !model.iter_next(&iter) {
-                break;
-            }
-        }
+    if let Some(driver_name) = installed_odbc_drivers()
+        .into_iter()
+        .find(|driver_name| !is_sqlite_driver_type(driver_name))
+    {
+        set_odbc_driver_selector_to_name(
+            selector,
+            editor.driver_selector_model(),
+            &driver_name,
+        );
+    } else {
+        selector.set_selected(0);
     }
 }
 
@@ -601,13 +546,15 @@ fn install_odbc_editor_handlers(
         let odbc_editor = odbc_editor.clone();
         let schema_editor = schema_editor.clone();
         let notebook = notebook.clone();
-        odbc_editor.driver_selector().connect_changed(move |_| {
-            schema_editor.rebuild();
-            dialog.update_schema_tab_visibility_from_active_editor();
-            if notebook.page_num(&schema_editor).is_some() {
-                schema_editor.refresh_if_needed();
-            }
-        });
+        odbc_editor
+            .driver_selector()
+            .connect_selected_notify(move |_| {
+                schema_editor.rebuild();
+                dialog.update_schema_tab_visibility_from_active_editor();
+                if notebook.page_num(&schema_editor).is_some() {
+                    schema_editor.refresh_if_needed();
+                }
+            });
     }
 
     {
@@ -694,7 +641,11 @@ mod tests {
             .content()
             .odbc_editor()
             .expect("The ODBC editor should be active after switching types.");
-        set_odbc_driver_selector_to_name(odbc_editor.driver_selector(), "SnowflakeDSIIDriver");
+        set_odbc_driver_selector_to_name(
+            odbc_editor.driver_selector(),
+            odbc_editor.driver_selector_model(),
+            "SnowflakeDSIIDriver",
+        );
         dialog
             .content()
             .update_schema_tab_visibility_from_active_editor();
@@ -729,7 +680,7 @@ mod tests {
     }
 
     /// Switches the outer selector to the ODBC editor variant for testing.
-    fn set_connection_type_selector_to_odbc(selector: &gtk::ComboBox) {
-        selector.set_active(Some(1));
+    fn set_connection_type_selector_to_odbc(selector: &gtk::DropDown) {
+        selector.set_selected(1);
     }
 }

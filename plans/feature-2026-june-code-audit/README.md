@@ -67,7 +67,7 @@ Group the audit findings into mechanical cleanup, structural Clippy cleanup, and
 - [x] `tickets/1c-ui-shell-cleanup.md`
 - [x] `tickets/1d-page-layout-mechanical-cleanup.md`
 - [x] `tickets/1e-page-layout-renderer-cleanup.md`
-- [ ] `tickets/1f-structural-dialog-cleanup.md`
+- [x] `tickets/1f-structural-dialog-cleanup.md`
 - [ ] `tickets/1g-structural-page-layout-cleanup.md`
 - [ ] `tickets/1h-rustfmt-final-pass.md`
 

@@ -115,51 +115,61 @@ impl AkhSqliteConnectionDisplay {
         }
     }
 
+    #[cfg(test)]
     /// Returns the summary list widget for testing.
     pub(crate) fn summary_list(&self) -> &gtk::ListBox {
         &self.imp().summary_list
     }
 
+    #[cfg(test)]
     /// Returns the connection name label for testing.
     pub(crate) fn name_value(&self) -> &gtk::Label {
         &self.imp().name_value
     }
 
+    #[cfg(test)]
     /// Returns the connection description label for testing.
     pub(crate) fn description_value(&self) -> &gtk::Label {
         &self.imp().description_value
     }
 
+    #[cfg(test)]
     /// Returns the driver label for testing.
     pub(crate) fn driver_value(&self) -> &gtk::Label {
         &self.imp().driver_value
     }
 
+    #[cfg(test)]
     /// Returns the database-file display label for testing.
     pub(crate) fn file_path_display(&self) -> &gtk::Label {
         &self.imp().file_path_display
     }
 
+    #[cfg(test)]
     /// Returns the file size label for testing.
     pub(crate) fn file_size_value(&self) -> &gtk::Label {
         &self.imp().file_size_value
     }
 
+    #[cfg(test)]
     /// Returns the file size spinner for testing.
     pub(crate) fn file_size_spinner(&self) -> &gtk::Spinner {
         &self.imp().file_size_spinner
     }
 
+    #[cfg(test)]
     /// Returns the file size error label for testing.
     pub(crate) fn file_size_error(&self) -> &gtk::Label {
         &self.imp().file_size_error
     }
 
+    #[cfg(test)]
     /// Returns the reusable SQLite table list widget for testing.
     pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
         self.imp().table_list.borrow().clone()
     }
 
+    #[cfg(test)]
     /// Returns the host box that contains the reusable table list widget.
     pub(crate) fn tables_host(&self) -> &gtk::Box {
         &self.imp().tables_host
@@ -199,7 +209,8 @@ impl AkhSqliteConnectionDisplay {
     }
 }
 
-fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
+    #[cfg(test)]
+    fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
     if widget.is::<gtk::Entry>()
         || widget.is::<gtk::Button>()
         || widget.is::<gtk::ComboBox>()

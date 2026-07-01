@@ -75,11 +75,13 @@ impl AkhConnectionListActionBar {
         self.imp().on_add_clicked.replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the import button for testing.
     pub(crate) fn import_button(&self) -> &gtk::Button {
         &self.imp().import_button
     }
 
+    #[cfg(test)]
     /// Returns the add button for testing.
     pub(crate) fn add_button(&self) -> &gtk::Button {
         &self.imp().add_button

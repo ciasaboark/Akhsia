@@ -195,51 +195,62 @@ impl AkhSqliteConnectionEditor {
         &self.imp().description_entry
     }
 
+    #[cfg(test)]
     /// Returns the boxed-list widget for testing.
     pub(crate) fn editor_list(&self) -> &gtk::ListBox {
         &self.imp().editor_list
     }
 
+    #[cfg(test)]
+    #[cfg(test)]
     /// Returns the driver label for testing.
     pub(crate) fn driver_value(&self) -> &gtk::Label {
         &self.imp().driver_value
     }
 
+    #[cfg(test)]
     /// Returns the file path display label for testing.
     pub(crate) fn file_path_display(&self) -> &gtk::Label {
         &self.imp().file_path_display
     }
 
+    #[cfg(test)]
     /// Returns the browse button for testing.
     pub(crate) fn browse_button(&self) -> &gtk::Button {
         &self.imp().browse_button
     }
 
+    #[cfg(test)]
     /// Returns the metadata summary label for testing.
     pub(crate) fn metadata_summary(&self) -> &gtk::Label {
         &self.imp().metadata_summary
     }
 
+    #[cfg(test)]
     /// Returns the header file-size label for testing.
     pub(crate) fn file_size_value(&self) -> &gtk::Label {
         &self.imp().file_size_value
     }
 
+    #[cfg(test)]
     /// Returns the header file-size spinner for testing.
     pub(crate) fn file_size_spinner(&self) -> &gtk::Spinner {
         &self.imp().file_size_spinner
     }
 
+    #[cfg(test)]
     /// Returns the header file-size error label for testing.
     pub(crate) fn file_size_error(&self) -> &gtk::Label {
         &self.imp().file_size_error
     }
 
+    #[cfg(test)]
     /// Returns the host box that contains the reusable table list widget.
     pub(crate) fn tables_host(&self) -> &gtk::Box {
         &self.imp().tables_host
     }
 
+    #[cfg(test)]
     /// Returns the staged reusable table list widget for testing.
     pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
         self.imp().table_list.borrow().clone()
@@ -277,16 +288,6 @@ impl AkhSqliteConnectionEditor {
                 table_list.set_error_message(None);
             }
         }
-    }
-
-    /// Updates the file path display label with the given path.
-    pub(crate) fn update_file_path_display(&self, path: &str) {
-        update_file_path_display(self.imp().file_path_display.upcast_ref(), path);
-    }
-
-    /// Updates the metadata summary label with the given path.
-    pub(crate) fn update_metadata_label(&self, path: &str) {
-        update_metadata_label(self.imp().metadata_summary.upcast_ref(), path);
     }
 
     /// Sets the header size widgets to the requested state.

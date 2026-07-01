@@ -14,6 +14,7 @@ mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint connection details action bar widget.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
     #[template(
         file = "src/ui/blueprint/manage_connections/connection_details_action_bar/connection_details_action_bar.blp"
@@ -28,15 +29,15 @@ mod imp {
         #[template_child]
         pub delete_button: TemplateChild<gtk::Button>,
         /// Connection profile associated with the currently visible details pane.
-        pub profile: RefCell<Option<ConnectionProfile>>,
+        pub(super) profile: RefCell<Option<ConnectionProfile>>,
         /// Callback for the export button.
-        pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone button.
-        pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for edit requests from the edit button.
-        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete button.
-        pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
     }
 
     #[glib::object_subclass]
@@ -103,21 +104,25 @@ impl AkhConnectionDetailsActionBar {
             .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the export button for testing.
     pub(crate) fn export_button(&self) -> &gtk::Button {
         &self.imp().export_button
     }
 
+    #[cfg(test)]
     /// Returns the clone button for testing.
     pub(crate) fn clone_button(&self) -> &gtk::Button {
         &self.imp().clone_button
     }
 
+    #[cfg(test)]
     /// Returns the edit button for testing.
     pub(crate) fn edit_button(&self) -> &gtk::Button {
         &self.imp().edit_button
     }
 
+    #[cfg(test)]
     /// Returns the delete button for testing.
     pub(crate) fn delete_button(&self) -> &gtk::Button {
         &self.imp().delete_button

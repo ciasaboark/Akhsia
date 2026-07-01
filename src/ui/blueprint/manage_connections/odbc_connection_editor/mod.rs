@@ -8,17 +8,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use relm4::gtk::glib::types::StaticType;
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::manage_connections::sqlite::{show_file_picker, update_metadata_label};
 use crate::ui::manage_connections::update_file_path_display;
 
-/// Model column index containing the displayed driver name.
-const DRIVER_MODEL_NAME_COLUMN: u32 = 0;
-/// Model column index containing the separator marker flag.
-const DRIVER_MODEL_IS_SEPARATOR_COLUMN: u32 = 1;
 /// Human-readable driver label used for the built-in SQLite connection type.
 const SQLITE_DRIVER_NAME: &str = "SQLite";
 
@@ -34,7 +29,7 @@ mod imp {
         #[template_child]
         pub editor_list: TemplateChild<gtk::ListBox>,
         #[template_child]
-        pub driver_selector: TemplateChild<gtk::ComboBox>,
+        pub driver_selector: TemplateChild<gtk::DropDown>,
         #[template_child]
         pub name_entry: TemplateChild<gtk::Entry>,
         #[template_child]
@@ -43,6 +38,8 @@ mod imp {
         pub supports_schemas_check: TemplateChild<gtk::CheckButton>,
         #[template_child]
         pub dynamic_fields_host: TemplateChild<gtk::Box>,
+        /// String model backing the driver dropdown.
+        pub driver_selector_model: gtk::StringList,
         /// Live dynamic field widgets currently rendered for this editor.
         pub(super) field_widgets: Rc<RefCell<Vec<DialogFieldWidget>>>,
     }
@@ -91,15 +88,18 @@ impl AkhOdbcConnectionEditor {
         let obj: AkhOdbcConnectionEditor = glib::Object::new();
         let imp = obj.imp();
 
-        let driver_model = gtk::ListStore::new(&[String::static_type(), bool::static_type()]);
-        imp.driver_selector.set_model(Some(&driver_model));
-        configure_driver_selector(imp.driver_selector.upcast_ref());
-        populate_driver_selector(imp.driver_selector.upcast_ref());
+        populate_driver_selector(&imp.driver_selector_model);
+        imp.driver_selector
+            .set_model(Some(&imp.driver_selector_model));
 
         if let Some(profile) = existing_profile {
             obj.set_name_text(&profile.name);
             obj.set_description_text(profile.description.as_deref().unwrap_or_default());
-            set_driver_selector_to_name(imp.driver_selector.upcast_ref(), &profile.driver_name);
+            set_driver_selector_to_name(
+                imp.driver_selector.upcast_ref(),
+                &imp.driver_selector_model,
+                &profile.driver_name,
+            );
             obj.set_supports_schemas_visible_and_active(
                 !is_sqlite_driver(&profile.driver_name),
                 profile.supports_schemas,
@@ -124,7 +124,7 @@ impl AkhOdbcConnectionEditor {
             let supports_schemas_check = imp.supports_schemas_check.clone();
             let dynamic_fields_host = imp.dynamic_fields_host.clone();
             let field_widgets = imp.field_widgets.clone();
-            imp.driver_selector.connect_changed(move |_| {
+            imp.driver_selector.connect_selected_notify(move |_| {
                 let driver_name = selected_driver_name(driver_selector.upcast_ref());
                 let current_values = current_field_values(&field_widgets);
                 rebuild_dynamic_fields(
@@ -161,14 +161,20 @@ impl AkhOdbcConnectionEditor {
         supports_schemas_check.set_active(visible && active);
     }
 
+    #[cfg(test)]
     /// Returns the boxed-list widget for testing.
     pub(crate) fn editor_list(&self) -> &gtk::ListBox {
         &self.imp().editor_list
     }
 
     /// Returns the driver selector for testing.
-    pub(crate) fn driver_selector(&self) -> &gtk::ComboBox {
+    pub(crate) fn driver_selector(&self) -> &gtk::DropDown {
         &self.imp().driver_selector
+    }
+
+    /// Returns the driver selector model for testing and selector wiring.
+    pub(crate) fn driver_selector_model(&self) -> &gtk::StringList {
+        &self.imp().driver_selector_model
     }
 
     /// Returns the name entry field for testing.
@@ -186,6 +192,7 @@ impl AkhOdbcConnectionEditor {
         &self.imp().supports_schemas_check
     }
 
+    #[cfg(test)]
     /// Returns the dynamic field host container for testing.
     pub(crate) fn dynamic_fields_host(&self) -> &gtk::Box {
         &self.imp().dynamic_fields_host
@@ -225,48 +232,8 @@ fn driver_is_known_schema_capable(driver_name: &str) -> bool {
         || lower.contains("duckdb")
 }
 
-/// Builds the custom driver selector used by the connection editor.
-pub(crate) fn build_driver_selector() -> gtk::ComboBox {
-    let model = gtk::ListStore::new(&[String::static_type(), bool::static_type()]);
-    let selector = gtk::ComboBox::with_model(&model);
-    configure_driver_selector(&selector);
-
-    selector
-}
-
-/// Configures the driver selector renderer and separator rows.
-fn configure_driver_selector(selector: &gtk::ComboBox) {
-    let renderer = gtk::CellRendererText::new();
-
-    selector.pack_start(&renderer, true);
-    selector.add_attribute(&renderer, "text", DRIVER_MODEL_NAME_COLUMN as i32);
-    selector.set_row_separator_func(|model: &gtk::TreeModel, iter: &gtk::TreeIter| {
-        model.get::<bool>(iter, DRIVER_MODEL_IS_SEPARATOR_COLUMN as i32)
-    });
-}
-
-/// Returns the list-store model backing the custom driver selector.
-fn driver_selector_model(selector: &gtk::ComboBox) -> gtk::ListStore {
-    selector
-        .model()
-        .and_then(|model| model.downcast::<gtk::ListStore>().ok())
-        .expect("Driver selector should always be backed by a gtk::ListStore.")
-}
-
-/// Appends one visible driver row or separator row to the selector model.
-fn append_driver_row(model: &gtk::ListStore, driver_name: &str, is_separator: bool) {
-    let iter = model.append();
-    model.set(
-        &iter,
-        &[
-            (DRIVER_MODEL_NAME_COLUMN, &driver_name),
-            (DRIVER_MODEL_IS_SEPARATOR_COLUMN, &is_separator),
-        ],
-    );
-}
-
 /// Queries the installed ODBC driver list from the driver manager.
-fn installed_odbc_drivers() -> Vec<String> {
+pub(crate) fn installed_odbc_drivers() -> Vec<String> {
     let Ok(environment) = odbc_api::Environment::new() else {
         return Vec::new();
     };
@@ -285,84 +252,71 @@ fn installed_odbc_drivers() -> Vec<String> {
 }
 
 /// Populates the driver selector with the built-in SQLite row and any installed ODBC drivers.
-pub(crate) fn populate_driver_selector(selector: &gtk::ComboBox) {
-    let model = driver_selector_model(selector);
-    model.clear();
-    append_driver_row(&model, SQLITE_DRIVER_NAME, false);
+pub(crate) fn populate_driver_selector(selector: &gtk::StringList) {
+    selector.splice(0, selector.n_items(), &[SQLITE_DRIVER_NAME]);
 
     let drivers = installed_odbc_drivers();
-    if !drivers.is_empty() {
-        append_driver_row(&model, "", true);
-        for driver in drivers {
-            append_driver_row(&model, &driver, false);
+    for driver in drivers {
+        if is_sqlite_driver(&driver) {
+            continue;
+        }
+        if find_string_in_model(selector, &driver).is_none() {
+            selector.append(&driver);
         }
     }
-
-    selector.set_active(Some(0));
 }
 
 /// Ensures the given driver name exists in the selector model, even if the local ODBC driver manager did not report it.
-fn ensure_driver_name_present(selector: &gtk::ComboBox, driver_name: &str) {
+fn ensure_driver_name_present(selector: &gtk::StringList, driver_name: &str) {
     if driver_name.trim().is_empty() || is_sqlite_driver(driver_name) {
         return;
     }
 
-    let model = driver_selector_model(selector);
-    let mut found = false;
-    if let Some(iter) = model.iter_first() {
-        loop {
-            let is_separator: bool = model.get(&iter, DRIVER_MODEL_IS_SEPARATOR_COLUMN as i32);
-            let candidate: String = model.get(&iter, DRIVER_MODEL_NAME_COLUMN as i32);
-            if !is_separator && candidate == driver_name {
-                found = true;
-                break;
-            }
-
-            if !model.iter_next(&iter) {
-                break;
-            }
-        }
+    if find_string_in_model(selector, driver_name).is_some() {
+        return;
     }
 
-    if !found {
-        append_driver_row(&model, "", true);
-        append_driver_row(&model, driver_name, false);
-    }
+    selector.append(driver_name);
 }
 
 /// Selects the given driver name in the combo box when that driver is available.
-pub(crate) fn set_driver_selector_to_name(selector: &gtk::ComboBox, driver_name: &str) {
-    ensure_driver_name_present(selector, driver_name);
-
-    let model = driver_selector_model(selector);
-    if let Some(iter) = model.iter_first() {
-        loop {
-            let is_separator: bool = model.get(&iter, DRIVER_MODEL_IS_SEPARATOR_COLUMN as i32);
-            let candidate: String = model.get(&iter, DRIVER_MODEL_NAME_COLUMN as i32);
-            if !is_separator && candidate == driver_name {
-                selector.set_active_iter(Some(&iter));
-                return;
-            }
-
-            if !model.iter_next(&iter) {
-                break;
-            }
-        }
+pub(crate) fn set_driver_selector_to_name(
+    selector: &gtk::DropDown,
+    model: &gtk::StringList,
+    driver_name: &str,
+) {
+    ensure_driver_name_present(model, driver_name);
+    if is_sqlite_driver(driver_name) {
+        selector.set_selected(0);
+        return;
     }
 
-    selector.set_active(Some(0));
+    if let Some(position) = find_string_in_model(model, driver_name) {
+        selector.set_selected(position);
+        return;
+    }
+
+    selector.set_selected(0);
 }
 
 /// Returns the currently selected driver name.
-pub(crate) fn selected_driver_name(selector: &gtk::ComboBox) -> String {
+pub(crate) fn selected_driver_name(selector: &gtk::DropDown) -> String {
     selector
-        .active_iter()
-        .and_then(|iter| {
-            let model = selector.model()?;
-            Some(model.get::<String>(&iter, DRIVER_MODEL_NAME_COLUMN as i32))
-        })
-        .filter(|value| !value.is_empty())
+        .selected_item()
+        .and_then(|item| item.downcast::<gtk::StringObject>().ok())
+        .map(|value| value.string().to_string())
+        .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| String::from(SQLITE_DRIVER_NAME))
+}
+
+/// Finds the first matching string in the model and returns its position.
+fn find_string_in_model(model: &gtk::StringList, needle: &str) -> Option<u32> {
+    for position in 0..model.n_items() {
+        if model.string(position).as_deref() == Some(needle) {
+            return Some(position);
+        }
+    }
+    None
 }
 
 /// Describes one editable field template rendered for a connection driver.
@@ -402,7 +356,7 @@ pub(crate) enum DialogFieldWidget {
     /// Stores a combo-box choice field.
     Choice {
         template: ConnectionFieldTemplate,
-        widget: gtk::ComboBoxText,
+        widget: gtk::DropDown,
     },
 }
 
@@ -422,8 +376,9 @@ impl DialogFieldWidget {
             DialogFieldWidget::Entry { widget, .. } => widget.text().to_string(),
             DialogFieldWidget::FilePath { value, .. } => value.borrow().clone(),
             DialogFieldWidget::Choice { widget, .. } => widget
-                .active_text()
-                .map(|value| value.to_string())
+                .selected_item()
+                .and_then(|item| item.downcast::<gtk::StringObject>().ok())
+                .map(|value| value.string().to_string())
                 .unwrap_or_default(),
         }
     }
@@ -504,23 +459,27 @@ pub(crate) fn rebuild_dynamic_fields(
                 );
             }
             ConnectionFieldKind::Choice { options } => {
-                let selector = gtk::ComboBoxText::new();
+                let model = gtk::StringList::new(&[]);
                 for option in options {
-                    selector.append_text(option);
+                    model.append(option);
                 }
 
+                let selector = gtk::DropDown::new(Some(model.clone()), None::<&gtk::Expression>);
                 let selected_value = previous_values
                     .get(&template.key)
                     .cloned()
-                    .or_else(|| selector.active_text().map(|value| value.to_string()));
+                    .or_else(|| {
+                        selector
+                            .selected_item()
+                            .and_then(|item| item.downcast::<gtk::StringObject>().ok())
+                            .map(|value| value.string().to_string())
+                    });
                 if let Some(selected_value) = selected_value {
-                    let active_index = selector
-                        .model()
-                        .and_then(|_| template_choice_index(&template, selected_value.as_str()))
+                    let active_index = template_choice_index(&template, selected_value.as_str())
                         .unwrap_or(0);
-                    selector.set_active(Some(active_index));
+                    selector.set_selected(active_index);
                 } else {
-                    selector.set_active(Some(0));
+                    selector.set_selected(0);
                 }
 
                 if template.key == "snowflake_authentication_mode" {
@@ -529,7 +488,7 @@ pub(crate) fn rebuild_dynamic_fields(
                     let driver_name = driver_name.to_string();
                     let initial_field_values = previous_values.clone();
                     let on_changed = on_changed.clone();
-                    selector.connect_changed(move |_| {
+                    selector.connect_selected_notify(move |_| {
                         rebuild_dynamic_fields(
                             &host,
                             &field_widgets,
@@ -543,7 +502,7 @@ pub(crate) fn rebuild_dynamic_fields(
                     });
                 } else if let Some(on_changed) = on_changed.as_ref() {
                     let on_changed = on_changed.clone();
-                    selector.connect_changed(move |_| on_changed());
+                    selector.connect_selected_notify(move |_| on_changed());
                 }
 
                 grid.attach(&selector, 1, index as i32, 1, 1);
@@ -737,10 +696,6 @@ impl ConnectionFieldTemplate {
         }
     }
 
-    /// Returns the field key used to match saved values to template rows.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
 }
 
 /// Returns the current field values before a dynamic rebuild.
@@ -757,7 +712,7 @@ pub(crate) fn current_field_values(
 /// Builds a draft profile from the current connection editor controls.
 pub(crate) fn editor_profile_from_controls(
     profile_id: u64,
-    driver_selector: &gtk::ComboBox,
+    driver_selector: &gtk::DropDown,
     name_entry: &gtk::Entry,
     description_entry: &gtk::Entry,
     supports_schemas_check: &gtk::CheckButton,
@@ -801,6 +756,7 @@ pub(crate) fn editor_profile_from_controls(
     }
 }
 
+#[cfg(test)]
 /// Builds the live validator used to enable or disable the editor's primary action.
 pub(crate) fn build_connection_editor_validation_updater(
     name_entry: gtk::Entry,
@@ -1065,7 +1021,7 @@ mod tests {
     fn find_choice_widget(
         widget: &AkhOdbcConnectionEditor,
         key: &str,
-    ) -> Option<gtk::ComboBoxText> {
+    ) -> Option<gtk::DropDown> {
         widget
             .field_widgets()
             .borrow()
@@ -1138,7 +1094,7 @@ mod tests {
             "Secret Snowflake credential rows should still be masked and required."
         );
 
-        widget.driver_selector().set_active(Some(0));
+        widget.driver_selector().set_selected(0);
         let sqlite_labels = collect_label_texts(widget.dynamic_fields_host().upcast_ref());
         assert!(
             sqlite_labels.iter().any(|label| label == "Database File *"),
@@ -1160,7 +1116,7 @@ mod tests {
 
         let auth_mode_selector = find_choice_widget(&widget, "snowflake_authentication_mode")
             .expect("Snowflake auth mode selector should exist.");
-        auth_mode_selector.set_active(Some(1));
+        auth_mode_selector.set_selected(1);
 
         let labels = collect_label_texts(widget.dynamic_fields_host().upcast_ref());
         assert!(

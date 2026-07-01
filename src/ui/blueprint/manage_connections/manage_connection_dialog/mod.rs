@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::adw::{self, prelude::*};
+use relm4::adw;
 use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionProfile, ConnectionType};
@@ -24,6 +24,7 @@ mod imp {
     use super::*;
 
     /// Private Blueprint-backed widget that renders the reusable manage dialog shell.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
     #[template(
         file = "src/ui/blueprint/manage_connections/manage_connection_dialog/manage_connection_dialog.blp"
@@ -36,25 +37,25 @@ mod imp {
         #[template_child]
         pub content_host: TemplateChild<gtk::Box>,
         /// Saved connection profiles currently shown in the dialog.
-        pub connection_profiles: RefCell<Vec<ConnectionProfile>>,
+        pub(super) connection_profiles: RefCell<Vec<ConnectionProfile>>,
         /// Currently selected connection id, if any.
-        pub selected_connection_id: Cell<Option<u64>>,
+        pub(super) selected_connection_id: Cell<Option<u64>>,
         /// Next available connection id passed through for later action wiring.
-        pub next_connection_id: Cell<u64>,
+        pub(super) next_connection_id: Cell<u64>,
         /// Sidebar widget shown on the left side of the split view.
-        pub sidebar: RefCell<Option<AkhConnectionSidebar>>,
+        pub(super) sidebar: RefCell<Option<AkhConnectionSidebar>>,
         /// Callback invoked when the selected connection changes.
-        pub on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        pub(super) on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for the export action button.
-        pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone action button.
-        pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for edit requests from the sidebar or footer.
-        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete action button.
-        pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Reusable footer action bar shown below the selected connection details.
-        pub details_action_bar: RefCell<Option<AkhConnectionDetailsActionBar>>,
+        pub(super) details_action_bar: RefCell<Option<AkhConnectionDetailsActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -145,14 +146,10 @@ impl AkhManageConnectionDialogContent {
         obj
     }
 
+    #[cfg(test)]
     /// Returns the split-view widget for testing.
     pub(crate) fn split_view(&self) -> &adw::NavigationSplitView {
         &self.imp().split_view
-    }
-
-    /// Returns the sidebar host box for testing.
-    pub(crate) fn sidebar_host(&self) -> &gtk::Box {
-        &self.imp().sidebar_host
     }
 
     /// Returns the content host box for testing.
@@ -214,16 +211,19 @@ impl AkhManageConnectionDialogContent {
             .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the currently selected connection id, if any.
     pub(crate) fn selected_connection_id(&self) -> Option<u64> {
         self.imp().selected_connection_id.get()
     }
 
+    #[cfg(test)]
     /// Returns the next available connection id passed to the dialog.
     pub(crate) fn next_connection_id(&self) -> u64 {
         self.imp().next_connection_id.get()
     }
 
+    #[cfg(test)]
     /// Returns the edit button when the selected connection summary is visible.
     pub(crate) fn edit_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -233,6 +233,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.edit_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the clone button when the selected connection summary is visible.
     pub(crate) fn clone_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -242,6 +243,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.clone_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the delete button when the selected connection summary is visible.
     pub(crate) fn delete_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -251,6 +253,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.delete_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the export button when the selected connection summary is visible.
     pub(crate) fn export_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -260,6 +263,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.export_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the footer action bar when the selected connection summary is visible.
     pub(crate) fn details_action_bar(&self) -> Option<AkhConnectionDetailsActionBar> {
         self.imp().details_action_bar.borrow().as_ref().cloned()

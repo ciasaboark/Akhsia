@@ -107,15 +107,13 @@ impl AkhOdbcConnectionDisplay {
             .append(&schemas::build_detail_section(profile));
     }
 
+    #[cfg(test)]
+    #[cfg(test)]
     /// Returns the summary list for testing.
     pub(crate) fn summary_list(&self) -> &gtk::ListBox {
         &self.imp().summary_list
     }
 
-    /// Returns the schema summary host for testing.
-    pub(crate) fn schema_summary_host(&self) -> &gtk::Box {
-        &self.imp().schema_summary_host
-    }
 }
 
 /// Clears all children from a container widget.

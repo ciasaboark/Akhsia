@@ -91,31 +91,6 @@ impl AkhConnectionListRow {
         }
     }
 
-    /// Returns the row content container for testing.
-    pub(crate) fn row_content(&self) -> &gtk::Box {
-        &self.imp().row_content
-    }
-
-    /// Returns the row padding container for testing.
-    pub(crate) fn row_padding(&self) -> &gtk::Box {
-        &self.imp().row_padding
-    }
-
-    /// Returns the name label for testing.
-    pub(crate) fn name_value(&self) -> &gtk::Label {
-        &self.imp().name_value
-    }
-
-    /// Returns the description label for testing.
-    pub(crate) fn description_value(&self) -> &gtk::Label {
-        &self.imp().description_value
-    }
-
-    /// Returns the driver label for testing.
-    pub(crate) fn driver_value(&self) -> &gtk::Label {
-        &self.imp().driver_value
-    }
-
     /// Connects the row's double-click activation to the supplied callback.
     pub(crate) fn connect_double_clicked<F: Fn() + 'static>(&self, callback: F) {
         self.imp()
@@ -123,6 +98,7 @@ impl AkhConnectionListRow {
             .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Triggers the row's double-click activation path for tests.
     pub(crate) fn emit_double_clicked_for_test(&self) {
         self.emit_double_click_activation();

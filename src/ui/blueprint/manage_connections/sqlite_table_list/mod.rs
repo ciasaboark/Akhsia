@@ -15,6 +15,7 @@ mod imp {
     use super::*;
 
     /// Private GTK subclass backing the reusable SQLite table list widget.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
     #[template(
         file = "src/ui/blueprint/manage_connections/sqlite_table_list/sqlite_table_list.blp"
@@ -28,9 +29,9 @@ mod imp {
         pub empty_state_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub table_grid: TemplateChild<gtk::Grid>,
-        pub rows: RefCell<Vec<SqliteTableListRowV1>>,
-        pub total_table_count: Cell<usize>,
-        pub show_size_column: Cell<bool>,
+        pub(super) rows: RefCell<Vec<SqliteTableListRowV1>>,
+        pub(super) total_table_count: Cell<usize>,
+        pub(super) show_size_column: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -129,31 +130,31 @@ impl AkhSqliteTableList {
         self.clear_error_message();
     }
 
+    #[cfg(test)]
     /// Returns the heading label for tests.
     pub(crate) fn heading_label(&self) -> &gtk::Label {
         &self.imp().heading_label
     }
 
+    #[cfg(test)]
     /// Returns the error label for tests.
     pub(crate) fn error_label(&self) -> &gtk::Label {
         &self.imp().error_label
     }
 
-    /// Returns the empty-state label for tests.
-    pub(crate) fn empty_state_label(&self) -> &gtk::Label {
-        &self.imp().empty_state_label
-    }
-
+    #[cfg(test)]
     /// Returns the grid used to render the table rows for tests.
     pub(crate) fn table_grid(&self) -> &gtk::Grid {
         &self.imp().table_grid
     }
 
+    #[cfg(test)]
     /// Returns the currently displayed rows for tests.
     pub(crate) fn rows(&self) -> Vec<SqliteTableListRowV1> {
         self.imp().rows.borrow().clone()
     }
 
+    #[cfg(test)]
     /// Returns whether the table grid is showing the size column.
     pub(crate) fn shows_size_column(&self) -> bool {
         self.imp().show_size_column.get()
