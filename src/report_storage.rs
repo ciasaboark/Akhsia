@@ -213,7 +213,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| String::from("Report file is missing an integer format_version."))?;
 
-    match format_version {
+    let report = match format_version {
         1 => import_report_v1(raw_value)
             .map_err(|error| legacy_upgrade_error(path, format_version, error)),
         2 => import_report_v2(raw_value)
@@ -227,7 +227,21 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
-    }
+    }?;
+
+    // The schema token is represented by QueryPart::SelectedSchema, not by a
+    // user-entered prompt. Remove legacy definitions before exposing the report
+    // to the rest of the application so they cannot be shown or saved again.
+    let mut report = report;
+    remove_reserved_schema_prompts(&mut report);
+    Ok(report)
+}
+
+/// Removes legacy user prompts whose names are now reserved by the schema token.
+fn remove_reserved_schema_prompts(report: &mut ReportDefinition) {
+    report
+        .prompts
+        .retain(|prompt| !prompt.variable_name.eq_ignore_ascii_case("schema"));
 }
 
 /// Formats a legacy upgrade failure with the source file and starting version.
@@ -1016,8 +1030,8 @@ mod tests {
         AkhFileV5, CreatedWith, PersistedReportPreview, ReportBodyV5, StoredReportBodyImported,
         StoredReportBodyV2Imported, StoredReportV1Imported, StoredReportV2Imported,
         cleanup_unreferenced_attachments, import_report_v1, import_report_v2, import_report_v3,
-        import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3, save_report,
-        saved_layout_for_report,
+        import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3,
+        remove_reserved_schema_prompts, save_report, saved_layout_for_report,
     };
     use crate::akh_wrapper::read_unversioned_akh;
     use crate::state::{
@@ -1027,9 +1041,9 @@ mod tests {
         PromptDataType, PromptStringConfig, QueryColumnSourceV1, QueryPart, QueryTableColumnV1,
         QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
         ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportDefinition,
-        ReportLayout, ReportLayoutV5, ReportQuery, StrokeV1, TableLayoutV1, TextAlignmentV1,
-        TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
-        length_to_points,
+        ReportLayout, ReportLayoutV5, ReportPrompt, ReportQuery, StrokeV1, TableLayoutV1,
+        TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1,
+        TextStyleV1, length_to_points,
     };
 
     /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
@@ -1042,6 +1056,67 @@ mod tests {
             .expect("Saved report should be readable through the wrapper layer.");
         serde_json::from_slice(&wrapped.payload)
             .expect("The wrapped report payload should decode as JSON.")
+    }
+
+    /// Confirms opening cleanup removes only legacy prompts named schema.
+    #[test]
+    fn removes_reserved_schema_prompt_from_loaded_report() {
+        /*
+         * The schema token is now represented structurally in query_parts. A
+         * legacy prompt with that name must disappear from the in-memory copy,
+         * while ordinary report prompts remain available to the user.
+         */
+        let mut report = ReportDefinition {
+            title: String::from("Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: vec![
+                ReportPrompt {
+                    variable_name: String::from("schema"),
+                    prompt_message: String::from("Legacy schema"),
+                    help_text: None,
+                    data_type: PromptDataType::String(PromptStringConfig {
+                        default_value: None,
+                        min_length: None,
+                        max_length: None,
+                    }),
+                },
+                ReportPrompt {
+                    variable_name: String::from("customer_id"),
+                    prompt_message: String::from("Customer ID"),
+                    help_text: None,
+                    data_type: PromptDataType::String(PromptStringConfig {
+                        default_value: None,
+                        min_length: None,
+                        max_length: None,
+                    }),
+                },
+            ],
+        };
+
+        remove_reserved_schema_prompts(&mut report);
+
+        assert_eq!(
+            report
+                .prompts
+                .iter()
+                .map(|prompt| prompt.variable_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["customer_id"],
+            "Only the legacy reserved prompt should be removed during report loading."
+        );
     }
 
     /// Confirms legacy v1 reports default into the table renderer.

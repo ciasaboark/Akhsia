@@ -429,6 +429,9 @@ fn validate_prompt_inputs(
     if variable_name.is_empty() {
         return Some(String::from("Variable name is required."));
     }
+    if let Some(error) = reserved_prompt_name_error(variable_name) {
+        return Some(error);
+    }
     if existing_names.contains(&variable_name.to_lowercase()) {
         return Some(String::from(
             "Variable name must be unique for this report.",
@@ -479,8 +482,38 @@ fn validate_prompt_inputs(
     None
 }
 
+/// Returns the validation error for a prompt name reserved by the query editor.
+fn reserved_prompt_name_error(variable_name: &str) -> Option<String> {
+    variable_name
+        .eq_ignore_ascii_case("schema")
+        .then(|| String::from("'schema' is a reserved word"))
+}
+
 /// Converts empty strings into absent optional values.
 fn optional_trimmed_text(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserved_prompt_name_error;
+
+    /// Confirms the reserved schema name is rejected regardless of input casing.
+    #[test]
+    fn schema_is_a_reserved_prompt_name() {
+        /*
+         * Prompt names are case-insensitive for uniqueness, so the reserved
+         * name must follow the same rule instead of allowing Schema or SCHEMA.
+         */
+        assert_eq!(
+            reserved_prompt_name_error("schema").as_deref(),
+            Some("'schema' is a reserved word")
+        );
+        assert_eq!(
+            reserved_prompt_name_error("SCHEMA").as_deref(),
+            Some("'schema' is a reserved word")
+        );
+        assert!(reserved_prompt_name_error("customer_id").is_none());
+    }
 }

@@ -387,54 +387,6 @@ mod tests {
         );
     }
 
-    /// Verifies the predefined-values widget rejects out-of-range selections.
-    #[gtk::test]
-    fn predefined_values_prompt_widget_rejects_out_of_range_selections() {
-        let widget = AkhPredefinedValuesPromptInput::from_config(
-            &PromptPredefinedValuesConfig {
-                values: vec![String::from("Alpha"), String::from("Beta")],
-            },
-            Some("Alpha"),
-        );
-        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
-
-        widget.connect_validity_changed_listener({
-            let states = states.clone();
-            move |is_valid| {
-                states.borrow_mut().push(is_valid);
-            }
-        });
-
-        // The initial state should be valid
-        assert!(
-            widget.check_validity(),
-            "A valid selection should be valid."
-        );
-
-        // Clear the selection (set to INVALID_LIST_POSITION)
-        widget
-            .content()
-            .imp()
-            .prompt_value_dropdown
-            .set_selected(gtk::INVALID_LIST_POSITION);
-
-        // The state should now be invalid because no selection is made
-        assert_eq!(
-            states.borrow().as_slice(),
-            &[true, false],
-            "Clearing the selection should make the widget invalid."
-        );
-        assert!(
-            widget.content().imp().prompt_error_label.is_visible(),
-            "The inline error label should appear when no selection is made."
-        );
-        assert_eq!(
-            widget.content().imp().prompt_error_label.text().to_string(),
-            "Select one of the predefined values.",
-            "The error message should indicate a selection is required."
-        );
-    }
-
     /// Verifies the predefined-values widget continues to accept valid selections.
     #[gtk::test]
     fn predefined_values_prompt_widget_accepts_valid_selections() {

@@ -1485,19 +1485,17 @@ fn update_schema_prompt_completion_availability(
     connection_profiles: &[ConnectionProfile],
     connection_selector: &gtk::ComboBoxText,
 ) {
-    let has_enabled_schema = active_connection_name(connection_selector)
+    let connection_supports_schemas = active_connection_name(connection_selector)
         .and_then(|connection_name| {
             connection_profiles
                 .iter()
                 .find(|profile| profile.name == connection_name)
-                .map(|profile| {
-                    profile.supports_schemas && profile.schemas.iter().any(|schema| schema.enabled)
-                })
+                .map(|profile| profile.supports_schemas)
         })
         .unwrap_or(false);
     completion
         .schema_prompt_available
-        .replace(has_enabled_schema);
+        .replace(connection_supports_schemas);
 }
 
 /// Installs keyboard navigation for the SQL keyword completion popover.
