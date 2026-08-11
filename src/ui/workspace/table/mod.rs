@@ -905,11 +905,14 @@ fn apply_table_runtime_css(
     }
 
     for column_index in 0..column_count {
-        let header_position = column_index + 1;
+        let result_header_position = column_index + 1;
+        let result_header_position_with_corner = column_index + 2;
         css.push_str(&format!(
             "
-            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}),
-            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}) label {{
+            columnview.digital-first-view-runtime-style.header-offset-0.selected-header-column-{column_index} header button:nth-child({result_header_position}),
+            columnview.digital-first-view-runtime-style.header-offset-0.selected-header-column-{column_index} header button:nth-child({result_header_position}) label,
+            columnview.digital-first-view-runtime-style.header-offset-1.selected-header-column-{column_index} header button:nth-child({result_header_position_with_corner}),
+            columnview.digital-first-view-runtime-style.header-offset-1.selected-header-column-{column_index} header button:nth-child({result_header_position_with_corner}) label {{
                 background-image: none;
                 background-color: #006c66;
                 color: #ffffff;
