@@ -87,6 +87,11 @@ impl AkhErrorOverlayCard {
         card.set_widget_name("workspace-error-overlay-card");
         card.set_hexpand(true);
         card.set_vexpand(false);
+        // Keep the error text copyable while preventing decorative and explanatory
+        // text from appearing selected when the overlay receives focus.
+        card.imp().title_label.set_selectable(false);
+        card.imp().detail_label.set_selectable(true);
+        card.imp().explanation_label.set_selectable(false);
         card.imp()
             .on_cancel_clicked
             .replace(Some(Box::new(on_cancel_clicked)));
@@ -228,6 +233,15 @@ mod tests {
             card.explanation_text().as_deref(),
             Some("Use the footer buttons below to edit the query, manage prompts, or retry."),
             "The error card should show the optional explanation message when one is supplied."
+        );
+        assert!(
+            card.imp().detail_label.is_selectable(),
+            "The primary error message should remain selectable so users can copy it."
+        );
+        assert!(
+            !card.imp().title_label.is_selectable()
+                && !card.imp().explanation_label.is_selectable(),
+            "The error card title and explanation should not receive text-selection highlights."
         );
 
         card.cancel_button().emit_clicked();

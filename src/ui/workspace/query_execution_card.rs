@@ -35,7 +35,6 @@ pub(crate) fn build_query_execution_connection_row(
     label.set_halign(gtk::Align::Start);
     label.set_xalign(0.0);
     label.set_wrap(true);
-    label.set_selectable(true);
     row.append(&label);
 
     row.upcast()
@@ -67,7 +66,6 @@ pub(crate) fn build_query_execution_query_row(
     label.set_wrap(true);
     label.set_single_line_mode(true);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_selectable(true);
     row_shell.append(&label);
 
     row_shell.append(&build_query_execution_query_status_widget(&row.status));
