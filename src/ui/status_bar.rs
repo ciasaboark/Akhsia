@@ -9,7 +9,6 @@ use super::ShellCommand;
 /// Renders the active report connection controls and refresh summary footer.
 pub(crate) struct StatusBarComponent {
     state: AppState,
-    connection_choices: gtk::StringList,
     schema_choices: gtk::StringList,
     ignored_schema_selection: Option<String>,
 }
@@ -19,8 +18,6 @@ pub(crate) struct StatusBarComponent {
 pub(crate) enum StatusBarInput {
     /// Replaces the rendered status snapshot with the latest application state.
     SyncState(AppState),
-    /// Requests a temporary in-memory connection switch for the active report.
-    SelectConnection(Option<String>),
     /// Requests a temporary in-memory schema switch for the active report.
     SelectSchema(Option<String>),
     /// Requests a footer command such as connect or disconnect.
@@ -30,8 +27,6 @@ pub(crate) enum StatusBarInput {
 /// Reports status-bar driven events back to the shell.
 #[derive(Clone, Debug)]
 pub(crate) enum StatusBarOutput {
-    /// Requests that the active report use a different connection in memory.
-    SelectConnection(Option<String>),
     /// Requests that the active report use a different schema in memory.
     SelectSchema(Option<String>),
     /// Reports a footer command invocation.
@@ -54,16 +49,11 @@ impl SimpleComponent for StatusBarComponent {
             set_margin_bottom: 6,
             set_margin_top: 4,
 
-            #[name(connection_selector)]
-            gtk::DropDown {
-                set_model: Some(&model.connection_choices),
+            gtk::Label {
                 #[watch]
-                set_selected: connection_choice_index(&model.state),
-                #[watch]
-                set_sensitive: !model.state.connection_profiles.is_empty(),
-                connect_selected_notify[sender] => move |dropdown| {
-                    sender.input(StatusBarInput::SelectConnection(connection_name_from_dropdown(dropdown)));
-                },
+                set_label: &footer_connection_display_name(&model.state),
+                set_xalign: 0.0,
+                set_tooltip_text: footer_connection_tooltip(&model.state).as_deref(),
             },
 
             gtk::Image {
@@ -73,18 +63,6 @@ impl SimpleComponent for StatusBarComponent {
                 set_visible: model.state.footer_connection_name().is_some(),
                 #[watch]
                 set_tooltip_text: Some(&model.state.connection_status_text()),
-            },
-
-            #[name(schema_selector)]
-            gtk::DropDown {
-                set_model: Some(&model.schema_choices),
-                #[watch]
-                set_visible: model.state.footer_should_show_schema_selector(),
-                #[watch]
-                set_selected: schema_choice_index(&model.state),
-                connect_selected_notify[sender] => move |dropdown| {
-                    sender.input(StatusBarInput::SelectSchema(schema_name_from_dropdown(dropdown)));
-                },
             },
 
             gtk::Button {
@@ -120,6 +98,18 @@ impl SimpleComponent for StatusBarComponent {
                 },
             },
 
+            #[name(schema_selector)]
+            gtk::DropDown {
+                set_model: Some(&model.schema_choices),
+                #[watch]
+                set_visible: model.state.footer_should_show_schema_selector(),
+                #[watch]
+                set_selected: schema_choice_index(&model.state),
+                connect_selected_notify[sender] => move |dropdown| {
+                    sender.input(StatusBarInput::SelectSchema(schema_name_from_dropdown(dropdown)));
+                },
+            },
+
             gtk::Box {
                 set_hexpand: true,
             },
@@ -140,16 +130,12 @@ impl SimpleComponent for StatusBarComponent {
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let initial_labels = connection_choice_labels(&state);
-        let initial_label_refs: Vec<&str> = initial_labels.iter().map(String::as_str).collect();
-        let connection_choices = gtk::StringList::new(&initial_label_refs);
         let initial_schema_labels = schema_choice_labels(&state);
         let initial_schema_label_refs: Vec<&str> =
             initial_schema_labels.iter().map(String::as_str).collect();
         let schema_choices = gtk::StringList::new(&initial_schema_label_refs);
         let model = StatusBarComponent {
             state,
-            connection_choices,
             schema_choices,
             ignored_schema_selection: None,
         };
@@ -162,7 +148,6 @@ impl SimpleComponent for StatusBarComponent {
         match message {
             StatusBarInput::SyncState(state) => {
                 self.state = state;
-                sync_connection_choices(&self.connection_choices, &self.state);
                 if sync_schema_choices(&self.schema_choices, &self.state) {
                     /*
                      * Replacing the DropDown model can temporarily move GTK's
@@ -174,14 +159,6 @@ impl SimpleComponent for StatusBarComponent {
                     self.ignored_schema_selection =
                         schema_choice_labels(&self.state).into_iter().next();
                 }
-            }
-            StatusBarInput::SelectConnection(connection_name) => {
-                if self.state.footer_connection_name() == connection_name.as_deref() {
-                    return;
-                }
-                sender
-                    .output(StatusBarOutput::SelectConnection(connection_name))
-                    .expect("shell component should stay alive for status bar lifetime");
             }
             StatusBarInput::SelectSchema(schema_name) => {
                 if self.ignored_schema_selection.as_deref() == schema_name.as_deref()
@@ -207,54 +184,42 @@ impl SimpleComponent for StatusBarComponent {
     }
 }
 
-/// Returns the dropdown labels shown in the footer connection picker.
-fn connection_choice_labels(state: &AppState) -> Vec<String> {
-    let mut labels = vec![String::from("No Connection")];
-    labels.extend(state.available_connection_names());
+/// Maximum number of visible connection-name characters in the footer.
+const FOOTER_CONNECTION_NAME_MAX_CHARS: usize = 30;
 
-    if let Some(active_connection_name) = state.footer_connection_name()
-        && !labels.iter().any(|value| value == active_connection_name)
-    {
-        labels.push(active_connection_name.to_string());
-    }
-
-    labels
+/// Returns the connection name rendered in the footer, truncated when needed.
+fn footer_connection_display_name(state: &AppState) -> String {
+    state
+        .footer_connection_name()
+        .map(truncate_footer_connection_name)
+        .unwrap_or_else(|| String::from("No Connection"))
 }
 
-/// Synchronizes the dropdown model with the current connection list.
-fn sync_connection_choices(connection_choices: &gtk::StringList, state: &AppState) {
-    let labels = connection_choice_labels(state);
-    if string_list_matches(connection_choices, &labels) {
-        return;
-    }
+/// Returns the full connection name and description for the footer tooltip.
+fn footer_connection_tooltip(state: &AppState) -> Option<String> {
+    let name = state.footer_connection_name()?;
+    let description = state
+        .connection_profile_by_name(name)
+        .and_then(|profile| profile.description.as_deref())
+        .map(str::trim)
+        .filter(|description| !description.is_empty());
 
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    connection_choices.splice(0, connection_choices.n_items(), &label_refs);
+    Some(match description {
+        Some(description) => format!("{name} ({description})"),
+        None => name.to_string(),
+    })
 }
 
-/// Returns the dropdown index matching the active report connection.
-fn connection_choice_index(state: &AppState) -> u32 {
-    let Some(active_connection_name) = state.footer_connection_name() else {
-        return 0;
-    };
-
-    connection_choice_labels(state)
-        .iter()
-        .position(|connection_name| connection_name == active_connection_name)
-        .map(|index| index as u32)
-        .unwrap_or(0)
-}
-
-/// Converts the currently selected dropdown entry back into an optional connection name.
-fn connection_name_from_dropdown(dropdown: &gtk::DropDown) -> Option<String> {
-    let selected_item = dropdown.selected_item()?;
-    let string_object = selected_item.downcast::<gtk::StringObject>().ok()?;
-    let value = string_object.string();
-    if value.as_str() == "No Connection" {
-        None
-    } else {
-        Some(value.to_string())
+/// Truncates a connection name to the footer's maximum length, including the ellipsis.
+fn truncate_footer_connection_name(name: &str) -> String {
+    if name.chars().count() <= FOOTER_CONNECTION_NAME_MAX_CHARS {
+        return name.to_string();
     }
+
+    name.chars()
+        .take(FOOTER_CONNECTION_NAME_MAX_CHARS - 3)
+        .collect::<String>()
+        + "..."
 }
 
 /// Returns the dropdown labels shown in the footer schema picker.
@@ -336,4 +301,41 @@ fn should_show_disconnect_button(state: &AppState) -> bool {
         state.footer_connection_runtime_state(),
         Some(ConnectionRuntimeState::Connected | ConnectionRuntimeState::Connecting)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_footer_connection_name;
+
+    /// Confirms short names remain unchanged and do not need an ellipsis.
+    #[test]
+    fn footer_connection_name_keeps_names_at_or_below_the_limit() {
+        /*
+         * The footer should preserve names that fit within the fixed display
+         * budget so users do not lose characters unnecessarily.
+         */
+        assert_eq!(
+            truncate_footer_connection_name("Connection 123456789012345678"),
+            "Connection 123456789012345678"
+        );
+        assert_eq!(
+            truncate_footer_connection_name("123456789012345678901234567890"),
+            "123456789012345678901234567890"
+        );
+    }
+
+    /// Confirms long names are limited to 30 characters including the ellipsis.
+    #[test]
+    fn footer_connection_name_truncates_long_names_with_an_ellipsis() {
+        /*
+         * Keeping the ellipsis inside the 30-character budget makes the
+         * footer width predictable while the separate tooltip preserves the
+         * complete connection name for inspection.
+         */
+        let displayed = truncate_footer_connection_name(
+            "A connection name that is definitely longer than thirty characters",
+        );
+        assert_eq!(displayed, "A connection name that is d...");
+        assert_eq!(displayed.chars().count(), 30);
+    }
 }

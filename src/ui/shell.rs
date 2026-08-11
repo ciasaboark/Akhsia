@@ -201,13 +201,6 @@ impl SimpleComponent for ShellComponent {
                     .expect("app component should stay alive for shell lifetime");
             }
             ShellInput::StatusBar(output) => match output {
-                StatusBarOutput::SelectConnection(connection_name) => {
-                    sender
-                        .output(ShellOutput::Command(ShellCommand::SelectConnection(
-                            connection_name,
-                        )))
-                        .expect("app component should stay alive for shell lifetime");
-                }
                 StatusBarOutput::SelectSchema(schema_name) => {
                     sender
                         .output(ShellOutput::Command(ShellCommand::SelectSchema(

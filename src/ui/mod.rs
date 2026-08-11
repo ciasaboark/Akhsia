@@ -78,7 +78,6 @@ pub(crate) enum ShellCommand {
     About,
     ApplyZoomPercent(String),
     ActivateWindow(u64),
-    SelectConnection(Option<String>),
     SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
     CycleNextReport,

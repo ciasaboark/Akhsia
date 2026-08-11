@@ -2173,16 +2173,6 @@ impl AppModel {
                 self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
-            ShellCommand::SelectConnection(connection_name) => {
-                self.state.selected_connection_name = connection_name.clone();
-                let selected_schema =
-                    self.default_schema_for_connection(connection_name.as_deref());
-                if let Some(active_report) = self.state.active_report_mut() {
-                    active_report.active_connection_name = connection_name;
-                    active_report.active_schema_name = selected_schema;
-                }
-                self.sync_shell_state();
-            }
             ShellCommand::SelectSchema(schema_name) => {
                 let mut changed_report_id = None;
                 if let Some(active_report) = self.state.active_report_mut() {
@@ -2368,13 +2358,6 @@ impl AppModel {
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
         self.sync_accelerators();
-    }
-
-    /// Returns the best schema selection for one connection name.
-    fn default_schema_for_connection(&self, connection_name: Option<&str>) -> Option<String> {
-        let connection_name = connection_name?;
-        let profile = self.state.connection_profile_by_name(connection_name)?;
-        enabled_schema_names(profile).into_iter().next()
     }
 
     /// Resolves a saved schema name against the currently available connection schemas.
