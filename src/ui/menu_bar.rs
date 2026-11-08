@@ -619,13 +619,16 @@ fn build_menu_model(
     edit_menu: &gio::Menu,
 ) -> gio::Menu {
     let root = gio::Menu::new();
+    let report_menu = build_report_menu();
+    let connection_menu = build_database_menu();
+    let help_menu = build_help_menu();
     root.append_submenu(Some("_File"), file_menu);
     root.append_submenu(Some("_Edit"), edit_menu);
     root.append_submenu(Some("_View"), view_menu);
-    root.append_submenu(Some("_Report"), &build_report_menu());
-    root.append_submenu(Some("_Connection"), &build_database_menu());
+    root.append_submenu(Some("_Report"), &report_menu);
+    root.append_submenu(Some("_Connection"), &connection_menu);
     root.append_submenu(Some("_Window"), window_menu);
-    root.append_submenu(Some("_Help"), &build_help_menu());
+    root.append_submenu(Some("_Help"), &help_menu);
     root
 }
 
@@ -642,15 +645,18 @@ fn populate_file_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     append_menu_action_with_accel(&menu, "_Open", "menu.open", "<Primary>o");
     append_menu_action(&menu, "_Import", "menu.import");
     append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
-    menu.append_section(None, &gio::Menu::new());
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     append_menu_action_with_accel(&menu, "_Save", "menu.save", "<Primary>s");
     append_menu_action_with_accel(&menu, "Save _As", "menu.save-as", "<Primary><Shift>s");
     append_menu_action_with_accel(&menu, "_Export", "menu.export", "<Primary>e");
     if capabilities.supports_print {
-        menu.append_section(None, &gio::Menu::new());
+        let section = gio::Menu::new();
+        menu.append_section(None, &section);
         append_menu_action_with_accel(&menu, "_Print", "menu.print", "<Primary>p");
     }
-    menu.append_section(None, &gio::Menu::new());
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     append_menu_action(&menu, "E_xit", "menu.exit");
 }
 
@@ -670,25 +676,28 @@ fn build_edit_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
 /// Populates the Edit menu for the active renderer.
 fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     if capabilities.supports_formatting {
-        append_menu_action_with_accel(menu, "_Undo", "menu.undo", "<Primary>z");
-        append_menu_action_with_accel(menu, "_Redo", "menu.redo", "<Primary><Shift>z");
-        menu.append_section(None, &gio::Menu::new());
+        append_menu_action_with_accel(&menu, "_Undo", "menu.undo", "<Primary>z");
+        append_menu_action_with_accel(&menu, "_Redo", "menu.redo", "<Primary><Shift>z");
+        let section = gio::Menu::new();
+        menu.append_section(None, &section);
     }
     if capabilities.supports_cut {
-        append_menu_action_with_accel(menu, "Cu_t", "menu.cut", "<Primary>x");
+        append_menu_action_with_accel(&menu, "Cu_t", "menu.cut", "<Primary>x");
     }
     if capabilities.supports_copy {
-        append_menu_action_with_accel(menu, "_Copy", "menu.copy", "<Primary>c");
+        append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
     }
     if capabilities.supports_paste {
-        append_menu_action_with_accel(menu, "_Paste", "menu.paste", "<Primary>v");
+        append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");
     }
     if capabilities.supports_find {
-        menu.append_section(None, &gio::Menu::new());
-        append_menu_action_with_accel(menu, "_Find", "menu.find", "<Primary>f");
+        let section = gio::Menu::new();
+        menu.append_section(None, &section);
+        append_menu_action_with_accel(&menu, "_Find", "menu.find", "<Primary>f");
     }
-    menu.append_section(None, &gio::Menu::new());
-    append_menu_action_with_accel(menu, "_Preferences", "menu.preferences", "<Primary>comma");
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
+    append_menu_action_with_accel(&menu, "_Preferences", "menu.preferences", "<Primary>comma");
 }
 
 /// Rebuilds the Edit menu when the active renderer changes command availability.
@@ -706,14 +715,15 @@ fn build_view_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
 
 /// Populates the View menu based on the active renderer capabilities.
 fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
-    append_menu_radio(menu, "_Table Layout", "menu.table-layout");
-    append_menu_radio(menu, "_Page Layout", "menu.page-layout");
-    menu.append_section(None, &gio::Menu::new());
+    append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
+    append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     if capabilities.supports_zoom {
-        append_menu_action(menu, "_Zoom", "menu.zoom");
+        append_menu_action(&menu, "_Zoom", "menu.zoom");
     }
     if capabilities.supports_minimap {
-        append_menu_toggle(menu, "Show _Minimap", "menu.show-table-minimap");
+        append_menu_toggle(&menu, "Show _Minimap", "menu.show-table-minimap");
     }
 }
 
@@ -727,7 +737,8 @@ fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities
 fn build_report_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
-    menu.append_section(None, &gio::Menu::new());
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     append_menu_action_with_accel(&menu, "Edit _Report", "menu.edit-query", "<Primary>q");
     append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
     append_menu_action_with_accel(
@@ -744,7 +755,8 @@ fn build_report_menu() -> gio::Menu {
 fn build_database_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     append_menu_action(&menu, "_Manage Connections", "menu.manage-connections");
-    menu.append_section(None, &gio::Menu::new());
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     append_menu_action(&menu, "_Connect", "menu.connect");
     append_menu_action(&menu, "_Disconnect", "menu.disconnect");
     append_menu_action(&menu, "Connection _Info", "menu.connection-info");
@@ -767,7 +779,7 @@ fn rebuild_window_menu(
     menu.remove_all();
 
     if open_reports.is_empty() {
-        append_menu_action(menu, "No reports open", "menu.no-reports-open");
+        append_menu_action(&menu, "No reports open", "menu.no-reports-open");
         return;
     }
 
@@ -790,7 +802,8 @@ fn rebuild_window_menu(
 fn build_help_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     append_menu_action(&menu, "_Manual", "menu.manual");
-    menu.append_section(None, &gio::Menu::new());
+    let section = gio::Menu::new();
+    menu.append_section(None, &section);
     append_menu_action_with_accel(&menu, "_About Akhsia", "menu.about", "F1");
     menu
 }

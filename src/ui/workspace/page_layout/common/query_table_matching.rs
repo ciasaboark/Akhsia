@@ -68,41 +68,38 @@ pub(crate) fn match_query_column(
             return QueryColumnMatchV1::Matched { current_index: 0 };
         }
         QueryColumnSourceV1::Field { source_id, name } => {
-            if let Some(source_id) = source_id {
-                if let Some(current) = current_columns
+            if let Some(source_id) = source_id
+                && let Some(current) = current_columns
                     .iter()
                     .find(|current| current.source_id.as_deref() == Some(source_id.as_str()))
-                {
-                    return QueryColumnMatchV1::Matched {
-                        current_index: current.index,
-                    };
-                }
+            {
+                return QueryColumnMatchV1::Matched {
+                    current_index: current.index,
+                };
             }
 
             name
         }
     };
 
-    if let Some(last_seen_name) = column.last_seen_name.as_deref() {
-        if let Some(current) = current_columns
+    if let Some(last_seen_name) = column.last_seen_name.as_deref()
+        && let Some(current) = current_columns
             .iter()
             .find(|current| current.name == last_seen_name)
-        {
-            return QueryColumnMatchV1::Matched {
-                current_index: current.index,
-            };
-        }
+    {
+        return QueryColumnMatchV1::Matched {
+            current_index: current.index,
+        };
     }
 
-    if let Some(original_name) = column.original_name.as_deref() {
-        if let Some(current) = current_columns
+    if let Some(original_name) = column.original_name.as_deref()
+        && let Some(current) = current_columns
             .iter()
             .find(|current| current.name == original_name)
-        {
-            return QueryColumnMatchV1::Matched {
-                current_index: current.index,
-            };
-        }
+    {
+        return QueryColumnMatchV1::Matched {
+            current_index: current.index,
+        };
     }
 
     if let Some(current) = current_columns
@@ -114,16 +111,15 @@ pub(crate) fn match_query_column(
         };
     }
 
-    if let Some(last_seen_index) = column.last_seen_index {
-        if let Some(current) = current_columns.get(last_seen_index) {
-            // Index matching is the weakest fallback, so keep it conservative once saved
-            // type metadata is available in a later layout model.
-            if value_types_compatible(None, &current.value_type) {
-                return QueryColumnMatchV1::Matched {
-                    current_index: current.index,
-                };
-            }
-        }
+    if let Some(last_seen_index) = column.last_seen_index
+        && let Some(current) = current_columns.get(last_seen_index)
+        && value_types_compatible(None, &current.value_type)
+    {
+        // Index matching is the weakest fallback, so keep it conservative once saved
+        // type metadata is available in a later layout model.
+        return QueryColumnMatchV1::Matched {
+            current_index: current.index,
+        };
     }
 
     QueryColumnMatchV1::Missing

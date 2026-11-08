@@ -14,8 +14,8 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::common::query_table::{
     QUERY_TABLE_FOOTER_HEIGHT_POINTS, QUERY_TABLE_HEADER_HEIGHT_POINTS,
-    QUERY_TABLE_ROW_HEIGHT_POINTS, measure_query_table_column_widths,
-    paginate_query_table_columns, query_table_page_count, query_table_rows_for_page_slice,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, measure_query_table_column_widths, paginate_query_table_columns,
+    query_table_page_count, query_table_rows_for_page_slice,
 };
 use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
 use crate::ui::workspace::page_layout::common::text_layout::{

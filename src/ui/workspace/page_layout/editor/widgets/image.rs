@@ -29,7 +29,7 @@ pub(crate) fn build_image_frame_inspector(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<
-        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionState>,
     >,
     assets: Rc<RefCell<ReportAssetsV1>>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,

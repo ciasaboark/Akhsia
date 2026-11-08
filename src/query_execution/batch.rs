@@ -245,17 +245,22 @@ mod tests {
         assert_eq!(cloned.headline, batch.headline);
         assert_eq!(cloned.execution_token, batch.execution_token);
         assert_eq!(cloned.status_message, batch.status_message);
-        assert_eq!(cloned.connection_sections.len(), batch.connection_sections.len());
+        assert_eq!(
+            cloned.connection_sections.len(),
+            batch.connection_sections.len()
+        );
         assert_eq!(cloned.query_rows.len(), batch.query_rows.len());
         assert_eq!(
             cloned.connection_sections[0].connection_name,
             batch.connection_sections[0].connection_name
         );
-        assert_eq!(cloned.query_rows[0].query_name, batch.query_rows[0].query_name);
+        assert_eq!(
+            cloned.query_rows[0].query_name,
+            batch.query_rows[0].query_name
+        );
 
         assert_eq!(
-            DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION,
-            3,
+            DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, 3,
             "Default concurrency limit should be 3"
         );
     }

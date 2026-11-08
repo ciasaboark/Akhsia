@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::PromptTimeConfig;
 
@@ -89,7 +89,9 @@ impl AkhTimePromptInput {
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| optional_trimmed_text(config.default_value.as_deref().unwrap_or_default()))
+                .or_else(|| {
+                    optional_trimmed_text(config.default_value.as_deref().unwrap_or_default())
+                })
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -98,7 +100,10 @@ impl AkhTimePromptInput {
     }
 
     /// Constructs a new time prompt input widget with prompt metadata.
-    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+    pub(crate) fn from_prompt(
+        prompt: &crate::state::ReportPrompt,
+        current_value: Option<&str>,
+    ) -> Self {
         let config = match &prompt.data_type {
             crate::state::PromptDataType::Time(c) => c,
             _ => panic!("Expected Time prompt type"),
@@ -112,7 +117,11 @@ impl AkhTimePromptInput {
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // Set title and help text
-        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        input
+            .content
+            .imp()
+            .prompt_title_label
+            .set_text(&prompt.prompt_message);
         if let Some(help_text) = &prompt.help_text {
             input.content.imp().prompt_help_label.set_text(help_text);
             input.content.imp().prompt_help_label.set_visible(true);
@@ -122,7 +131,9 @@ impl AkhTimePromptInput {
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| optional_trimmed_text(config.default_value.as_deref().unwrap_or_default()))
+                .or_else(|| {
+                    optional_trimmed_text(config.default_value.as_deref().unwrap_or_default())
+                })
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -407,10 +418,7 @@ pub(super) fn validate_time_format(format: &str) -> Result<(), String> {
 }
 
 /// Parses a time according to the configured prompt time format.
-pub(super) fn parse_time_with_format(
-    value: &str,
-    format: &str,
-) -> Result<SelectedTime, String> {
+pub(super) fn parse_time_with_format(value: &str, format: &str) -> Result<SelectedTime, String> {
     let (tokens, uses_twelve_hour_time) = parse_time_format(format)?;
     let parsed = parse_time_tokens(&tokens, value, 0, 0, SelectedTime::default())
         .ok_or_else(|| format!("Time value must match the expected time format: {format}."))?;
@@ -583,8 +591,8 @@ fn parse_time_tokens(
                 )
             })
         }
-        TimeToken::Minute(length) => parse_time_field(value, value_index, *length).and_then(
-            |(minute, next)| {
+        TimeToken::Minute(length) => {
+            parse_time_field(value, value_index, *length).and_then(|(minute, next)| {
                 parse_time_tokens(
                     tokens,
                     value,
@@ -592,10 +600,10 @@ fn parse_time_tokens(
                     next,
                     SelectedTime { minute, ..parsed },
                 )
-            },
-        ),
-        TimeToken::Second(length) => parse_time_field(value, value_index, *length).and_then(
-            |(second, next)| {
+            })
+        }
+        TimeToken::Second(length) => {
+            parse_time_field(value, value_index, *length).and_then(|(second, next)| {
                 parse_time_tokens(
                     tokens,
                     value,
@@ -603,8 +611,8 @@ fn parse_time_tokens(
                     next,
                     SelectedTime { second, ..parsed },
                 )
-            },
-        ),
+            })
+        }
         TimeToken::AmPm(length) => {
             let end = value_index.checked_add(*length)?;
             let slice = value.get(value_index..end)?;
@@ -834,12 +842,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Time hour must be between 0 and 23.",
             "The error message should indicate the hour is out of range."
         );
@@ -865,10 +868,7 @@ mod tests {
         });
 
         // The initial state should be valid
-        assert!(
-            widget.check_validity(),
-            "A valid time should be valid."
-        );
+        assert!(widget.check_validity(), "A valid time should be valid.");
 
         // Test boundary values
         widget.set_text("23:59:59"); // Maximum valid time
@@ -879,7 +879,7 @@ mod tests {
     }
 }
 
- impl super::PromptWidgetValidity for AkhTimePromptInput {
+impl super::PromptWidgetValidity for AkhTimePromptInput {
     fn is_valid(&self) -> bool {
         self.check_validity()
     }

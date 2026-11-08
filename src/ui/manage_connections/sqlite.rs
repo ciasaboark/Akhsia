@@ -8,10 +8,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 
-use super::{
-    ConnectionFieldKind, ConnectionFieldTemplate, DialogFieldWidget,
-    should_exclude_connection_field_from_export, update_file_path_display,
-};
+use super::update_file_path_display;
 use crate::state::ConnectionProfile;
 
 /// Maximum number of SQLite tables to sample for the connection summaries.
@@ -53,89 +50,9 @@ pub(crate) struct SqliteTableSummary {
 }
 
 /// Returns whether the selected driver name should use the built-in SQLite path.
+#[cfg(test)]
 pub(super) fn is_sqlite_driver(driver_name: &str) -> bool {
     driver_name.to_ascii_lowercase().contains("sqlite")
-}
-
-/// Creates the SQLite database-file field template used by the editor.
-pub(super) fn file_path_field_template(
-    key: &str,
-    label: &str,
-    required: bool,
-) -> ConnectionFieldTemplate {
-    let exclude_from_export = should_exclude_connection_field_from_export(key);
-    ConnectionFieldTemplate {
-        key: key.to_string(),
-        label: label.to_string(),
-        required,
-        mask_in_ui: false,
-        exclude_from_export,
-        kind: ConnectionFieldKind::FilePath,
-    }
-}
-
-/// Attaches the SQLite file chooser row and validation summary to the editor grid.
-pub(super) fn attach_file_path_editor_row(
-    parent: &gtk::Window,
-    grid: &gtk::Grid,
-    row_index: i32,
-    template: ConnectionFieldTemplate,
-    previous_values: &std::collections::HashMap<String, String>,
-    field_widgets: &Rc<RefCell<Vec<DialogFieldWidget>>>,
-    on_changed: Option<Rc<dyn Fn()>>,
-) {
-    let value = Rc::new(RefCell::new(
-        previous_values
-            .get(template.key())
-            .cloned()
-            .unwrap_or_default(),
-    ));
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.set_hexpand(true);
-
-    let display = gtk::Label::new(None);
-    display.set_xalign(0.0);
-    display.set_hexpand(true);
-    display.set_selectable(true);
-    display.set_single_line_mode(true);
-    display.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    display.set_width_chars(56);
-    display.set_max_width_chars(56);
-    update_file_path_display(&display, &value.borrow());
-
-    let metadata = gtk::Label::new(None);
-    metadata.set_xalign(0.0);
-    metadata.set_wrap(true);
-    metadata.set_selectable(true);
-    update_metadata_label(&metadata, &value.borrow());
-
-    let browse_button = gtk::Button::with_label("Browse");
-    {
-        let parent = parent.clone();
-        let display = display.clone();
-        let metadata = metadata.clone();
-        let value = value.clone();
-        let on_changed = on_changed.clone();
-        browse_button.connect_clicked(move |_| {
-            show_file_picker(
-                &parent,
-                value.clone(),
-                display.clone(),
-                metadata.clone(),
-                on_changed.clone(),
-            );
-        });
-    }
-
-    let file_path_column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    row.append(&display);
-    row.append(&browse_button);
-    file_path_column.append(&row);
-    file_path_column.append(&metadata);
-    grid.attach(&file_path_column, 1, row_index, 1, 1);
-    field_widgets
-        .borrow_mut()
-        .push(DialogFieldWidget::FilePath { template, value });
 }
 
 /// Builds the SQLite detail section shown in the read-only connection inspector.
@@ -195,9 +112,9 @@ pub(crate) fn calculate_sqlite_header_size_state_for_path(
             SqliteHeaderSizeStateV1::Ready(human_readable_file_size(metadata.len()))
         }
         Ok(_) => SqliteHeaderSizeStateV1::Error(format!("{database_path} is not a file.")),
-        Err(error) => SqliteHeaderSizeStateV1::Error(format!(
-            "Unable to access {database_path}: {error}"
-        )),
+        Err(error) => {
+            SqliteHeaderSizeStateV1::Error(format!("Unable to access {database_path}: {error}"))
+        }
     }
 }
 

@@ -11,11 +11,11 @@ use std::sync::mpsc::{self, TryRecvError};
 
 use relm4::gtk::{self, glib, prelude::*};
 
-use crate::app_settings::ExportDialogSettings;
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
+use crate::app_settings::ExportDialogSettings;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
-use crate::ui::blueprint::export_dialog::{replace_tail_extension, AkhExportDialog};
+use crate::ui::blueprint::export_dialog::{AkhExportDialog, replace_tail_extension};
 
 /// Captures the export format and format-specific options selected by the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +55,8 @@ pub(crate) fn show_export_options_dialog(
     report_title: &str,
     _is_multi_query_report: bool,
     export_settings: ExportDialogSettings,
-    on_accept: impl Fn(
-        PathBuf,
-        ExportRequest,
-        ExportDialogSettings,
-        mpsc::Sender<Result<(), String>>,
-    ) + Clone
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    + Clone
     + 'static,
 ) {
     let dialog = AkhExportDialog::new();
@@ -88,32 +84,29 @@ pub(crate) fn show_export_options_dialog(
         let on_accept = on_accept.clone();
         let continue_export = build_export_continuation(&export_dialog, &parent, on_accept.clone());
 
-        dialog
-            .content()
-            .export_button()
-            .connect_clicked(move |_| {
-                let target = export_dialog.refresh_export_validation_state();
-                let export_settings = export_dialog.export_dialog_settings();
-                match target {
-                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path) => {
-                        continue_export(path, export_settings.clone());
-                    }
-                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
-                        path,
-                        _,
-                    ) => {
-                        let confirmed_path = path.clone();
-                        show_export_overwrite_prompt(&export_dialog, &parent, &path, {
-                            let continue_export = continue_export.clone();
-                            let export_settings = export_settings.clone();
-                            move || continue_export(confirmed_path.clone(), export_settings.clone())
-                        });
-                    }
-                    crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Invalid(_) => {
-                        return;
-                    }
+        dialog.content().export_button().connect_clicked(move |_| {
+            let target = export_dialog.refresh_export_validation_state();
+            let export_settings = export_dialog.export_dialog_settings();
+            match target {
+                crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Valid(path) => {
+                    continue_export(path, export_settings.clone());
                 }
-            });
+                crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Warning(
+                    path,
+                    _,
+                ) => {
+                    let confirmed_path = path.clone();
+                    show_export_overwrite_prompt(&export_dialog, &parent, &path, {
+                        let continue_export = continue_export.clone();
+                        let export_settings = export_settings.clone();
+                        move || continue_export(confirmed_path.clone(), export_settings.clone())
+                    });
+                }
+                crate::ui::blueprint::export_dialog::ExportTargetValidationOutcome::Invalid(_) => {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -121,33 +114,29 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(
-        PathBuf,
-        ExportRequest,
-        ExportDialogSettings,
-        mpsc::Sender<Result<(), String>>,
-    ) + Clone
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    + Clone
     + 'static,
 ) -> Rc<dyn Fn(PathBuf, ExportDialogSettings)> {
     let export_dialog = export_dialog.clone();
     let parent = parent.clone();
     let on_accept = on_accept.clone();
 
-    Rc::new(move |path: PathBuf, export_settings: ExportDialogSettings| {
-        let request = match build_export_request(&export_settings) {
-            Ok(request) => request,
-            Err(error) => {
-                show_export_error(&parent, Path::new(&path), &error);
-                return;
-            }
-        };
+    Rc::new(
+        move |path: PathBuf, export_settings: ExportDialogSettings| {
+            let request = match build_export_request(&export_settings) {
+                Ok(request) => request,
+                Err(error) => {
+                    show_export_error(&parent, Path::new(&path), &error);
+                    return;
+                }
+            };
 
-        let normalized_path = normalize_export_request_path(&path, &request);
-        let (result_sender, result_receiver) = mpsc::channel();
-        let result_dialog = export_dialog.clone();
-        let result_parent = parent.clone();
-        glib::idle_add_local(move || {
-            match result_receiver.try_recv() {
+            let normalized_path = normalize_export_request_path(&path, &request);
+            let (result_sender, result_receiver) = mpsc::channel();
+            let result_dialog = export_dialog.clone();
+            let result_parent = parent.clone();
+            glib::idle_add_local(move || match result_receiver.try_recv() {
                 Ok(result) => {
                     handle_export_result(
                         &result_dialog,
@@ -175,12 +164,12 @@ fn build_export_continuation(
                     );
                     glib::ControlFlow::Break
                 }
-            }
-        });
+            });
 
-        export_dialog.set_export_busy_state(true);
-        on_accept(path, request, export_settings, result_sender);
-    })
+            export_dialog.set_export_busy_state(true);
+            on_accept(path, request, export_settings, result_sender);
+        },
+    )
 }
 
 /// Shows the overwrite confirmation prompt for an existing export target.
@@ -338,8 +327,8 @@ pub(crate) fn normalize_export_request_path(path: &Path, request: &ExportRequest
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
@@ -382,10 +371,8 @@ mod tests {
     #[gtk::test]
     fn export_overwrite_prompt_is_modal_while_open() {
         let parent = gtk::Window::builder().build();
-        let dialog = build_export_overwrite_prompt(
-            Path::new("/tmp/akhsia-export-report.csv"),
-            || {},
-        );
+        let dialog =
+            build_export_overwrite_prompt(Path::new("/tmp/akhsia-export-report.csv"), || {});
 
         dialog.show_modal(&parent);
 
@@ -401,10 +388,8 @@ mod tests {
         let parent = gtk::Window::builder().build();
         let export_dialog = AkhExportDialog::new();
         export_dialog.show_modal(&parent);
-        let dialog = build_export_overwrite_prompt(
-            Path::new("/tmp/akhsia-export-report.csv"),
-            || {},
-        );
+        let dialog =
+            build_export_overwrite_prompt(Path::new("/tmp/akhsia-export-report.csv"), || {});
 
         dialog.show_modal(export_dialog.window());
 
@@ -530,7 +515,9 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&temp_dir).expect("busy-state tests should create a temp dir.");
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
 
@@ -608,7 +595,9 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&temp_dir).expect("busy-state tests should create a temp dir.");
-        dialog.content().set_folder_text(temp_dir.display().to_string());
+        dialog
+            .content()
+            .set_folder_text(temp_dir.display().to_string());
         dialog.content().set_filename_text("report.csv");
         let _ = dialog.refresh_export_validation_state();
         dialog.set_export_busy_state(true);

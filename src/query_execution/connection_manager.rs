@@ -327,10 +327,8 @@ impl ConnectionManager {
                                 .expect("connection batch queue mutex should not be poisoned");
                             queue.mark_open();
                         }
-                        connection_manager.pump_connection_batch_queue(
-                            connection_profile_for_gate,
-                            batch_queue,
-                        );
+                        connection_manager
+                            .pump_connection_batch_queue(connection_profile_for_gate, batch_queue);
                     }
                     Ok(Err(message)) => {
                         connection_manager.fail_connection_batch_queue(
@@ -556,14 +554,8 @@ impl ConnectionManager {
     ) {
         let connection_manager = self.clone();
         thread::spawn(move || {
-            connection_manager.execute_connection_batch_work_item(
-                &connection_profile,
-                &work_item,
-            );
-            connection_manager.finish_connection_batch_work_item(
-                connection_profile,
-                batch_queue,
-            );
+            connection_manager.execute_connection_batch_work_item(&connection_profile, &work_item);
+            connection_manager.finish_connection_batch_work_item(connection_profile, batch_queue);
         });
     }
 
@@ -951,20 +943,18 @@ impl StatefulBackend {
                 query_index,
             )
             .map_err(|error| format!("{error} ({target})")),
-            StatefulBackend::Odbc { connection } => {
-                odbc::execute_query_on_connection(
-                    connection
-                        .as_ref()
-                        .ok_or_else(|| String::from("ODBC connection is not established."))?,
-                    query,
-                    sender,
-                    report_id,
-                    execution_token,
-                    connection_name,
-                    query_index,
-                )
-                .map_err(|error| format!("{} ({target})", error.message))
-            }
+            StatefulBackend::Odbc { connection } => odbc::execute_query_on_connection(
+                connection
+                    .as_ref()
+                    .ok_or_else(|| String::from("ODBC connection is not established."))?,
+                query,
+                sender,
+                report_id,
+                execution_token,
+                connection_name,
+                query_index,
+            )
+            .map_err(|error| format!("{} ({target})", error.message)),
         }
     }
 
@@ -1273,7 +1263,13 @@ mod tests {
             1,
             "The second batch should keep one query queued after filling its own slots."
         );
-        assert!(matches!(warehouse_a.gate_state, ConnectionBatchGateStateV1::Open));
-        assert!(matches!(warehouse_b.gate_state, ConnectionBatchGateStateV1::Open));
+        assert!(matches!(
+            warehouse_a.gate_state,
+            ConnectionBatchGateStateV1::Open
+        ));
+        assert!(matches!(
+            warehouse_b.gate_state,
+            ConnectionBatchGateStateV1::Open
+        ));
     }
 }

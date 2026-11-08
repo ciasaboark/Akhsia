@@ -5,12 +5,13 @@
 //! preserves the existing schema management behavior from `schemas.rs` while
 //! moving the visible layout into a declarative template.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
-
-use crate::ui::manage_connections::schemas::{SchemaUiContext, rebuild_schema_list, SchemaListState, set_all_schema_entries_enabled, show_add_schema_dialog, refresh_found_schemas, refresh_parent_panes, set_schema_entry_enabled, delete_schema_entry, add_user_schema, should_auto_fetch_schemas};
+use crate::ui::manage_connections::schemas::{
+    SchemaListState, SchemaUiContext, rebuild_schema_list, refresh_found_schemas,
+    refresh_parent_panes, set_all_schema_entries_enabled, should_auto_fetch_schemas,
+    show_add_schema_dialog,
+};
 
 mod imp {
     use super::*;
@@ -36,7 +37,7 @@ mod imp {
         /// Connection profile id represented by this panel.
         pub profile_id: std::cell::Cell<Option<u64>>,
         /// Shared schema editing context.
-        pub context: std::cell::RefCell<Option<SchemaUiContext>>,
+        pub(crate) context: std::cell::RefCell<Option<SchemaUiContext>>,
     }
 
     #[glib::object_subclass]
@@ -110,7 +111,12 @@ impl AkhConnectionSchemaEditor {
                 set_all_schema_entries_enabled(profile_id.get().unwrap(), true, context_ref);
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                rebuild_schema_list(profile_id.get().unwrap(), list_box.upcast_ref::<gtk::Box>(), context_ref, SchemaListState::Ready);
+                rebuild_schema_list(
+                    profile_id.get().unwrap(),
+                    list_box.upcast_ref::<gtk::Box>(),
+                    context_ref,
+                    SchemaListState::Ready,
+                );
                 refresh_parent_panes(context_ref);
             });
         }
@@ -125,7 +131,12 @@ impl AkhConnectionSchemaEditor {
                 set_all_schema_entries_enabled(profile_id.get().unwrap(), false, context_ref);
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                rebuild_schema_list(profile_id.get().unwrap(), list_box.upcast_ref::<gtk::Box>(), context_ref, SchemaListState::Ready);
+                rebuild_schema_list(
+                    profile_id.get().unwrap(),
+                    list_box.upcast_ref::<gtk::Box>(),
+                    context_ref,
+                    SchemaListState::Ready,
+                );
                 refresh_parent_panes(context_ref);
             });
         }
@@ -137,7 +148,11 @@ impl AkhConnectionSchemaEditor {
             imp.add_button.connect_clicked(move |_| {
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
-                show_add_schema_dialog(profile_id.get().unwrap(), context_ref.clone(), list_box.clone());
+                show_add_schema_dialog(
+                    profile_id.get().unwrap(),
+                    context_ref.clone(),
+                    list_box.clone(),
+                );
             });
         }
 
@@ -206,39 +221,10 @@ impl AkhConnectionSchemaEditor {
         );
     }
 
+    #[cfg(test)]
     /// Returns the title label for testing.
     pub(crate) fn title_label(&self) -> String {
         self.imp().title_label.label().to_string()
-    }
-
-    /// Returns the select all button for testing.
-    pub(crate) fn select_all_button(&self) -> &gtk::Button {
-        &self.imp().select_all_button
-    }
-
-    /// Returns the select none button for testing.
-    pub(crate) fn select_none_button(&self) -> &gtk::Button {
-        &self.imp().select_none_button
-    }
-
-    /// Returns the refresh button for testing.
-    pub(crate) fn refresh_button(&self) -> &gtk::Button {
-        &self.imp().refresh_button
-    }
-
-    /// Returns the add button for testing.
-    pub(crate) fn add_button(&self) -> &gtk::Button {
-        &self.imp().add_button
-    }
-
-    /// Returns the list box for testing.
-    pub(crate) fn list_box(&self) -> &gtk::Box {
-        &self.imp().list_box
-    }
-
-    /// Returns the status label for testing.
-    pub(crate) fn status_label(&self) -> &gtk::Label {
-        &self.imp().status_label
     }
 }
 
@@ -251,25 +237,5 @@ mod tests {
         // Verify the widget struct can be built
         // This test doesn't require GTK initialization
         let _widget_type_name = AkhConnectionSchemaEditor::static_type();
-    }
-
-    #[test]
-    fn schema_editor_context_has_expected_fields() {
-        // Verify the SchemaUiContext has the expected fields
-        // This is a compile-time check - if the fields don't exist, this won't compile
-        fn check_fields(context: &SchemaUiContext) {
-            let _ = &context.window;
-            let _ = &context.connection_profiles;
-            let _ = &context.next_connection_id;
-            let _ = &context.on_changed;
-            let _ = &context.selected_connection_id;
-            let _ = &context.list_box;
-            let _ = &context.detail_panel;
-            let _ = &context.persist_immediately;
-        }
-
-        // This test just verifies the fields exist
-        // We can't actually create a SchemaUiContext without GTK, but the
-        // compile check is sufficient for this test
     }
 }

@@ -46,13 +46,13 @@ impl AppState {
             .unwrap_or("No Report Open")
     }
 
-    /// Returns the status-bar text for the current active report connection state.
+    /// Returns the short status text for the current footer connection state.
     pub(crate) fn connection_status_text(&self) -> String {
         let Some(connection_name) = self.footer_connection_name() else {
             return String::from("No Connection");
         };
         let runtime_state = self.runtime_state_for_connection_name(connection_name);
-        format!("{} ({})", connection_name, runtime_state.display_text())
+        runtime_state.display_text().to_string()
     }
 
     /// Returns the main window title based on the currently active report.
@@ -195,14 +195,6 @@ impl AppState {
             self.selected_connection_name = None;
         }
         self.connection_profiles = connection_profiles;
-    }
-
-    /// Returns the available connection names used by the status bar picker.
-    pub(crate) fn available_connection_names(&self) -> Vec<String> {
-        self.connection_profiles
-            .iter()
-            .map(|profile| profile.name.clone())
-            .collect()
     }
 
     /// Returns the current active report row count as footer text.

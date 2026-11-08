@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
@@ -36,13 +34,14 @@ pub(crate) fn show_page_size_conversion_warning<W: IsA<gtk::Widget>>(
     on_convert: impl Fn() + 'static,
     on_keep_current: impl Fn() + 'static,
 ) {
-    let Some(parent) = source_widget
+    if source_widget
         .root()
         .and_then(|root| root.downcast::<gtk::Window>().ok())
-    else {
+        .is_none()
+    {
         on_keep_current();
         return;
-    };
+    }
 
     let dialog = AkhAlertDialog::new()
         .with_title("Convert Page Layout")
@@ -70,13 +69,14 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
     on_convert: impl Fn() + 'static,
     on_keep_current: impl Fn() + 'static,
 ) {
-    let Some(parent) = source_widget
+    if source_widget
         .root()
         .and_then(|root| root.downcast::<gtk::Window>().ok())
-    else {
+        .is_none()
+    {
         on_keep_current();
         return;
-    };
+    }
 
     let dialog = AkhAlertDialog::new()
         .with_title("Convert Page Layout")
@@ -93,20 +93,6 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
         });
 
     dialog.present();
-}
-
-/// Builds one simple modal warning window with standard sizing.
-fn build_warning_window(parent: &gtk::Window, title: &str) -> gtk::Window {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(title)
-        .default_width(560)
-        .default_height(220)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    dialog
 }
 
 #[cfg(test)]

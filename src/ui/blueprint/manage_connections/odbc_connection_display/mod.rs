@@ -5,7 +5,7 @@
 //! existing manage-connections detail pane layout so the sidebar/content shell
 //! can later reuse the same summary without exposing edit controls.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::manage_connections::schemas;
@@ -15,7 +15,9 @@ mod imp {
 
     /// Private GTK subclass backing the Blueprint ODBC connection display widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/odbc_connection_display/odbc_connection_display.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/odbc_connection_display/odbc_connection_display.blp"
+    )]
     pub struct AkhOdbcConnectionDisplay {
         #[template_child]
         pub summary_list: TemplateChild<gtk::ListBox>,
@@ -74,12 +76,7 @@ impl AkhOdbcConnectionDisplay {
         let imp = self.imp();
         clear_container(imp.summary_list.upcast_ref());
 
-        append_detail_value_row(
-            imp.summary_list.upcast_ref(),
-            "Name",
-            &profile.name,
-            false,
-        );
+        append_detail_value_row(imp.summary_list.upcast_ref(), "Name", &profile.name, false);
 
         let description = profile.description.as_deref().unwrap_or("No description");
         append_detail_value_row(
@@ -106,17 +103,15 @@ impl AkhOdbcConnectionDisplay {
         }
 
         clear_container(imp.schema_summary_host.upcast_ref());
-        imp.schema_summary_host.append(&schemas::build_detail_section(profile));
+        imp.schema_summary_host
+            .append(&schemas::build_detail_section(profile));
     }
 
+    #[cfg(test)]
+    #[cfg(test)]
     /// Returns the summary list for testing.
     pub(crate) fn summary_list(&self) -> &gtk::ListBox {
         &self.imp().summary_list
-    }
-
-    /// Returns the schema summary host for testing.
-    pub(crate) fn schema_summary_host(&self) -> &gtk::Box {
-        &self.imp().schema_summary_host
     }
 }
 
@@ -128,12 +123,7 @@ fn clear_container(container: &gtk::Widget) {
 }
 
 /// Appends one read-only label/value row to the ODBC summary list.
-fn append_detail_value_row(
-    list: &gtk::ListBox,
-    label_text: &str,
-    value: &str,
-    is_secret: bool,
-) {
+fn append_detail_value_row(list: &gtk::ListBox, label_text: &str, value: &str, is_secret: bool) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_margin_top(8);
     row.set_margin_bottom(8);
@@ -170,16 +160,16 @@ fn append_detail_value_row(
 /// Returns whether an ODBC field should be masked in the read-only summary.
 fn field_is_secret(field: &ConnectionFieldValue) -> bool {
     let key = field.key.to_ascii_lowercase();
-    field.mask_in_ui
-        || key.contains("password")
-        || key.contains("secret")
-        || key.contains("token")
+    field.mask_in_ui || key.contains("password") || key.contains("secret") || key.contains("token")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
+    use crate::state::{
+        ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+        ConnectionType,
+    };
 
     fn sample_odbc_profile() -> ConnectionProfile {
         ConnectionProfile {
@@ -291,7 +281,9 @@ mod tests {
             "The structured ODBC summary should include the description label."
         );
         assert!(
-            label_texts.iter().any(|text| text == profile.driver_name.as_str()),
+            label_texts
+                .iter()
+                .any(|text| text == profile.driver_name.as_str()),
             "The structured ODBC summary should include the driver value."
         );
         assert!(

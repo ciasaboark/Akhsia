@@ -131,10 +131,11 @@ pub(crate) fn execute_query_on_connection(
         };
     }
 
-    let parameters = odbc_parameter_values(&query.params).map_err(|message| OdbcExecutionFailureV1 {
-        message,
-        failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
-    })?;
+    let parameters =
+        odbc_parameter_values(&query.params).map_err(|message| OdbcExecutionFailureV1 {
+            message,
+            failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+        })?;
     match connection.execute(&query.sql, parameters.as_slice()) {
         Ok(Some(cursor)) => read_result_set(
             cursor,
@@ -226,18 +227,14 @@ fn read_result_set(
 ) -> Result<usize, OdbcExecutionFailureV1> {
     let batch_size = 100;
     let max_cell_width = 4096;
-    let column_names = cursor
-        .column_names()
-        .map_err(odbc_failure_from_error)?;
+    let column_names = cursor.column_names().map_err(odbc_failure_from_error)?;
     let columns = column_names
         .into_iter()
         .map(|name| {
             name.map(|value| ResultColumn { name: value })
-                .map_err(|error| {
-                    OdbcExecutionFailureV1 {
-                        message: format!("Unable to decode a result column name from ODBC: {error}"),
-                        failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
-                    }
+                .map_err(|error| OdbcExecutionFailureV1 {
+                    message: format!("Unable to decode a result column name from ODBC: {error}"),
+                    failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -257,10 +254,7 @@ fn read_result_set(
         .map_err(odbc_failure_from_error)?;
     let mut rows_read = 0usize;
 
-    while let Some(batch) = row_set_cursor
-        .fetch()
-        .map_err(odbc_failure_from_error)?
-    {
+    while let Some(batch) = row_set_cursor.fetch().map_err(odbc_failure_from_error)? {
         let mut rows = Vec::with_capacity(batch.num_rows());
         for row_index in 0..batch.num_rows() {
             let mut values = Vec::with_capacity(batch.num_cols());

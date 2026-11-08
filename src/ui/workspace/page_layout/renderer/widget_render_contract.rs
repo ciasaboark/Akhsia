@@ -1,11 +1,8 @@
 //! Widget render contract and backend-neutral draw sink.
 
-use std::collections::VecDeque;
-
 use crate::state::{ImageFrameObjectV1, LengthV1, RectV1};
 
 use super::render_context::PageRenderContextV1;
-use super::render_target::PageRenderTargetV1;
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
 
 /// A widget that can be rendered using the shared render contract.
@@ -40,6 +37,7 @@ pub trait PageRenderDrawSinkV1 {
     /// # Arguments
     ///
     /// * `rect` - The clipping rectangle in page coordinates.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn set_clip_rect(&mut self, rect: RectV1);
 
     /// Draws a text string at the specified position.
@@ -84,12 +82,6 @@ pub trait PageRenderDrawSinkV1 {
     /// * `image` - The image frame object containing the image reference.
     /// * `rect` - The rectangle to draw the image in page coordinates.
     fn draw_image(&mut self, image: &ImageFrameObjectV1, rect: RectV1);
-
-    /// Returns the number of operations recorded.
-    ///
-    /// This is used by the shared renderer to collect operations into
-    /// the render result without exposing backend-specific types.
-    fn operation_count(&self) -> usize;
 }
 
 /// A recording draw sink that captures abstract draw calls for testing.
@@ -118,6 +110,7 @@ impl PageRenderDrawSinkRecordingV1 {
 }
 
 impl PageRenderDrawSinkV1 for PageRenderDrawSinkRecordingV1 {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn set_clip_rect(&mut self, rect: RectV1) {
         self.operations
             .push(PageRenderDrawOperationV1::ClipRect(rect));
@@ -159,16 +152,13 @@ impl PageRenderDrawSinkV1 for PageRenderDrawSinkRecordingV1 {
             rect,
         });
     }
-
-    fn operation_count(&self) -> usize {
-        self.operations.len()
-    }
 }
 
 /// One recorded draw operation from the recording sink.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRenderDrawOperationV1 {
     /// A clipping region was set.
+    #[cfg_attr(not(test), allow(dead_code))]
     ClipRect(RectV1),
     /// Text was drawn.
     Text {
@@ -206,12 +196,14 @@ pub enum PageRenderDrawOperationV1 {
 }
 
 /// A dummy widget for testing the render contract.
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub struct DummyWidgetV1 {
     /// The text to render.
     text: String,
 }
 
+#[cfg(test)]
 impl DummyWidgetV1 {
     /// Creates a new dummy widget with the specified text.
     pub fn new(text: impl Into<String>) -> Self {
@@ -219,6 +211,7 @@ impl DummyWidgetV1 {
     }
 }
 
+#[cfg(test)]
 impl PageRenderableWidgetV1 for DummyWidgetV1 {
     fn render(
         &self,
@@ -239,6 +232,7 @@ impl PageRenderableWidgetV1 for DummyWidgetV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
 
     #[test]
     fn page_render_widget_contract_accepts_backend_neutral_context() {

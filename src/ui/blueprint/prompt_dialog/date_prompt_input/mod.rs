@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{PromptDateConfig, PromptDateDefaultKind};
 
@@ -102,7 +102,10 @@ impl AkhDatePromptInput {
     }
 
     /// Constructs a new date prompt input widget with prompt metadata.
-    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+    pub(crate) fn from_prompt(
+        prompt: &crate::state::ReportPrompt,
+        current_value: Option<&str>,
+    ) -> Self {
         let config = match &prompt.data_type {
             crate::state::PromptDataType::Date(c) => c,
             _ => panic!("Expected Date prompt type"),
@@ -116,7 +119,11 @@ impl AkhDatePromptInput {
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // Set title and help text
-        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        input
+            .content
+            .imp()
+            .prompt_title_label
+            .set_text(&prompt.prompt_message);
         if let Some(help_text) = &prompt.help_text {
             input.content.imp().prompt_help_label.set_text(help_text);
             input.content.imp().prompt_help_label.set_visible(true);
@@ -300,7 +307,9 @@ pub(super) fn default_initial_value(config: &PromptDateConfig) -> Option<String>
         PromptDateDefaultKind::BeginningOfWeek => {
             resolve_beginning_of_week_date(reference, &config.date_format)
         }
-        PromptDateDefaultKind::EndOfWeek => resolve_end_of_week_date(reference, &config.date_format),
+        PromptDateDefaultKind::EndOfWeek => {
+            resolve_end_of_week_date(reference, &config.date_format)
+        }
         PromptDateDefaultKind::TypeIn => String::new(),
     })
 }
@@ -617,8 +626,8 @@ fn civil_from_days(days: i64) -> (i32, i32, i32) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
     let day_of_era = days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096)
-        / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let year = year_of_era + era * 400;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_prime = (5 * day_of_year + 2) / 153;
@@ -628,7 +637,7 @@ fn civil_from_days(days: i64) -> (i32, i32, i32) {
     (year as i32, month as i32, day as i32)
 }
 
- impl super::PromptWidgetValidity for AkhDatePromptInput {
+impl super::PromptWidgetValidity for AkhDatePromptInput {
     fn is_valid(&self) -> bool {
         self.check_validity()
     }
@@ -738,7 +747,8 @@ mod tests {
         );
 
         let calendar = widget.content().imp().prompt_calendar.clone();
-        calendar.select_day(&glib::DateTime::from_local(2026, 7, 4, 0, 0, 0.0).expect("valid date"));
+        calendar
+            .select_day(&glib::DateTime::from_local(2026, 7, 4, 0, 0, 0.0).expect("valid date"));
 
         assert_eq!(
             widget.raw_value(),
@@ -806,12 +816,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Date day is out of range.",
             "The error message should indicate the day is out of range."
         );
@@ -838,10 +843,7 @@ mod tests {
         });
 
         // The initial state should be valid
-        assert!(
-            widget.check_validity(),
-            "A valid date should be valid."
-        );
+        assert!(widget.check_validity(), "A valid date should be valid.");
 
         // Test leap year date
         widget.set_text("2024-02-29"); // Leap year - Feb 29 is valid

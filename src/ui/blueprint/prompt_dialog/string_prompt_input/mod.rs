@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::PromptStringConfig;
 
@@ -77,7 +77,7 @@ impl AkhStringPromptInput {
     /// Constructs a new string prompt input widget from the supplied config.
     pub(crate) fn from_config(config: &PromptStringConfig, current_value: Option<&str>) -> Self {
         let content = AkhStringPromptInputContent::new();
-        let         input = Self {
+        let input = Self {
             content,
             min_length: config.min_length,
             max_length: config.max_length,
@@ -85,13 +85,18 @@ impl AkhStringPromptInput {
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
-        input.set_text(current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()));
+        input.set_text(
+            current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()),
+        );
         input.install_internal_handlers();
         input
     }
 
     /// Constructs a new string prompt input widget with prompt metadata.
-    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+    pub(crate) fn from_prompt(
+        prompt: &crate::state::ReportPrompt,
+        current_value: Option<&str>,
+    ) -> Self {
         let config = match &prompt.data_type {
             crate::state::PromptDataType::String(c) => c,
             _ => panic!("Expected String prompt type"),
@@ -106,14 +111,20 @@ impl AkhStringPromptInput {
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // Set title and help text
-        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        input
+            .content
+            .imp()
+            .prompt_title_label
+            .set_text(&prompt.prompt_message);
         if let Some(help_text) = &prompt.help_text {
             input.content.imp().prompt_help_label.set_text(help_text);
             input.content.imp().prompt_help_label.set_visible(true);
         } else {
             input.content.imp().prompt_help_label.set_visible(false);
         }
-        input.set_text(current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()));
+        input.set_text(
+            current_value.unwrap_or_else(|| config.default_value.as_deref().unwrap_or_default()),
+        );
         input.install_internal_handlers();
         input
     }
@@ -243,7 +254,7 @@ impl AkhStringPromptInput {
     }
 }
 
- impl super::PromptWidgetValidity for AkhStringPromptInput {
+impl super::PromptWidgetValidity for AkhStringPromptInput {
     fn is_valid(&self) -> bool {
         self.check_validity()
     }
@@ -371,12 +382,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Value must be at least 3 characters long.",
             "The error message should mention the minimum length."
         );
@@ -413,12 +419,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Value must be no more than 5 characters long.",
             "The error message should mention the maximum length."
         );

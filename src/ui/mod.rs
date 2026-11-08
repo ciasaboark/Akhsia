@@ -1,6 +1,5 @@
 mod about_window;
 pub(crate) mod blueprint;
-mod blueprint_pipeline;
 mod blueprint_smoke_test;
 mod desktop_integration;
 mod error_dialog;
@@ -28,24 +27,22 @@ pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
 pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
+#[cfg(test)]
+pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
-    ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, compute_report_editor_query_diff,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
+    SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_new_report_dialog, unsafe_sql_statement_names,
 };
 pub(crate) use preferences_window::show_preferences_window;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
+pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
 pub(crate) use workspace::{
     ReportViewActionState, ReportViewCapabilities, WorkspaceHostComponent, WorkspaceInput,
     WorkspaceOutput, action_state_for_state, capabilities_for_state,
 };
-pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
-
-pub(crate) use blueprint_pipeline::init as init_blueprint_pipeline;
 
 /// Identifies shell actions that are already wired in the UI even when they are still stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +78,6 @@ pub(crate) enum ShellCommand {
     About,
     ApplyZoomPercent(String),
     ActivateWindow(u64),
-    SelectConnection(Option<String>),
     SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
     CycleNextReport,

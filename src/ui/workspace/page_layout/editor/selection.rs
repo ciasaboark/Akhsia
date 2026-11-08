@@ -73,13 +73,13 @@ impl SelectionScopeV1 {
 
 /// Stores the active selection set, anchor, and range scope for the page editor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SelectionStateV1 {
+pub(crate) struct SelectionState {
     selected_targets: Vec<SelectionTargetV1>,
     anchor: Option<SelectionTargetV1>,
     scope: Option<SelectionScopeV1>,
 }
 
-impl SelectionStateV1 {
+impl SelectionState {
     /// Creates an empty selection state.
     pub(crate) fn new() -> Self {
         Self::default()
@@ -97,12 +97,8 @@ impl SelectionStateV1 {
         &self.selected_targets
     }
 
-    /// Returns the current selection anchor.
-    pub(crate) fn anchor(&self) -> Option<&SelectionTargetV1> {
-        self.anchor.as_ref()
-    }
-
     /// Returns the current selection scope.
+    #[cfg(test)]
     pub(crate) fn scope(&self) -> Option<&SelectionScopeV1> {
         self.scope.as_ref()
     }
@@ -213,11 +209,13 @@ pub(crate) enum SelectionPropertyStateV1<T> {
 
 impl<T> SelectionPropertyStateV1<T> {
     /// Returns whether the property state represents mixed values.
+    #[cfg(test)]
     pub(crate) fn is_mixed(&self) -> bool {
         matches!(self, Self::Mixed)
     }
 
     /// Returns the exact value when the property is not mixed or unsupported.
+    #[cfg(test)]
     pub(crate) fn exact_value(&self) -> Option<&T> {
         match self {
             Self::Exact(value) => Some(value),
@@ -226,6 +224,7 @@ impl<T> SelectionPropertyStateV1<T> {
     }
 
     /// Returns the placeholder text for mixed values.
+    #[cfg(test)]
     pub(crate) fn placeholder_text(&self) -> Option<&'static str> {
         match self {
             Self::Mixed => Some("varies"),
@@ -256,6 +255,7 @@ impl<T: Clone + PartialEq> SelectionPropertyStateV1<T> {
 }
 
 /// Applies one typed value to every supported item in the collection.
+#[cfg(test)]
 pub(crate) fn apply_value_to_supported_items<T: Clone>(values: &mut [Option<T>], next: T) {
     for value in values.iter_mut() {
         if value.is_some() {
@@ -273,7 +273,7 @@ fn sub_component_group(component_id: &str) -> String {
 }
 
 /// Returns the currently selected widget IDs without duplicate values.
-pub(crate) fn selected_widget_ids(selection: &SelectionStateV1) -> Vec<String> {
+pub(crate) fn selected_widget_ids(selection: &SelectionState) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut widget_ids = Vec::new();
 
@@ -290,14 +290,14 @@ pub(crate) fn selected_widget_ids(selection: &SelectionStateV1) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        SelectionPropertyStateV1, SelectionScopeV1, SelectionStateV1, SelectionTargetV1,
+        SelectionPropertyStateV1, SelectionScopeV1, SelectionState, SelectionTargetV1,
         apply_value_to_supported_items,
     };
 
     /// Confirms ctrl-click toggles independent widget targets without disturbing the others.
     #[test]
     fn selection_model_ctrl_click_toggles_individual_items() {
-        let mut state = SelectionStateV1::new();
+        let mut state = SelectionState::new();
         let first = SelectionTargetV1::Widget {
             widget_id: "widget-1".to_string(),
         };
@@ -355,7 +355,7 @@ mod tests {
          * Top-level shift selection should ignore the nested query table rows
          * and only cover the widgets that live in the same top-level scope.
          */
-        let mut state = SelectionStateV1::new();
+        let mut state = SelectionState::new();
         state.replace(top_left.clone());
         state.extend(top_right.clone(), &ordered_targets);
         assert_eq!(
@@ -368,7 +368,7 @@ mod tests {
          * Sub-component shift selection should stay inside the sub-component
          * group that the last click established.
          */
-        let mut sub_state = SelectionStateV1::new();
+        let mut sub_state = SelectionState::new();
         sub_state.replace(header_one.clone());
         sub_state.extend(header_two.clone(), &ordered_targets);
         assert_eq!(sub_state.selected_targets(), &[header_one, header_two]);

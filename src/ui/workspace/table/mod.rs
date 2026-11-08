@@ -152,6 +152,7 @@ pub(super) fn build_result_widget(
     );
 
     column_view.append_column(&build_row_selector_column(
+        column_view.clone(),
         selected_elements.clone(),
         anchor.clone(),
         cell_bindings.clone(),
@@ -160,6 +161,7 @@ pub(super) fn build_result_widget(
 
     for (column_index, column) in query_result.columns.iter().enumerate() {
         let result_column = build_result_column(
+            column_view.clone(),
             column.name.as_str(),
             column_index,
             sampled_column_widths[column_index],
@@ -267,6 +269,7 @@ fn table_cell_display_text(cell: &ResultCell, null_display: NullDisplayMode) -> 
 
 /// Builds the virtualized row-selector column.
 fn build_row_selector_column(
+    column_view: gtk::ColumnView,
     selected_elements: Rc<RefCell<Vec<ReportSelection>>>,
     anchor: Rc<RefCell<Option<ReportSelection>>>,
     cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
@@ -277,6 +280,7 @@ fn build_row_selector_column(
     let setup_anchor = anchor.clone();
     let setup_cell_bindings = cell_bindings.clone();
     let setup_input_sender = input_sender.clone();
+    let setup_column_view = column_view.clone();
     factory.connect_setup(move |_, list_item| {
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         cell.set_width_request(ROW_SELECTOR_WIDTH_PX);
@@ -308,6 +312,7 @@ fn build_row_selector_column(
             setup_anchor.clone(),
             setup_cell_bindings.clone(),
             setup_input_sender.clone(),
+            setup_column_view.clone(),
         );
         list_item.set_child(Some(&cell));
     });
@@ -324,7 +329,7 @@ fn build_row_selector_column(
         set_selection_class(&cell, row_is_selected(&selection, row_index));
     });
 
-    let column = gtk::ColumnViewColumn::new(Some(""), Some(factory.clone()));
+    let column = gtk::ColumnViewColumn::new(Some("◢"), Some(factory.clone()));
     column.set_fixed_width(ROW_SELECTOR_WIDTH_PX);
     column.set_resizable(false);
     column.set_expand(false);
@@ -333,6 +338,7 @@ fn build_row_selector_column(
 
 /// Builds one virtualized `ColumnViewColumn` that preserves query-returned order.
 fn build_result_column(
+    column_view: gtk::ColumnView,
     title: &str,
     column_index: usize,
     fixed_width: i32,
@@ -346,6 +352,7 @@ fn build_result_column(
     let setup_anchor = anchor.clone();
     let setup_cell_bindings = cell_bindings.clone();
     let setup_input_sender = input_sender.clone();
+    let setup_column_view = column_view.clone();
     factory.connect_setup(move |_, list_item| {
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         cell.set_width_request(fixed_width);
@@ -380,6 +387,7 @@ fn build_result_column(
             setup_anchor.clone(),
             setup_cell_bindings.clone(),
             setup_input_sender.clone(),
+            setup_column_view.clone(),
         );
         list_item.set_child(Some(&cell));
     });
@@ -467,12 +475,18 @@ fn install_column_header_selection(
 
         let is_corner_click = x < f64::from(ROW_SELECTOR_WIDTH_PX);
         let modifiers = gesture.current_event_state();
+        if is_corner_click {
+            println!(
+                "table header gutter click: x={x:.1}, y={y:.1}, synthetic gutter column index=0"
+            );
+        }
         let next_selection = if is_corner_click {
             vec![next_select_all_target(&selected_elements.borrow())]
         } else {
             let Some(column) = column_from_view_x(x, &column_widths) else {
                 return;
             };
+            log_header_click(&header_column_view, x, y, column);
             let target = if y <= HEADER_GUTTER_HIT_HEIGHT_PX {
                 ReportSelection::Column { column }
             } else {
@@ -562,6 +576,7 @@ fn install_selection_click_handler<W, F>(
     anchor: Rc<RefCell<Option<ReportSelection>>>,
     cell_bindings: Rc<RefCell<Vec<TableCellBinding>>>,
     input_sender: relm4::Sender<WorkspaceInput>,
+    column_view: gtk::ColumnView,
 ) where
     W: IsA<gtk::Widget>,
     F: Fn() -> ReportSelection + 'static,
@@ -590,6 +605,7 @@ fn install_selection_click_handler<W, F>(
         }
         *selected_elements.borrow_mut() = next_selection.clone();
         refresh_table_selection_styles(&cell_bindings, &next_selection);
+        refresh_header_selection_styles(&column_view, &next_selection);
         input_sender.emit(WorkspaceInput::SelectReportElements(next_selection));
     });
     widget.add_controller(gesture);
@@ -623,16 +639,11 @@ fn set_selection_class<W: IsA<gtk::Widget>>(widget: &W, is_selected: bool) {
 
 /// Adds or removes per-column header selected styling on rendered header buttons.
 fn refresh_header_selection_styles(column_view: &gtk::ColumnView, selection: &[ReportSelection]) {
-    let buttons = collect_header_buttons(column_view);
     let result_column_count = column_view.columns().n_items().saturating_sub(1) as usize;
-    let has_corner_header = buttons.len() > result_column_count;
-    if has_corner_header {
-        column_view.remove_css_class("header-offset-0");
-        column_view.add_css_class("header-offset-1");
-    } else {
-        column_view.remove_css_class("header-offset-1");
-        column_view.add_css_class("header-offset-0");
-    }
+
+    // The first appended column is always the synthetic row-selector gutter.
+    column_view.remove_css_class("header-offset-0");
+    column_view.add_css_class("header-offset-1");
 
     let mut any_header_selected = false;
     for column_index in 0..result_column_count {
@@ -649,6 +660,25 @@ fn refresh_header_selection_styles(column_view: &gtk::ColumnView, selection: &[R
         column_view.add_css_class("headers-selected");
     } else {
         column_view.remove_css_class("headers-selected");
+    }
+}
+
+/// Logs the hit-test column and the currently discoverable header widgets.
+fn log_header_click(column_view: &gtk::ColumnView, x: f64, y: f64, column: usize) {
+    let buttons = collect_header_buttons(column_view);
+    let result_column_count = column_view.columns().n_items().saturating_sub(1) as usize;
+    let has_corner_header = true;
+    let gutter_offset = usize::from(has_corner_header);
+
+    println!(
+        "table header click: x={x:.1}, y={y:.1}, result column={column} (zero-based), result column count={result_column_count}, gutter header present={has_corner_header}"
+    );
+    for (header_index, button) in buttons.iter().enumerate() {
+        println!(
+            "  rendered header index={header_index}, mapped result column={:?}, text={:?}",
+            header_index.checked_sub(gutter_offset),
+            button.label()
+        );
     }
 }
 
@@ -905,11 +935,14 @@ fn apply_table_runtime_css(
     }
 
     for column_index in 0..column_count {
-        let header_position = column_index + 1;
+        let result_header_position = column_index + 1;
+        let result_header_position_with_corner = column_index + 2;
         css.push_str(&format!(
             "
-            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}),
-            columnview.digital-first-view-runtime-style.selected-header-column-{column_index} header button:nth-child({header_position}) label {{
+            columnview.digital-first-view-runtime-style.header-offset-0.selected-header-column-{column_index} header button:nth-child({result_header_position}),
+            columnview.digital-first-view-runtime-style.header-offset-0.selected-header-column-{column_index} header button:nth-child({result_header_position}) label,
+            columnview.digital-first-view-runtime-style.header-offset-1.selected-header-column-{column_index} header button:nth-child({result_header_position_with_corner}),
+            columnview.digital-first-view-runtime-style.header-offset-1.selected-header-column-{column_index} header button:nth-child({result_header_position_with_corner}) label {{
                 background-image: none;
                 background-color: #006c66;
                 color: #ffffff;

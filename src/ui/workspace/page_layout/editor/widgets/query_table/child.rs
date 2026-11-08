@@ -1,14 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk;
-use relm4::gtk::prelude::*;
-
 use crate::app_settings::TableTextStylePreference;
 use crate::state::{
     EditHistory, PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1,
 };
-use crate::ui::workspace::page_layout::editor::selection::{SelectionStateV1, SelectionTargetV1};
+use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::{PageEditorEdit, record_page_editor_edit};
 
 /// Identifies which nested query-table child type is selected.
@@ -49,9 +46,7 @@ where
     F: FnOnce(&mut QueryTableFrameObjectV1),
 {
     let mut objects = objects.borrow_mut();
-    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
-        return None;
-    };
+    let object = objects.iter_mut().find(|object| object.id == object_id)?;
     let page_id = object.page_id.clone();
     if let PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
         let before = query_table.clone();
@@ -97,16 +92,16 @@ pub(crate) fn set_query_table_frame_snapshot(
     query_table: QueryTableFrameObjectV1,
 ) {
     let mut objects = objects.borrow_mut();
-    if let Some(object) = objects.iter_mut().find(|object| object.id == object_id) {
-        if matches!(object.kind, PageObjectKindV1::QueryTable(_)) {
-            object.kind = PageObjectKindV1::QueryTable(query_table);
-        }
+    if let Some(object) = objects.iter_mut().find(|object| object.id == object_id)
+        && matches!(object.kind, PageObjectKindV1::QueryTable(_))
+    {
+        object.kind = PageObjectKindV1::QueryTable(query_table);
     }
 }
 
 /// Returns the selected child scope for one query table, if the selection is nested.
 pub(crate) fn query_table_child_selection(
-    selection_state: &SelectionStateV1,
+    selection_state: &SelectionState,
     widget_id: &str,
 ) -> Option<QueryTableChildSelectionV1> {
     let mut kind = None;
@@ -151,10 +146,10 @@ pub(crate) fn query_table_child_selection(
 }
 
 /// Returns the table column style preference for one query-table child type.
-fn query_table_column_style<'a>(
-    column: &'a QueryTableColumnV1,
+fn query_table_column_style(
+    column: &QueryTableColumnV1,
     kind: QueryTableChildKindV1,
-) -> &'a TableTextStylePreference {
+) -> &TableTextStylePreference {
     match kind {
         QueryTableChildKindV1::HeaderCell => &column.header_style,
         QueryTableChildKindV1::Column => &column.body_style,
@@ -162,10 +157,10 @@ fn query_table_column_style<'a>(
 }
 
 /// Returns the table column style preference for one query-table child type, mutably.
-fn query_table_column_style_mut<'a>(
-    column: &'a mut QueryTableColumnV1,
+fn query_table_column_style_mut(
+    column: &mut QueryTableColumnV1,
     kind: QueryTableChildKindV1,
-) -> &'a mut TableTextStylePreference {
+) -> &mut TableTextStylePreference {
     match kind {
         QueryTableChildKindV1::HeaderCell => &mut column.header_style,
         QueryTableChildKindV1::Column => &mut column.body_style,
@@ -286,14 +281,6 @@ pub(crate) fn update_query_table_child_labels(
             }
         },
     );
-}
-
-/// Builds the breadcrumb label shown for one query-table child type.
-pub(crate) fn query_table_child_breadcrumb_label(kind: &QueryTableChildKindV1) -> gtk::Label {
-    let label = gtk::Label::new(Some(kind.label()));
-    label.set_xalign(0.0);
-    label.add_css_class("heading");
-    label
 }
 
 /// Restores one hidden query-table column to the far right of the visible list.

@@ -1,7 +1,5 @@
 use crate::state::{QueryTableColumnV1, QueryTableObjectV1, ResultRow};
-use crate::ui::workspace::page_layout::common::query_table_defaults::{
-    DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
-};
+use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
 
 /// Height of the query-table header row in page points.
 pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
@@ -53,6 +51,7 @@ pub(crate) fn required_query_table_column_width(
 ///
 /// Returns one candidate list per visible column, in visible column order.
 /// Each candidate list starts with the column label, followed by visible cell values.
+#[cfg(test)]
 pub(crate) fn query_table_column_text_candidates(
     columns: &[QueryTableColumnV1],
     rows: &[ResultRow],
@@ -67,11 +66,11 @@ pub(crate) fn query_table_column_text_candidates(
 
         // Add visible cell values for this column
         for row in rows {
-            // Find the cell that maps to this column using last_seen_index
-            if let Some(index) = column.last_seen_index {
-                if let Some(cell) = row.values.get(index) {
-                    column_candidates.push(cell.text_or_null().to_string());
-                }
+            // Find the cell that maps to this column using last_seen_index.
+            if let Some(index) = column.last_seen_index
+                && let Some(cell) = row.values.get(index)
+            {
+                column_candidates.push(cell.text_or_null().to_string());
             }
         }
 
@@ -85,6 +84,7 @@ pub(crate) fn query_table_column_text_candidates(
 ///
 /// The helper uses `widest_text_and_width` to find the widest measured string in each column,
 /// then applies padding and minimum width rules using `required_query_table_column_width`.
+#[cfg(test)]
 pub(crate) fn query_table_column_widths<F>(
     columns: &[QueryTableColumnV1],
     rows: &[ResultRow],
@@ -163,15 +163,12 @@ where
 }
 
 /// Applies measured query-table widths back into the saved model.
-pub(crate) fn apply_query_table_column_widths(
-    table: &mut QueryTableObjectV1,
-    widths: Vec<f64>,
-) {
+pub(crate) fn apply_query_table_column_widths(table: &mut QueryTableObjectV1, widths: Vec<f64>) {
     for (column, width) in table
         .columns
         .iter_mut()
         .filter(|column| column.visible)
-        .zip(widths.into_iter())
+        .zip(widths)
     {
         column.width = width.max(1.0);
     }
@@ -236,6 +233,10 @@ pub(crate) fn query_table_total_page_count(
 }
 
 /// Returns the total width consumed by a column slice in page points.
+///
+/// This helper is test-only and keeps the page-slice assertions aligned with
+/// the same normalized column width logic used by the paginator.
+#[cfg(test)]
 pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
     columns
         .iter()
@@ -243,24 +244,12 @@ pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f
         .sum()
 }
 
-/// Returns one page slice from a paginated query-table column set.
-pub(crate) fn query_table_columns_for_page_slice<'a>(
-    columns: &'a [QueryTableColumnV1],
-    table_width_points: f64,
-    page_index: usize,
-) -> Vec<&'a QueryTableColumnV1> {
-    paginate_query_table_columns(columns, table_width_points)
-        .into_iter()
-        .nth(page_index)
-        .unwrap_or_default()
-}
-
 /// Returns the rows assigned to one vertical page slice.
-pub(crate) fn query_table_rows_for_page_slice<'a>(
-    rows: &'a [ResultRow],
+pub(crate) fn query_table_rows_for_page_slice(
+    rows: &[ResultRow],
     table_height_points: f64,
     page_index: usize,
-) -> Vec<&'a ResultRow> {
+) -> Vec<&ResultRow> {
     paginate_query_table_rows(rows, table_height_points)
         .into_iter()
         .nth(page_index)
@@ -268,10 +257,10 @@ pub(crate) fn query_table_rows_for_page_slice<'a>(
 }
 
 /// Slices visible query-table rows into the pages they fit on.
-pub(crate) fn paginate_query_table_rows<'a>(
-    rows: &'a [ResultRow],
+pub(crate) fn paginate_query_table_rows(
+    rows: &[ResultRow],
     table_height_points: f64,
-) -> Vec<Vec<&'a ResultRow>> {
+) -> Vec<Vec<&ResultRow>> {
     let rows_per_page = query_table_rows_per_page(table_height_points);
     if rows.is_empty() {
         return vec![Vec::new()];
@@ -306,6 +295,7 @@ fn normalized_column_width(column: &QueryTableColumnV1) -> f64 {
 /// This context is used by query-table widgets that can overflow
 /// across multiple physical page slices. It carries information about
 /// which horizontal and vertical slice is being rendered.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryTableSliceContextV1<'a> {
     /// Zero-based column slice index.
@@ -339,6 +329,7 @@ pub struct QueryTableSliceContextV1<'a> {
 ///
 /// Returns `Some(QueryTableSliceContextV1)` when the page index is valid,
 /// or `None` when the page index exceeds the available slice combinations.
+#[cfg(test)]
 pub fn query_table_slice_context_for_page_index<'a>(
     columns: &'a [QueryTableColumnV1],
     rows: &'a [ResultRow],
@@ -382,16 +373,13 @@ mod tests {
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
-        PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ResultCell, ResultColumn, ResultRow, TextFrameObjectV1, TextRunV1,
-        reconcile_query_table_columns, saved_query_table_column_from_current,
+        PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1, ReportAssetsV1,
+        ResultCell, ResultColumn, ResultRow, reconcile_query_table_columns,
+        saved_query_table_column_from_current,
     };
-    use crate::ui::workspace::page_layout::common::query_table_defaults::{
-        DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1, QueryTableTypographyV1,
-    };
-    use crate::ui::workspace::page_layout::renderer::render_plan::{
-        PageRenderPageRoleV1, PageRenderWidgetKindV1, derive_page_render_plan, render_plan_pages,
-    };
+    use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
+    use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
+    use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
     use relm4::gtk::pango;
 
     /// Confirms row pagination creates additional pages when the table is tall.
@@ -485,11 +473,13 @@ mod tests {
     /// Confirms preview and PDF output use the same query-table slices and page order.
     #[test]
     fn preview_and_pdf_use_the_same_query_table_page_slices() {
-        let mut layout = PageLayoutV1::default();
-        layout.page_definitions = vec![PageDefinitionV1::new_default(
-            "page-1".to_string(),
-            "Page 1".to_string(),
-        )];
+        let mut layout = PageLayoutV1 {
+            page_definitions: vec![PageDefinitionV1::new_default(
+                "page-1".to_string(),
+                "Page 1".to_string(),
+            )],
+            ..PageLayoutV1::default()
+        };
 
         let columns = vec![
             query_column("a", 120.0),

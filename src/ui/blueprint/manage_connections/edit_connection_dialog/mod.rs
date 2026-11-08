@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::odbc_connection_editor::AkhOdbcConnectionEditor;
@@ -30,7 +30,9 @@ mod imp {
 
     /// Private Blueprint-backed widget that renders the reusable edit-dialog content.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/edit_connection_dialog/edit_connection_dialog.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/edit_connection_dialog/edit_connection_dialog.blp"
+    )]
     pub struct AkhEditConnectionDialogContent {
         #[template_child]
         pub notebook_host: TemplateChild<gtk::Box>,
@@ -43,11 +45,11 @@ mod imp {
         /// Notebook shown in the dialog.
         pub notebook: RefCell<Option<gtk::Notebook>>,
         /// Currently active editor widget.
-        pub connection_editor: RefCell<Option<ConnectionEditorVariant>>,
+        pub(super) connection_editor: RefCell<Option<ConnectionEditorVariant>>,
         /// Schema editor shown in the tabbed shell.
         pub schema_editor: RefCell<Option<AkhConnectionSchemaEditor>>,
         /// Draft profile used by the schema editor.
-        pub schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
+        pub(super) schema_draft_profiles: RefCell<Option<Rc<RefCell<Vec<ConnectionProfile>>>>>,
         /// Profile id represented by the schema draft.
         pub schema_draft_profile_id: Cell<Option<u64>>,
     }
@@ -148,10 +150,15 @@ impl AkhEditConnectionDialogContent {
                 detail_panel: gtk::Box::new(gtk::Orientation::Vertical, 0),
                 persist_immediately: false,
             };
-            let schema_editor = AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
+            let schema_editor =
+                AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
             schema_page.append(&schema_editor);
             notebook.append_page(&schema_page, Some(&gtk::Label::new(Some("Schema"))));
-            (Some(schema_editor), Some(schema_draft_profiles), Some(schema_draft_profile_id))
+            (
+                Some(schema_editor),
+                Some(schema_draft_profiles),
+                Some(schema_draft_profile_id),
+            )
         } else {
             (None, None, None)
         };
@@ -166,6 +173,7 @@ impl AkhEditConnectionDialogContent {
         obj
     }
 
+    #[cfg(test)]
     /// Returns the notebook for testing.
     pub(crate) fn notebook(&self) -> gtk::Notebook {
         self.imp()
@@ -215,6 +223,7 @@ impl AkhEditConnectionDialogContent {
             })
     }
 
+    #[cfg(test)]
     /// Returns the schema editor widget.
     pub(crate) fn schema_editor(&self) -> Option<AkhConnectionSchemaEditor> {
         self.imp().schema_editor.borrow().as_ref().cloned()
@@ -231,20 +240,6 @@ impl AkhEditConnectionDialogContent {
             .iter()
             .find(|profile| profile.id == profile_id)
             .cloned()
-    }
-
-    /// Writes a validation message into the dialog status line.
-    pub(crate) fn set_status_text(&self, message: Option<&str>) {
-        match message {
-            Some(message) if !message.trim().is_empty() => {
-                self.status_label().set_label(message);
-                self.status_label().set_visible(true);
-            }
-            _ => {
-                self.status_label().set_label("");
-                self.status_label().set_visible(false);
-            }
-        }
     }
 
     /// Connects the cancel button to the supplied callback.
@@ -391,7 +386,8 @@ mod tests {
             .nth_page(Some(0))
             .expect("The first notebook page should exist.");
         assert_eq!(
-            notebook.tab_label_text(&connection_page)
+            notebook
+                .tab_label_text(&connection_page)
                 .expect("The first notebook tab should have a label."),
             "Connection",
             "The first notebook tab should be labeled Connection."
@@ -437,13 +433,15 @@ mod tests {
             .nth_page(Some(1))
             .expect("The second notebook page should exist.");
         assert_eq!(
-            notebook.tab_label_text(&connection_page)
+            notebook
+                .tab_label_text(&connection_page)
                 .expect("The first notebook tab should have a label."),
             "Connection",
             "The first notebook tab should be labeled Connection."
         );
         assert_eq!(
-            notebook.tab_label_text(&schema_page)
+            notebook
+                .tab_label_text(&schema_page)
                 .expect("The second notebook tab should have a label."),
             "Schema",
             "The second notebook tab should be labeled Schema."
@@ -453,10 +451,9 @@ mod tests {
             .content()
             .odbc_editor()
             .expect("ODBC profiles should render the ODBC editor widget.");
-        let schema_editor = dialog
-            .content()
-            .schema_editor()
-            .expect("The edit dialog should render the schema editor widget when schemas are supported.");
+        let schema_editor = dialog.content().schema_editor().expect(
+            "The edit dialog should render the schema editor widget when schemas are supported.",
+        );
         assert_eq!(
             odbc_editor.name_entry().text().as_str(),
             profile.name.as_str(),

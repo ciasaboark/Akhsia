@@ -32,11 +32,13 @@ impl PageRenderTargetV1 {
     }
 
     /// Returns `true` if this target is the primary slice (continuation index is zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_primary(&self) -> bool {
         self.continuation_index == 0
     }
 
     /// Returns `true` if this target is a continuation slice (continuation index is non-zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_continuation(&self) -> bool {
         self.continuation_index > 0
     }
@@ -774,16 +776,14 @@ mod tests {
             attachments: Default::default(),
             report_file_path: None,
             query_results_by_query_name: Default::default(),
-            pages: vec![
-                PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                },
-            ],
+            pages: vec![PageRenderPageV1 {
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                widgets: vec![],
+            }],
         };
 
         // Missing page ID

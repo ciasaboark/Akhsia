@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::app_settings::{ExportPanelSettings, ExportSettingValue};
 
@@ -29,7 +29,9 @@ pub(crate) mod imp {
 
     /// Private Blueprint-backed widget holding the XLSX configuration layout.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/export_dialog/xlsx_export_config_panel/xlsx_export_config_panel.blp")]
+    #[template(
+        file = "src/ui/blueprint/export_dialog/xlsx_export_config_panel/xlsx_export_config_panel.blp"
+    )]
     pub struct AkhXlsxExportConfigPanelContent {
         #[template_child]
         pub autofit_switch: TemplateChild<gtk::Switch>,
@@ -274,7 +276,10 @@ mod tests {
     fn xlsx_export_config_panel_defaults_to_enabled_switches() {
         let panel = AkhXlsxExportConfigPanel::new();
 
-        assert!(panel.autofit_enabled(), "Auto-fit should be enabled by default.");
+        assert!(
+            panel.autofit_enabled(),
+            "Auto-fit should be enabled by default."
+        );
         assert!(
             panel.formatting_enabled(),
             "Basic formatting should be enabled by default."

@@ -1,21 +1,25 @@
 //! Shared page renderer orchestration.
 
-use std::collections::HashMap;
-
-use crate::state::{ImageFrameObjectV1, LengthV1, PageSetupV1, RectV1, TextFrameObjectV1};
-
 use super::render_context::PageRenderContextV1;
-use super::render_result::{PageRenderResultV1, page_render_results_for_plan};
+use super::render_result::PageRenderResultV1;
 use super::render_target::PageRenderTargetV1;
-use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget, render_page_widget_with_legacy_fallback};
-use super::widget_render_contract::{
-    PageRenderDrawOperationV1, PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1,
+use super::widget_dispatch::{
+    PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget_with_legacy_fallback,
 };
-use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+use super::widget_render_contract::{PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
-    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetV1,
     page_render_widget_slice_context_for_widget,
 };
+
+#[cfg(test)]
+use super::widget_render_contract::PageRenderDrawOperationV1;
+#[cfg(test)]
+use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+#[cfg(test)]
+use crate::state::{LengthV1, RectV1, TextFrameObjectV1};
+#[cfg(test)]
+use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1;
 
 /// Resolves a page target to the matching derived page in the render plan.
 ///
@@ -152,7 +156,7 @@ fn render_widget(
         .map_err(|e| PageRenderError::new(e.to_string()))?;
 
     // Use the dispatch layer with fallback to legacy rendering
-    render_page_widget_with_legacy_fallback(registry, widget, &context, &slice_context, draw_sink)
+    render_page_widget_with_legacy_fallback(registry, widget, context, &slice_context, draw_sink)
 }
 
 #[cfg(test)]

@@ -7,8 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::adw::{self, prelude::*};
-use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::adw;
+use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::connection_details_action_bar::AkhConnectionDetailsActionBar;
@@ -24,8 +24,11 @@ mod imp {
     use super::*;
 
     /// Private Blueprint-backed widget that renders the reusable manage dialog shell.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/manage_connection_dialog/manage_connection_dialog.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/manage_connection_dialog/manage_connection_dialog.blp"
+    )]
     pub struct AkhManageConnectionDialogContent {
         #[template_child]
         pub split_view: TemplateChild<adw::NavigationSplitView>,
@@ -34,25 +37,25 @@ mod imp {
         #[template_child]
         pub content_host: TemplateChild<gtk::Box>,
         /// Saved connection profiles currently shown in the dialog.
-        pub connection_profiles: RefCell<Vec<ConnectionProfile>>,
+        pub(super) connection_profiles: RefCell<Vec<ConnectionProfile>>,
         /// Currently selected connection id, if any.
-        pub selected_connection_id: Cell<Option<u64>>,
+        pub(super) selected_connection_id: Cell<Option<u64>>,
         /// Next available connection id passed through for later action wiring.
-        pub next_connection_id: Cell<u64>,
+        pub(super) next_connection_id: Cell<u64>,
         /// Sidebar widget shown on the left side of the split view.
-        pub sidebar: RefCell<Option<AkhConnectionSidebar>>,
+        pub(super) sidebar: RefCell<Option<AkhConnectionSidebar>>,
         /// Callback invoked when the selected connection changes.
-        pub on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
+        pub(super) on_connection_selected: Rc<RefCell<Option<Box<dyn Fn(u64)>>>>,
         /// Callback for the export action button.
-        pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone action button.
-        pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for edit requests from the sidebar or footer.
-        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete action button.
-        pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Reusable footer action bar shown below the selected connection details.
-        pub details_action_bar: RefCell<Option<AkhConnectionDetailsActionBar>>,
+        pub(super) details_action_bar: RefCell<Option<AkhConnectionDetailsActionBar>>,
     }
 
     #[glib::object_subclass]
@@ -108,12 +111,17 @@ impl AkhManageConnectionDialogContent {
     ) -> Self {
         let obj: AkhManageConnectionDialogContent = glib::Object::new();
         let imp = obj.imp();
-        imp.connection_profiles.replace(connection_profiles.to_vec());
+        imp.connection_profiles
+            .replace(connection_profiles.to_vec());
         imp.selected_connection_id
-            .set(resolve_selected_connection_id(connection_profiles, selected_connection_id));
+            .set(resolve_selected_connection_id(
+                connection_profiles,
+                selected_connection_id,
+            ));
         imp.next_connection_id.set(next_connection_id);
 
-        let sidebar = AkhConnectionSidebar::new(connection_profiles, imp.selected_connection_id.get());
+        let sidebar =
+            AkhConnectionSidebar::new(connection_profiles, imp.selected_connection_id.get());
         let dialog = obj.clone();
         sidebar.connect_connection_selected(move |connection_id| {
             dialog.set_selected_connection_id(Some(connection_id));
@@ -138,14 +146,10 @@ impl AkhManageConnectionDialogContent {
         obj
     }
 
+    #[cfg(test)]
     /// Returns the split-view widget for testing.
     pub(crate) fn split_view(&self) -> &adw::NavigationSplitView {
         &self.imp().split_view
-    }
-
-    /// Returns the sidebar host box for testing.
-    pub(crate) fn sidebar_host(&self) -> &gtk::Box {
-        &self.imp().sidebar_host
     }
 
     /// Returns the content host box for testing.
@@ -174,39 +178,52 @@ impl AkhManageConnectionDialogContent {
 
     /// Connects connection row selection changes to the supplied callback.
     pub(crate) fn connect_connection_selected<F: Fn(u64) + 'static>(&self, callback: F) {
-        self.imp().on_connection_selected.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_connection_selected
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects edit requests from the sidebar and footer to the supplied callback.
     pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_edit_requested
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the clone action button to the supplied callback.
     pub(crate) fn connect_clone_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_clone_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_clone_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the delete action button to the supplied callback.
     pub(crate) fn connect_delete_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_delete_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_delete_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the export action button to the supplied callback.
     pub(crate) fn connect_export_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_export_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_export_clicked
+            .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the currently selected connection id, if any.
     pub(crate) fn selected_connection_id(&self) -> Option<u64> {
         self.imp().selected_connection_id.get()
     }
 
+    #[cfg(test)]
     /// Returns the next available connection id passed to the dialog.
     pub(crate) fn next_connection_id(&self) -> u64 {
         self.imp().next_connection_id.get()
     }
 
+    #[cfg(test)]
     /// Returns the edit button when the selected connection summary is visible.
     pub(crate) fn edit_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -216,6 +233,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.edit_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the clone button when the selected connection summary is visible.
     pub(crate) fn clone_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -225,6 +243,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.clone_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the delete button when the selected connection summary is visible.
     pub(crate) fn delete_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -234,6 +253,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.delete_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the export button when the selected connection summary is visible.
     pub(crate) fn export_button(&self) -> Option<gtk::Button> {
         self.imp()
@@ -243,6 +263,7 @@ impl AkhManageConnectionDialogContent {
             .map(|action_bar| action_bar.export_button().clone())
     }
 
+    #[cfg(test)]
     /// Returns the footer action bar when the selected connection summary is visible.
     pub(crate) fn details_action_bar(&self) -> Option<AkhConnectionDetailsActionBar> {
         self.imp().details_action_bar.borrow().as_ref().cloned()
@@ -264,7 +285,9 @@ impl AkhManageConnectionDialogContent {
 
     /// Updates the selected connection and refreshes the content pane.
     pub(crate) fn set_selected_connection_id(&self, selected_connection_id: Option<u64>) {
-        self.imp().selected_connection_id.set(selected_connection_id);
+        self.imp()
+            .selected_connection_id
+            .set(selected_connection_id);
         if let Some(sidebar) = self.sidebar() {
             sidebar.set_selected_connection_id(selected_connection_id);
         }
@@ -281,8 +304,12 @@ impl AkhManageConnectionDialogContent {
         match selected_profile {
             Some(profile) => {
                 match profile.connection_type {
-                    ConnectionType::Sqlite => content_host.append(&AkhSqliteConnectionDisplay::new(&profile)),
-                    ConnectionType::Odbc => content_host.append(&AkhOdbcConnectionDisplay::new(&profile)),
+                    ConnectionType::Sqlite => {
+                        content_host.append(&AkhSqliteConnectionDisplay::new(&profile))
+                    }
+                    ConnectionType::Odbc => {
+                        content_host.append(&AkhOdbcConnectionDisplay::new(&profile))
+                    }
                 }
 
                 let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -353,7 +380,9 @@ impl AkhManageConnectionDialogContent {
         self.imp()
             .selected_connection_id
             .get()
-            .and_then(|selected_connection_id| self.profile_for_connection_id(selected_connection_id))
+            .and_then(|selected_connection_id| {
+                self.profile_for_connection_id(selected_connection_id)
+            })
     }
 
     /// Returns the profile for the supplied connection id, if it exists.
@@ -478,13 +507,11 @@ fn resolve_selected_connection_id(
     connection_profiles: &[ConnectionProfile],
     selected_connection_id: Option<u64>,
 ) -> Option<u64> {
-    if let Some(selected_connection_id) = selected_connection_id
-        .filter(|selected_connection_id| {
-            connection_profiles
-                .iter()
-                .any(|profile| profile.id == *selected_connection_id)
-        })
-    {
+    if let Some(selected_connection_id) = selected_connection_id.filter(|selected_connection_id| {
+        connection_profiles
+            .iter()
+            .any(|profile| profile.id == *selected_connection_id)
+    }) {
         return Some(selected_connection_id);
     }
 
@@ -494,8 +521,11 @@ fn resolve_selected_connection_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{
+        ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+        ConnectionType,
+    };
     use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
-    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
     fn sample_connection_profiles() -> Vec<ConnectionProfile> {
         vec![

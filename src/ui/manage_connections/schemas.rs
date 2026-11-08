@@ -8,8 +8,6 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
-use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
-
 use crate::query_execution;
 use crate::state::{ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
@@ -33,23 +31,23 @@ pub enum SchemaListState {
 
 /// Carries the shared manage-connections state needed by the schema manager.
 #[derive(Clone)]
-pub struct SchemaUiContext {
+pub(crate) struct SchemaUiContext {
     /// Parent manage-connections window used for modal children.
-    pub window: gtk::Window,
+    pub(crate) window: gtk::Window,
     /// Mutable list of app connection profiles.
-    pub connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
+    pub(crate) connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
     /// Next available connection id, forwarded for full-pane refreshes.
-    pub next_connection_id: Rc<Cell<u64>>,
+    pub(crate) next_connection_id: Rc<Cell<u64>>,
     /// Callback used to notify the app when connection settings change.
-    pub on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
+    pub(crate) on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)>,
     /// Currently selected connection id.
-    pub selected_connection_id: Rc<RefCell<Option<u64>>>,
+    pub(crate) selected_connection_id: Rc<RefCell<Option<u64>>>,
     /// Left-side connection list container.
-    pub list_box: gtk::Box,
+    pub(crate) list_box: gtk::Box,
     /// Right-side connection detail container.
-    pub detail_panel: gtk::Box,
+    pub(crate) detail_panel: gtk::Box,
     /// Whether edits should be written to app settings immediately.
-    pub persist_immediately: bool,
+    pub(crate) persist_immediately: bool,
 }
 
 /// Builds the schemas detail section shown in the connection detail pane.
@@ -77,6 +75,7 @@ pub(crate) fn build_detail_section(profile: &ConnectionProfile) -> gtk::Box {
 }
 
 /// Returns whether a selected driver is known to support real schemas.
+#[cfg(test)]
 pub(super) fn driver_is_known_schema_capable(driver_name: &str) -> bool {
     if super::sqlite::is_sqlite_driver(driver_name) {
         return false;
@@ -136,16 +135,8 @@ fn compact_schema_summary(names: &[String], preview_limit: usize) -> String {
     summary
 }
 
-/// Builds the reusable schema manager panel for a connection profile.
-/// 
-/// This function returns a Blueprint-backed widget that contains the schema
-/// management UI. The Blueprint widget internally manages the schema panel.
-pub(super) fn build_manager_panel(profile_id: u64, context: SchemaUiContext) -> AkhConnectionSchemaEditor {
-    AkhConnectionSchemaEditor::new(profile_id, context)
-}
-
 /// Returns whether opening the manager should start the first schema discovery run.
-pub fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
+pub(crate) fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
     context
         .connection_profiles
         .borrow()
@@ -155,7 +146,7 @@ pub fn should_auto_fetch_schemas(profile_id: u64, context: &SchemaUiContext) -> 
 }
 
 /// Rebuilds the manager list from the current profile schema entries.
-pub fn rebuild_schema_list(
+pub(crate) fn rebuild_schema_list(
     profile_id: u64,
     list_box: &gtk::Box,
     context: &SchemaUiContext,
@@ -303,7 +294,11 @@ fn append_loading_state(list_box: &gtk::Box) {
 }
 
 /// Shows a small dialog for manually adding a schema name.
-pub fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_box: gtk::Box) {
+pub(crate) fn show_add_schema_dialog(
+    profile_id: u64,
+    context: SchemaUiContext,
+    list_box: gtk::Box,
+) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("Add Schema")
@@ -373,7 +368,7 @@ pub fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_bo
 }
 
 /// Adds a manually entered schema with enabled=true.
-pub fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext) {
+pub(crate) fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -390,7 +385,7 @@ pub fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiContext)
 }
 
 /// Removes a schema entry by its current profile-local index.
-pub fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &SchemaUiContext) {
+pub(crate) fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &SchemaUiContext) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -405,7 +400,7 @@ pub fn delete_schema_entry(profile_id: u64, schema_index: usize, context: &Schem
 }
 
 /// Updates one schema checkbox state.
-pub fn set_schema_entry_enabled(
+pub(crate) fn set_schema_entry_enabled(
     profile_id: u64,
     schema_index: usize,
     enabled: bool,
@@ -424,7 +419,11 @@ pub fn set_schema_entry_enabled(
 }
 
 /// Sets all schema checkboxes to the same state.
-pub fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &SchemaUiContext) {
+pub(crate) fn set_all_schema_entries_enabled(
+    profile_id: u64,
+    enabled: bool,
+    context: &SchemaUiContext,
+) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()
@@ -439,7 +438,7 @@ pub fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &
 }
 
 /// Starts schema discovery on a worker thread and applies results on the GTK thread.
-pub fn refresh_found_schemas(
+pub(crate) fn refresh_found_schemas(
     profile_id: u64,
     context: SchemaUiContext,
     list_box: gtk::Box,
@@ -560,7 +559,7 @@ fn mark_schema_refresh_attempted(profile_id: u64, context: &SchemaUiContext) {
 }
 
 /// Returns whether the profile currently has any discovered schema entries.
-pub fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
+pub(crate) fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
     context
         .connection_profiles
         .borrow()
@@ -575,7 +574,7 @@ pub fn has_found_schemas(profile_id: u64, context: &SchemaUiContext) -> bool {
 }
 
 /// Performs database-specific schema discovery for one profile.
-pub fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>, String> {
+pub(crate) fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>, String> {
     match profile.connection_type {
         ConnectionType::Sqlite => Ok(Vec::new()),
         ConnectionType::Odbc => query_execution::odbc::discover_schema_names(profile),
@@ -583,7 +582,7 @@ pub fn discover_schema_names(profile: &ConnectionProfile) -> Result<Vec<String>,
 }
 
 /// Replaces found schemas with the latest discovery results.
-pub fn apply_discovered_schemas(
+pub(crate) fn apply_discovered_schemas(
     profile_id: u64,
     mut schema_names: Vec<String>,
     context: &SchemaUiContext,
@@ -621,7 +620,7 @@ fn persist_and_notify(context: &SchemaUiContext) {
 }
 
 /// Rebuilds the parent manage-connections panes after schema changes.
-pub fn refresh_parent_panes(context: &SchemaUiContext) {
+pub(crate) fn refresh_parent_panes(context: &SchemaUiContext) {
     super::refresh_connections_ui(
         &context.list_box,
         &context.detail_panel,

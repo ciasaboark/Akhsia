@@ -19,9 +19,7 @@ use crate::app_settings::{ExportDialogSettings, PreferenceStore, PreferenceValue
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
-use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::export::{
-    CsvExportOptions,
     csv::export_query_result_to_csv,
     dialog::{ExportRequest, show_export_options_dialog},
     xlsx::{XlsxWorksheetExport, export_query_results_to_xlsx},
@@ -35,11 +33,11 @@ use crate::prompt_validation::{
     PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,
 };
 use crate::query_execution::{
-    ConnectionManager, ReportExecutionEvent, ReportExecutionUpdate, build_executable_query,
-    build_executable_query_for_query, initial_query_execution_order, refresh_query_execution_order,
-    QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
+    ConnectionManager, QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
     QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1, QueryExecutionQueryRowV1,
-    QueryExecutionQueryStatusV1,
+    QueryExecutionQueryStatusV1, ReportExecutionEvent, ReportExecutionUpdate,
+    build_executable_query, build_executable_query_for_query, initial_query_execution_order,
+    refresh_query_execution_order,
 };
 use crate::report_storage::{
     PersistedReportPreview, import_report, normalize_report_path, save_report,
@@ -47,24 +45,23 @@ use crate::report_storage::{
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPageSetReconciliationResultV1, QueryPart, QueryResult,
-    ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPreview,
-    ReportPrompt, ReportQuery, ReportSelection, PageLayoutV1, next_select_all_target,
-    selection_to_clipboard_text,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    next_select_all_target, selection_to_clipboard_text,
 };
-use crate::ui::workspace::page_layout::common::layout_adapter;
-use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::reconcile_query_page_sets;
+use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
+use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
-    ShellCommand, ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider,
-    action_state_for_state, show_about_window, show_desktop_integration_prompt,
-    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
-    show_manage_connections_window, show_manage_prompts_window, show_new_report_dialog,
-    show_preferences_window, show_prompt_runner_window, unsafe_sql_statement_names,
-    blueprint::discard_dialog::AkhDiscardDialog,
-    blueprint::error_dialog::AkhErrorDialog,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
+    ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
+    blueprint::discard_dialog::AkhDiscardDialog, blueprint::error_dialog::AkhErrorDialog,
+    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
+    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
+    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
+    show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
 /// Maximum number of worker events handled per GTK poll tick.
@@ -427,7 +424,7 @@ pub(crate) enum PostCloseAction {
 }
 
 /// Builds the prompt message for a single dirty report dialog.
-/// 
+///
 /// Returns text that includes the report title and appropriate wording based on
 /// whether the final action is closing the report or exiting the application.
 fn dirty_report_prompt_text(report_title: &str, final_action: &PostCloseAction) -> String {
@@ -462,26 +459,26 @@ enum UnsafeReportReason {
 #[cfg(test)]
 mod tests {
     use super::{
-        export_active_report_result,
-        dirty_report_prompt_text, execution_connection_name, missing_query_connection_for_report,
-        partition_report_execution_batches, spawn_export_worker, PostCloseAction,
-        report_definition_for_save, report_sql_text_for_review, unsafe_statement_names_for_report,
+        PostCloseAction, dirty_report_prompt_text, execution_connection_name,
+        export_active_report_result, missing_query_connection_for_report,
+        partition_report_execution_batches, report_definition_for_save, report_sql_text_for_review,
+        spawn_export_worker, unsafe_statement_names_for_report,
     };
-    use crate::export::dialog::ExportRequest;
     use crate::export::CsvExportOptions;
-    use crate::state::{
-        AppState, ConnectionProfile, ConnectionType, OpenReportState, QueryPart, QueryResult,
-        ResultCell, ResultColumn, ResultRow, ReportAssetsV1, ReportAttachmentsV1,
-        ReportDefinition, ReportLayout, ReportQuery,
-    };
+    use crate::export::dialog::ExportRequest;
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
-        QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1,
-        QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
+        QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1, QueryExecutionQueryRowV1,
+        QueryExecutionQueryStatusV1,
+    };
+    use crate::state::{
+        AppState, ConnectionProfile, ConnectionType, OpenReportState, QueryPart, QueryResult,
+        ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
+        ResultCell, ResultColumn, ResultRow,
     };
     use crate::ui::compute_report_editor_query_diff;
-    use std::fs;
     use std::collections::HashMap;
+    use std::fs;
     use std::path::PathBuf;
 
     /// Builds a minimal report with the supplied query list.
@@ -573,10 +570,7 @@ mod tests {
 
     /// Creates a unique temporary export directory for export-helper tests.
     fn create_temp_export_dir() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "akhsia-export-app-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let path = std::env::temp_dir().join(format!("akhsia-export-app-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).expect("export helper tests should be able to create temp dirs.");
         path
     }
@@ -1003,15 +997,7 @@ mod tests {
             connected_report_query("Beta", "select 2", "Warehouse A"),
             connected_report_query("Gamma", "select 3", "Warehouse B"),
         ]);
-        let open_report = OpenReportState::new(
-            1,
-            report,
-            None,
-            None,
-            None,
-            false,
-            HashMap::new(),
-        );
+        let open_report = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
 
         let (connection_order, pending_batches, batch_view_model) =
             partition_report_execution_batches(&open_report, 11, &[0, 1, 2]);
@@ -1086,9 +1072,9 @@ mod tests {
             .into_iter()
             .map(|(connection_name, mut queue)| {
                 if connection_name == "Warehouse A" {
-                    queue
-                        .pop_front()
-                        .expect("The first dispatched query should be removed from the pending queue.");
+                    queue.pop_front().expect(
+                        "The first dispatched query should be removed from the pending queue.",
+                    );
                 }
                 ((report.id, 11, connection_name), queue)
             })
@@ -1141,7 +1127,9 @@ mod tests {
             .query_rows
             .iter()
             .find(|row| row.connection_name == "Warehouse A" && row.query_name == "Beta")
-            .expect("The later query in the same batch should still be present in the popup state.");
+            .expect(
+                "The later query in the same batch should still be present in the popup state.",
+            );
         assert!(
             matches!(beta_row.status, QueryExecutionQueryStatusV1::Skipped),
             "The remainder of the failed batch should be skipped rather than retried."
@@ -1225,8 +1213,7 @@ mod tests {
 
         let batch_state = batch_state.expect("The batch popup state should still exist.");
         assert_eq!(
-            batch_state.status_message,
-            "Running queries...",
+            batch_state.status_message, "Running queries...",
             "The popup-wide status line should follow the latest execution phase."
         );
 
@@ -1236,12 +1223,14 @@ mod tests {
             .find(|section| section.connection_name == "Warehouse A")
             .expect("The matching connection section should still be present.");
         assert_eq!(
-            warehouse_a_section.status_text,
-            "Running queries...",
+            warehouse_a_section.status_text, "Running queries...",
             "The matching connection section should show the active phase text."
         );
         assert!(
-            matches!(warehouse_a_section.status, QueryExecutionConnectionStatusV1::Open),
+            matches!(
+                warehouse_a_section.status,
+                QueryExecutionConnectionStatusV1::Open
+            ),
             "The matching connection section should be marked open while work is still running."
         );
 
@@ -1251,12 +1240,14 @@ mod tests {
             .find(|section| section.connection_name == "Warehouse B")
             .expect("The unrelated connection section should still be present.");
         assert_eq!(
-            warehouse_b_section.status_text,
-            "Queued",
+            warehouse_b_section.status_text, "Queued",
             "Other connections in the popup should remain unchanged."
         );
         assert!(
-            matches!(warehouse_b_section.status, QueryExecutionConnectionStatusV1::Closed),
+            matches!(
+                warehouse_b_section.status,
+                QueryExecutionConnectionStatusV1::Closed
+            ),
             "Other connections in the popup should remain untouched."
         );
     }
@@ -1345,12 +1336,9 @@ mod tests {
     #[test]
     fn dirty_report_prompt_text_matches_close_and_exit_copy() {
         let report_title = "My Report";
-        
+
         // Test report-closing wording
-        let close_prompt = dirty_report_prompt_text(
-            report_title,
-            &PostCloseAction::CloseReport(1),
-        );
+        let close_prompt = dirty_report_prompt_text(report_title, &PostCloseAction::CloseReport(1));
         assert!(
             close_prompt.contains(report_title),
             "The prompt should include the report title."
@@ -1363,12 +1351,9 @@ mod tests {
             close_prompt.contains("Saving will preserve your changes before close the report"),
             "The prompt should include the full save + close message."
         );
-        
+
         // Test application-closing wording
-        let exit_prompt = dirty_report_prompt_text(
-            report_title,
-            &PostCloseAction::ExitApplication,
-        );
+        let exit_prompt = dirty_report_prompt_text(report_title, &PostCloseAction::ExitApplication);
         assert!(
             exit_prompt.contains(report_title),
             "The prompt should include the report title."
@@ -1590,7 +1575,12 @@ impl SimpleComponent for AppModel {
                 let _ = self
                     .preference_store
                     .set_export_dialog_settings(export_settings);
-                self.export_active_report_async(path, request, result_sender, sender.input_sender().clone());
+                self.export_active_report_async(
+                    path,
+                    request,
+                    result_sender,
+                    sender.input_sender().clone(),
+                );
             }
             AppInput::ExportReportFinished { path, result } => {
                 if result.is_ok() {
@@ -2183,16 +2173,6 @@ impl AppModel {
                 self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
-            ShellCommand::SelectConnection(connection_name) => {
-                self.state.selected_connection_name = connection_name.clone();
-                let selected_schema =
-                    self.default_schema_for_connection(connection_name.as_deref());
-                if let Some(active_report) = self.state.active_report_mut() {
-                    active_report.active_connection_name = connection_name;
-                    active_report.active_schema_name = selected_schema;
-                }
-                self.sync_shell_state();
-            }
             ShellCommand::SelectSchema(schema_name) => {
                 let mut changed_report_id = None;
                 if let Some(active_report) = self.state.active_report_mut() {
@@ -2378,13 +2358,6 @@ impl AppModel {
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
         self.sync_accelerators();
-    }
-
-    /// Returns the best schema selection for one connection name.
-    fn default_schema_for_connection(&self, connection_name: Option<&str>) -> Option<String> {
-        let connection_name = connection_name?;
-        let profile = self.state.connection_profile_by_name(connection_name)?;
-        enabled_schema_names(profile).into_iter().next()
     }
 
     /// Resolves a saved schema name against the currently available connection schemas.
@@ -2762,7 +2735,8 @@ impl AppModel {
             match &report.report.page_layout {
                 Some(layout) => {
                     // Convert the layout to page sets for reconciliation
-                    let query_names: Vec<String> = new_queries.iter().map(|q| q.name.clone()).collect();
+                    let query_names: Vec<String> =
+                        new_queries.iter().map(|q| q.name.clone()).collect();
                     let query_uuids: Vec<uuid::Uuid> =
                         new_queries.iter().map(|query| query.query_uuid).collect();
                     let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
@@ -3015,18 +2989,6 @@ impl AppModel {
         }
     }
 
-    /// Exports the active report using the configured export request.
-    fn export_active_report(&mut self, path: PathBuf, request: ExportRequest) -> Result<(), String> {
-        let path = normalize_export_request_path(&path, &request);
-        let result = export_active_report_result(&self.state, path.as_path(), &request);
-
-        if result.is_ok() {
-            self.remember_file_dialog_parent("files.last_export_dir", &path);
-        }
-
-        result
-    }
-
     /// Starts the export on a background worker so the GTK main loop stays responsive.
     fn export_active_report_async(
         &self,
@@ -3036,11 +2998,8 @@ impl AppModel {
         input_sender: relm4::Sender<AppInput>,
     ) {
         let normalized_path = normalize_export_request_path(&path, &request);
-        let worker_receiver = spawn_export_worker(
-            self.state.clone(),
-            normalized_path.clone(),
-            request.clone(),
-        );
+        let worker_receiver =
+            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone());
 
         glib::timeout_add_local(
             Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
@@ -3056,9 +3015,7 @@ impl AppModel {
                 }
                 Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
                 Err(TryRecvError::Disconnected) => {
-                    let result = Err(String::from(
-                        "The export operation did not complete.",
-                    ));
+                    let result = Err(String::from("The export operation did not complete."));
                     let _ = result_sender.send(result.clone());
                     input_sender.emit(AppInput::ExportReportFinished {
                         path: normalized_path.clone(),
@@ -3068,35 +3025,6 @@ impl AppModel {
                 }
             },
         );
-    }
-
-    /// Exports the current active result set to a CSV file.
-    fn export_active_report_as_csv(
-        &self,
-        path: PathBuf,
-        options: CsvExportOptions,
-    ) -> Result<(), String> {
-        let Some(query_result) = self
-            .state
-            .active_report()
-            .and_then(|report| report.active_query_result())
-        else {
-            return Err(String::from(
-                "No active query result is available to export.",
-            ));
-        };
-
-        export_query_result_to_csv(&path, query_result, &options)
-    }
-
-    /// Exports every loaded query result to an XLSX workbook.
-    fn export_active_report_as_xlsx(&self, path: PathBuf) -> Result<(), String> {
-        let Some(active_report) = self.state.active_report() else {
-            return Err(String::from("No active report is available to export."));
-        };
-
-        let worksheets = xlsx_worksheets_for_report(active_report)?;
-        export_query_results_to_xlsx(&path, &worksheets)
     }
 
     /// Begins the close flow for the currently active report.
@@ -3494,7 +3422,8 @@ impl AppModel {
             headline: String::from("Fetching Data"),
             detail: String::from("Preparing query batch"),
         };
-        self.state.loaded_reports[report_index].query_execution_batch_state = Some(batch_view_model);
+        self.state.loaded_reports[report_index].query_execution_batch_state =
+            Some(batch_view_model);
         self.sync_shell_state();
         self.sync_accelerators();
 
@@ -3911,15 +3840,13 @@ impl AppModel {
                 );
                 report.last_refreshed_at = Some(SystemTime::now());
                 self.inflight_query_indices.remove(&event_key);
-                if self
-                    .pending_execution_batches
-                    .iter()
-                    .any(|((existing_report_id, existing_token, _), pending)| {
+                if self.pending_execution_batches.iter().any(
+                    |((existing_report_id, existing_token, _), pending)| {
                         *existing_report_id == event.report_id
                             && *existing_token == event.execution_token
                             && !pending.is_empty()
-                    })
-                {
+                    },
+                ) {
                     update_batch_progress_status(
                         &mut report.query_execution_batch_state,
                         &event.connection_name,
@@ -4017,9 +3944,9 @@ impl AppModel {
                             ConnectionRuntimeState::Connected
                         }
                     };
-                    self.state.connection_runtime_states.insert(
-                        connection_name, runtime_state,
-                    );
+                    self.state
+                        .connection_runtime_states
+                        .insert(connection_name, runtime_state);
                 }
             }
             ReportExecutionUpdate::QueryCancelled => {
@@ -4113,10 +4040,12 @@ fn partition_report_execution_batches(
 
     for &query_index in execution_order {
         let connection_name = execution_connection_name_for_batch(report, query_index);
-        let connection_group_index = *connection_indices.entry(connection_name.clone()).or_insert_with(|| {
-            connection_groups.push((connection_name.clone(), Vec::new()));
-            connection_groups.len() - 1
-        });
+        let connection_group_index = *connection_indices
+            .entry(connection_name.clone())
+            .or_insert_with(|| {
+                connection_groups.push((connection_name.clone(), Vec::new()));
+                connection_groups.len() - 1
+            });
         connection_groups[connection_group_index]
             .1
             .push(query_index);
@@ -4162,17 +4091,15 @@ fn clear_pending_execution_batches(
     report_id: u64,
     execution_token: Option<u64>,
 ) {
-    pending_execution_batches
-        .retain(|(existing_report_id, existing_token, _), _| {
-            *existing_report_id != report_id
-                || execution_token.is_some_and(|token| *existing_token != token)
-        });
+    pending_execution_batches.retain(|(existing_report_id, existing_token, _), _| {
+        *existing_report_id != report_id
+            || execution_token.is_some_and(|token| *existing_token != token)
+    });
     if let Some(execution_token) = execution_token {
         pending_execution_connection_order.remove(&(report_id, execution_token));
     } else {
-        pending_execution_connection_order.retain(|(existing_report_id, _), _| {
-            *existing_report_id != report_id
-        });
+        pending_execution_connection_order
+            .retain(|(existing_report_id, _), _| *existing_report_id != report_id);
     }
     query_execution_batch_state.take();
 }
@@ -4265,11 +4192,13 @@ fn apply_batch_failure_policy_to_view_model(
     }
 
     let Some(batch_state) = query_execution_batch_state.as_mut() else {
-        return pending_execution_batches.iter().any(|((existing_report_id, existing_token, _), pending)| {
-            *existing_report_id == report_id
-                && *existing_token == execution_token
-                && !pending.is_empty()
-        });
+        return pending_execution_batches.iter().any(
+            |((existing_report_id, existing_token, _), pending)| {
+                *existing_report_id == report_id
+                    && *existing_token == execution_token
+                    && !pending.is_empty()
+            },
+        );
     };
 
     update_batch_failure_connection_section(batch_state, connection_name, failure_policy, message);
@@ -4281,9 +4210,13 @@ fn apply_batch_failure_policy_to_view_model(
         &remaining_query_names,
     );
 
-    pending_execution_batches.iter().any(|((existing_report_id, existing_token, _), pending)| {
-        *existing_report_id == report_id && *existing_token == execution_token && !pending.is_empty()
-    })
+    pending_execution_batches
+        .iter()
+        .any(|((existing_report_id, existing_token, _), pending)| {
+            *existing_report_id == report_id
+                && *existing_token == execution_token
+                && !pending.is_empty()
+        })
 }
 
 /// Marks one finished query row as succeeded in the popup view model.
@@ -4857,7 +4790,7 @@ fn current_import_timestamp() -> String {
 
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
-    parent: &gtk::ApplicationWindow,
+    _parent: &gtk::ApplicationWindow,
     query_name: &str,
     connection_name: &str,
     path: PathBuf,
@@ -5335,21 +5268,20 @@ fn show_dirty_report_dialog(
     input_sender: relm4::Sender<AppInput>,
 ) {
     use std::sync::Arc;
-    
-    let parent_for_closure = parent.clone();
+
     let parent_for_show = parent.clone();
     let report_title = report_title.to_string();
-    
+
     // Generate the prompt text before moving final_action into Arc
     let prompt_text = dirty_report_prompt_text(&report_title, &final_action);
-    
+
     let input_sender_cancel = Arc::new(input_sender.clone());
     let input_sender_discard = Arc::new(input_sender.clone());
     let input_sender_save = Arc::new(input_sender);
     let final_action_cancel = Arc::new(final_action.clone());
     let final_action_discard = Arc::new(final_action.clone());
     let final_action_save = Arc::new(final_action);
-    
+
     AkhDiscardDialog::new(prompt_text)
         .with_title("Unsaved Changes")
         .with_cancel_label("Cancel")
@@ -5391,20 +5323,19 @@ fn show_dirty_reports_exit_dialog(
     input_sender: relm4::Sender<AppInput>,
 ) {
     use std::sync::Arc;
-    
-    let parent_for_closure = parent.clone();
+
     let parent_for_show = parent.clone();
     let input_sender_cancel = Arc::new(input_sender.clone());
     let input_sender_discard = Arc::new(input_sender.clone());
     let input_sender_save = Arc::new(input_sender);
-    
+
     // Build the list of report titles for the description
     let report_list: String = report_titles
         .iter()
         .map(|title| format!("• {title}"))
         .collect::<Vec<_>>()
         .join("\n");
-    
+
     AkhDiscardDialog::new("")
         .with_title("Unsaved Changes")
         .with_description(&report_list)

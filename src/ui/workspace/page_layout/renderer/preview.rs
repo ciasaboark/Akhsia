@@ -6,9 +6,8 @@ use crate::image_support::{
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
-    PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextAlignmentV1,
-    TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1,
-    length_to_points,
+    PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
+    TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
@@ -29,13 +28,15 @@ use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render
 use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
-    clear_legacy_render_date_texts, install_legacy_render_date_texts,
-    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1,
+    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1, clear_legacy_render_date_texts,
+    install_legacy_render_date_texts,
 };
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
-use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
-use uuid::Uuid;
 use pangocairo::functions as pangocairo;
+use uuid::Uuid;
+
+#[cfg(test)]
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
@@ -128,7 +129,7 @@ pub(crate) fn render_page_thumbnail_result(
     let query_results = [request.query_result.as_ref()];
     let plan = derive_page_render_plan(
         request.report_title.as_str(),
-        &[request.query_name.clone()],
+        std::slice::from_ref(&request.query_name),
         &request.page_layout,
         &request.assets,
         &request.attachments,
@@ -172,9 +173,9 @@ fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDate
             continue;
         };
 
-        current_date_texts_by_format.entry(current_date.format.clone()).or_insert_with(|| {
-            legacy_current_date_text_for_gtk(&current_date.format)
-        });
+        current_date_texts_by_format
+            .entry(current_date.format.clone())
+            .or_insert_with(|| legacy_current_date_text_for_gtk(&current_date.format));
     }
 
     LegacyRenderDateTextsV1 {
@@ -211,9 +212,8 @@ pub(crate) fn render_page_result_to_thumbnail_bitmap(
     let pango_context = pango::Context::new();
     let pdf_bytes = render_page_result_to_pdf_bytes(result, &pango_context)
         .map_err(|error| format!("{error:?}"))?;
-    let pdfium = Pdfium::new(
-        Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?,
-    );
+    let pdfium =
+        Pdfium::new(Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?);
     let document = pdfium
         .load_pdf_from_byte_vec(pdf_bytes, None)
         .map_err(|error| format!("{error:?}"))?;
@@ -265,6 +265,8 @@ pub(crate) fn thumbnail_bitmap_to_widget(bitmap: ThumbnailBitmapV1) -> gtk::Widg
 }
 
 /// Builds a preview widget from one shared render result.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn render_page_result_to_preview_widget(result: &PageRenderResultV1) -> gtk::Widget {
     let (page_width, page_height) = page_size_points(
         &result.page_setup,
@@ -398,6 +400,8 @@ fn draw_page_set(
 }
 
 /// Replays one shared render result into the supplied Cairo context.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn render_page_result_to_preview_cairo(
     context: &gtk::cairo::Context,
     result: &PageRenderResultV1,
@@ -413,19 +417,20 @@ pub(crate) fn render_page_result_to_preview_cairo(
 }
 
 /// Applies the result page background color, or white if none is configured.
+#[cfg(test)]
 fn draw_page_result_background(
     context: &gtk::cairo::Context,
     page_setup: &crate::state::PageSetupV1,
     page_width: f64,
     page_height: f64,
 ) {
-    if let Some(color) = &page_setup.background_color {
-        if let Some((red, green, blue, _alpha)) = parse_hex_color(color) {
-            context.set_source_rgb(red, green, blue);
-            context.rectangle(0.0, 0.0, page_width, page_height);
-            let _ = context.fill();
-            return;
-        }
+    if let Some(color) = &page_setup.background_color
+        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+    {
+        context.set_source_rgb(red, green, blue);
+        context.rectangle(0.0, 0.0, page_width, page_height);
+        let _ = context.fill();
+        return;
     }
 
     context.set_source_rgb(1.0, 1.0, 1.0);
@@ -434,6 +439,7 @@ fn draw_page_result_background(
 }
 
 /// Draws the result page border.
+#[cfg(test)]
 fn draw_page_result_border(context: &gtk::cairo::Context, page_width: f64, page_height: f64) {
     context.set_source_rgb(0.72, 0.72, 0.72);
     context.rectangle(0.0, 0.0, page_width, page_height);
@@ -441,6 +447,7 @@ fn draw_page_result_border(context: &gtk::cairo::Context, page_width: f64, page_
 }
 
 /// Draws the result page label in the upper-left corner.
+#[cfg(test)]
 fn draw_page_result_label(context: &gtk::cairo::Context, label: &str, page_height: f64) {
     context.set_source_rgb(0.12, 0.13, 0.14);
     context.select_font_face(
@@ -454,6 +461,7 @@ fn draw_page_result_label(context: &gtk::cairo::Context, label: &str, page_heigh
 }
 
 /// Replays recorded shared draw operations into the Cairo preview context.
+#[cfg(test)]
 fn replay_page_render_operations(
     context: &gtk::cairo::Context,
     operations: &[PageRenderDrawOperationV1],
@@ -643,10 +651,10 @@ fn draw_pango_text_layout(
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
 
-    let (layout_width, layout_height) = layout.pixel_size();
+    let (_layout_width, layout_height) = layout.pixel_size();
     let y = rect.y + pango_text_vertical_offset(rect.height, f64::from(layout_height));
     context.move_to(rect.x, y);
-    let _ = pangocairo::show_layout(context, &layout);
+    pangocairo::show_layout(context, &layout);
 
     context.restore().ok();
 }
@@ -751,7 +759,7 @@ fn draw_watermark(
         font_size,
     ) {
         context.move_to(tile.x - (text_width / 2.0), tile.y + (text_height / 2.0));
-        let _ = pangocairo::show_layout(context, &layout);
+        pangocairo::show_layout(context, &layout);
     }
     let _ = context.restore();
 }
@@ -903,11 +911,9 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 mod tests {
     use super::*;
     use crate::state::{
-        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextOverflowModeV1,
-        TextStyleV1, WatermarkPresetV1,
+        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextStyleV1, WatermarkPresetV1,
     };
     use relm4::gtk;
-    use relm4::gtk::prelude::*;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -940,22 +946,6 @@ mod tests {
 
     #[test]
     fn preview_text_frame_clips_text_to_widget_bounds() {
-        let text_frame = TextFrameObjectV1 {
-            runs: vec![],
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -971,22 +961,6 @@ mod tests {
 
     #[test]
     fn preview_current_date_preserves_alignment_with_clipped_bounds() {
-        let current_date = CurrentDateObjectV1 {
-            format: Some("%Y-%m-%d".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(10.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Right,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -1021,7 +995,7 @@ mod tests {
         let text = watermark.resolved_text();
         let font_size = 24.0;
         let layout_spec = PangoTextLayoutSpec {
-            text: text,
+            text,
             width_points: f64::INFINITY,
             font_family: Some(watermark.style.font_family),
             font_size_pt: font_size,
@@ -1045,22 +1019,6 @@ mod tests {
 
     #[test]
     fn preview_watermark_clips_rotated_text_to_the_frame() {
-        let watermark = WatermarkObjectV1 {
-            preset: WatermarkPresetV1::Custom,
-            text: Some("CLIP TEST".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            opacity_percent: 100,
-            repeat: false,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),

@@ -8,17 +8,12 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::render_plan::{
-    derive_page_render_plan, render_plan_pages,
-};
 use crate::ui::workspace::page_layout::renderer::viewer_card::{
-    build_placeholder_page_tile, install_page_click_handler,
-    PageThumbnailTileV1,
+    PageThumbnailTileV1, build_placeholder_page_tile, install_page_click_handler,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
 use crate::ui::workspace::page_layout::renderer::viewer_navigation::{
-    PreviewNavigationDirectionV1, build_rendered_page_order, install_preview_key_controller,
-    move_focus_by_direction,
+    build_rendered_page_order, install_preview_key_controller,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_state::{
     PreviewCanvasStateV1, PreviewPageRefV1, PreviewZoomPresetV1,
@@ -68,9 +63,10 @@ pub(crate) fn build(
     let visible_rows_by_page_set = Rc::new(RefCell::new(HashMap::<String, usize>::new()));
     let canvas_state = Rc::new(RefCell::new(PreviewCanvasStateV1::new()));
     let ordered_pages = Rc::new(RefCell::new(Vec::<PreviewPageRefV1>::new()));
-    let page_widgets = Rc::new(RefCell::new(
-        HashMap::<PreviewPageRefV1, Rc<PageThumbnailTileV1>>::new(),
-    ));
+    let page_widgets = Rc::new(RefCell::new(HashMap::<
+        PreviewPageRefV1,
+        Rc<PageThumbnailTileV1>,
+    >::new()));
     let thumbnail_jobs = Rc::new(RefCell::new(ViewerThumbnailJobQueueV1::new()));
     let page_sets_for_refresh = page_sets.clone();
     let report_title = report_title.to_string();
@@ -127,7 +123,7 @@ pub(crate) fn build(
             let page_tiles = page_widgets.borrow();
             thumbnail_jobs
                 .borrow_mut()
-                .drain_completed_jobs(&*page_tiles);
+                .drain_completed_jobs(&page_tiles);
             gtk::glib::ControlFlow::Continue
         });
     }
@@ -384,10 +380,10 @@ fn rebuild_viewer_sections(
             report_title,
             visible_rows,
             zoom_percent,
-            &canvas_state,
+            canvas_state,
             rebuild_again.clone(),
             rebuild_again,
-            &page_widgets,
+            page_widgets,
             thumbnail_jobs,
         );
         content.append(&section);
@@ -406,11 +402,11 @@ fn rebuild_viewer_sections(
     }
 
     let canvas_state_ref = canvas_state.borrow();
-    if let Some(focused_page) = &canvas_state_ref.selection.focused_page {
-        if let Some(tile) = page_widgets.borrow().get(focused_page) {
-            let tile_widget: gtk::Widget = tile.frame().upcast();
-            ensure_focused_page_visible(scroller, &tile_widget, &canvas_state_ref.viewport);
-        }
+    if let Some(focused_page) = &canvas_state_ref.selection.focused_page
+        && let Some(tile) = page_widgets.borrow().get(focused_page)
+    {
+        let tile_widget: gtk::Widget = tile.frame().upcast();
+        ensure_focused_page_visible(scroller, &tile_widget, &canvas_state_ref.viewport);
     }
 }
 
@@ -561,10 +557,9 @@ fn build_page_grid(
                     refresh_clone,
                 );
 
-                page_widgets_clone.borrow_mut().insert(
-                    PreviewPageRefV1::new(page_set_id, page_index),
-                    tile.clone(),
-                );
+                page_widgets_clone
+                    .borrow_mut()
+                    .insert(PreviewPageRefV1::new(page_set_id, page_index), tile.clone());
 
                 let thumbnail_request = crate::ui::workspace::page_layout::renderer::preview::build_page_thumbnail_request(
                     page_set,
@@ -686,10 +681,6 @@ fn install_viewer_css() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn make_page(page_set_id: &str, index: usize) -> PreviewPageRefV1 {
-        PreviewPageRefV1::new(page_set_id, index)
-    }
 
     #[test]
     fn collect_ordered_pages_returns_each_page_once_across_multiple_page_sets() {

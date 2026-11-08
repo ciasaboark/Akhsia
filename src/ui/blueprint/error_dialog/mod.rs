@@ -5,7 +5,7 @@
 //! later dialog conversions can reuse the same entry point without rebuilding
 //! the window layout by hand.
 
-use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 
@@ -187,7 +187,9 @@ impl AkhErrorDialogContent {
 
     /// Connects the primary action button to the provided callback.
     pub(crate) fn connect_action_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().action_button.connect_clicked(move |_| callback());
+        self.imp()
+            .action_button
+            .connect_clicked(move |_| callback());
     }
 
     /// Sets whether pressing Escape closes the dialog.
@@ -231,11 +233,11 @@ impl AkhErrorDialog {
         window.set_child(Some(&content));
 
         let esc_closable = std::rc::Rc::new(std::cell::RefCell::new(content.is_esc_closable()));
-        let dialog = Self { 
-            window, 
-            content, 
+        let dialog = Self {
+            window,
+            content,
             esc_closable,
-            close_callback: std::rc::Rc::new(std::cell::RefCell::new(None))
+            close_callback: std::rc::Rc::new(std::cell::RefCell::new(None)),
         };
         dialog.install_close_handler();
         dialog.install_escape_handler();
@@ -480,15 +482,24 @@ mod tests {
         );
 
         assert!(
-            AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::empty()
+            ),
             "Unmodified Escape should be forwarded to Escape handling."
         );
         assert!(
-            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            !AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::CONTROL_MASK
+            ),
             "Modified Escape should not be forwarded to Escape handling."
         );
         assert!(
-            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            !AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Return,
+                gdk::ModifierType::empty()
+            ),
             "Non-Escape keys should not be forwarded to Escape handling."
         );
 
@@ -529,15 +540,24 @@ mod tests {
         );
 
         assert!(
-            AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::empty()
+            ),
             "Unmodified Escape should still be recognized by the key filter."
         );
         assert!(
-            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            !AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::CONTROL_MASK
+            ),
             "Modified Escape should still be rejected by the key filter."
         );
         assert!(
-            !AkhErrorDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            !AkhErrorDialog::should_forward_escape_keypress(
+                gdk::Key::Return,
+                gdk::ModifierType::empty()
+            ),
             "Non-Escape keys should still be rejected by the key filter."
         );
 

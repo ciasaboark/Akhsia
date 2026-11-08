@@ -5,7 +5,7 @@
 //! file can be compiled, bound, and instantiated without entering the
 //! production UI shell.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 mod imp {
     use super::*;

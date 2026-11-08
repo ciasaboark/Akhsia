@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::*};
 
 const DEFAULT_TITLE: &str = "Alert";
 const DEFAULT_WINDOW_WIDTH: i32 = 520;
@@ -25,15 +25,15 @@ enum AlertButtonRole {
     Secondary,
 }
 
-    /// Stores one dialog button and the callback tied to it.
-    struct AlertDialogButtonState {
-        /// The GTK button displayed in the dialog.
-        button: gtk::Button,
-        /// The callback invoked when the button is clicked.
-        callback: Rc<RefCell<Option<Box<dyn Fn()>>>>,
-        /// Weak reference to the dialog window for closing after callback.
-        window: Option<gtk::Window>,
-    }
+/// Stores one dialog button and the callback tied to it.
+struct AlertDialogButtonState {
+    /// The GTK button displayed in the dialog.
+    button: gtk::Button,
+    /// The callback invoked when the button is clicked.
+    callback: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    /// Weak reference to the dialog window for closing after callback.
+    window: Option<gtk::Window>,
+}
 
 impl AlertDialogButtonState {
     /// Creates one GTK button and wires it to the supplied callback cell.
@@ -55,7 +55,11 @@ impl AlertDialogButtonState {
             });
         }
 
-        Self { button, callback, window: Some(window) }
+        Self {
+            button,
+            callback,
+            window: Some(window),
+        }
     }
 
     /// Creates a button without a window reference (for tests).
@@ -75,7 +79,11 @@ impl AlertDialogButtonState {
             });
         }
 
-        Self { button, callback, window: None }
+        Self {
+            button,
+            callback,
+            window: None,
+        }
     }
 
     /// Returns the GTK button for external access.
@@ -284,11 +292,16 @@ impl AkhAlertDialogContent {
     }
 
     /// Returns the stored button slot for the requested single-button role.
-    fn single_button_slot(&self, role: AlertButtonRole) -> &RefCell<Option<AlertDialogButtonState>> {
+    fn single_button_slot(
+        &self,
+        role: AlertButtonRole,
+    ) -> &RefCell<Option<AlertDialogButtonState>> {
         match role {
             AlertButtonRole::Cancel => &self.imp().cancel_button,
             AlertButtonRole::Primary => &self.imp().primary_button,
-            AlertButtonRole::Secondary => unreachable!("secondary buttons do not have a single slot"),
+            AlertButtonRole::Secondary => {
+                unreachable!("secondary buttons do not have a single slot")
+            }
         }
     }
 
@@ -320,12 +333,22 @@ impl AkhAlertDialogContent {
     }
 
     /// Installs or replaces the cancel button.
-    pub(crate) fn set_cancel_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+    pub(crate) fn set_cancel_button<F: Fn() + 'static>(
+        &self,
+        label: &str,
+        callback: F,
+        window: &gtk::Window,
+    ) {
         self.set_single_button(AlertButtonRole::Cancel, label, None, callback, window);
     }
 
     /// Installs or replaces the primary button.
-    pub(crate) fn set_primary_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+    pub(crate) fn set_primary_button<F: Fn() + 'static>(
+        &self,
+        label: &str,
+        callback: F,
+        window: &gtk::Window,
+    ) {
         self.set_single_button(
             AlertButtonRole::Primary,
             label,
@@ -352,7 +375,12 @@ impl AkhAlertDialogContent {
     }
 
     /// Appends one secondary button in reverse-add visual order.
-    pub(crate) fn add_secondary_button<F: Fn() + 'static>(&self, label: &str, callback: F, window: &gtk::Window) {
+    pub(crate) fn add_secondary_button<F: Fn() + 'static>(
+        &self,
+        label: &str,
+        callback: F,
+        window: &gtk::Window,
+    ) {
         let state = AlertDialogButtonState::new(label, None, window.clone());
         state.set_callback(callback);
         self.secondary_host().prepend(&state.button());
@@ -430,8 +458,8 @@ impl AkhAlertDialog {
         }
         window.add_controller(key_controller.clone());
 
-        Self { 
-            window, 
+        Self {
+            window,
             content,
             esc_closable,
             escape_key_ctl_opt: key_controller,
@@ -500,7 +528,8 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.set_cancel_button(label.as_ref(), callback, &self.window);
+        self.content
+            .set_cancel_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -510,7 +539,8 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.set_primary_button(label.as_ref(), callback, &self.window);
+        self.content
+            .set_primary_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -531,7 +561,8 @@ impl AkhAlertDialog {
         label: impl AsRef<str>,
         callback: F,
     ) -> Self {
-        self.content.add_secondary_button(label.as_ref(), callback, &self.window);
+        self.content
+            .add_secondary_button(label.as_ref(), callback, &self.window);
         self
     }
 
@@ -827,13 +858,19 @@ mod tests {
 
         // Present the dialog before clicking
         dialog.present();
-        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
+        assert!(
+            dialog.window().is_visible(),
+            "Dialog should be visible before click"
+        );
 
         // Click cancel button and verify dialog closes
         let cancel_button = dialog.content().cancel_button().unwrap();
         cancel_button.emit_clicked();
         glib::MainContext::default().iteration(false);
-        assert!(!dialog.window().is_visible(), "Cancel button click should close the dialog");
+        assert!(
+            !dialog.window().is_visible(),
+            "Cancel button click should close the dialog"
+        );
 
         // Test primary button
         let dialog = AkhAlertDialog::new()
@@ -842,12 +879,18 @@ mod tests {
             .add_secondary_button("Secondary", || {});
 
         dialog.present();
-        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
+        assert!(
+            dialog.window().is_visible(),
+            "Dialog should be visible before click"
+        );
 
         let primary_button = dialog.content().primary_button().unwrap();
         primary_button.emit_clicked();
         glib::MainContext::default().iteration(false);
-        assert!(!dialog.window().is_visible(), "Primary button click should close the dialog");
+        assert!(
+            !dialog.window().is_visible(),
+            "Primary button click should close the dialog"
+        );
 
         // Test secondary button
         let dialog = AkhAlertDialog::new()
@@ -856,27 +899,47 @@ mod tests {
             .add_secondary_button("Secondary", || {});
 
         dialog.present();
-        assert!(dialog.window().is_visible(), "Dialog should be visible before click");
+        assert!(
+            dialog.window().is_visible(),
+            "Dialog should be visible before click"
+        );
 
-        let secondary_button = dialog.content().secondary_buttons().first().unwrap().clone();
+        let secondary_button = dialog
+            .content()
+            .secondary_buttons()
+            .first()
+            .unwrap()
+            .clone();
         secondary_button.emit_clicked();
         glib::MainContext::default().iteration(false);
-        assert!(!dialog.window().is_visible(), "Secondary button click should close the dialog");
+        assert!(
+            !dialog.window().is_visible(),
+            "Secondary button click should close the dialog"
+        );
     }
 
     /// Verifies the Escape controller forwards only unmodified Escape and esc_closable flag works.
     #[gtk::test]
     fn escape_controller_is_installed_and_esc_closable_flag_works() {
         assert!(
-            AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::empty()),
+            AkhAlertDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::empty()
+            ),
             "Unmodified Escape should be forwarded to Escape handling."
         );
         assert!(
-            !AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            !AkhAlertDialog::should_forward_escape_keypress(
+                gdk::Key::Escape,
+                gdk::ModifierType::CONTROL_MASK
+            ),
             "Modified Escape should not be forwarded to Escape handling."
         );
         assert!(
-            !AkhAlertDialog::should_forward_escape_keypress(gdk::Key::Return, gdk::ModifierType::empty()),
+            !AkhAlertDialog::should_forward_escape_keypress(
+                gdk::Key::Return,
+                gdk::ModifierType::empty()
+            ),
             "Non-Escape keys should not be forwarded to Escape handling."
         );
 
@@ -888,8 +951,7 @@ mod tests {
         );
 
         // Test with Escape closing explicitly enabled
-        let dialog_enabled = AkhAlertDialog::new()
-            .with_esc_closable(true);
+        let dialog_enabled = AkhAlertDialog::new().with_esc_closable(true);
         assert!(
             dialog_enabled.is_esc_closable(),
             "Escape closing should be enabled when with_esc_closable(true) is called."
@@ -908,7 +970,8 @@ mod tests {
         // Call handle_escape_keypress() when disabled - should not invoke callback
         dialog.handle_escape_keypress();
         assert_eq!(
-            cancel_clicked.get(), 0,
+            cancel_clicked.get(),
+            0,
             "The cancel callback should NOT be invoked when Escape closing is disabled."
         );
 
@@ -916,7 +979,8 @@ mod tests {
         let dialog = dialog.with_esc_closable(true);
         dialog.handle_escape_keypress();
         assert_eq!(
-            cancel_clicked.get(), 1,
+            cancel_clicked.get(),
+            1,
             "The cancel callback should be invoked when Escape closing is enabled."
         );
     }
@@ -927,16 +991,16 @@ mod tests {
         let cancel_clicked = Rc::new(Cell::new(0));
         let cancel_clicked_clone = cancel_clicked.clone();
 
-        let dialog = AkhAlertDialog::new()
-            .with_cancel_button("Cancel", move || {
-                cancel_clicked_clone.set(cancel_clicked_clone.get() + 1);
-            });
+        let dialog = AkhAlertDialog::new().with_cancel_button("Cancel", move || {
+            cancel_clicked_clone.set(cancel_clicked_clone.get() + 1);
+        });
 
         // Call handle_escape_keypress() directly - should not invoke cancel callback
         dialog.handle_escape_keypress();
 
         assert_eq!(
-            cancel_clicked.get(), 0,
+            cancel_clicked.get(),
+            0,
             "The cancel callback should NOT be invoked when Escape closing is disabled."
         );
     }
@@ -957,7 +1021,8 @@ mod tests {
         dialog.handle_escape_keypress();
 
         assert_eq!(
-            cancel_clicked.get(), 1,
+            cancel_clicked.get(),
+            1,
             "The cancel callback should be invoked when Escape closing is enabled."
         );
     }

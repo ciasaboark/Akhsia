@@ -79,6 +79,7 @@ pub(crate) fn select_page_range(
     state.selection.selection_anchor = Some(anchor.clone());
 }
 
+#[cfg(test)]
 pub(crate) fn clear_selection_keep_focus(state: &mut PreviewCanvasStateV1) {
     state.selection.selected_pages.clear();
     state.selection.selection_anchor = None;

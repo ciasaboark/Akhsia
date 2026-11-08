@@ -8,6 +8,7 @@ pub(crate) mod render_context;
 pub(crate) mod render_plan;
 pub(crate) mod render_result;
 pub(crate) mod render_target;
+#[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod viewer;
 pub(crate) mod viewer_card;

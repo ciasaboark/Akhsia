@@ -4,7 +4,7 @@ use super::widget_render_contract::PageRenderDrawOperationV1;
 use crate::image_support::{decoded_image_to_pdf_bytes, fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, PageObjectKindV1, PageOrientationV1, PageSetupV1,
-    PaperSizeV1, QueryResult, ReportAssetsV1, TextFrameObjectV1, TextRenderContextV1, TextStyleV1,
+    PaperSizeV1, QueryResult, TextFrameObjectV1, TextRenderContextV1, TextStyleV1,
     WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
@@ -14,13 +14,12 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
-use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::query_table::build_query_table_content;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
+use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
-use relm4::gtk;
 use relm4::gtk::pango;
 
 /// Human-readable error returned when PDF export cannot be assembled.
@@ -28,15 +27,6 @@ use relm4::gtk::pango;
 pub(crate) struct PdfExportError {
     /// Human-readable failure message.
     pub(crate) message: String,
-}
-
-impl PdfExportError {
-    /// Creates a new export error with the supplied message.
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
 }
 
 /// Converts one derived page render plan into a printable PDF byte stream.
@@ -66,7 +56,7 @@ pub(crate) fn render_page_render_plan_to_pdf_bytes(
             if let (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) =
                 (&widget.kind, &widget.source)
                 && let Some(spec) =
-                    build_image_xobject_spec(widget, image_frame, &plan, &mut next_ref)
+                    build_image_xobject_spec(widget, image_frame, plan, &mut next_ref)
             {
                 next_ref = spec.next_ref;
                 image_specs.push(spec.spec);
@@ -238,7 +228,7 @@ fn build_page_content(
             (PageRenderWidgetKindV1::TextFrame, PageObjectKindV1::TextFrame(text_frame)) => {
                 build_text_frame_content(
                     &mut content,
-                    &text_frame,
+                    text_frame,
                     &widget.bounds,
                     page_height,
                     page.page_index + 1,
@@ -249,14 +239,14 @@ fn build_page_content(
             (PageRenderWidgetKindV1::CurrentDate, PageObjectKindV1::CurrentDate(current_date)) => {
                 build_current_date_content(
                     &mut content,
-                    &current_date,
+                    current_date,
                     &widget.bounds,
                     page_height,
                     pango_context,
                 );
             }
             (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => {
-                build_line_content(&mut content, &line, page_height);
+                build_line_content(&mut content, line, page_height);
             }
             (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) => {
                 if let Some(spec) = image_specs.get(&widget.object_id) {
@@ -353,7 +343,7 @@ fn replay_page_render_operations_to_pdf(
     content: &mut String,
     operations: &[PageRenderDrawOperationV1],
     page_height: f64,
-    pango_context: &pango::Context,
+    _pango_context: &pango::Context,
 ) {
     let mut clip_active = false;
 
@@ -377,8 +367,10 @@ fn replay_page_render_operations_to_pdf(
                 y,
                 font_size,
             } => {
-                let mut style = TextStyleV1::default();
-                style.font_size = *font_size;
+                let style = TextStyleV1 {
+                    font_size: *font_size,
+                    ..TextStyleV1::default()
+                };
                 let font_x = length_to_points(*x);
                 let font_y = page_height - length_to_points(*y) - length_to_points(*font_size);
                 push_pdf_text(content, text, &style, font_x, font_y);
@@ -452,12 +444,12 @@ fn fill_page_background_from_setup(
     page_width: f64,
     page_height: f64,
 ) {
-    if let Some(color) = &page_setup.background_color {
-        if let Some((red, green, blue)) = parse_hex_color(color) {
-            push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
-            push_rect_fill(content, 0.0, 0.0, page_width, page_height);
-            return;
-        }
+    if let Some(color) = &page_setup.background_color
+        && let Some((red, green, blue)) = parse_hex_color(color)
+    {
+        push_line(content, &format!("{red:.3} {green:.3} {blue:.3} rg"));
+        push_rect_fill(content, 0.0, 0.0, page_width, page_height);
+        return;
     }
 
     push_line(content, "1 1 1 rg");
@@ -1049,7 +1041,7 @@ mod tests {
         ReportAssetsV1, TextFrameObjectV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
-    use relm4::gtk::{pango, pango::Context};
+    use relm4::gtk::pango::Context;
 
     /// Builds a text frame page object for PDF export fixtures.
     fn text_object(id: &str, page_id: &str, label: &str) -> PageObjectV1 {
@@ -1069,11 +1061,13 @@ mod tests {
     /// Confirms PDF output preserves the same page order contract as the derived render plan.
     #[test]
     fn page_preview_and_pdf_rendering_share_one_page_order_contract() {
-        let mut layout = PageLayoutV1::default();
-        layout.page_definitions = vec![
-            PageDefinitionV1::new_default("page-a".to_string(), "Page A".to_string()),
-            PageDefinitionV1::new_default("page-b".to_string(), "Page B".to_string()),
-        ];
+        let mut layout = PageLayoutV1 {
+            page_definitions: vec![
+                PageDefinitionV1::new_default("page-a".to_string(), "Page A".to_string()),
+                PageDefinitionV1::new_default("page-b".to_string(), "Page B".to_string()),
+            ],
+            ..Default::default()
+        };
         layout.objects.push(text_object("a", "page-a", "Alpha"));
         layout.objects.push(text_object("b", "page-b", "Beta"));
         let assets = ReportAssetsV1::default();
@@ -1103,8 +1097,8 @@ mod tests {
     #[test]
     fn build_watermark_content_uses_measured_layout_width_for_tiling() {
         use crate::state::{
-            LengthUnitV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1,
-            TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+            PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1, TextAlignmentV1, TextStyleV1,
+            WatermarkObjectV1, WatermarkPresetV1,
         };
         use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 

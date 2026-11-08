@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, QueryResult,
-    QueryPageSetReconciliationResultV1, ReportAssetsV1, ReportAttachmentsV1, ReportQuery,
+    PageDefinitionV1, PageLayoutV1, PageSetupV1, QueryPageSetReconciliationResultV1, QueryResult,
+    ReportAssetsV1, ReportAttachmentsV1, ReportQuery,
 };
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use uuid::Uuid;
@@ -73,10 +73,11 @@ pub(crate) fn build_default_page_set_for_query(
 ) -> PageSetSummary {
     let page_set_name = default_page_set_name(&spec.query_name, spec.page_set_index);
     let page_id = format!("page-{}", spec.page_set_index + 1);
-    let mut layout = crate::state::default_page_report::build_default_page_layout_for_query_with_uuid(
-        spec.query_name.clone(),
-        Some(spec.query_uuid),
-    );
+    let mut layout =
+        crate::state::default_page_report::build_default_page_layout_for_query_with_uuid(
+            spec.query_name.clone(),
+            Some(spec.query_uuid),
+        );
     let runtime_query_result = spec.query_result.as_ref();
 
     if let Some(page_definition) = layout.page_definitions.first_mut() {
@@ -113,8 +114,7 @@ pub(crate) fn build_default_page_set_for_query(
             );
             let mut table = crate::state::QueryTableObjectV1 { columns };
             crate::ui::workspace::page_layout::common::query_table::apply_query_table_column_widths(
-                &mut table,
-                widths,
+                &mut table, widths,
             );
             query_table_object.table = table;
         }
@@ -131,13 +131,14 @@ pub(crate) fn build_default_page_set_for_query(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let query_result_column_names_by_query_name =
-        std::collections::HashMap::from([(spec.query_name.clone(), query_result_column_names.clone())]);
-    let page = layout
-        .page_definitions
-        .first()
-        .cloned()
-        .unwrap_or_else(|| PageDefinitionV1::new_default(page_id.clone(), page_set_name.clone()));
+    let query_result_column_names_by_query_name = std::collections::HashMap::from([(
+        spec.query_name.clone(),
+        query_result_column_names.clone(),
+    )]);
+    let page =
+        layout.page_definitions.first().cloned().unwrap_or_else(|| {
+            PageDefinitionV1::new_default(page_id.clone(), page_set_name.clone())
+        });
     let page_count = page_count_for_page_set(
         &page,
         &spec.query_name,
@@ -193,10 +194,7 @@ pub(crate) fn generated_page_sets_for_queries(
         .enumerate()
         .map(|(index, query_name)| {
             let query_uuid = query_uuids.get(index).copied().unwrap_or_else(Uuid::nil);
-            let query_result = query_results
-                .get(index)
-                .and_then(|result| *result)
-                .cloned();
+            let query_result = query_results.get(index).and_then(|result| *result).cloned();
             let spec = DefaultQueryPageSetSpecV1 {
                 query_name,
                 query_uuid,
@@ -263,12 +261,7 @@ pub(crate) fn reconcile_query_page_sets(
         .filter_map(|query_uuid| current_query_names_by_uuid.get(query_uuid).cloned())
         .collect();
 
-    let mut created_page_set_names: Vec<String> = Vec::new();
-    let mut removed_page_set_names: Vec<String> = Vec::new();
-    let mut reset_query_table_count: usize = 0;
-
-    // Create default page sets for newly added queries
-    created_page_set_names = append_default_page_sets_for_added_queries(
+    let created_page_set_names: Vec<String> = append_default_page_sets_for_added_queries(
         page_sets,
         &added_query_uuids,
         &added_query_names,
@@ -276,6 +269,8 @@ pub(crate) fn reconcile_query_page_sets(
         attachments,
         report_file_path,
     );
+    let mut removed_page_set_names: Vec<String> = Vec::new();
+    let mut reset_query_table_count: usize = 0;
 
     // Process existing page sets
     let mut surviving_page_sets: Vec<PageSetSummary> = Vec::new();
@@ -357,7 +352,9 @@ fn page_set_references_only_removed_queries(
     for object in &page_set.objects {
         if let crate::state::PageObjectKindV1::QueryTable(query_table) = &object.kind {
             saw_query_table = true;
-            let Some(query_uuid) = resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name) else {
+            let Some(query_uuid) =
+                resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name)
+            else {
                 return false;
             };
             if !removed_query_uuids.contains(&query_uuid) {
@@ -452,10 +449,10 @@ fn resolve_current_query_table_binding(
     current_query_uuids_by_name: &HashMap<String, Uuid>,
     current_query_names_by_uuid: &HashMap<Uuid, String>,
 ) -> Option<(Uuid, String)> {
-    if let Some(query_uuid) = query_table.query_uuid {
-        if let Some(query_name) = current_query_names_by_uuid.get(&query_uuid) {
-            return Some((query_uuid, query_name.clone()));
-        }
+    if let Some(query_uuid) = query_table.query_uuid
+        && let Some(query_name) = current_query_names_by_uuid.get(&query_uuid)
+    {
+        return Some((query_uuid, query_name.clone()));
     }
 
     current_query_uuids_by_name
@@ -608,51 +605,51 @@ pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -
     page_count
 }
 
+/// Converts reconciled page sets back into a concrete PageLayoutV1 for persistence.
+///
+/// This function reconstructs the page layout from the reconciled page set summaries,
+/// preserving the layout version and page setup from the original layout when available.
+pub(crate) fn page_layout_from_page_sets(
+    page_sets: &[PageSetSummary],
+    previous_layout: Option<&PageLayoutV1>,
+) -> PageLayoutV1 {
+    let default_layout = PageLayoutV1::default();
+    let previous_layout = previous_layout.unwrap_or(&default_layout);
 
+    let mut page_definitions: Vec<PageDefinitionV1> = Vec::new();
+    let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
 
-/// Builds a generated default page layout with one page set per query name.
-fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
-    let mut layout = PageLayoutV1::default();
-    layout.page_setup = PageSetupV1::default_letter_portrait();
+    for page_set in page_sets {
+        // Use the page definition from the page set
+        page_definitions.push(page_set.page.clone());
 
-    for (index, query_name) in query_names.iter().enumerate() {
-        let page_number = index + 1;
-        let page_id = format!("page-{page_number}");
-        let page_name = if query_name.trim().is_empty() {
-            format!("Page Set {page_number}")
-        } else {
-            query_name.clone()
-        };
-        let mut query_layout =
-            crate::state::default_page_report::build_default_page_layout_for_query(
-                query_name.clone(),
-            );
-
-        layout
-            .page_definitions
-            .push(PageDefinitionV1::new_default(page_id.clone(), page_name));
-
-        for object in &mut query_layout.objects {
-            object.page_id = page_id.clone();
-            object.id = format!("{}-{page_number}", object.id);
+        // Collect objects from this page set, assigning correct page_id
+        for mut object in page_set.objects.clone() {
+            object.page_id = page_set.page_id.clone();
+            objects.push(object);
         }
-        layout.objects.extend(query_layout.objects);
     }
 
-    layout
+    PageLayoutV1 {
+        layout_version: previous_layout.layout_version,
+        page_setup: previous_layout.page_setup.clone(),
+        page_definitions,
+        objects,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_count_for_page_set,
-        page_size_points, reconcile_query_page_sets, recompute_page_count_for_page_set,
+        generated_page_sets_for_queries, length_to_points, page_count_for_page_set,
+        page_sets_from_layout, page_size_points, recompute_page_count_for_page_set,
+        reconcile_query_page_sets,
     };
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
-        QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ReportAttachmentsV1, ResultCell, ResultColumn, ResultRow, ReportQuery,
-        QueryPart,
+        QueryPart, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+        RectV1, ReportAssetsV1, ReportAttachmentsV1, ReportQuery, ResultCell, ResultColumn,
+        ResultRow,
     };
     use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::ui::new_report_dialog::ReportEditorQueryDiffV2;
@@ -1090,9 +1087,9 @@ mod tests {
         let attachments = ReportAttachmentsV1::default();
 
         page_sets[0].name = "static_page".to_string();
-        page_sets[0].objects.retain(|object| {
-            !matches!(object.kind, PageObjectKindV1::QueryTable(_))
-        });
+        page_sets[0]
+            .objects
+            .retain(|object| !matches!(object.kind, PageObjectKindV1::QueryTable(_)));
 
         let diff = ReportEditorQueryDiffV2 {
             added_query_uuids: Vec::new(),
@@ -1203,38 +1200,5 @@ mod tests {
                 .all(|page_set| page_set.query_uuid != removed_query.query_uuid),
             "The removed query UUID should not remain attached to any page set."
         );
-    }
-}
-
-/// Converts reconciled page sets back into a concrete PageLayoutV1 for persistence.
-///
-/// This function reconstructs the page layout from the reconciled page set summaries,
-/// preserving the layout version and page setup from the original layout when available.
-pub(crate) fn page_layout_from_page_sets(
-    page_sets: &[PageSetSummary],
-    previous_layout: Option<&PageLayoutV1>,
-) -> PageLayoutV1 {
-    let default_layout = PageLayoutV1::default();
-    let previous_layout = previous_layout.unwrap_or(&default_layout);
-
-    let mut page_definitions: Vec<PageDefinitionV1> = Vec::new();
-    let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
-
-    for page_set in page_sets {
-        // Use the page definition from the page set
-        page_definitions.push(page_set.page.clone());
-
-        // Collect objects from this page set, assigning correct page_id
-        for mut object in page_set.objects.clone() {
-            object.page_id = page_set.page_id.clone();
-            objects.push(object);
-        }
-    }
-
-    PageLayoutV1 {
-        layout_version: previous_layout.layout_version,
-        page_setup: previous_layout.page_setup.clone(),
-        page_definitions,
-        objects,
     }
 }
