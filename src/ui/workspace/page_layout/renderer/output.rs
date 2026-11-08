@@ -187,9 +187,18 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
             show_message(&parent_for_errors, "Printing failed", "The print job could not be completed.");
         }
     });
-    if let Err(error) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(parent)) {
-        show_message(parent, "Could not print", &error.to_string());
-    }
+    /*
+     * `run` spins a nested main loop. Called straight from the app's update (which
+     * executes inside a glib future), the first event that wakes another future,
+     * such as clicking a dialog tab, panics with EnterError. An idle callback is
+     * dispatched outside any future, so the nested loop is safe there.
+     */
+    let parent = parent.clone();
+    gtk::glib::idle_add_local_once(move || {
+        if let Err(error) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(&parent)) {
+            show_message(&parent, "Could not print", &error.to_string());
+        }
+    });
 }
 
 #[cfg(test)]
