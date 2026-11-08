@@ -172,10 +172,77 @@ fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Opt
     Some(operation)
 }
 
+/// Prints with the newer `GtkPrintDialog` (GTK 4.14+): the dialog only chooses a printer and
+/// settings, and the app renders the chosen sheets to PDF itself and writes them to the
+/// stream GTK hands back. Page numbers in the dialog's range are grid rows.
+fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, job_name: &str) {
+    use relm4::gtk::gio;
+    let Some(first_page) = plan.pages.first() else {
+        show_nothing_to_output(parent);
+        return;
+    };
+    let dialog = gtk::PrintDialog::builder()
+        .title(job_name)
+        .modal(true)
+        .page_setup(&gtk_page_setup(first_page))
+        .build();
+    let parent = parent.clone();
+    let dialog_for_print = dialog.clone();
+    dialog.setup(Some(&parent.clone()), gio::Cancellable::NONE, move |result| {
+        let setup = match result {
+            Ok(setup) => setup,
+            // Cancelling the dialog is not an error.
+            Err(error) if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => return,
+            Err(error) => {
+                show_message(&parent, "Could not print", &error.to_string());
+                return;
+            }
+        };
+        let settings = setup.print_settings();
+        let rows = plan.row_count();
+        let chosen: Vec<usize> = if rows > 0 && settings.print_pages() == gtk::PrintPages::Ranges {
+            settings
+                .page_ranges()
+                .iter()
+                .flat_map(|range| range.start().max(0) as usize..=range.end().max(0) as usize)
+                .collect()
+        } else {
+            (0..rows).collect()
+        };
+        let sheets = if rows > 0 { plan.page_indexes_for_rows(&chosen) } else { (0..plan.pages.len()).collect() };
+        let bytes = match crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, Some(&sheets)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                show_message(&parent, "Could not print", &format!("{error:?}"));
+                return;
+            }
+        };
+        let parent_for_stream = parent.clone();
+        dialog_for_print.print(Some(&parent), Some(&setup), gio::Cancellable::NONE, move |result| match result {
+            Ok(stream) => {
+                let written = stream.write_all(&bytes[..], gio::Cancellable::NONE);
+                let closed = stream.close(gio::Cancellable::NONE);
+                if let Err(error) = written.map(|_| ()).and(closed) {
+                    show_message(&parent_for_stream, "Printing failed", &error.to_string());
+                }
+            }
+            Err(error) if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => {}
+            Err(error) => show_message(&parent_for_stream, "Printing failed", &error.to_string()),
+        });
+    });
+}
+
 /// Opens the system print dialog: printers, page range (page numbers), copies, and the
 /// printer's own properties where the OS exposes them. Paper size and orientation come from
 /// the page layout and are not offered for change.
+///
+/// Uses `GtkPrintDialog` by default; set `AKHSIA_PRINT_API=operation` to use the older
+/// `GtkPrintOperation` path for comparison.
 pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1, job_name: &str) {
+    if std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
+        print_plan_with_print_dialog(parent, Rc::new(plan), job_name);
+        return;
+    }
     let plan = Rc::new(plan);
     let Some(operation) = configure_print_operation(&plan, job_name) else {
         show_nothing_to_output(parent);

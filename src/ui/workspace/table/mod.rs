@@ -282,6 +282,9 @@ fn build_row_selector_column(
     let setup_input_sender = input_sender.clone();
     let setup_column_view = column_view.clone();
     factory.connect_setup(move |_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         cell.set_width_request(ROW_SELECTOR_WIDTH_PX);
         cell.set_hexpand(true);
@@ -319,6 +322,9 @@ fn build_row_selector_column(
     let bind_selected_elements = selected_elements.clone();
     let bind_cell_bindings = cell_bindings.clone();
     factory.connect_bind(move |_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let row_index = list_item.position() as usize;
         let cell = list_item
             .child()
@@ -354,6 +360,9 @@ fn build_result_column(
     let setup_input_sender = input_sender.clone();
     let setup_column_view = column_view.clone();
     factory.connect_setup(move |_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         cell.set_width_request(fixed_width);
         cell.set_hexpand(true);
@@ -394,6 +403,9 @@ fn build_result_column(
     let bind_selected_elements = selected_elements.clone();
     let bind_cell_bindings = cell_bindings.clone();
     factory.connect_bind(move |_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let Some(item) = list_item.item() else {
             return;
         };
