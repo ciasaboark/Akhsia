@@ -70,6 +70,16 @@ pub(crate) fn execute_query_on_connection(
         .collect::<Vec<_>>();
     let mut columns = columns;
     super::select_sources::annotate_result_columns(&mut columns, &query.sql);
+    // The database's own origin (table and column) beats anything parsed from the SQL text.
+    let origins: Vec<Option<(String, String)>> = statement
+        .columns_with_metadata()
+        .iter()
+        .map(|column| match (column.table_name(), column.origin_name()) {
+            (Some(table), Some(origin)) => Some((table.to_string(), origin.to_string())),
+            _ => None,
+        })
+        .collect();
+    super::select_sources::apply_origins(&mut columns, &origins);
 
     let _ = sender.send(ReportExecutionEvent {
         report_id,

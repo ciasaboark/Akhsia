@@ -18,6 +18,23 @@ pub(crate) fn annotate_result_columns(columns: &mut [ResultColumn], sql: &str) {
     }
 }
 
+/// Replaces column sources with database-reported origins (`col:table.column`).
+///
+/// A column selected more than once gets a `#n` suffix so every identity stays unique.
+pub(crate) fn apply_origins(columns: &mut [ResultColumn], origins: &[Option<(String, String)>]) {
+    if origins.len() != columns.len() {
+        return;
+    }
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (column, origin) in columns.iter_mut().zip(origins) {
+        let Some((table, name)) = origin else { continue };
+        let base = format!("col:{}.{}", table.to_lowercase(), name.to_lowercase());
+        let count = seen.entry(base.clone()).or_insert(0);
+        *count += 1;
+        column.source = Some(if *count == 1 { base } else { format!("{base}#{count}") });
+    }
+}
+
 /// Returns one normalized source per SELECT item, or `None` when the list cannot be mapped
 /// (a `*`, no SELECT, or an unreadable statement).
 pub(crate) fn select_list_sources(sql: &str) -> Option<Vec<Option<String>>> {
@@ -326,6 +343,26 @@ mod tests {
             sources("SELECT a.id, b.id FROM a JOIN b ON a.k = b.k"),
             ["expr:a.id", "expr:b.id"]
         );
+    }
+
+    #[test]
+    fn database_origins_override_parsed_sources_and_stay_unique() {
+        use super::apply_origins;
+        use crate::state::ResultColumn;
+        let mut columns = vec![
+            ResultColumn { name: "id".into(), source: Some("expr:id".into()) },
+            ResultColumn { name: "id2".into(), source: None },
+            ResultColumn { name: "total".into(), source: Some("expr:sum(x)".into()) },
+        ];
+        let origins = vec![
+            Some(("Sales".to_string(), "ID".to_string())),
+            Some(("sales".to_string(), "id".to_string())),
+            None,
+        ];
+        apply_origins(&mut columns, &origins);
+        assert_eq!(columns[0].source.as_deref(), Some("col:sales.id"));
+        assert_eq!(columns[1].source.as_deref(), Some("col:sales.id#2"));
+        assert_eq!(columns[2].source.as_deref(), Some("expr:sum(x)"));
     }
 
     #[test]
