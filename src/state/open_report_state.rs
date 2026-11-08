@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{
-    EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
-    ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
+    EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult, ReportDefinition,
+    ReportEdit, ReportPreview, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
 use crate::query_execution::QueryExecutionBatchViewModelV1;

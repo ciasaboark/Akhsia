@@ -42,7 +42,6 @@ impl PageRenderTargetV1 {
     pub fn is_continuation(&self) -> bool {
         self.continuation_index > 0
     }
-
 }
 
 /// Derives a display label for the page render target.

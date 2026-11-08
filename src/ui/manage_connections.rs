@@ -17,9 +17,7 @@ use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
 use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
-pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
-    editor_profile_from_controls as build_odbc_editor_profile_from_controls,
-};
+pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::editor_profile_from_controls as build_odbc_editor_profile_from_controls;
 pub(super) mod schemas;
 pub mod sqlite;
 

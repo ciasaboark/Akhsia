@@ -465,18 +465,15 @@ pub(crate) fn rebuild_dynamic_fields(
                 }
 
                 let selector = gtk::DropDown::new(Some(model.clone()), None::<&gtk::Expression>);
-                let selected_value = previous_values
-                    .get(&template.key)
-                    .cloned()
-                    .or_else(|| {
-                        selector
-                            .selected_item()
-                            .and_then(|item| item.downcast::<gtk::StringObject>().ok())
-                            .map(|value| value.string().to_string())
-                    });
+                let selected_value = previous_values.get(&template.key).cloned().or_else(|| {
+                    selector
+                        .selected_item()
+                        .and_then(|item| item.downcast::<gtk::StringObject>().ok())
+                        .map(|value| value.string().to_string())
+                });
                 if let Some(selected_value) = selected_value {
-                    let active_index = template_choice_index(&template, selected_value.as_str())
-                        .unwrap_or(0);
+                    let active_index =
+                        template_choice_index(&template, selected_value.as_str()).unwrap_or(0);
                     selector.set_selected(active_index);
                 } else {
                     selector.set_selected(0);
@@ -695,7 +692,6 @@ impl ConnectionFieldTemplate {
             self.label.clone()
         }
     }
-
 }
 
 /// Returns the current field values before a dynamic rebuild.
@@ -1018,10 +1014,7 @@ mod tests {
         }
     }
 
-    fn find_choice_widget(
-        widget: &AkhOdbcConnectionEditor,
-        key: &str,
-    ) -> Option<gtk::DropDown> {
+    fn find_choice_widget(widget: &AkhOdbcConnectionEditor, key: &str) -> Option<gtk::DropDown> {
         widget
             .field_widgets()
             .borrow()

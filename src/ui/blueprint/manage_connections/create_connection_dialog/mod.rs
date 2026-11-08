@@ -14,8 +14,7 @@ use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
     AkhOdbcConnectionEditor,
     editor_profile_from_controls as build_odbc_editor_profile_from_controls,
-    installed_odbc_drivers,
-    selected_driver_name as selected_odbc_driver_name,
+    installed_odbc_drivers, selected_driver_name as selected_odbc_driver_name,
     set_driver_selector_to_name as set_odbc_driver_selector_to_name,
 };
 use crate::ui::blueprint::manage_connections::schema_editor::AkhConnectionSchemaEditor;
@@ -119,8 +118,11 @@ impl AkhCreateConnectionDialogContent {
     pub(crate) fn new(parent: &gtk::Window, initial_driver: Option<&str>) -> Self {
         let obj: AkhCreateConnectionDialogContent = glib::Object::new();
         let imp = obj.imp();
-        imp.driver_selector_model
-            .splice(0, imp.driver_selector_model.n_items(), &["SQLite", "ODBC"]);
+        imp.driver_selector_model.splice(
+            0,
+            imp.driver_selector_model.n_items(),
+            &["SQLite", "ODBC"],
+        );
         imp.driver_selector
             .set_model(Some(&imp.driver_selector_model));
         set_initial_connection_type(&imp.driver_selector, initial_driver);
@@ -520,11 +522,7 @@ fn set_initial_odbc_driver(editor: &AkhOdbcConnectionEditor) {
         .into_iter()
         .find(|driver_name| !is_sqlite_driver_type(driver_name))
     {
-        set_odbc_driver_selector_to_name(
-            selector,
-            editor.driver_selector_model(),
-            &driver_name,
-        );
+        set_odbc_driver_selector_to_name(selector, editor.driver_selector_model(), &driver_name);
     } else {
         selector.set_selected(0);
     }

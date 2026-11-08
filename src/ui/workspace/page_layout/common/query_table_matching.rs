@@ -83,7 +83,9 @@ pub(crate) fn match_query_column(
     };
 
     if let Some(last_seen_name) = column.last_seen_name.as_deref()
-        && let Some(current) = current_columns.iter().find(|current| current.name == last_seen_name)
+        && let Some(current) = current_columns
+            .iter()
+            .find(|current| current.name == last_seen_name)
     {
         return QueryColumnMatchV1::Matched {
             current_index: current.index,
@@ -91,7 +93,9 @@ pub(crate) fn match_query_column(
     }
 
     if let Some(original_name) = column.original_name.as_deref()
-        && let Some(current) = current_columns.iter().find(|current| current.name == original_name)
+        && let Some(current) = current_columns
+            .iter()
+            .find(|current| current.name == original_name)
     {
         return QueryColumnMatchV1::Matched {
             current_index: current.index,

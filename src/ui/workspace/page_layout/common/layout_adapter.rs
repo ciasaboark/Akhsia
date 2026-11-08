@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    PageDefinitionV1, PageLayoutV1, PageSetupV1,
-    QueryPageSetReconciliationResultV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
-    ReportQuery,
+    PageDefinitionV1, PageLayoutV1, PageSetupV1, QueryPageSetReconciliationResultV1, QueryResult,
+    ReportAssetsV1, ReportAttachmentsV1, ReportQuery,
 };
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use uuid::Uuid;

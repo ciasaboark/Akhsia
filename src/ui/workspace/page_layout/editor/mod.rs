@@ -29,8 +29,7 @@ use crate::ui::workspace::page_layout::common::layout_adapter::{
     PageSetSummary, length_to_points, page_size_points,
 };
 use crate::ui::workspace::page_layout::editor::canvas::{
-    draw_editor_view,
-    update_editor_canvas_extent as canvas_update_editor_canvas_extent,
+    draw_editor_view, update_editor_canvas_extent as canvas_update_editor_canvas_extent,
 };
 use crate::ui::workspace::page_layout::editor::input::{
     EditorInputProfile, install_editor_input_handlers,

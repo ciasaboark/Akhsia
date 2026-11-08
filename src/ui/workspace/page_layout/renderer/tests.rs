@@ -1825,8 +1825,7 @@ mod tests {
             PageRenderWidgetV1,
         };
         /// A widget renderer that uses the new shared contract
-        struct SharedContractWidgetV1 {
-        }
+        struct SharedContractWidgetV1 {}
 
         impl SharedContractWidgetV1 {
             fn new() -> Self {

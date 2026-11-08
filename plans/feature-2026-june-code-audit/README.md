@@ -68,8 +68,8 @@ Group the audit findings into mechanical cleanup, structural Clippy cleanup, and
 - [x] `tickets/1d-page-layout-mechanical-cleanup.md`
 - [x] `tickets/1e-page-layout-renderer-cleanup.md`
 - [x] `tickets/1f-structural-dialog-cleanup.md`
-- [ ] `tickets/1g-structural-page-layout-cleanup.md`
-- [ ] `tickets/1h-rustfmt-final-pass.md`
+- [~] `tickets/1g-structural-page-layout-cleanup.md` (skipped by user; page-layout-only scope)
+- [x] `tickets/1h-rustfmt-final-pass.md`
 
 ## Implementation State
 
@@ -77,3 +77,6 @@ Startup checks: complete
 Default branch: main
 Feature branch: feature/2026-june-code-audit
 Started from: (commit hash will be recorded here)
+
+Ticket 1g was explicitly skipped because its scope is limited to page-layout
+structural cleanup. Ticket 1h was completed with formatting-only changes.

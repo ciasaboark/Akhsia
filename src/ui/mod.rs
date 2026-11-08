@@ -27,13 +27,13 @@ pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
 pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
+#[cfg(test)]
+pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
     SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_new_report_dialog, unsafe_sql_statement_names,
 };
-#[cfg(test)]
-pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use preferences_window::show_preferences_window;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};

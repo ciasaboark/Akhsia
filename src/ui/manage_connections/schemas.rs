@@ -294,7 +294,11 @@ fn append_loading_state(list_box: &gtk::Box) {
 }
 
 /// Shows a small dialog for manually adding a schema name.
-pub(crate) fn show_add_schema_dialog(profile_id: u64, context: SchemaUiContext, list_box: gtk::Box) {
+pub(crate) fn show_add_schema_dialog(
+    profile_id: u64,
+    context: SchemaUiContext,
+    list_box: gtk::Box,
+) {
     let dialog = gtk::Window::builder()
         .application(&relm4::main_application())
         .title("Add Schema")
@@ -415,7 +419,11 @@ pub(crate) fn set_schema_entry_enabled(
 }
 
 /// Sets all schema checkboxes to the same state.
-pub(crate) fn set_all_schema_entries_enabled(profile_id: u64, enabled: bool, context: &SchemaUiContext) {
+pub(crate) fn set_all_schema_entries_enabled(
+    profile_id: u64,
+    enabled: bool,
+    context: &SchemaUiContext,
+) {
     if let Some(profile) = context
         .connection_profiles
         .borrow_mut()

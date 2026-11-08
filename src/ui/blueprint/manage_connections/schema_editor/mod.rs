@@ -226,7 +226,6 @@ impl AkhConnectionSchemaEditor {
     pub(crate) fn title_label(&self) -> String {
         self.imp().title_label.label().to_string()
     }
-
 }
 
 #[cfg(test)]

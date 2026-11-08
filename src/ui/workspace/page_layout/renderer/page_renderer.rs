@@ -3,7 +3,9 @@
 use super::render_context::PageRenderContextV1;
 use super::render_result::PageRenderResultV1;
 use super::render_target::PageRenderTargetV1;
-use super::widget_dispatch::{PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget_with_legacy_fallback};
+use super::widget_dispatch::{
+    PageRenderError, PageRenderableWidgetRegistryV1, render_page_widget_with_legacy_fallback,
+};
 use super::widget_render_contract::{PageRenderDrawSinkRecordingV1, PageRenderDrawSinkV1};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetV1,
@@ -11,11 +13,11 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
 };
 
 #[cfg(test)]
-use crate::state::{LengthV1, RectV1, TextFrameObjectV1};
-#[cfg(test)]
 use super::widget_render_contract::PageRenderDrawOperationV1;
 #[cfg(test)]
 use super::widget_slice_context::PageRenderWidgetSliceContextV1;
+#[cfg(test)]
+use crate::state::{LengthV1, RectV1, TextFrameObjectV1};
 #[cfg(test)]
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderWidgetKindV1;
 

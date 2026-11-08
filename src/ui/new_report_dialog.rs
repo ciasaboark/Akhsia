@@ -3938,8 +3938,8 @@ mod tests {
 
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        Location, NewReportDraft, ReportDialogMode, Span, ValidationError,
-        ValidationErrorKind, build_imported_report_draft, build_validation_choice_dialog,
+        Location, NewReportDraft, ReportDialogMode, Span, ValidationError, ValidationErrorKind,
+        build_imported_report_draft, build_validation_choice_dialog,
         compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
         infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
         infer_sql_variant_for_driver_name, prompt_completion_prefix_at,

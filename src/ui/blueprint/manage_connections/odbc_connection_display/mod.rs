@@ -113,7 +113,6 @@ impl AkhOdbcConnectionDisplay {
     pub(crate) fn summary_list(&self) -> &gtk::ListBox {
         &self.imp().summary_list
     }
-
 }
 
 /// Clears all children from a container widget.

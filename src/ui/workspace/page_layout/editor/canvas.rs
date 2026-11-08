@@ -11,8 +11,8 @@ use crate::image_support::{
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1,
-    PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, TextFrameObjectV1,
-    TextRenderContextV1, WatermarkObjectV1, length_to_points,
+    PageSetupV1, QueryResult, RectV1, ReportAttachmentsV1, TextFrameObjectV1, TextRenderContextV1,
+    WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::text_layout::{
@@ -24,12 +24,14 @@ use crate::ui::workspace::page_layout::common::watermark::{
 };
 use pangocairo::functions as pangocairo;
 
+#[cfg(test)]
+use crate::state::{
+    TextAlignmentV1, TextOverflowModeV1, TextRunV1, TextStyleV1, WatermarkPresetV1,
+};
 use crate::ui::workspace::page_layout::editor::widgets::query_table::{
     draw_query_table_widget, page_continuation_count,
 };
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
-#[cfg(test)]
-use crate::state::{TextAlignmentV1, TextOverflowModeV1, TextRunV1, TextStyleV1, WatermarkPresetV1};
 
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;

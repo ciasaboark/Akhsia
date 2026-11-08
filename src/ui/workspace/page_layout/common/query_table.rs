@@ -1,7 +1,5 @@
 use crate::state::{QueryTableColumnV1, QueryTableObjectV1, ResultRow};
-use crate::ui::workspace::page_layout::common::query_table_defaults::{
-    QueryTableTypographyV1,
-};
+use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
 
 /// Height of the query-table header row in page points.
 pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
@@ -240,7 +238,10 @@ pub(crate) fn query_table_total_page_count(
 /// the same normalized column width logic used by the paginator.
 #[cfg(test)]
 pub(crate) fn query_table_page_slice_width(columns: &[&QueryTableColumnV1]) -> f64 {
-    columns.iter().map(|column| normalized_column_width(column)).sum()
+    columns
+        .iter()
+        .map(|column| normalized_column_width(column))
+        .sum()
 }
 
 /// Returns the rows assigned to one vertical page slice.
@@ -370,17 +371,15 @@ mod tests {
 
     use crate::app_settings::TableTextStylePreference;
     use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
-    use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
     use crate::state::{
         ColumnValueTypeV1, CurrentQueryColumnV1, LengthV1, PageDefinitionV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, QueryResult, QueryTableObjectV1, RectV1, ReportAssetsV1,
         ResultCell, ResultColumn, ResultRow, reconcile_query_table_columns,
         saved_query_table_column_from_current,
     };
+    use crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
     use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableTypographyV1;
-    use crate::ui::workspace::page_layout::renderer::render_plan::{
-        derive_page_render_plan,
-    };
+    use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
     use relm4::gtk::pango;
 
     /// Confirms row pagination creates additional pages when the table is tall.

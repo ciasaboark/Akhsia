@@ -209,8 +209,8 @@ impl AkhSqliteConnectionDisplay {
     }
 }
 
-    #[cfg(test)]
-    fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
+#[cfg(test)]
+fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
     if widget.is::<gtk::Entry>()
         || widget.is::<gtk::Button>()
         || widget.is::<gtk::ComboBox>()

@@ -7,8 +7,7 @@ use crate::image_support::{
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
     PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
-    TextRenderContextV1, TextStyleV1, WatermarkObjectV1,
-    length_to_points,
+    TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;

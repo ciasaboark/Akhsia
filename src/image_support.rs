@@ -3,9 +3,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use std::path::{Path, PathBuf};
 
-use crate::state::{
-    ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1,
-};
+use crate::state::{ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1};
 
 /// Maximum size for image imports in bytes (100 MB).
 pub(crate) const MAX_IMAGE_SIZE_BYTES: usize = 100 * 1024 * 1024;

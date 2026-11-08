@@ -1,4 +1,3 @@
-
 /// Hard-coded typography and spacing defaults for query-table rendering.
 ///
 /// The values stay in code so both the default page-set synthesizer and the
