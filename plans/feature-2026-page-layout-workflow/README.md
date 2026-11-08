@@ -28,16 +28,16 @@ one page right. Shrinking may pull a pushed column back left; borders count towa
 
 - [x] M0 Baseline: build, fabricate UAT SQLite DB, UAT harness script (Xvfb + openbox)
 - [x] M1 Cairo renderer foundation: one Cairo drawing path (Pango text, strokes, fills, images, watermark, query table) replacing pdf-writer and pdfium; PDF via cairo PdfSurface, preview via ImageSurface
-- [ ] M2 Page viewer: thumbnails for every page, full pages visible, scrolling, zoom; page setup and report-level defaults; last view restored
+- [~] M2 Page viewer (done: 2D grid, zoom, arrows, minimap, switcher, templates, empty state, saved view/page set; open: restore-by-hand UAT): thumbnails for every page, full pages visible, scrolling, zoom; page setup and report-level defaults; last view restored
 - [ ] M3 Widgets and design workflow fixes found while composing a page
-- [ ] M4 Column management: rename, hide/show with hidden-column UI, reorder, drag and drop, resize
-- [ ] M5 Column pagination: push/pull across pages, clamp rule
+- [~] M4 Column management (done: rename, hide/restore, width, per-column text style; open: reorder, drag and drop, whole-header): rename, hide/show with hidden-column UI, reorder, drag and drop, resize
+- [~] M5 Column pagination (done: clamp to table width; open: pull-back UAT): push/pull across pages, clamp rule
 - [ ] M6 SQL change reconciliation and style inheritance for new columns
 - [ ] M7 Text styles and cell backgrounds (header cell, whole header, body column)
 - [ ] M8 Data formats (number, currency, percent, date)
 - [ ] M9 Table borders
-- [ ] M10 PDF export with page selection
-- [ ] M11 Print dialog with page selection
+- [x] M10 PDF export with page selection
+- [~] M11 Print dialog with page selection (done: GTK print operation; dialog unverifiable in virtual session)
 - [ ] M12 Persistence and stability
 - [ ] M13 Robustness fixes, docs, final clean UAT round
 
