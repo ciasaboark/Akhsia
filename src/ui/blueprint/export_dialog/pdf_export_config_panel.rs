@@ -65,6 +65,7 @@ impl AkhPdfExportConfigPanel {
         let summary_label = gtk::Label::new(None);
         summary_label.set_xalign(0.0);
         summary_label.set_wrap(true);
+        summary_label.set_max_width_chars(60);
         let all_pages = gtk::CheckButton::with_label("All pages");
         all_pages.set_active(true);
         let some_pages = gtk::CheckButton::with_label("Pages:");

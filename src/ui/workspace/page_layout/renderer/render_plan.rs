@@ -1335,6 +1335,11 @@ mod row_numbering_tests {
         assert_eq!(column_letters(26), "AA");
         assert_eq!(column_letters(27), "AB");
         assert_eq!(column_letters(52), "BA");
+        assert_eq!(column_letters(51), "AZ");
+        assert_eq!(column_letters(53), "BB");
+        assert_eq!(column_letters(701), "ZZ");
+        assert_eq!(column_letters(702), "AAA");
+        assert_eq!(column_letters(18277), "ZZZ");
     }
 
     #[test]
