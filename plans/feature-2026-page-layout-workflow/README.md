@@ -58,3 +58,9 @@ so M1 replaces both with a Cairo renderer. See the temp notes for details.
 - Stable column identity: SQLite origin metadata (table and column) first, then the parsed SELECT expression (ODBC), then name, then old position.
 - Borders are drawn on column edges and do not consume column width.
 - Legacy pdf-writer code (`render_page_result_to_pdf_bytes`) is still used by three tests and can be retired later.
+
+## Status after UAT-5
+
+- Latest round: `/tmp/claude-feature-2026-page-layout-workflow/UAT-5` (62 pass, 4 blocked print-dialog, 39 not run). Page numbers are grid rows with Excel-style letters (1A, 1B, ..., AA).
+- Found and fixed during preparation: crash when typing non-ASCII text in the New Report SQL editor.
+- Not verified: system print dialog; CSV export and save/reopen from the table view in the scripted run.
