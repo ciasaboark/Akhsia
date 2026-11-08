@@ -251,6 +251,12 @@ fn install_primary_object_drag(
                         source_index: hit.column_index,
                         start: (x, y),
                         target: None,
+                        resize: ((hit.right - local_x).abs() * zoom <= 8.0).then(|| ColumnResize {
+                            original_width: table.table.columns[hit.column_index].width,
+                            latest_width: table.table.columns[hit.column_index].width,
+                            zoom,
+                            max_width: table_width,
+                        }),
                     }));
                     drag_state.replace(None);
                     return;
@@ -277,6 +283,23 @@ fn install_primary_object_drag(
             if let Some(active) = column_drag.borrow_mut().as_mut() {
                 if offset_x.hypot(offset_y) > 2.0 {
                     suppressed_click.set(true);
+                }
+                if let Some(resize) = active.resize.as_mut() {
+                    // Dragging a column's right edge changes its width live; the edit is recorded on release.
+                    let width = (resize.original_width + offset_x / resize.zoom).clamp(20.0, resize.max_width.max(20.0));
+                    resize.latest_width = width;
+                    let index = active.source_index;
+                    crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame_without_recording(
+                        &objects,
+                        &active.object_id,
+                        |table| {
+                            if let Some(column) = table.table.columns.get_mut(index) {
+                                column.width = width;
+                            }
+                        },
+                    );
+                    area_for_drag.queue_draw();
+                    return;
                 }
                 let (x, y) = (active.start.0 + offset_x, active.start.1 + offset_y);
                 let (page_index, local_x, _) = state.borrow().screen_to_page_index(x, y);
@@ -348,6 +371,33 @@ fn install_primary_object_drag(
         drag.connect_drag_end(move |_, _, _| {
             if let Some(active) = column_drag.replace(None) {
                 state.borrow_mut().column_drop = None;
+                if let Some(resize) = active.resize {
+                    use crate::ui::workspace::page_layout::editor::widgets::query_table::child::{
+                        update_query_table_frame, update_query_table_frame_without_recording,
+                    };
+                    let index = active.source_index;
+                    // Put the original width back silently, then apply the final one as one recorded edit.
+                    update_query_table_frame_without_recording(&objects, &active.object_id, |table| {
+                        if let Some(column) = table.table.columns.get_mut(index) {
+                            column.width = resize.original_width;
+                        }
+                    });
+                    update_query_table_frame(
+                        &objects,
+                        &history,
+                        &history_changed,
+                        &objects_changed,
+                        &active.object_id,
+                        |table| {
+                            if let Some(column) = table.table.columns.get_mut(index) {
+                                column.width = resize.latest_width;
+                            }
+                        },
+                    );
+                    refresh_views();
+                    area_for_drag_end.queue_draw();
+                    return;
+                }
                 if let Some((target, after)) = active.target {
                     crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame(
                         &objects,
@@ -656,6 +706,17 @@ struct ColumnDragState {
     start: (f64, f64),
     /// Column index to drop next to, and whether the drop is after it.
     target: Option<(usize, bool)>,
+    /// Set when the press was on a column's right edge: the width at the start and the latest width.
+    resize: Option<ColumnResize>,
+}
+
+/// Width bookkeeping for dragging a column edge.
+#[derive(Clone, Copy)]
+struct ColumnResize {
+    original_width: f64,
+    latest_width: f64,
+    zoom: f64,
+    max_width: f64,
 }
 
 /// Internal drag state for the active object interaction.
