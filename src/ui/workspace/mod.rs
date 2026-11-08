@@ -1619,7 +1619,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         button.page-layout-tree-row {
             min-height: 28px;
             padding: 0;
-            border-radius: 6px;
+            border-radius: 0;
             background-image: none;
             background-color: transparent;
             border: none;
@@ -1648,15 +1648,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         label.page-layout-tree-row-label {
             padding: 4px 8px;
-            border-radius: 4px;
-        }
-
-        button.page-layout-tree-row.page-layout-tree-row-hover label.page-layout-tree-row-label {
-            background-color: alpha(@accent_color, 0.08);
-        }
-
-        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
-            background-color: alpha(@accent_color, 0.18);
         }
 
         label.page-layout-tree-branch {

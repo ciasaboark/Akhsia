@@ -111,7 +111,7 @@ pub(crate) fn build_widget_tree_sidebar(
     );
     root.append(&header);
 
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
     list.set_hexpand(true);
     list.set_vexpand(true);
     list.set_margin_start(6);
@@ -223,7 +223,7 @@ fn build_widget_creation_popover(
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
 ) -> gtk::Popover {
     let popover = gtk::Popover::new();
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_margin_top(8);
     content.set_margin_bottom(8);
     content.set_margin_start(8);
@@ -511,8 +511,7 @@ fn append_tree_node(
     row.set_hexpand(true);
     row.set_halign(gtk::Align::Fill);
     row.set_margin_start((node.depth as i32) * 18 + 6);
-    row.set_margin_top(2);
-    row.set_margin_bottom(2);
+    // Rows touch so the connector lines between them are unbroken.
     row.set_has_frame(false);
     row.add_css_class("flat");
     row.add_css_class("page-layout-tree-row");
@@ -537,7 +536,7 @@ fn append_tree_node(
     let prefix = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     prefix.set_width_request(32);
     prefix.set_halign(gtk::Align::Start);
-    prefix.set_valign(gtk::Align::Center);
+    prefix.set_valign(gtk::Align::Fill);
     if node.has_children {
         let toggle = gtk::Image::from_icon_name(if node.expanded {
             "go-down-symbolic"
@@ -559,8 +558,29 @@ fn append_tree_node(
         toggle.add_controller(toggle_click);
         prefix.append(&toggle);
     } else if node.depth > 0 {
-        let branch = gtk::Label::new(Some(if is_last_sibling { "└─" } else { "├─" }));
-        branch.add_css_class("page-layout-tree-branch");
+        // A drawn connector: a vertical line (stopping halfway on the last sibling) and a stub.
+        let branch = gtk::DrawingArea::new();
+        branch.set_content_width(32);
+        branch.set_hexpand(false);
+        branch.set_halign(gtk::Align::Start);
+        branch.set_content_height(30);
+        branch.set_valign(gtk::Align::Fill);
+        branch.set_draw_func(move |area, cr, width, height| {
+            let color = area.color();
+            cr.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                0.35,
+            );
+            cr.set_line_width(1.0);
+            let (x, mid) = (12.5, (f64::from(height) / 2.0).floor() + 0.5);
+            cr.move_to(x, 0.0);
+            cr.line_to(x, if is_last_sibling { mid } else { f64::from(height) });
+            cr.move_to(x, mid);
+            cr.line_to(f64::from(width), mid);
+            let _ = cr.stroke();
+        });
         prefix.append(&branch);
     }
     let button = gtk::Label::new(Some(&node.label));
