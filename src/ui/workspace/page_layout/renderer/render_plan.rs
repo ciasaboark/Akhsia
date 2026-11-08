@@ -201,7 +201,10 @@ pub(crate) fn derive_page_render_plan(
                         PageRenderPageRoleV1::Continuation
                     },
                     label,
-                    page_setup: page_layout.page_setup.clone(),
+                    page_setup: page
+                        .setup
+                        .clone()
+                        .unwrap_or_else(|| page_layout.page_setup.clone()),
                     widgets: page_widgets,
                 });
             }

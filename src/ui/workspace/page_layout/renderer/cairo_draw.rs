@@ -666,6 +666,13 @@ fn draw_horizontal_rule(cr: &cairo::Context, x1: f64, x2: f64, y: f64, stroke: &
 pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &PageRenderPageV1) {
     let (page_width, page_height) = page_size_points(&page.page_setup);
     let context = text_context(cr);
+    // Number pages by their position in the whole plan, so page sets continue the count.
+    let page_number = plan
+        .pages
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate, page))
+        .unwrap_or(page.page_index)
+        + 1;
 
     let _ = cr.save();
     let background = page
@@ -690,7 +697,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     &context,
                     frame,
                     &widget.bounds,
-                    page.page_index + 1,
+                    page_number,
                     &plan.report_title,
                 );
             }

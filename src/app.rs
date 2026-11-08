@@ -2147,6 +2147,51 @@ impl AppModel {
                     );
                 }
             }
+            ShellCommand::Export
+                if self
+                    .state
+                    .active_report()
+                    .is_some_and(|report| report.report.layout == ReportLayout::Page) =>
+            {
+                if let Some(active_report) = self.state.active_report() {
+                    let window = self.shell_root_window();
+                    match crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                        active_report,
+                    ) {
+                        Some(plan) => {
+                            crate::ui::workspace::page_layout::renderer::output::show_pdf_export_dialog(
+                                &window,
+                                plan,
+                                active_report.title(),
+                                self.state
+                                    .settings
+                                    .files
+                                    .last_export_dir
+                                    .as_deref()
+                                    .map(PathBuf::from),
+                            );
+                        }
+                        None => crate::ui::workspace::page_layout::renderer::output::show_nothing_to_output(&window),
+                    }
+                }
+            }
+            ShellCommand::Print => {
+                if let Some(active_report) = self.state.active_report()
+                    && active_report.report.layout == ReportLayout::Page
+                {
+                    let window = self.shell_root_window();
+                    match crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                        active_report,
+                    ) {
+                        Some(plan) => crate::ui::workspace::page_layout::renderer::output::print_plan(
+                            &window,
+                            plan,
+                            active_report.title(),
+                        ),
+                        None => crate::ui::workspace::page_layout::renderer::output::show_nothing_to_output(&window),
+                    }
+                }
+            }
             ShellCommand::Export => {
                 if let Some(active_report) = self.state.active_report()
                     && active_report.active_query_result().is_some()

@@ -4,6 +4,7 @@ pub(crate) mod color;
 pub(crate) mod geometry;
 pub(crate) mod image;
 pub(crate) mod layout_adapter;
+pub(crate) mod page_ranges;
 pub(crate) mod page_templates;
 pub(crate) mod query_table;
 pub(crate) mod query_table_defaults;

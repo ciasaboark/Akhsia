@@ -1416,6 +1416,96 @@ mod tests {
         assert_eq!(saved_layout.objects[0].id, "edited-title");
     }
 
+    /// Confirms page sets keep their own setup and query, and the last viewed page set, across save and open.
+    #[test]
+    fn page_layout_round_trips_page_set_setup_query_and_last_viewed_page_set() {
+        use crate::state::{PageOrientationV1, PaperSizeV1};
+        let mut tabloid = PageDefinitionV1::new_default("page-1".to_string(), "Wide".to_string());
+        tabloid.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::Tabloid,
+            orientation: PageOrientationV1::Landscape,
+            ..PageSetupV1::default()
+        });
+        tabloid.query_name = Some("sales".to_string());
+        let mut a4 = PageDefinitionV1::new_default("page-2".to_string(), "A4".to_string());
+        a4.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::A4,
+            ..PageSetupV1::default()
+        });
+        a4.query_name = Some("sales".to_string());
+        let page_layout = PageLayoutV1 {
+            page_definitions: vec![tabloid, a4],
+            last_page_set_id: Some("page-2".to_string()),
+            ..PageLayoutV1::default()
+        };
+        let report = ReportDefinition {
+            title: String::from("Round Trip"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(page_layout.clone()),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-roundtrip-{}.akh",
+            std::process::id()
+        ));
+
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(reopened.layout, ReportLayout::Page, "the last view must be restored");
+        let reopened_layout = reopened.page_layout.expect("page layout should be restored");
+        assert_eq!(reopened_layout.page_definitions, page_layout.page_definitions);
+        assert_eq!(reopened_layout.last_page_set_id.as_deref(), Some("page-2"));
+    }
+
+    /// Confirms a table-view report reopens in the table view.
+    #[test]
+    fn table_view_is_restored_when_a_report_is_reopened() {
+        let report = ReportDefinition {
+            title: String::from("Table View"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!("akhsia-table-view-{}.akh", std::process::id()));
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+        assert_eq!(reopened.layout, ReportLayout::Table);
+    }
+
     /// Confirms v3 reports are upgraded into one named query.
     #[test]
     fn imports_v3_reports_as_default_query() {
