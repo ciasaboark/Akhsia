@@ -353,6 +353,7 @@ mod tests {
     /// without needing a printer or desktop portal. Page ranges are applied by
     /// GTK's dialog and are not exercised by file export.
     #[test]
+    #[ignore = "GTK must run on one thread: cargo test print_operation -- --ignored --test-threads=1"]
     fn print_operation_writes_a_pdf_through_the_shared_renderer() {
         use relm4::gtk;
         use relm4::gtk::prelude::*;
