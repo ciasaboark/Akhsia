@@ -329,6 +329,10 @@ fn query_table_child_nodes(
     };
 
     for (index, column) in source_labels.iter().enumerate() {
+        // Hidden columns are listed in the inspector, not in the tree.
+        if !column.visible {
+            continue;
+        }
         let header_label = query_table_child_label("Header", column, index);
         let body_label = query_table_child_label("Column", column, index);
         rows.push(SelectableNodeV1 {
