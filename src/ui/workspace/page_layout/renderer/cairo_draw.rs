@@ -551,7 +551,7 @@ fn draw_query_table(
 
     let mut cursor_x = rect.x;
     for column in page_columns {
-        let width = column.width.max(1.0);
+        let width = column.width.max(1.0).min(rect.width.max(1.0));
         let cell = PointRect {
             x: cursor_x,
             y: rect.y,
@@ -598,7 +598,7 @@ fn draw_query_table(
         for (column, (appearance, layout, color, visible_index)) in
             page_columns.iter().zip(body_columns.iter())
         {
-            let width = column.width.max(1.0);
+            let width = column.width.max(1.0).min(rect.width.max(1.0));
             let cell = PointRect {
                 x: cell_x,
                 y: row_top,

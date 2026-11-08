@@ -185,7 +185,8 @@ pub(crate) fn build_query_table_child_inspector(
     let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let back = gtk::Button::with_label("Query Table");
     back.add_css_class("link");
-    {
+    // Returns the inspector to the whole table, e.g. after a column is hidden.
+    let go_to_table: Rc<dyn Fn()> = {
         let selection_state = selection_state.clone();
         let object_id = object_id.clone();
         let state = state.clone();
@@ -200,7 +201,7 @@ pub(crate) fn build_query_table_child_inspector(
         let objects_changed = objects_changed.clone();
         let host = host.clone();
         let canvas = canvas.clone();
-        back.connect_clicked(move |_| {
+        Rc::new(move || {
             selection_state
                 .borrow_mut()
                 .replace(SelectionTargetV1::Widget {
@@ -221,7 +222,11 @@ pub(crate) fn build_query_table_child_inspector(
                 objects_changed.clone(),
                 canvas.clone(),
             );
-        });
+        })
+    };
+    {
+        let go_to_table = go_to_table.clone();
+        back.connect_clicked(move |_| go_to_table());
     }
     breadcrumb.append(&back);
     breadcrumb.append(&gtk::Label::new(Some(">")));
@@ -299,6 +304,23 @@ pub(crate) fn build_query_table_child_inspector(
         canvas.clone(),
     );
 
+    append_query_table_column_controls(
+        &root,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        selection.clone(),
+        query_table
+            .table
+            .columns
+            .get(selection.column_indices.first().copied().unwrap_or(0))
+            .map_or(100.0, |column| column.width),
+        go_to_table,
+        canvas.clone(),
+    );
+
     content.append(&scroller);
     content.append(&build_delete_object_button(
         state,
@@ -355,3 +377,79 @@ fn append_query_table_header_text_editor(
     });
     root.append(&text_view);
 }
+
+/// Appends the width field and Hide Column button for the selected column.
+fn append_query_table_column_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    selection: QueryTableChildSelectionV1,
+    initial_width: f64,
+    go_to_table: Rc<dyn Fn()>,
+    canvas: gtk::DrawingArea,
+) {
+    root.append(&field_label("Column width (points)"));
+    let width = gtk::SpinButton::with_range(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT, 5.0);
+    width.set_value(initial_width.clamp(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT));
+    width.set_tooltip_text(Some(
+        "Columns that no longer fit on the page move to the next page. A column is never wider than the table.",
+    ));
+    {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let selection = selection.clone();
+        let canvas = canvas.clone();
+        width.connect_value_changed(move |spin| {
+            let value = spin.value();
+            update_query_table_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |query_table| {
+                    for index in &selection.column_indices {
+                        if let Some(column) = query_table.table.columns.get_mut(*index) {
+                            column.width = value;
+                        }
+                    }
+                },
+            );
+            canvas.queue_draw();
+        });
+    }
+    root.append(&width);
+
+    let hide = gtk::Button::with_label("Hide Column");
+    hide.set_tooltip_text(Some("Hide this column. Restore it from the table's Hidden Columns list."));
+    hide.connect_clicked(move |_| {
+        update_query_table_frame(
+            &objects,
+            &history,
+            &history_changed,
+            &objects_changed,
+            &object_id,
+            |query_table| {
+                for index in &selection.column_indices {
+                    if let Some(column) = query_table.table.columns.get_mut(*index) {
+                        column.visible = false;
+                    }
+                }
+            },
+        );
+        canvas.queue_draw();
+        go_to_table();
+    });
+    root.append(&hide);
+}
+
+/// Narrowest width a column can be given in the inspector.
+const MIN_COLUMN_WIDTH_PT: f64 = 20.0;
+/// Widest width a column can be given in the inspector; the renderer also clamps to the table.
+const MAX_COLUMN_WIDTH_PT: f64 = 2000.0;
