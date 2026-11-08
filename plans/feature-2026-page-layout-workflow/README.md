@@ -64,3 +64,8 @@ so M1 replaces both with a Cairo renderer. See the temp notes for details.
 - Latest round: `/tmp/claude-feature-2026-page-layout-workflow/UAT-5` (62 pass, 4 blocked print-dialog, 39 not run). Page numbers are grid rows with Excel-style letters (1A, 1B, ..., AA).
 - Found and fixed during preparation: crash when typing non-ASCII text in the New Report SQL editor.
 - Not verified: system print dialog; CSV export and save/reopen from the table view in the scripted run.
+
+## Status after UAT-6
+
+- Latest scripted rerun: `/tmp/claude-feature-2026-page-layout-workflow/UAT-6` (45 pass, 4 blocked, 56 not rerun). It covers the navigation rework, print dialog change, border fit and hidden-column badge only through the scripted lifecycle.
+- Not done: report-level page setup (the New Page Set dialog already asks for size and orientation); print on Windows and macOS; page set drag-reorder and editor close button not exercised by script.
