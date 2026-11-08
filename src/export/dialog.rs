@@ -24,6 +24,8 @@ pub(crate) enum ExportRequest {
     Csv { options: CsvExportOptions },
     /// Export every loaded query result as a multi-sheet Excel workbook.
     Xlsx,
+    /// Write the page layout as a PDF; `pages` holds zero-based indexes, or all pages when `None`.
+    Pdf { pages: Option<Vec<usize>> },
 }
 
 impl ExportRequest {
@@ -32,6 +34,7 @@ impl ExportRequest {
         match self {
             Self::Csv { .. } => ExportFormat::Csv,
             Self::Xlsx => ExportFormat::Xlsx,
+            Self::Pdf { .. } => ExportFormat::Pdf,
         }
     }
 
@@ -39,6 +42,7 @@ impl ExportRequest {
     pub(crate) fn suggested_extension(&self) -> &'static str {
         match self {
             Self::Xlsx => "xlsx",
+            Self::Pdf { .. } => "pdf",
             Self::Csv { options } => match options.delimiter {
                 b'\t' => "tsv",
                 b'|' => "psv",
@@ -54,6 +58,8 @@ pub(crate) fn show_export_options_dialog(
     parent: &gtk::ApplicationWindow,
     report_title: &str,
     _is_multi_query_report: bool,
+    pdf_page_count: Option<usize>,
+    prefer_pdf: bool,
     export_settings: ExportDialogSettings,
     on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
     + Clone
@@ -63,7 +69,13 @@ pub(crate) fn show_export_options_dialog(
     dialog
         .content()
         .set_filename_text(default_export_filename(report_title, "csv"));
+    dialog.pdf_panel().set_page_count(pdf_page_count);
     dialog.set_export_dialog_settings(&export_settings);
+    if pdf_page_count.is_some() && prefer_pdf {
+        dialog.content().pdf_format_button().set_active(true);
+    } else if pdf_page_count.is_none() && export_settings.last_format == ExportFormat::Pdf {
+        dialog.content().csv_format_button().set_active(true);
+    }
     dialog.show_modal(parent);
     dialog.refresh_filename_suffix();
     dialog.install_validation_handlers();
@@ -124,7 +136,7 @@ fn build_export_continuation(
 
     Rc::new(
         move |path: PathBuf, export_settings: ExportDialogSettings| {
-            let request = match build_export_request(&export_settings) {
+            let request = match build_export_request(&export_settings, export_dialog.pdf_panel().selected_pages()) {
                 Ok(request) => request,
                 Err(error) => {
                     show_export_error(&parent, Path::new(&path), &error);
@@ -207,7 +219,13 @@ fn build_export_overwrite_prompt(
 }
 
 /// Builds the export request represented by the current dialog contents.
-fn build_export_request(export_settings: &ExportDialogSettings) -> Result<ExportRequest, String> {
+fn build_export_request(
+    export_settings: &ExportDialogSettings,
+    pdf_pages: Option<Vec<usize>>,
+) -> Result<ExportRequest, String> {
+    if export_settings.last_format == ExportFormat::Pdf {
+        return Ok(ExportRequest::Pdf { pages: pdf_pages });
+    }
     if export_settings.last_format == ExportFormat::Csv {
         return Ok(ExportRequest::Csv {
             options: crate::ui::blueprint::export_dialog::csv_export_config_panel::AkhCsvExportConfigPanel::options_from_settings(

@@ -208,7 +208,7 @@ pub(crate) fn draw_editor_view(
     let page_stride = page_width + CONTINUATION_PAGE_GAP_PX;
     for page_index in 0..continuation_pages {
         let _ = context.save();
-        context.translate(pan_x + page_stride * page_index as f64, pan_y);
+        context.translate(pan_x + page_stride * zoom * page_index as f64, pan_y);
         context.scale(zoom, zoom);
         if behavior_state.show_grid_overlay {
             draw_grid_overlay(context, page_width, page_height, &page_setup);

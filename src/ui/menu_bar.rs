@@ -161,7 +161,7 @@ impl SimpleComponent for MenuBarComponent {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let file_menu = build_file_menu(state.active_view_capabilities);
-        let view_menu = build_view_menu(state.active_view_capabilities);
+        let view_menu = build_view_menu(state.active_view_capabilities, matches!(state.active_report_layout, Some(ReportLayout::Page)));
         let window_menu = build_window_menu();
         let edit_menu = build_edit_menu(state.active_view_capabilities);
         let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(
@@ -385,6 +385,39 @@ impl SimpleComponent for MenuBarComponent {
         });
         action_group.add_action(&show_table_minimap_action);
 
+        // Page-layout viewer options live in the viewer module; the menu just flips them.
+        let options = crate::ui::workspace::page_layout::renderer::grid_viewer::view_options();
+        let continuous_action = gio::SimpleAction::new_stateful("page-continuous", None, &(!options.single).to_variant());
+        let single_action = gio::SimpleAction::new_stateful("page-single", None, &options.single.to_variant());
+        let minimap_action = gio::SimpleAction::new_stateful("page-minimap", None, &options.minimap.to_variant());
+        {
+            let (continuous, single) = (continuous_action.clone(), single_action.clone());
+            continuous_action.connect_activate(move |_, _| {
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = false);
+                continuous.set_state(&true.to_variant());
+                single.set_state(&false.to_variant());
+            });
+        }
+        {
+            let (continuous, single) = (continuous_action.clone(), single_action.clone());
+            single_action.connect_activate(move |_, _| {
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = true);
+                continuous.set_state(&false.to_variant());
+                single.set_state(&true.to_variant());
+            });
+        }
+        {
+            let minimap = minimap_action.clone();
+            minimap_action.connect_activate(move |_, _| {
+                let show = !crate::ui::workspace::page_layout::renderer::grid_viewer::view_options().minimap;
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.minimap = show);
+                minimap.set_state(&show.to_variant());
+            });
+        }
+        action_group.add_action(&continuous_action);
+        action_group.add_action(&single_action);
+        action_group.add_action(&minimap_action);
+
         root.insert_action_group("menu", Some(&action_group));
         let action_group_for_window = action_group.clone();
         menu_bar.connect_map(move |widget| {
@@ -561,7 +594,11 @@ impl MenuBarComponent {
         self.activate_window_action
             .set_enabled(self.state.has_loaded_report);
         rebuild_file_menu(&self.file_menu, self.state.active_view_capabilities);
-        rebuild_view_menu(&self.view_menu, self.state.active_view_capabilities);
+        rebuild_view_menu(
+            &self.view_menu,
+            self.state.active_view_capabilities,
+            matches!(self.state.active_report_layout, Some(ReportLayout::Page)),
+        );
         rebuild_window_menu(
             &self.window_menu,
             &self.state.open_reports,
@@ -707,14 +744,14 @@ fn rebuild_edit_menu(edit_menu: &gio::Menu, capabilities: ReportViewCapabilities
 }
 
 /// Builds the View menu including layout visibility toggles.
-fn build_view_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
+fn build_view_menu(capabilities: ReportViewCapabilities, is_page_layout: bool) -> gio::Menu {
     let menu = gio::Menu::new();
-    populate_view_menu(&menu, capabilities);
+    populate_view_menu(&menu, capabilities, is_page_layout);
     menu
 }
 
 /// Populates the View menu based on the active renderer capabilities.
-fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
     append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
     append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
     let section = gio::Menu::new();
@@ -725,12 +762,21 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     if capabilities.supports_minimap {
         append_menu_toggle(&menu, "Show _Minimap", "menu.show-table-minimap");
     }
+    if is_page_layout {
+        let pages = gio::Menu::new();
+        append_menu_radio(&pages, "_Continuous", "menu.page-continuous");
+        append_menu_radio(&pages, "_Single Page", "menu.page-single");
+        menu.append_section(None, &pages);
+        let extras = gio::Menu::new();
+        append_menu_toggle(&extras, "Show Page _Minimap", "menu.page-minimap");
+        menu.append_section(None, &extras);
+    }
 }
 
 /// Rebuilds the View menu when renderer-specific commands change.
-fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
     view_menu.remove_all();
-    populate_view_menu(view_menu, capabilities);
+    populate_view_menu(view_menu, capabilities, is_page_layout);
 }
 
 /// Builds the Report menu for report-specific commands.

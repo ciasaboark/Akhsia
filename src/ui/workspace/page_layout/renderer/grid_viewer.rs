@@ -5,7 +5,7 @@
 //! minimap to move around the grid.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,6 +35,36 @@ const MINIMAP_MAX_HEIGHT_PX: f64 = 320.0;
 /// Smallest minimap cell width at which page thumbnails are rendered.
 const MINIMAP_THUMBNAIL_MIN_PX: f64 = 22.0;
 
+/// View options shared with the View menu.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewerOptions {
+    /// Show one page at a time instead of continuous scrolling.
+    pub(crate) single: bool,
+    /// Show the page minimap.
+    pub(crate) minimap: bool,
+}
+
+thread_local! {
+    static OPTIONS: Cell<ViewerOptions> = const { Cell::new(ViewerOptions { single: false, minimap: true }) };
+    static APPLY_OPTIONS: RefCell<Option<Rc<dyn Fn(ViewerOptions)>>> = const { RefCell::new(None) };
+}
+
+/// Returns the current viewer options.
+pub(crate) fn view_options() -> ViewerOptions {
+    OPTIONS.with(Cell::get)
+}
+
+/// Updates the viewer options and applies them to the open viewer, if any.
+pub(crate) fn set_view_options(change: impl FnOnce(&mut ViewerOptions)) {
+    let mut options = view_options();
+    change(&mut options);
+    OPTIONS.with(|cell| cell.set(options));
+    let apply = APPLY_OPTIONS.with(|slot| slot.borrow().clone());
+    if let Some(apply) = apply {
+        apply(options);
+    }
+}
+
 /// Callbacks and data the viewer needs from its host.
 pub(crate) struct GridViewerConfig {
     pub(crate) page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
@@ -42,8 +72,8 @@ pub(crate) struct GridViewerConfig {
     pub(crate) initial_page_set_id: Option<String>,
     /// Opens the editor for the page set at the given index.
     pub(crate) on_edit: Rc<dyn Fn(usize)>,
-    /// Starts the add-page-set flow.
-    pub(crate) on_add: Rc<dyn Fn()>,
+    /// Returns to the list of all page sets.
+    pub(crate) on_show_list: Rc<dyn Fn()>,
     /// Called whenever the visible page set changes.
     pub(crate) on_page_set_changed: Rc<dyn Fn(String)>,
 }
@@ -78,6 +108,12 @@ struct ViewerState {
     generation: u64,
     animation: Option<glib::SourceId>,
     fitted: bool,
+    /// Set once the user zooms, so resizes stop re-fitting the page.
+    user_zoomed: bool,
+    /// Show one page at a time, zoomed to fit.
+    single: bool,
+    /// Pages drawn by the last canvas paint; these are kept when the cache is trimmed.
+    visible: HashSet<usize>,
 }
 
 /// Returns the column label (A, B, ... Z, then numbers).
@@ -162,10 +198,11 @@ struct Viewer {
     scroller: gtk::ScrolledWindow,
     canvas: gtk::DrawingArea,
     minimap: gtk::DrawingArea,
-    minimap_toggle: gtk::ToggleButton,
     zoom_label: gtk::Label,
+    zoom_in_button: gtk::Button,
+    zoom_out_button: gtk::Button,
     status_label: gtk::Label,
-    pills: gtk::Box,
+    selector: gtk::DropDown,
     suppress_scroll_sync: Cell<bool>,
 }
 
@@ -218,11 +255,15 @@ impl Viewer {
 
     /// Resizes the canvas for the current zoom and grid.
     fn update_canvas_size(&self) {
-        let (width, height) = self.content_size();
+        let (width, height) = if self.state.borrow().single {
+            (1.0, 1.0)
+        } else {
+            self.content_size()
+        };
         self.canvas.set_content_width(width.ceil() as i32);
         self.canvas.set_content_height(height.ceil() as i32);
         if let Some(active) = &self.state.borrow().active {
-            let (_, _, total_w, total_h) = minimap_geometry(active);
+            let (_, _, _, total_w, total_h) = minimap_geometry(active);
             self.minimap.set_content_width(total_w.ceil() as i32 + 16);
             self.minimap.set_content_height(total_h.ceil() as i32 + 16);
         }
@@ -254,7 +295,7 @@ impl Viewer {
     }
 
     /// Queues a render of one page at a quantized pixel width.
-    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32) {
+    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32, front: bool) {
         {
             let mut state = self.state.borrow_mut();
             if state.cache.contains_key(&(page_index, width_px))
@@ -262,7 +303,11 @@ impl Viewer {
             {
                 return;
             }
-            state.pending.push((page_index, width_px));
+            if front {
+                state.pending.insert(0, (page_index, width_px));
+            } else {
+                state.pending.push((page_index, width_px));
+            }
             if state.render_scheduled {
                 return;
             }
@@ -293,8 +338,12 @@ impl Viewer {
             let mut state = self.state.borrow_mut();
             if state.generation == generation {
                 // Keep the cache bounded so very long reports do not exhaust memory.
-                if state.cache.len() > 160 {
-                    state.cache.clear();
+                if state.cache.len() > 200 {
+                    let visible = state.visible.clone();
+                    state.cache.retain(|(index, _), _| visible.contains(index));
+                    if state.cache.len() > 200 {
+                        state.cache.clear();
+                    }
                 }
                 state.cache.insert((page_index, width_px), surface);
             }
@@ -355,7 +404,7 @@ impl Viewer {
 
     /// Updates the focused page to the one nearest the viewport center.
     fn sync_focus_from_scroll(&self) {
-        if self.suppress_scroll_sync.get() {
+        if self.suppress_scroll_sync.get() || self.state.borrow().single {
             return;
         }
         let h = self.scroller.hadjustment();
@@ -391,6 +440,7 @@ impl Viewer {
         if (zoom - old_zoom).abs() < 1e-6 {
             return;
         }
+        self.state.borrow_mut().user_zoomed = true;
         let ratio = zoom / old_zoom;
         let (old_mx, old_my) = self.margin();
         let grid_x = (h.value() + h.page_size() / 2.0 - old_mx) * ratio;
@@ -415,11 +465,47 @@ impl Viewer {
     fn fit_zoom(&self) -> f64 {
         let state = self.state.borrow();
         let Some(active) = &state.active else { return 1.0 };
-        let width = f64::from(self.scroller.width()).max(400.0) - GRID_MARGIN_PX * 2.0;
-        let height = f64::from(self.scroller.height()).max(300.0) - GRID_MARGIN_PX * 1.2;
+        if state.single {
+            let width = f64::from(self.canvas.width()).max(200.0) - 24.0;
+            let height = f64::from(self.canvas.height()).max(200.0) - 24.0;
+            return (width / active.page_width)
+                .min(height / active.page_height)
+                .clamp(MIN_ZOOM, 4.0);
+        }
+        // Leave room for a sliver of the neighbors on every side.
+        let width = f64::from(self.scroller.width()).max(400.0) - (PAGE_GAP_PX + 40.0) * 2.0;
+        let height = f64::from(self.scroller.height()).max(300.0) - (PAGE_GAP_PX + 24.0) * 2.0;
         (width / active.page_width)
             .min(height / active.page_height)
             .clamp(MIN_ZOOM, 1.5)
+    }
+
+    /// Re-fits the focused page to the viewport and centers it.
+    fn refit(self: &Rc<Self>) {
+        let zoom = self.fit_zoom();
+        {
+            let mut state = self.state.borrow_mut();
+            state.zoom = zoom;
+            state.user_zoomed = false;
+        }
+        self.update_canvas_size();
+        let focused = self.state.borrow().focused;
+        let viewer = self.clone();
+        glib::idle_add_local_once(move || {
+            if !viewer.state.borrow().single {
+                viewer.scroll_to_cell(focused.0, focused.1, false);
+            }
+            viewer.canvas.queue_draw();
+        });
+    }
+
+    /// Turns one-page-at-a-time mode on or off.
+    fn set_single(self: &Rc<Self>, single: bool) {
+        self.state.borrow_mut().single = single;
+        self.zoom_in_button.set_sensitive(!single);
+        self.zoom_out_button.set_sensitive(!single);
+        self.update_canvas_size();
+        self.refit();
     }
 
     /// Switches the viewer to another page set.
@@ -436,6 +522,7 @@ impl Viewer {
             state.generation += 1;
             state.focused = (0, 0);
             state.fitted = false;
+            state.user_zoomed = false;
         }
         (self.config.on_page_set_changed)(page_set.page_id.clone());
         self.refresh_pills();
@@ -445,49 +532,32 @@ impl Viewer {
         self.update_status();
         let viewer = self.clone();
         glib::idle_add_local_once(move || {
-            if !viewer.state.borrow().fitted {
-                let zoom = viewer.fit_zoom();
-                viewer.state.borrow_mut().zoom = zoom;
-                viewer.update_canvas_size();
-            }
-            viewer.scroll_to_cell(0, 0, false);
             viewer.state.borrow_mut().focused = (0, 0);
+            viewer.refit();
             viewer.update_status();
-            viewer.canvas.queue_draw();
         });
     }
 
-    /// Rebuilds the page-set switcher.
+    /// Rebuilds the page-set drop-down.
     fn refresh_pills(self: &Rc<Self>) {
-        while let Some(child) = self.pills.first_child() {
-            self.pills.remove(&child);
-        }
         let active_index = self.state.borrow().active_index;
-        let page_sets = self.config.page_sets.borrow();
-        let mut group: Option<gtk::ToggleButton> = None;
-        for (index, page_set) in page_sets.iter().enumerate() {
-            let button = gtk::ToggleButton::new();
-            let label = gtk::Label::new(Some(&format!(
-                "{}  ·  {} {}",
-                page_set.name,
-                page_set.page_count,
-                if page_set.page_count == 1 { "page" } else { "pages" }
-            )));
-            button.set_child(Some(&label));
-            button.set_tooltip_text(Some("Show this page set"));
-            match &group {
-                Some(first) => button.set_group(Some(first)),
-                None => group = Some(button.clone()),
-            }
-            button.set_active(index == active_index);
-            let viewer = self.clone();
-            button.connect_clicked(move |button| {
-                if button.is_active() && viewer.state.borrow().active_index != index {
-                    viewer.show_page_set(index);
-                }
-            });
-            self.pills.append(&button);
-        }
+        let labels: Vec<String> = self
+            .config
+            .page_sets
+            .borrow()
+            .iter()
+            .map(|page_set| {
+                format!(
+                    "{}  ·  {} {}",
+                    page_set.name,
+                    page_set.page_count,
+                    if page_set.page_count == 1 { "page" } else { "pages" }
+                )
+            })
+            .collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.selector.set_model(Some(&gtk::StringList::new(&refs)));
+        self.selector.set_selected(active_index as u32);
     }
 }
 
@@ -503,25 +573,98 @@ fn bitmap_surface(bitmap: PageBitmapV1) -> Option<cairo::ImageSurface> {
     .ok()
 }
 
+/// Paints one page from the cache, falling back to any cached size, then to a blank sheet.
+fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width_px: u32, rect: (f64, f64, f64, f64), front: bool) {
+    let (x, y, pw, ph) = rect;
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+    cr.rectangle(x + 3.0, y + 3.0, pw, ph);
+    let _ = cr.fill();
+    let surface = {
+        let state = viewer.state.borrow();
+        state.cache.get(&(page_index, width_px)).cloned().or_else(|| {
+            state
+                .cache
+                .iter()
+                .find(|((index, _), _)| *index == page_index)
+                .map(|(_, surface)| surface.clone())
+        })
+    };
+    let exact = viewer.state.borrow().cache.contains_key(&(page_index, width_px));
+    match surface {
+        Some(surface) => {
+            let _ = cr.save();
+            cr.translate(x, y);
+            let drawn_scale = pw / f64::from(surface.width());
+            cr.scale(drawn_scale, drawn_scale);
+            let pattern = cairo::SurfacePattern::create(&surface);
+            pattern.set_filter(cairo::Filter::Good);
+            let _ = cr.set_source(&pattern);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+        None => {
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.rectangle(x, y, pw, ph);
+            let _ = cr.fill();
+        }
+    }
+    if !exact {
+        viewer.request_render(page_index, width_px, front);
+    }
+}
+
 /// Draws the page grid for the visible region.
 fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     cr.set_source_rgb(0.90, 0.90, 0.92);
     let _ = cr.paint();
+    let scale = f64::from(viewer.canvas.scale_factor().max(1));
+    let single = viewer.state.borrow().single;
+    if single {
+        let zoom = viewer.fit_zoom();
+        let (focused, page_index, page_width, page_height) = {
+            let mut state = viewer.state.borrow_mut();
+            state.zoom = zoom;
+            let Some(active) = &state.active else { return };
+            let focused = state.focused;
+            let index = (focused.0 * active.cols + focused.1).min(active.cells.len().saturating_sub(1));
+            let size = (active.page_width, active.page_height);
+            (focused, index, size.0, size.1)
+        };
+        let _ = focused;
+        let (pw, ph) = (page_width * zoom, page_height * zoom);
+        let x = ((f64::from(viewer.canvas.width()) - pw) / 2.0).floor();
+        let y = ((f64::from(viewer.canvas.height()) - ph) / 2.0).floor();
+        let width_px = (((pw * scale) / 8.0).ceil() * 8.0).max(8.0) as u32;
+        {
+            let mut state = viewer.state.borrow_mut();
+            state.pending.retain(|(_, w)| *w != width_px);
+            state.visible = HashSet::from([page_index]);
+        }
+        viewer
+            .zoom_label
+            .set_text(&format!("{:.0}%", zoom * 100.0));
+        paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true);
+        cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
+        cr.set_line_width(1.5);
+        cr.rectangle(x, y, pw, ph);
+        let _ = cr.stroke();
+        return;
+    }
     // GTK does not clip a scrolled drawing area to the viewport, so use the scroll position.
     let h = viewer.scroller.hadjustment();
     let v = viewer.scroller.vadjustment();
-    let (clip_x1, clip_y1) = (h.value() - 40.0, v.value() - 40.0);
-    let (clip_x2, clip_y2) = (h.value() + h.page_size() + 40.0, v.value() + v.page_size() + 40.0);
-    // Pages scrolled out of view no longer need rendering.
-    viewer.state.borrow_mut().pending.clear();
-    let scale = f64::from(viewer.canvas.scale_factor().max(1));
-    let (zoom, focused, cells, page_width, page_height) = {
+    let (view_x1, view_y1) = (h.value(), v.value());
+    let (view_x2, view_y2) = (h.value() + h.page_size(), v.value() + v.page_size());
+    let (mx, my) = viewer.margin();
+    let (zoom, focused, rows, cols, count, page_width, page_height) = {
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
         (
             state.zoom,
             state.focused,
-            active.cells.clone(),
+            active.rows,
+            active.cols,
+            active.cells.len(),
             active.page_width,
             active.page_height,
         )
@@ -529,122 +672,138 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     let pw = page_width * zoom;
     let ph = page_height * zoom;
     let width_px = (((pw * scale) / 8.0).ceil() * 8.0).max(8.0) as u32;
-    for cell in cells {
-        let (x, y) = viewer.cell_origin(cell.row, cell.col);
-        if x + pw < clip_x1 || x > clip_x2 || y + ph < clip_y1 || y > clip_y2 {
-            continue;
-        }
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
-        cr.rectangle(x + 3.0, y + 3.0, pw, ph);
-        let _ = cr.fill();
-        let key = (cell.page_index, width_px);
-        let surface = viewer.state.borrow().cache.get(&key).cloned();
-        match surface {
-            Some(surface) => {
-                let _ = cr.save();
-                cr.translate(x, y);
-                let drawn_scale = pw / (f64::from(surface.width()));
-                cr.scale(drawn_scale, drawn_scale);
-                let pattern = cairo::SurfacePattern::create(&surface);
-                pattern.set_filter(cairo::Filter::Good);
-                let _ = cr.set_source(&pattern);
-                let _ = cr.paint();
-                let _ = cr.restore();
+    let span = |start: f64, margin: f64, size: f64, lo: f64, hi: f64, n: usize| {
+        let first = (((lo - margin) / (size + PAGE_GAP_PX)).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        let last = (((hi - margin) / (size + PAGE_GAP_PX)).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        let _ = start;
+        (first, last)
+    };
+    let (col_first, col_last) = span(0.0, mx, pw, view_x1, view_x2, cols);
+    let (row_first, row_last) = span(0.0, my, ph, view_y1, view_y2, rows);
+    // Drop stale canvas jobs; the pages still needed are requested again below.
+    viewer.state.borrow_mut().pending.retain(|(_, w)| *w != width_px);
+    let mut visible = HashSet::new();
+    for row in row_first..=row_last {
+        for col in col_first..=col_last {
+            let page_index = row * cols + col;
+            if page_index >= count {
+                continue;
             }
-            None => {
-                cr.set_source_rgb(1.0, 1.0, 1.0);
-                cr.rectangle(x, y, pw, ph);
-                let _ = cr.fill();
-                viewer.request_render(cell.page_index, width_px);
+            let (x, y) = viewer.cell_origin(row, col);
+            if x + pw < view_x1 || x > view_x2 || y + ph < view_y1 || y > view_y2 {
+                continue;
             }
+            visible.insert(page_index);
+            paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true);
+            if (row, col) == focused {
+                cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
+                cr.set_line_width(2.0);
+            } else {
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
+                cr.set_line_width(1.0);
+            }
+            cr.rectangle(x, y, pw, ph);
+            let _ = cr.stroke();
         }
-        if (cell.row, cell.col) == focused {
-            cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
-            cr.set_line_width(2.0);
-        } else {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
-            cr.set_line_width(1.0);
-        }
-        cr.rectangle(x, y, pw, ph);
-        let _ = cr.stroke();
     }
+    // Prefetch the ring of pages around the viewport so scrolling finds them ready.
+    for row in row_first.saturating_sub(1)..=(row_last + 1).min(rows.saturating_sub(1)) {
+        for col in col_first.saturating_sub(1)..=(col_last + 1).min(cols.saturating_sub(1)) {
+            let page_index = row * cols + col;
+            if page_index < count && !visible.contains(&page_index) {
+                visible.insert(page_index);
+                viewer.request_render(page_index, width_px, false);
+            }
+        }
+    }
+    viewer.state.borrow_mut().visible = visible;
 }
 
-/// Returns the minimap cell size and origin for the whole grid.
-fn minimap_geometry(active: &ActivePageSet) -> (f64, f64, f64, f64) {
+/// Returns the minimap cell width, cell height, gap and total size for the whole grid.
+///
+/// Cells keep the page aspect ratio unless the grid is too tall, in which case
+/// they are squashed so the minimap never outgrows its box.
+fn minimap_geometry(active: &ActivePageSet) -> (f64, f64, f64, f64, f64) {
     let aspect = active.page_height / active.page_width;
     let (cols, rows) = (active.cols as f64, active.rows as f64);
     let fit = |gap: f64| {
-        ((MINIMAP_MAX_WIDTH_PX - gap * (cols - 1.0)) / cols)
-            .min((MINIMAP_MAX_HEIGHT_PX - gap * (rows - 1.0)) / (rows * aspect))
+        let cell_w = ((MINIMAP_MAX_WIDTH_PX - gap * (cols - 1.0)) / cols).min(40.0);
+        let cell_h = ((MINIMAP_MAX_HEIGHT_PX - gap * (rows - 1.0)) / rows).min(cell_w * aspect);
+        (cell_w, cell_h)
     };
-    // Drop the gap between cells when the grid is too large for it to fit.
-    let gap = if fit(2.0) >= 6.0 { 2.0 } else { 0.0 };
-    let cell_w = fit(gap).clamp(1.0, 40.0);
-    let cell_h = cell_w * aspect;
+    let (w2, h2) = fit(2.0);
+    let gap = if w2 >= 6.0 && h2 >= 6.0 { 2.0 } else { 0.0 };
+    let (cell_w, cell_h) = fit(gap);
     let total_w = cols * cell_w + (cols - 1.0) * gap;
     let total_h = rows * cell_h + (rows - 1.0) * gap;
-    (cell_w, cell_h, total_w, total_h)
+    (cell_w, cell_h, gap, total_w, total_h)
 }
 
 /// Draws the minimap with the visible region highlighted.
 fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, height: i32) {
     let state = viewer.state.borrow();
     let Some(active) = &state.active else { return };
-    let (cell_w, cell_h, total_w, total_h) = minimap_geometry(active);
-    // Recover the gap the geometry chose from the total size.
-    let gap = if active.cols > 1 {
-        (total_w - active.cols as f64 * cell_w) / (active.cols as f64 - 1.0)
-    } else if active.rows > 1 {
-        (total_h - active.rows as f64 * cell_h) / (active.rows as f64 - 1.0)
-    } else {
-        0.0
-    };
+    let (cell_w, cell_h, gap, total_w, total_h) = minimap_geometry(active);
     let origin_x = (f64::from(width) - total_w) / 2.0;
     let origin_y = (f64::from(height) - total_h) / 2.0;
     let focused = state.focused;
     let thumb_width_px = (cell_w * 2.0).ceil().max(8.0) as u32;
-    let draw_thumbs = cell_w >= MINIMAP_THUMBNAIL_MIN_PX;
-    let cells = active.cells.clone();
+    let aspect_kept = cell_h >= cell_w * (active.page_height / active.page_width) * 0.95;
+    let draw_thumbs = cell_w >= MINIMAP_THUMBNAIL_MIN_PX && aspect_kept;
+    let individual = cell_h >= 3.0;
+    let (rows, cols, count) = (active.rows, active.cols, active.cells.len());
     drop(state);
 
-    for cell in cells {
-        let x = origin_x + cell.col as f64 * (cell_w + gap);
-        let y = origin_y + cell.row as f64 * (cell_h + gap);
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-        cr.rectangle(x, y, cell_w, cell_h);
-        let _ = cr.fill();
-        if draw_thumbs {
-            let key = (cell.page_index, thumb_width_px);
-            let surface = viewer.state.borrow().cache.get(&key).cloned();
-            match surface {
-                Some(surface) => {
-                    let _ = cr.save();
-                    cr.translate(x, y);
-                    let factor = cell_w / f64::from(surface.width());
-                    cr.scale(factor, factor);
-                    let _ = cr.set_source_surface(&surface, 0.0, 0.0);
-                    let _ = cr.paint();
-                    let _ = cr.restore();
+    // Background for the whole grid; huge grids stop here and show only structure.
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.rectangle(origin_x, origin_y, total_w, total_h);
+    let _ = cr.fill();
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+    cr.set_line_width(0.5);
+    if individual {
+        for page_index in 0..count {
+            let (row, col) = (page_index / cols, page_index % cols);
+            let x = origin_x + col as f64 * (cell_w + gap);
+            let y = origin_y + row as f64 * (cell_h + gap);
+            if draw_thumbs {
+                let surface = viewer.state.borrow().cache.get(&(page_index, thumb_width_px)).cloned();
+                match surface {
+                    Some(surface) => {
+                        let _ = cr.save();
+                        cr.translate(x, y);
+                        let factor = cell_w / f64::from(surface.width());
+                        cr.scale(factor, factor);
+                        let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+                        let _ = cr.paint();
+                        let _ = cr.restore();
+                    }
+                    None => viewer.request_render(page_index, thumb_width_px, false),
                 }
-                None => viewer.request_render(cell.page_index, thumb_width_px),
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
             }
-        }
-        if (cell.row, cell.col) == focused {
-            cr.set_source_rgba(0.20, 0.52, 0.89, 0.30);
             cr.rectangle(x, y, cell_w, cell_h);
-            let _ = cr.fill();
+            let _ = cr.stroke();
         }
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-        cr.set_line_width(0.5);
-        cr.rectangle(x, y, cell_w, cell_h);
+    } else {
+        for col in 1..cols {
+            let x = origin_x + col as f64 * (cell_w + gap) - gap / 2.0;
+            cr.move_to(x, origin_y);
+            cr.line_to(x, origin_y + total_h);
+        }
+        cr.rectangle(origin_x, origin_y, total_w, total_h);
         let _ = cr.stroke();
     }
+    let _ = rows;
+    let x = origin_x + focused.1 as f64 * (cell_w + gap);
+    let y = origin_y + focused.0 as f64 * (cell_h + gap);
+    cr.set_source_rgba(0.20, 0.52, 0.89, 0.30);
+    cr.rectangle(x, y, cell_w, cell_h.max(2.0));
+    let _ = cr.fill();
 
     // Outline the area currently visible in the main canvas.
     let (content_w, content_h) = viewer.content_size();
     let (mx, my) = viewer.margin();
-    if content_w > 0.0 && content_h > 0.0 {
+    if content_w > 0.0 && content_h > 0.0 && !viewer.state.borrow().single {
         let h = viewer.scroller.hadjustment();
         let v = viewer.scroller.vadjustment();
         let sx = total_w / (content_w - mx * 2.0).max(1.0);
@@ -655,7 +814,7 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, height: i3
         let vh = v.page_size() * sy;
         cr.set_source_rgba(0.20, 0.52, 0.89, 0.95);
         cr.set_line_width(1.5);
-        cr.rectangle(vx, vy, vw, vh);
+        cr.rectangle(vx, vy, vw.max(3.0), vh.max(3.0));
         let _ = cr.stroke();
     }
 }
@@ -665,7 +824,7 @@ fn jump_from_minimap(viewer: &Rc<Viewer>, x: f64, y: f64) {
     let (total_w, total_h, width, height) = {
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
-        let (_, _, total_w, total_h) = minimap_geometry(active);
+        let (_, _, _, total_w, total_h) = minimap_geometry(active);
         (
             total_w,
             total_h,
@@ -700,6 +859,12 @@ fn move_focus(viewer: &Rc<Viewer>, d_row: isize, d_col: isize) {
         (row, col)
     };
     viewer.state.borrow_mut().focused = target;
+    if viewer.state.borrow().single {
+        viewer.update_status();
+        viewer.canvas.queue_draw();
+        viewer.minimap.queue_draw();
+        return;
+    }
     viewer.suppress_scroll_sync.set(true);
     viewer.update_status();
     viewer.canvas.queue_draw();
@@ -708,6 +873,19 @@ fn move_focus(viewer: &Rc<Viewer>, d_row: isize, d_col: isize) {
     glib::timeout_add_local_once(Duration::from_millis(320), move || {
         release.suppress_scroll_sync.set(false);
     });
+}
+
+/// Moves focus to the previous or next page in reading order.
+fn step_page(viewer: &Rc<Viewer>, delta: isize) {
+    let target = {
+        let state = viewer.state.borrow();
+        let Some(active) = &state.active else { return };
+        let current = state.focused.0 * active.cols + state.focused.1;
+        let next = (current as isize + delta).clamp(0, active.cells.len() as isize - 1) as usize;
+        (next / active.cols, next % active.cols)
+    };
+    let (row, col) = viewer.state.borrow().focused;
+    move_focus(viewer, target.0 as isize - row as isize, target.1 as isize - col as isize);
 }
 
 /// Builds the page-set viewer widget.
@@ -722,15 +900,12 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     toolbar.set_margin_end(12);
     toolbar.set_margin_top(8);
     toolbar.set_margin_bottom(8);
-    let pills = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    pills.add_css_class("linked");
-    let pill_scroller = gtk::ScrolledWindow::new();
-    pill_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-    pill_scroller.set_hexpand(true);
-    pill_scroller.set_child(Some(&pills));
-    pill_scroller.set_propagate_natural_height(true);
-    let add_button = gtk::Button::with_label("Add Page Set");
-    add_button.set_tooltip_text(Some("Add another page set"));
+    let back_button = gtk::Button::with_label("‹ Page sets");
+    back_button.set_tooltip_text(Some("Show all page sets"));
+    let selector = gtk::DropDown::new(Some(gtk::StringList::new(&[])), gtk::Expression::NONE);
+    selector.set_tooltip_text(Some("Choose the page set to view"));
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
     let zoom_out = gtk::Button::from_icon_name("zoom-out-symbolic");
     zoom_out.set_tooltip_text(Some("Zoom out"));
     let zoom_label = gtk::Label::new(Some("100%"));
@@ -739,25 +914,24 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     zoom_in.set_tooltip_text(Some("Zoom in"));
     let fit_button = gtk::Button::with_label("Fit");
     fit_button.set_tooltip_text(Some("Fit one page in the window"));
-    let minimap_toggle = gtk::ToggleButton::with_label("Minimap");
-    minimap_toggle.set_active(true);
-    minimap_toggle.set_tooltip_text(Some("Show or hide the page minimap"));
     let edit_button = gtk::Button::with_label("Edit Page Set");
     edit_button.add_css_class("suggested-action");
-    toolbar.append(&pill_scroller);
-    toolbar.append(&add_button);
+    toolbar.append(&back_button);
+    toolbar.append(&selector);
+    toolbar.append(&spacer);
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     toolbar.append(&zoom_out);
     toolbar.append(&zoom_label);
     toolbar.append(&zoom_in);
     toolbar.append(&fit_button);
-    toolbar.append(&minimap_toggle);
     toolbar.append(&edit_button);
     root.append(&toolbar);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let canvas = gtk::DrawingArea::new();
     canvas.set_focusable(true);
+    canvas.set_hexpand(true);
+    canvas.set_vexpand(true);
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
@@ -808,15 +982,19 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             generation: 0,
             animation: None,
             fitted: false,
+            user_zoomed: false,
+            single: false,
+            visible: HashSet::new(),
         }),
         config,
         scroller: scroller.clone(),
         canvas: canvas.clone(),
         minimap: minimap.clone(),
-        minimap_toggle: minimap_toggle.clone(),
         zoom_label,
+        zoom_in_button: zoom_in.clone(),
+        zoom_out_button: zoom_out.clone(),
         status_label,
-        pills,
+        selector: selector.clone(),
         suppress_scroll_sync: Cell::new(false),
     });
 
@@ -835,7 +1013,15 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             // React only to viewport resizes, not to our own content-size updates.
             if (adjustment.page_size() - last_page_size.get()).abs() > 0.5 {
                 last_page_size.set(adjustment.page_size());
-                viewer.update_canvas_size();
+                let refit = {
+                    let state = viewer.state.borrow();
+                    !state.user_zoomed && !state.single
+                };
+                if refit {
+                    viewer.refit();
+                } else {
+                    viewer.update_canvas_size();
+                }
             }
         });
     }
@@ -845,7 +1031,33 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     {
         let viewer = viewer.clone();
-        minimap_toggle.connect_toggled(move |toggle| viewer.minimap.set_visible(toggle.is_active()));
+        selector.connect_selected_notify(move |selector| {
+            let index = selector.selected() as usize;
+            if index < viewer.config.page_sets.borrow().len() && viewer.state.borrow().active_index != index {
+                viewer.show_page_set(index);
+            }
+        });
+    }
+    {
+        let on_show_list = viewer.config.on_show_list.clone();
+        back_button.connect_clicked(move |_| on_show_list());
+    }
+    {
+        let weak = Rc::downgrade(&viewer);
+        let apply: Rc<dyn Fn(ViewerOptions)> = Rc::new(move |options| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.minimap.set_visible(options.minimap);
+                let canvas = viewer.canvas.clone();
+                glib::idle_add_local_once(move || {
+                    canvas.grab_focus();
+                });
+                if viewer.state.borrow().single != options.single {
+                    viewer.set_single(options.single);
+                }
+            }
+        });
+        APPLY_OPTIONS.with(|slot| *slot.borrow_mut() = Some(apply.clone()));
+        apply(view_options());
     }
     {
         let viewer = viewer.clone();
@@ -864,15 +1076,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     {
         let viewer = viewer.clone();
         fit_button.connect_clicked(move |_| {
-            let zoom = viewer.fit_zoom();
-            viewer.set_zoom(zoom);
-            let focused = viewer.state.borrow().focused;
-            viewer.scroll_to_cell(focused.0, focused.1, true);
+            viewer.refit();
         });
-    }
-    {
-        let on_add = viewer.config.on_add.clone();
-        add_button.connect_clicked(move |_| on_add());
     }
     {
         let viewer = viewer.clone();
@@ -901,8 +1106,10 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             match key {
                 Key::Left => move_focus(&viewer, 0, -1),
                 Key::Right => move_focus(&viewer, 0, 1),
-                Key::Up | Key::Page_Up => move_focus(&viewer, -1, 0),
-                Key::Down | Key::Page_Down => move_focus(&viewer, 1, 0),
+                Key::Up => move_focus(&viewer, -1, 0),
+                Key::Down => move_focus(&viewer, 1, 0),
+                Key::Page_Up => step_page(&viewer, -1),
+                Key::Page_Down => step_page(&viewer, 1),
                 Key::Home => {
                     viewer.state.borrow_mut().focused = (0, 0);
                     move_focus(&viewer, 0, 0);
@@ -915,10 +1122,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                     let zoom = viewer.state.borrow().zoom / ZOOM_STEP;
                     viewer.set_zoom(zoom);
                 }
-                Key::_0 => {
-                    let zoom = viewer.fit_zoom();
-                    viewer.set_zoom(zoom);
-                }
+                Key::_0 => viewer.refit(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -931,6 +1135,10 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     {
         let viewer = viewer.clone();
         wheel.connect_scroll(move |controller, _, dy| {
+            if viewer.state.borrow().single {
+                step_page(&viewer, if dy > 0.0 { 1 } else { -1 });
+                return glib::Propagation::Stop;
+            }
             if controller
                 .current_event_state()
                 .contains(gtk::gdk::ModifierType::CONTROL_MASK)
@@ -967,7 +1175,6 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
 
     viewer.show_page_set(initial_index);
     viewer.refresh_pills();
-    let _ = &viewer.minimap_toggle;
     // Keep the viewer alive as long as the root widget exists.
     unsafe {
         root.set_data("grid-viewer", viewer.clone());

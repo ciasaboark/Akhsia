@@ -2147,34 +2147,6 @@ impl AppModel {
                     );
                 }
             }
-            ShellCommand::Export
-                if self
-                    .state
-                    .active_report()
-                    .is_some_and(|report| report.report.layout == ReportLayout::Page) =>
-            {
-                if let Some(active_report) = self.state.active_report() {
-                    let window = self.shell_root_window();
-                    match crate::ui::workspace::page_layout::renderer::output::plan_for_report(
-                        active_report,
-                    ) {
-                        Some(plan) => {
-                            crate::ui::workspace::page_layout::renderer::output::show_pdf_export_dialog(
-                                &window,
-                                plan,
-                                active_report.title(),
-                                self.state
-                                    .settings
-                                    .files
-                                    .last_export_dir
-                                    .as_deref()
-                                    .map(PathBuf::from),
-                            );
-                        }
-                        None => crate::ui::workspace::page_layout::renderer::output::show_nothing_to_output(&window),
-                    }
-                }
-            }
             ShellCommand::Print => {
                 if let Some(active_report) = self.state.active_report()
                     && active_report.report.layout == ReportLayout::Page
@@ -2201,6 +2173,9 @@ impl AppModel {
                         &self.shell_root_window(),
                         active_report.title(),
                         active_report.report.queries.len() > 1,
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(active_report)
+                            .map(|plan| plan.pages.len()),
+                        active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
                         move |path, request, export_settings, result_sender| {
                             input_sender.emit(AppInput::ExportReport {
@@ -5108,6 +5083,21 @@ fn export_active_report_result(
             };
 
             export_query_result_to_csv(path, query_result, options)
+        }
+        ExportRequest::Pdf { pages } => {
+            let Some(active_report) = state.active_report() else {
+                return Err(String::from("No active report is available to export."));
+            };
+            let plan = crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                active_report,
+            )
+            .ok_or_else(|| String::from("This report has no page layout to export."))?;
+            let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(
+                &plan,
+                pages.as_deref(),
+            )
+            .map_err(|error| format!("{error:?}"))?;
+            std::fs::write(path, bytes).map_err(|error| error.to_string())
         }
         ExportRequest::Xlsx => {
             let Some(active_report) = state.active_report() else {

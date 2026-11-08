@@ -1,14 +1,12 @@
 //! PDF export and printing for page-layout reports.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::state::{OpenReportState, PageOrientationV1};
-use crate::ui::workspace::page_layout::common::page_ranges::parse_page_ranges;
-use crate::ui::workspace::page_layout::renderer::cairo_draw::{draw_page, render_plan_pages_to_pdf};
+use crate::ui::workspace::page_layout::renderer::cairo_draw::draw_page;
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, derive_page_render_plan,
@@ -70,188 +68,6 @@ pub(crate) fn show_nothing_to_output(parent: &gtk::ApplicationWindow) {
         "No pages to output",
         "Add a page set in the page layout view and fetch the report's data first.",
     );
-}
-
-/// Shows the PDF export dialog: all pages or a custom selection, then a save location.
-pub(crate) fn show_pdf_export_dialog(
-    parent: &gtk::ApplicationWindow,
-    plan: PageRenderPlanV1,
-    suggested_name: &str,
-    start_dir: Option<PathBuf>,
-) {
-    let plan = Rc::new(plan);
-    let page_count = plan.pages.len();
-    let window = gtk::Window::new();
-    window.set_title(Some("Export PDF"));
-    window.set_modal(true);
-    window.set_transient_for(Some(parent));
-    window.set_resizable(false);
-    window.set_default_size(440, -1);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
-    content.append(&gtk::Label::builder()
-        .label(format!(
-            "This report has {page_count} {}.",
-            if page_count == 1 { "page" } else { "pages" }
-        ))
-        .xalign(0.0)
-        .build());
-    let all_pages = gtk::CheckButton::with_label("All pages");
-    all_pages.set_active(true);
-    let some_pages = gtk::CheckButton::with_label("Pages:");
-    some_pages.set_group(Some(&all_pages));
-    let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("e.g. 1, 3, 5-10, 30, 50-99"));
-    entry.set_sensitive(false);
-    let custom_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    custom_row.append(&some_pages);
-    entry.set_hexpand(true);
-    custom_row.append(&entry);
-    content.append(&all_pages);
-    content.append(&custom_row);
-    let error_label = gtk::Label::new(None);
-    error_label.set_xalign(0.0);
-    error_label.add_css_class("error");
-    error_label.set_wrap(true);
-    content.append(&error_label);
-
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_halign(gtk::Align::End);
-    let cancel = gtk::Button::with_label("Cancel");
-    let export = gtk::Button::with_label("Export…");
-    export.add_css_class("suggested-action");
-    buttons.append(&cancel);
-    buttons.append(&export);
-    content.append(&buttons);
-    window.set_child(Some(&content));
-
-    // Keep Export disabled and show the reason while a custom selection is invalid.
-    let revalidate = {
-        let entry = entry.clone();
-        let error_label = error_label.clone();
-        let export = export.clone();
-        let some_pages = some_pages.clone();
-        Rc::new(move || {
-            entry.set_sensitive(some_pages.is_active());
-            if !some_pages.is_active() {
-                error_label.set_text("");
-                export.set_sensitive(true);
-                return;
-            }
-            match parse_page_ranges(&entry.text(), page_count) {
-                Ok(pages) => {
-                    error_label.remove_css_class("error");
-                    error_label.add_css_class("dim-label");
-                    error_label.set_text(&format!(
-                        "{} {} selected.",
-                        pages.len(),
-                        if pages.len() == 1 { "page" } else { "pages" }
-                    ));
-                    export.set_sensitive(true);
-                }
-                Err(message) => {
-                    error_label.remove_css_class("dim-label");
-                    error_label.add_css_class("error");
-                    error_label.set_text(&message);
-                    export.set_sensitive(false);
-                }
-            }
-        })
-    };
-    {
-        let revalidate = revalidate.clone();
-        some_pages.connect_toggled(move |_| revalidate());
-    }
-    {
-        let revalidate = revalidate.clone();
-        entry.connect_changed(move |_| revalidate());
-    }
-
-    {
-        let window = window.clone();
-        cancel.connect_clicked(move |_| window.close());
-    }
-    let suggested_name = suggested_name.to_string();
-    {
-        let window = window.clone();
-        let parent = parent.clone();
-        export.connect_clicked(move |_| {
-            let indexes: Option<Vec<usize>> = if some_pages.is_active() {
-                match parse_page_ranges(&entry.text(), page_count) {
-                    Ok(pages) => Some(pages),
-                    Err(_) => return,
-                }
-            } else {
-                None
-            };
-            window.close();
-            choose_pdf_destination(&parent, plan.clone(), indexes, &suggested_name, start_dir.clone());
-        });
-    }
-    window.present();
-}
-
-/// Asks where to save the PDF, then writes it.
-fn choose_pdf_destination(
-    parent: &gtk::ApplicationWindow,
-    plan: Rc<PageRenderPlanV1>,
-    indexes: Option<Vec<usize>>,
-    suggested_name: &str,
-    start_dir: Option<PathBuf>,
-) {
-    let dialog = gtk::FileChooserDialog::builder()
-        .title("Export PDF")
-        .transient_for(parent)
-        .modal(true)
-        .action(gtk::FileChooserAction::Save)
-        .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Save", gtk::ResponseType::Accept);
-    dialog.set_default_response(gtk::ResponseType::Accept);
-    dialog.set_current_name(&format!("{suggested_name}.pdf"));
-    if let Some(dir) = start_dir {
-        let _ = dialog.set_current_folder(Some(&gtk::gio::File::for_path(dir)));
-    }
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("PDF documents"));
-    filter.add_pattern("*.pdf");
-    dialog.add_filter(&filter);
-
-    let parent = parent.clone();
-    dialog.connect_response(move |dialog, response| {
-        if response == gtk::ResponseType::Accept
-            && let Some(path) = dialog.file().and_then(|file| file.path())
-        {
-            let path = ensure_pdf_extension(&path);
-            match render_plan_pages_to_pdf(&plan, indexes.as_deref())
-                .map_err(|error| error.message)
-                .and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| error.to_string()))
-            {
-                Ok(()) => {}
-                Err(error) => show_message(&parent, "Could not export the PDF", &error),
-            }
-        }
-        dialog.close();
-    });
-    dialog.present();
-}
-
-/// Adds `.pdf` when the user typed a name without an extension.
-fn ensure_pdf_extension(path: &Path) -> PathBuf {
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-    {
-        path.to_path_buf()
-    } else {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(".pdf");
-        PathBuf::from(name)
-    }
 }
 
 /// Builds the GTK page setup for one page of the plan.
@@ -342,7 +158,7 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
 
 #[cfg(test)]
 mod tests {
-    use super::{configure_print_operation, ensure_pdf_extension};
+    use super::configure_print_operation;
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
     use std::path::Path;
     use std::rc::Rc;
@@ -395,12 +211,5 @@ mod tests {
         let settings = gtk::PrintSettings::new();
         let size = export("all", &settings);
         assert!(size > 500, "the exported PDF looks empty ({size} bytes)");
-    }
-
-    /// Confirms the PDF extension is added only when missing.
-    #[test]
-    fn pdf_extension_is_added_when_missing() {
-        assert_eq!(ensure_pdf_extension(Path::new("/tmp/a")), Path::new("/tmp/a.pdf"));
-        assert_eq!(ensure_pdf_extension(Path::new("/tmp/a.PDF")), Path::new("/tmp/a.PDF"));
     }
 }

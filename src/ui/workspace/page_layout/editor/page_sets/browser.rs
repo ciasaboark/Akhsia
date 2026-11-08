@@ -45,6 +45,15 @@ pub(crate) fn build(
     title.add_css_class("heading");
     title.set_xalign(0.0);
     toolbar.append(&title);
+    let toolbar_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    toolbar_spacer.set_hexpand(true);
+    toolbar.append(&toolbar_spacer);
+    let move_earlier = gtk::Button::with_label("Move Earlier");
+    move_earlier.set_tooltip_text(Some("Move the selected page set earlier in the list"));
+    let move_later = gtk::Button::with_label("Move Later");
+    move_later.set_tooltip_text(Some("Move the selected page set later in the list"));
+    toolbar.append(&move_earlier);
+    toolbar.append(&move_later);
     browser.append(&toolbar);
 
     let scroller = gtk::ScrolledWindow::new();
@@ -114,6 +123,7 @@ pub(crate) fn build(
         let report_title = report_title.to_string();
         let selected_index = selected_index.clone();
         let details = details.clone();
+        let input_sender = input_sender.clone();
         details.delete_button().connect_clicked(move |_| {
             let Some(page_set) = page_sets.borrow().get(selected_index.get()).cloned() else {
                 return;
@@ -124,8 +134,46 @@ pub(crate) fn build(
                 report_title: report_title.clone(),
                 selected_index: selected_index.clone(),
                 details: details.clone(),
+                report_id,
+                input_sender: input_sender.clone(),
             };
             show_delete_page_set_confirmation_dialog(&details.widget(), page_set, confirm_context);
+        });
+    }
+
+    for (button, delta) in [(move_earlier, -1isize), (move_later, 1isize)] {
+        let card_grid = card_grid.clone();
+        let page_sets = page_sets.clone();
+        let report_title = report_title.to_string();
+        let selected_index = selected_index.clone();
+        let details = details.clone();
+        let input_sender = input_sender.clone();
+        button.connect_clicked(move |_| {
+            let from = selected_index.get();
+            {
+                let mut sets = page_sets.borrow_mut();
+                let to = from as isize + delta;
+                if to < 0 || to as usize >= sets.len() || from >= sets.len() {
+                    return;
+                }
+                sets.swap(from, to as usize);
+                for (index, page_set) in sets.iter_mut().enumerate() {
+                    page_set.index = index;
+                }
+                selected_index.set(to as usize);
+            }
+            details.set_page_set(page_sets.borrow().get(selected_index.get()));
+            rebuild_cards(
+                &card_grid,
+                page_sets.clone(),
+                report_title.clone(),
+                selected_index.clone(),
+                details.clone(),
+            );
+            input_sender.emit(WorkspaceInput::PageLayoutChanged {
+                report_id,
+                page_layout: super::page_set_editor::page_layout_from_page_sets(&page_sets.borrow()),
+            });
         });
     }
 
@@ -222,6 +270,8 @@ pub(crate) fn append_new_page_set(page_sets: &Rc<RefCell<Vec<PageSetSummary>>>) 
 /// Context needed to delete a page set and refresh the browser after confirmation.
 #[derive(Clone)]
 struct DeleteConfirmContext {
+    report_id: u64,
+    input_sender: relm4::Sender<WorkspaceInput>,
     card_grid: gtk::FlowBox,
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_title: String,
@@ -288,6 +338,10 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
         context.selected_index.clone(),
         context.details.clone(),
     );
+    context.input_sender.emit(WorkspaceInput::PageLayoutChanged {
+        report_id: context.report_id,
+        page_layout: super::page_set_editor::page_layout_from_page_sets(&context.page_sets.borrow()),
+    });
 }
 
 #[cfg(test)]

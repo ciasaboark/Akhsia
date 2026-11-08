@@ -242,7 +242,7 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
         report_title: host.report_title.clone(),
         initial_page_set_id: initial_id,
         on_edit: Rc::new(move |index| show_page_layout_editor(&host_for_edit, Some(index))),
-        on_add: Rc::new(move || prompt_for_new_page_set(&host_for_add, true)),
+        on_show_list: Rc::new(move || show_page_layout_editor(&host_for_add, None)),
         on_page_set_changed: Rc::new(|page_set_id| layout_adapter::set_last_page_set_id(&page_set_id)),
     });
     host.root.append(&viewer);
