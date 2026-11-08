@@ -48,3 +48,13 @@ Started from: 308a13c (testing)
 
 M0 finding: the preview needs system libpdfium (absent) and the PDF writer only emits Helvetica,
 so M1 replaces both with a Cairo renderer. See the temp notes for details.
+
+
+## Status after UAT-4
+
+- Final UAT round: `/tmp/claude-feature-2026-page-layout-workflow/UAT-4` (50 pass, 5 blocked, 50 not run; no code changes during the round).
+- Blocked: the print dialog and printer list (no desktop-portal Print backend in the virtual session).
+- Not run: page setup scenarios, adding image/watermark widgets, zoom controls, column rename, undo/redo, number and date formats, pre-branch files, robustness cases. A further round should cover these.
+- Stable column identity: SQLite origin metadata (table and column) first, then the parsed SELECT expression (ODBC), then name, then old position.
+- Borders are drawn on column edges and do not consume column width.
+- Legacy pdf-writer code (`render_page_result_to_pdf_bytes`) is still used by three tests and can be retired later.
