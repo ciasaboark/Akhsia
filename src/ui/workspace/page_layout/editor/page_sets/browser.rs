@@ -91,8 +91,19 @@ pub(crate) fn build(
         let details_holder = details_holder.clone();
         Rc::new(move |page_set: PageSetSummary| {
             if let Some(existing) = page_sets.borrow_mut().get_mut(page_set.index) {
+                let old_setup = existing.setup.clone();
                 *existing = page_set.clone();
                 existing.index = page_set.index;
+                // A different paper size or orientation moves and resizes the widgets to fit.
+                if crate::ui::workspace::page_layout::renderer::pdf::page_size_points(&old_setup)
+                    != crate::ui::workspace::page_layout::renderer::pdf::page_size_points(&existing.setup)
+                {
+                    crate::ui::workspace::page_layout::common::page_adapt::adapt_objects_to_page_setup(
+                        &mut existing.objects,
+                        &old_setup,
+                        &existing.setup,
+                    );
+                }
                 recompute_page_count_for_page_set(existing);
             }
             let details_for_refresh = details_holder.borrow().as_ref().cloned();

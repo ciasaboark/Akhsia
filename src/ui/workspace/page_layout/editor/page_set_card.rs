@@ -37,8 +37,6 @@ pub(crate) fn build(
     if selected {
         card.add_css_class("page-set-card-selected");
     }
-    card.set_margin_top(2);
-    card.set_margin_bottom(2);
 
     let name = gtk::Label::new(Some(&page_set.name));
     name.add_css_class("heading");

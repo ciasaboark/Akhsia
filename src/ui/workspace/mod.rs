@@ -1532,6 +1532,24 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             font-weight: 700;
         }
 
+        flowboxchild {
+            padding: 0;
+            margin: 0;
+            background: none;
+            background-color: transparent;
+            outline: none;
+        }
+
+        flowboxchild:hover,
+        flowboxchild:selected {
+            background: none;
+            background-color: transparent;
+        }
+
+        box.page-set-card:hover {
+            background-color: alpha(@accent_color, 0.06);
+        }
+
         box.page-set-card {
             padding: 0;
             min-width: 210px;
