@@ -272,6 +272,7 @@ fn render_legacy_text_frame(
     draw_legacy_widget_bounds(widget, draw_sink);
 
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label:  None,
         report_title: context.report_title.clone(),
         generated_date: legacy_generated_date_text(),
         page_number: context.page_index + 1,
@@ -565,6 +566,8 @@ mod tests {
             report_file_path: None,
             query_results_by_query_name,
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -574,6 +577,8 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -619,6 +624,8 @@ mod tests {
             report_file_path: None,
             query_results_by_query_name: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -628,6 +635,8 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -692,6 +701,8 @@ mod tests {
             report_file_path: None,
             query_results_by_query_name: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -701,6 +712,8 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -828,6 +841,8 @@ format: Default::default(),
             report_file_path: None,
             query_results_by_query_name: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -837,6 +852,8 @@ format: Default::default(),
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -905,6 +922,8 @@ format: Default::default(),
             report_file_path: None,
             query_results_by_query_name: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -914,6 +933,8 @@ format: Default::default(),
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -981,6 +1002,8 @@ format: Default::default(),
             report_file_path: None,
             query_results_by_query_name: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -990,6 +1013,8 @@ format: Default::default(),
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number:  0,
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -1128,6 +1153,7 @@ format: Default::default(),
             PageObjectKindV1::TextFrame(text_frame.clone()),
         );
         let expected = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label:  None,
             report_title: context.report_title.clone(),
             generated_date: legacy_generated_date_text(),
             page_number: context.page_index + 1,

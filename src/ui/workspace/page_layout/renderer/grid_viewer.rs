@@ -290,8 +290,15 @@ impl Viewer {
             .iter()
             .position(|cell| cell.row == row && cell.col == col)
             .map_or(1, |index| index + 1);
+        let label = active
+            .plan
+            .pages
+            .get(number - 1)
+            .map(|page| page.number_label.clone())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| number.to_string());
         self.status_label.set_text(&format!(
-            "Page {number} of {}   ·   row {}, column {}",
+            "Page {label}   ·   sheet {number} of {}   ·   row {}, column {}",
             active.cells.len(),
             row + 1,
             column_label(col)

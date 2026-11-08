@@ -1066,6 +1066,8 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) generated_date: String,
     /// One-based page number available to page number runs.
     pub(crate) page_number: usize,
+    /// Grid label such as `3` or `3B`; replaces the number when present.
+    pub(crate) page_label: Option<String>,
 }
 
 impl TextRunV1 {
@@ -1075,7 +1077,10 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber => context.page_number.to_string(),
+            Self::PageNumber => context
+                .page_label
+                .clone()
+                .unwrap_or_else(|| context.page_number.to_string()),
         }
     }
 }
@@ -2134,6 +2139,7 @@ mod tests {
     #[test]
     fn text_run_render_plain_text_uses_context_values() {
         let context = TextRenderContextV1 {
+page_label: None,
             report_title: "Quarterly Report".to_string(),
             generated_date: "2026-05-30".to_string(),
             page_number: 7,
@@ -2161,6 +2167,7 @@ mod tests {
     #[test]
     fn text_frame_render_plain_text_concatenates_runs_in_order() {
         let context = TextRenderContextV1 {
+page_label: None,
             report_title: "Sales".to_string(),
             generated_date: "2026-05-30".to_string(),
             page_number: 3,

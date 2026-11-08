@@ -208,11 +208,13 @@ fn draw_text_frame(
     frame: &TextFrameObjectV1,
     bounds: &RectV1,
     page_number: usize,
+    page_label: Option<&str>,
     report_title: &str,
 ) {
     let rect = rect_points(bounds);
     fill_rect(cr, rect, frame.background_color.as_deref());
     let text = frame.render_plain_text(&TextRenderContextV1 {
+page_label: page_label.map(str::to_string),
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number,
@@ -691,6 +693,7 @@ pub(crate) fn draw_simple_object_for_editor(
     cr: &cairo::Context,
     object: &crate::state::PageObjectV1,
     page_number: usize,
+    page_label: Option<&str>,
     report_title: &str,
 ) -> bool {
     let context = text_context(cr);
@@ -698,7 +701,7 @@ pub(crate) fn draw_simple_object_for_editor(
     let _ = cr.save();
     let drawn = match &object.kind {
         PageObjectKindV1::TextFrame(frame) => {
-            draw_text_frame(cr, &context, frame, &bounds, page_number, report_title);
+            draw_text_frame(cr, &context, frame, &bounds, page_number, page_label, report_title);
             true
         }
         PageObjectKindV1::CurrentDate(date) => {
@@ -723,13 +726,15 @@ pub(crate) fn draw_simple_object_for_editor(
 pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &PageRenderPageV1) {
     let (page_width, page_height) = page_size_points(&page.page_setup);
     let context = text_context(cr);
-    // Number pages by their position in the whole plan, so page sets continue the count.
-    let page_number = plan
+    // Pages are numbered by grid row (`3`, or `3B` when the row has several pages).
+    let positional = plan
         .pages
         .iter()
         .position(|candidate| std::ptr::eq(candidate, page))
         .unwrap_or(page.page_index)
         + 1;
+    let page_number = if page.row_number > 0 { page.row_number } else { positional };
+    let page_label = (!page.number_label.is_empty()).then_some(page.number_label.as_str());
 
     let _ = cr.save();
     let background = page
@@ -755,6 +760,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     frame,
                     &widget.bounds,
                     page_number,
+                    page_label,
                     &plan.report_title,
                 );
             }

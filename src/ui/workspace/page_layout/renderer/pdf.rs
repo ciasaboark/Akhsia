@@ -372,6 +372,7 @@ fn build_text_frame_content(
     }
 
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label:  None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number,

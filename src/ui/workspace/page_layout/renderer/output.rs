@@ -105,19 +105,26 @@ fn gtk_page_setup(page: &PageRenderPageV1) -> gtk::PageSetup {
 }
 
 /// Builds a print operation that draws the plan's pages with the shared renderer.
-fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Option<gtk::PrintOperation> {
-    let first_page = plan.pages.first()?;
+fn configure_print_operation(
+    plan: &Rc<PageRenderPlanV1>,
+    job_name: &str,
+    sheets: Option<Vec<usize>>,
+) -> Option<gtk::PrintOperation> {
+    // Plan page indexes to print, in order; the print job numbers them from zero.
+    let sheets: Rc<Vec<usize>> = Rc::new(sheets.unwrap_or_else(|| (0..plan.pages.len()).collect()));
+    let first_page = plan.pages.get(*sheets.first()?)?;
     let operation = gtk::PrintOperation::new();
     operation.set_job_name(job_name);
-    operation.set_n_pages(plan.pages.len() as i32);
+    operation.set_n_pages(sheets.len() as i32);
     operation.set_unit(gtk::Unit::Points);
     operation.set_use_full_page(true);
     operation.set_embed_page_setup(true);
     operation.set_default_page_setup(Some(&gtk_page_setup(first_page)));
     {
         let plan = plan.clone();
+        let sheets = sheets.clone();
         operation.connect_request_page_setup(move |_, _, page_number, setup| {
-            if let Some(page) = plan.pages.get(page_number as usize) {
+            if let Some(page) = sheets.get(page_number as usize).and_then(|index| plan.pages.get(*index)) {
                 let page_setup = gtk_page_setup(page);
                 setup.set_paper_size(&page_setup.paper_size());
                 setup.set_orientation(page_setup.orientation());
@@ -126,8 +133,9 @@ fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Opt
     }
     {
         let plan = plan.clone();
+        let sheets = sheets.clone();
         operation.connect_draw_page(move |_, context, page_number| {
-            if let Some(page) = plan.pages.get(page_number as usize) {
+            if let Some(page) = sheets.get(page_number as usize).and_then(|index| plan.pages.get(*index)) {
                 draw_page(&context.cairo_context(), &plan, page);
             }
         });
@@ -135,25 +143,74 @@ fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Opt
     Some(operation)
 }
 
-/// Opens the system print dialog and prints the selected pages of the plan.
+/// Asks which pages to print, then opens the system print dialog for them.
 ///
-/// The dialog lists the system's printers and offers All Pages, Current Page and
-/// a Pages range field that accepts selections such as `1, 3, 5-10, 30, 50-99`.
+/// Page numbers are grid rows: choosing `3` prints every sheet in row 3 (3A, 3B, ...).
+/// The system dialog lists the printers and its own page range applies to the chosen sheets.
 pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1, job_name: &str) {
+    use crate::ui::blueprint::export_dialog::pdf_export_config_panel::AkhPdfExportConfigPanel;
     let plan = Rc::new(plan);
-    let Some(operation) = configure_print_operation(&plan, job_name) else {
+    if plan.pages.is_empty() {
         show_nothing_to_output(parent);
         return;
-    };
-    let parent_for_errors = parent.clone();
-    operation.connect_done(move |_, result| {
-        if result == gtk::PrintOperationResult::Error {
-            show_message(&parent_for_errors, "Printing failed", "The print job could not be completed.");
-        }
-    });
-    if let Err(error) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(parent)) {
-        show_message(parent, "Could not print", &error.to_string());
     }
+    let window = gtk::Window::new();
+    window.set_title(Some("Print Pages"));
+    window.set_modal(true);
+    window.set_transient_for(Some(parent));
+    window.set_resizable(false);
+    window.set_default_size(460, -1);
+    let panel = AkhPdfExportConfigPanel::new();
+    panel.set_page_count(Some(plan.row_count()));
+    panel.set_sheet_count(plan.pages.len());
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(20);
+    content.set_margin_end(20);
+    content.append(panel.widget());
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancel");
+    let next = gtk::Button::with_label("Print…");
+    next.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&next);
+    content.append(&buttons);
+    window.set_child(Some(&content));
+    {
+        let next_for_validity = next.clone();
+        panel.connect_validity_changed(move |valid| next_for_validity.set_sensitive(valid));
+        next.set_sensitive(panel.is_valid());
+    }
+    {
+        let window = window.clone();
+        cancel.connect_clicked(move |_| window.close());
+    }
+    {
+        let window = window.clone();
+        let parent = parent.clone();
+        let job_name = job_name.to_string();
+        let panel = panel.clone();
+        next.connect_clicked(move |_| {
+            let sheets = panel.selected_pages().map(|rows| plan.page_indexes_for_rows(&rows));
+            window.close();
+            let Some(operation) = configure_print_operation(&plan, &job_name, sheets) else {
+                show_nothing_to_output(&parent);
+                return;
+            };
+            let parent_for_errors = parent.clone();
+            operation.connect_done(move |_, result| {
+                if result == gtk::PrintOperationResult::Error {
+                    show_message(&parent_for_errors, "Printing failed", "The print job could not be completed.");
+                }
+            });
+            if let Err(error) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(&parent)) {
+                show_message(&parent, "Could not print", &error.to_string());
+            }
+        });
+    }
+    window.present();
 }
 
 #[cfg(test)]
@@ -197,7 +254,7 @@ mod tests {
         assert_eq!(plan.pages.len(), 4);
         // GTK writes compressed PDFs, so compare sizes instead of counting pages.
         let export = |name: &str, settings: &gtk::PrintSettings| -> usize {
-            let operation = configure_print_operation(&plan, "test").unwrap();
+            let operation = configure_print_operation(&plan, "test", None).unwrap();
             let path = std::env::temp_dir().join(format!("akhsia-{name}-{}.pdf", std::process::id()));
             operation.set_export_filename(&path);
             operation.set_print_settings(Some(settings));

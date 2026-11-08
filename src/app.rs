@@ -2176,7 +2176,7 @@ impl AppModel {
                         active_report.title(),
                         active_report.report.queries.len() > 1,
                         crate::ui::workspace::page_layout::renderer::output::plan_for_report(active_report)
-                            .map(|plan| plan.pages.len()),
+                            .map(|plan| (plan.row_count(), plan.pages.len())),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
                         move |path, request, export_settings, result_sender| {
@@ -5094,9 +5094,13 @@ fn export_active_report_result(
                 active_report,
             )
             .ok_or_else(|| String::from("This report has no page layout to export."))?;
+            // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
+            let sheet_indexes = pages
+                .as_ref()
+                .map(|rows| plan.page_indexes_for_rows(rows));
             let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(
                 &plan,
-                pages.as_deref(),
+                sheet_indexes.as_deref(),
             )
             .map_err(|error| format!("{error:?}"))?;
             std::fs::write(path, bytes).map_err(|error| error.to_string())

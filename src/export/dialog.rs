@@ -58,7 +58,7 @@ pub(crate) fn show_export_options_dialog(
     parent: &gtk::ApplicationWindow,
     report_title: &str,
     _is_multi_query_report: bool,
-    pdf_page_count: Option<usize>,
+    pdf_pages: Option<(usize, usize)>,
     prefer_pdf: bool,
     export_settings: ExportDialogSettings,
     on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
@@ -69,7 +69,11 @@ pub(crate) fn show_export_options_dialog(
     dialog
         .content()
         .set_filename_text(default_export_filename(report_title, "csv"));
-    dialog.pdf_panel().set_page_count(pdf_page_count);
+    dialog.pdf_panel().set_page_count(pdf_pages.map(|(rows, _)| rows));
+    if let Some((_, sheets)) = pdf_pages {
+        dialog.pdf_panel().set_sheet_count(sheets);
+    }
+    let pdf_page_count = pdf_pages.map(|(rows, _)| rows);
     dialog.set_export_dialog_settings(&export_settings);
     if pdf_page_count.is_some() && prefer_pdf {
         dialog.content().pdf_format_button().set_active(true);

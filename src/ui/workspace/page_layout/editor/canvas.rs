@@ -111,7 +111,16 @@ pub(crate) fn draw_page_objects(
         if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
             context,
             object,
-            page_index + 1,
+            1,
+            // The editor shows one row, so its pages are 1, or 1A, 1B, ... when the table continues.
+            Some(&if page_count > 1 {
+                format!(
+                    "1{}",
+                    crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_index)
+                )
+            } else {
+                "1".to_string()
+            }),
             report_title,
         ) {
             // Drawn by the shared renderer, so it matches the preview and PDF.
@@ -282,6 +291,7 @@ fn text_frame_layout<'a>(
     pango_context: &gtk::pango::Context,
 ) -> gtk::pango::Layout {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label:  None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
@@ -879,6 +889,7 @@ fn text_frame_layout_spec(
     report_title: &str,
 ) -> PangoTextLayoutSpec {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label:  None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,

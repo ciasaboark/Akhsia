@@ -10,6 +10,7 @@ use crate::ui::workspace::page_layout::common::page_ranges::parse_page_ranges;
 /// Shared mutable state behind the panel.
 struct PanelState {
     page_count: Cell<Option<usize>>,
+    sheet_count: Cell<usize>,
     validity_callbacks: RefCell<Vec<Rc<dyn Fn(bool)>>>,
 }
 
@@ -63,6 +64,7 @@ impl AkhPdfExportConfigPanel {
         options.set_margin_top(8);
         let summary_label = gtk::Label::new(None);
         summary_label.set_xalign(0.0);
+        summary_label.set_wrap(true);
         let all_pages = gtk::CheckButton::with_label("All pages");
         all_pages.set_active(true);
         let some_pages = gtk::CheckButton::with_label("Pages:");
@@ -93,6 +95,7 @@ impl AkhPdfExportConfigPanel {
             message_label,
             state: Rc::new(PanelState {
                 page_count: Cell::new(None),
+                sheet_count: Cell::new(0),
                 validity_callbacks: RefCell::new(Vec::new()),
             }),
         };
@@ -112,6 +115,12 @@ impl AkhPdfExportConfigPanel {
     /// Sets how many pages the page layout produces, or `None` when there is no page layout.
     pub(crate) fn set_page_count(&self, page_count: Option<usize>) {
         self.state.page_count.set(page_count);
+        self.revalidate();
+    }
+
+    /// Sets the total number of printed sheets, so the summary can explain page rows.
+    pub(crate) fn set_sheet_count(&self, sheets: usize) {
+        self.state.sheet_count.set(sheets);
         self.revalidate();
     }
 
@@ -153,10 +162,15 @@ impl AkhPdfExportConfigPanel {
             None => self.stack.set_visible_child_name("unavailable"),
             Some(count) => {
                 self.stack.set_visible_child_name("options");
-                self.summary_label.set_text(&format!(
-                    "This report has {count} {}.",
-                    if count == 1 { "page" } else { "pages" }
-                ));
+                let sheets = self.state.sheet_count.get();
+                let noun = if count == 1 { "page" } else { "pages" };
+                self.summary_label.set_text(&if sheets > count {
+                    format!(
+                        "This report has {count} {noun} ({sheets} sheets). A page number prints every sheet in its row, such as 3A and 3B."
+                    )
+                } else {
+                    format!("This report has {count} {noun}.")
+                });
                 self.entry.set_sensitive(self.some_pages.is_active());
                 self.message_label.remove_css_class("error");
                 self.message_label.remove_css_class("dim-label");
