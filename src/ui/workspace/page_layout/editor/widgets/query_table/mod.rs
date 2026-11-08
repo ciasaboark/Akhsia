@@ -153,7 +153,31 @@ pub(crate) fn draw_query_table_widget(
         let _ = context.pop_group_to_source();
         let _ = context.paint_with_alpha(0.6);
     }
+    if page_index == 0 {
+        let hidden = query_table.table.columns.iter().filter(|column| !column.visible).count();
+        if hidden > 0 {
+            draw_hidden_columns_badge(context, &rect, hidden);
+        }
+    }
     let _ = context.restore();
+}
+
+/// Draws an editor-only "N hidden" pill above the table's top-right corner.
+fn draw_hidden_columns_badge(context: &gtk::cairo::Context, rect: &PointRect, hidden: usize) {
+    let text = format!("{hidden} hidden");
+    context.select_font_face("Sans", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+    context.set_font_size(8.0);
+    let Ok(extents) = context.text_extents(&text) else {
+        return;
+    };
+    let (width, height) = (extents.width() + 10.0, 13.0);
+    let (x, y) = (rect.x + rect.width - width, rect.y - height - 2.0);
+    context.set_source_rgba(0.85, 0.35, 0.1, 0.95);
+    context.rectangle(x, y, width, height);
+    let _ = context.fill();
+    context.set_source_rgb(1.0, 1.0, 1.0);
+    context.move_to(x + 5.0, y + height - 3.5);
+    let _ = context.show_text(&text);
 }
 
 /// Returns the number of horizontal continuation pages required by the current objects.
