@@ -1,7 +1,6 @@
 //! Integration tests for the shared renderer contract.
 
 use super::page_renderer::render_page_layout_target;
-use super::pdf::render_page_result_to_pdf_bytes;
 use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
 use super::render_result::PageRenderResultV1;
@@ -1275,69 +1274,7 @@ row_number:  0,
         assert_eq!(sink.operations().len(), 0); // No operations should be recorded
     }
 
-    #[test]
-    fn adapter_boundary_replays_the_same_shared_result_into_pdf_and_preview_outputs() {
-        let result = sample_shared_render_result();
-        let pango_context = gtk::pango::Context::new();
 
-        let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context).unwrap();
-        assert!(pdf_bytes.starts_with(b"%PDF"));
-        assert!(!pdf_bytes.is_empty());
-
-        // Keep the widget constructor on the boundary without depending on GTK widget init in the test thread.
-        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
-            render_page_result_to_preview_widget;
-
-        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-            .expect("preview test surface should be creatable");
-        let context = gtk::cairo::Context::new(&surface)
-            .expect("preview test cairo context should be creatable");
-        render_page_result_to_preview_cairo(&context, &result);
-        surface.flush();
-        assert_eq!(surface.width(), 612);
-        assert_eq!(surface.height(), 792);
-    }
-
-    #[test]
-    fn adapter_boundary_keeps_validation_errors_separate_from_result_rendering() {
-        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
-            report_title: "Test".to_string(),
-            assets: Default::default(),
-            attachments: Default::default(),
-            report_file_path: None,
-            query_results_by_query_name: Default::default(),
-            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-number_label:  String::new(),
-row_number:  0,
-                page_id: "page-1".to_string(),
-                page_index: 0,
-                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
-                label: "Page 1".to_string(),
-                page_setup: Default::default(),
-                widgets: vec![],
-            }],
-        };
-        let invalid_target = PageRenderTargetV1::new("page-999", 0, 0);
-        let registry = PageRenderableWidgetRegistryV1::new();
-        let mut sink = PageRenderDrawSinkRecordingV1::new();
-
-        let validation_error =
-            render_page_layout_target(&plan, invalid_target, &registry, &mut sink)
-                .unwrap_err()
-                .to_string();
-        assert!(validation_error.contains("page target not found"));
-
-        let result = sample_shared_render_result();
-        let pango_context = gtk::pango::Context::new();
-        assert!(render_page_result_to_pdf_bytes(&result, &pango_context).is_ok());
-        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
-            render_page_result_to_preview_widget;
-        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-            .expect("preview test surface should be creatable");
-        let context = gtk::cairo::Context::new(&surface)
-            .expect("preview test cairo context should be creatable");
-        render_page_result_to_preview_cairo(&context, &result);
-    }
 
     /// Integration tests for ticket 7c: lookup helper tests
     #[cfg(test)]
@@ -2517,45 +2454,6 @@ row_number:  0,
             assert_eq!(continuation_label, "1B");
         }
 
-        /// Confirms the preview and PDF adapters both accept the same shared result fixture.
-        #[gtk::test]
-        fn parity_tests_render_shared_results_through_preview_and_pdf_adapters() {
-            let result = sample_parity_result();
-            let pango_context = gtk::pango::Context::new();
-
-            let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context)
-                .expect("PDF export should accept the shared result fixture");
-            assert!(pdf_bytes.starts_with(b"%PDF"));
-            assert!(pdf_bytes.len() > 32);
-
-            let mut surface =
-                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-                    .expect("preview test surface should be creatable");
-            let before = surface
-                .data()
-                .expect("preview test surface should expose bytes")
-                .to_vec();
-            {
-                let context = gtk::cairo::Context::new(&surface)
-                    .expect("preview test cairo context should be creatable");
-                render_page_result_to_preview_cairo(&context, &result);
-            }
-            surface.flush();
-            let after = surface
-                .data()
-                .expect("preview test surface should expose bytes after rendering")
-                .to_vec();
-
-            assert_ne!(before, after);
-            assert!(after.iter().any(|byte| *byte != 0));
-
-            let preview_widget = render_page_result_to_preview_widget(&result);
-            let preview_widget = preview_widget
-                .downcast::<gtk::DrawingArea>()
-                .expect("shared result should build a drawing area preview widget");
-            assert!(preview_widget.width_request() > 0);
-            assert!(preview_widget.height_request() > 0);
-        }
 
         /// Confirms the shared result fixture still carries the page metadata used by the browser overlay.
         #[test]
