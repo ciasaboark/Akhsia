@@ -27,7 +27,7 @@ one page right. Shrinking may pull a pushed column back left; borders count towa
 ## Milestones
 
 - [x] M0 Baseline: build, fabricate UAT SQLite DB, UAT harness script (Xvfb + openbox)
-- [ ] M1 Cairo renderer foundation: one Cairo drawing path (Pango text, strokes, fills, images, watermark, query table) replacing pdf-writer and pdfium; PDF via cairo PdfSurface, preview via ImageSurface
+- [x] M1 Cairo renderer foundation: one Cairo drawing path (Pango text, strokes, fills, images, watermark, query table) replacing pdf-writer and pdfium; PDF via cairo PdfSurface, preview via ImageSurface
 - [ ] M2 Page viewer: thumbnails for every page, full pages visible, scrolling, zoom; page setup and report-level defaults; last view restored
 - [ ] M3 Widgets and design workflow fixes found while composing a page
 - [ ] M4 Column management: rename, hide/show with hidden-column UI, reorder, drag and drop, resize
