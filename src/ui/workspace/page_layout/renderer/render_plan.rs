@@ -1320,6 +1320,78 @@ mod row_numbering_tests {
         }
     }
 
+    /// A table wide enough to run past Z and AZ keeps spreadsheet-style labels on every row.
+    #[test]
+    fn very_wide_tables_label_pages_like_spreadsheet_columns() {
+        use super::derive_page_render_plan;
+        use crate::state::{
+            LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
+        };
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions =
+            vec![PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string())];
+        let mut table = crate::state::QueryTableObjectV1::new();
+        for index in 0..60 {
+            let mut column = crate::state::QueryTableColumnV1::field(
+                format!("c{index}"),
+                format!("f{index}"),
+                format!("F{index}"),
+            );
+            // Wider than the table, so every column sits on its own page.
+            column.width = 300.0;
+            table.columns.push(column);
+        }
+        layout.objects.push(PageObjectV1::new(
+            "table".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(200.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                query_name: "Query 1".to_string(),
+                query_uuid: None,
+                table,
+            }),
+        ));
+        let result = crate::state::QueryResult {
+            columns: (0..60)
+                .map(|index| crate::state::ResultColumn { name: format!("f{index}"), source: None })
+                .collect(),
+            rows: (0..30)
+                .map(|row| crate::state::ResultRow {
+                    values: (0..60)
+                        .map(|col| crate::state::ResultCell::value(format!("{row}-{col}")))
+                        .collect(),
+                })
+                .collect(),
+            row_count: 30,
+        };
+        let plan = derive_page_render_plan(
+            "Wide",
+            &["Query 1".to_string()],
+            &layout,
+            &Default::default(),
+            &Default::default(),
+            None,
+            &[Some(&result)],
+        )
+        .unwrap();
+        let labels: Vec<&str> = plan.pages.iter().map(|p| p.number_label.as_str()).collect();
+        assert!(labels.len() >= 120, "expected at least two rows of 60 pages");
+        assert_eq!(&labels[..3], ["1A", "1B", "1C"]);
+        assert_eq!(labels[25], "1Z");
+        assert_eq!(labels[26], "1AA");
+        assert_eq!(labels[51], "1AZ");
+        assert_eq!(labels[52], "1BA");
+        assert_eq!(labels[59], "1BH");
+        assert_eq!(labels[60], "2A");
+        assert_eq!(plan.pages[60].row_number, 2);
+        assert_eq!(plan.page_indexes_for_rows(&[1]).len(), 60);
+    }
+
     #[test]
     fn selecting_a_row_selects_every_sheet_in_it() {
         let plan = plan_with_rows(&[(1, "1A"), (1, "1B"), (2, "2A"), (2, "2B"), (3, "3A"), (3, "3B")]);
