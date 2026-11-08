@@ -191,10 +191,10 @@ fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRe
     dialog.setup(Some(&parent.clone()), gio::Cancellable::NONE, move |result| {
         let setup = match result {
             Ok(setup) => setup,
-            // Cancelling the dialog is not an error.
-            Err(error) if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => return,
+            // Closing the setup dialog (Esc, Cancel, the close button) reports an error whose
+            // kind differs between platforms, and nothing was printed yet, so stay silent.
             Err(error) => {
-                show_message(&parent, "Could not print", &error.to_string());
+                log::info!("print setup ended without a job: {error}");
                 return;
             }
         };
@@ -226,8 +226,8 @@ fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRe
                     show_message(&parent_for_stream, "Printing failed", &error.to_string());
                 }
             }
-            Err(error) if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => {}
-            Err(error) => show_message(&parent_for_stream, "Printing failed", &error.to_string()),
+            // The same applies to cancelling while the job is being handed over.
+            Err(error) => log::info!("print job was not started: {error}"),
         });
     });
 }

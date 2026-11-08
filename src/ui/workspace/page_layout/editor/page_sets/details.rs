@@ -35,6 +35,7 @@ pub(crate) struct PageSetDetailsPanel {
     orientation_row: gtk::Box,
     margin_spins: [gtk::SpinButton; 4],
     delete_button: gtk::Button,
+    edit_button: gtk::Button,
 }
 
 impl PageSetDetailsPanel {
@@ -42,18 +43,20 @@ impl PageSetDetailsPanel {
     pub(crate) fn new(on_change: Rc<dyn Fn(PageSetSummary)>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("page-layout-details");
-        root.set_width_request(260);
+        // Only as wide as the controls need; the card grid takes the remaining space.
+        root.set_width_request(300);
+        root.set_hexpand(false);
         root.set_vexpand(true);
         root.set_margin_top(12);
         root.set_margin_bottom(12);
         root.set_margin_end(12);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        content.set_hexpand(true);
+        content.set_hexpand(false);
         content.set_vexpand(true);
 
         let scroller = gtk::ScrolledWindow::new();
-        scroller.set_hexpand(true);
+        scroller.set_hexpand(false);
         scroller.set_vexpand(true);
         scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroller.set_child(Some(&content));
@@ -145,11 +148,16 @@ impl PageSetDetailsPanel {
         content.append(&margin_grid);
 
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        footer.set_halign(gtk::Align::End);
         footer.set_margin_top(4);
         let delete_button = gtk::Button::with_label("Delete Page Set");
         delete_button.add_css_class("destructive-action");
+        let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        footer_spacer.set_hexpand(true);
+        let edit_button = gtk::Button::with_label("Edit Page Set");
+        edit_button.add_css_class("suggested-action");
         footer.append(&delete_button);
+        footer.append(&footer_spacer);
+        footer.append(&edit_button);
         root.append(&footer);
 
         let panel = Self {
@@ -171,6 +179,7 @@ impl PageSetDetailsPanel {
             orientation_row,
             margin_spins,
             delete_button,
+            edit_button,
         };
         panel.install_handlers();
         panel
@@ -179,6 +188,16 @@ impl PageSetDetailsPanel {
     /// Returns the panel root widget.
     pub(crate) fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
+    }
+
+    /// Returns true when a page set is currently shown in the panel.
+    pub(crate) fn has_page_set(&self) -> bool {
+        self.selected_page_set.borrow().is_some()
+    }
+
+    /// Returns the edit button used by the page-set details panel.
+    pub(crate) fn edit_button(&self) -> gtk::Button {
+        self.edit_button.clone()
     }
 
     /// Returns the delete button used by the page-set details panel.
@@ -232,6 +251,7 @@ impl PageSetDetailsPanel {
                     spin.set_value(convert_length_to_display(length, page_set.setup.unit_system));
                 }
                 self.delete_button.set_sensitive(true);
+                self.edit_button.set_sensitive(true);
             }
             None => {
                 *self.selected_page_set.borrow_mut() = None;
@@ -241,6 +261,7 @@ impl PageSetDetailsPanel {
                 self.orientation_row.set_visible(true);
                 self.custom_size_row.set_visible(false);
                 self.delete_button.set_sensitive(false);
+                self.edit_button.set_sensitive(false);
             }
         }
         self.syncing.set(false);

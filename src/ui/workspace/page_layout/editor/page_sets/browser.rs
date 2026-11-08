@@ -15,17 +15,29 @@ use crate::ui::workspace::page_layout::common::layout_adapter::{
 };
 use crate::ui::workspace::page_layout::editor::page_set_card;
 
-thread_local! {
-    /// Temporarily stores the edit callback for the most recently built page-set browser.
-    static PENDING_EDIT_HANDLER: RefCell<Option<Rc<dyn Fn(PageSetSummary)>>> = RefCell::new(None);
+/// Callbacks the card list needs from its host; installed before each rebuild.
+#[derive(Clone)]
+struct ListHandlers {
+    edit: Rc<dyn Fn(usize)>,
+    open: Rc<dyn Fn(usize)>,
+    reorder: Rc<dyn Fn(usize, usize)>,
 }
 
-/// Builds the top-level page set browser with cards and a details sidebar.
+thread_local! {
+    /// Handlers for the most recently built page-set list.
+    static LIST_HANDLERS: RefCell<Option<ListHandlers>> = const { RefCell::new(None) };
+}
+
+/// Builds the page set list: uniform cards that can be dragged to reorder, plus a details panel.
+///
+/// Double-clicking a card calls `on_open`; the details panel's Edit button calls `on_edit`.
 pub(crate) fn build(
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     report_id: u64,
     report_title: &str,
     input_sender: relm4::Sender<WorkspaceInput>,
+    on_edit: Rc<dyn Fn(usize)>,
+    on_open: Rc<dyn Fn(usize)>,
 ) -> gtk::Widget {
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     root.add_css_class("page-layout-workspace");
@@ -39,34 +51,26 @@ pub(crate) fn build(
     browser.set_margin_bottom(12);
     browser.set_margin_start(12);
 
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    toolbar.set_margin_bottom(12);
     let title = gtk::Label::new(Some("Page Sets"));
     title.add_css_class("heading");
     title.set_xalign(0.0);
-    toolbar.append(&title);
-    let toolbar_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    toolbar_spacer.set_hexpand(true);
-    toolbar.append(&toolbar_spacer);
-    let move_earlier = gtk::Button::with_label("Move Earlier");
-    move_earlier.set_tooltip_text(Some("Move the selected page set earlier in the list"));
-    let move_later = gtk::Button::with_label("Move Later");
-    move_later.set_tooltip_text(Some("Move the selected page set later in the list"));
-    toolbar.append(&move_earlier);
-    toolbar.append(&move_later);
-    browser.append(&toolbar);
+    title.set_margin_bottom(12);
+    browser.append(&title);
 
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
-    scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
 
     let card_grid = gtk::FlowBox::new();
     card_grid.set_hexpand(true);
-    card_grid.set_vexpand(true);
+    // Cards keep their own size and sit at the top; the grid does not stretch them.
+    card_grid.set_vexpand(false);
+    card_grid.set_valign(gtk::Align::Start);
+    card_grid.set_homogeneous(true);
     card_grid.set_selection_mode(gtk::SelectionMode::None);
     card_grid.set_min_children_per_line(1);
-    card_grid.set_max_children_per_line(4);
+    card_grid.set_max_children_per_line(12);
     card_grid.set_column_spacing(12);
     card_grid.set_row_spacing(12);
     card_grid.set_margin_top(2);
@@ -109,6 +113,49 @@ pub(crate) fn build(
     });
     *details_holder.borrow_mut() = Some(details.clone());
     details.set_page_set(page_sets.borrow().first());
+
+    // Reordering moves the dragged card to the target's position and saves.
+    let reorder: Rc<dyn Fn(usize, usize)> = {
+        let page_sets = page_sets.clone();
+        let card_grid = card_grid.clone();
+        let selected_index = selected_index.clone();
+        let details = details.clone();
+        let report_title = report_title.to_string();
+        let input_sender = input_sender.clone();
+        Rc::new(move |from: usize, to: usize| {
+            {
+                let mut sets = page_sets.borrow_mut();
+                if from >= sets.len() || to >= sets.len() || from == to {
+                    return;
+                }
+                let moved = sets.remove(from);
+                sets.insert(to, moved);
+                for (index, page_set) in sets.iter_mut().enumerate() {
+                    page_set.index = index;
+                }
+            }
+            selected_index.set(to);
+            details.set_page_set(page_sets.borrow().get(to));
+            rebuild_cards(
+                &card_grid,
+                page_sets.clone(),
+                report_title.clone(),
+                selected_index.clone(),
+                details.clone(),
+            );
+            input_sender.emit(WorkspaceInput::PageLayoutChanged {
+                report_id,
+                page_layout: super::page_set_editor::page_layout_from_page_sets(&page_sets.borrow()),
+            });
+        })
+    };
+    LIST_HANDLERS.with(|slot| {
+        slot.replace(Some(ListHandlers {
+            edit: on_edit.clone(),
+            open: on_open,
+            reorder,
+        }));
+    });
     rebuild_cards(
         &card_grid,
         page_sets.clone(),
@@ -117,6 +164,10 @@ pub(crate) fn build(
         details.clone(),
     );
 
+    {
+        let selected_index = selected_index.clone();
+        details.edit_button().connect_clicked(move |_| on_edit(selected_index.get()));
+    }
     {
         let card_grid = card_grid.clone();
         let page_sets = page_sets.clone();
@@ -141,58 +192,12 @@ pub(crate) fn build(
         });
     }
 
-    for (button, delta) in [(move_earlier, -1isize), (move_later, 1isize)] {
-        let card_grid = card_grid.clone();
-        let page_sets = page_sets.clone();
-        let report_title = report_title.to_string();
-        let selected_index = selected_index.clone();
-        let details = details.clone();
-        let input_sender = input_sender.clone();
-        button.connect_clicked(move |_| {
-            let from = selected_index.get();
-            {
-                let mut sets = page_sets.borrow_mut();
-                let to = from as isize + delta;
-                if to < 0 || to as usize >= sets.len() || from >= sets.len() {
-                    return;
-                }
-                sets.swap(from, to as usize);
-                for (index, page_set) in sets.iter_mut().enumerate() {
-                    page_set.index = index;
-                }
-                selected_index.set(to as usize);
-            }
-            details.set_page_set(page_sets.borrow().get(selected_index.get()));
-            rebuild_cards(
-                &card_grid,
-                page_sets.clone(),
-                report_title.clone(),
-                selected_index.clone(),
-                details.clone(),
-            );
-            input_sender.emit(WorkspaceInput::PageLayoutChanged {
-                report_id,
-                page_layout: super::page_set_editor::page_layout_from_page_sets(&page_sets.borrow()),
-            });
-        });
-    }
-
     root.append(&browser);
     root.append(&details.widget());
     root.upcast()
 }
 
-/// Installs the callback invoked when a selected page set enters edit mode.
-pub(crate) fn install_edit_handler(
-    _widget: &gtk::Widget,
-    on_edit: impl Fn(PageSetSummary) + 'static,
-) {
-    PENDING_EDIT_HANDLER.with(|handler| {
-        handler.replace(Some(Rc::new(on_edit)));
-    });
-}
-
-/// Rebuilds page set cards after the selection changes.
+/// Rebuilds page set cards after the selection or order changes.
 fn rebuild_cards(
     card_grid: &gtk::FlowBox,
     page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
@@ -203,39 +208,60 @@ fn rebuild_cards(
     while let Some(child) = card_grid.first_child() {
         card_grid.remove(&child);
     }
+    let Some(handlers) = LIST_HANDLERS.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
 
     let page_set_snapshot = page_sets.borrow().clone();
     for page_set in page_set_snapshot.iter() {
-        let card_grid_for_callback = card_grid.clone();
-        let page_sets_for_callback = page_sets.clone();
-        let report_title_for_callback = report_title.clone();
-        let selected_index_for_callback = selected_index.clone();
-        let details_for_callback = details.clone();
-        let page_sets_for_edit = page_sets.clone();
+        // Selecting only restyles the cards; rebuilding them would swallow the second click
+        // of a double click.
+        let on_select = {
+            let card_grid = card_grid.clone();
+            let page_sets = page_sets.clone();
+            let selected_index = selected_index.clone();
+            let details = details.clone();
+            move |index: usize| {
+                if selected_index.get() == index && details.has_page_set() {
+                    return;
+                }
+                selected_index.set(index);
+                details.set_page_set(page_sets.borrow().get(index));
+                let mut position = 0usize;
+                let mut child = card_grid.first_child();
+                while let Some(flow_child) = child {
+                    if let Some(card) = flow_child
+                        .downcast_ref::<gtk::FlowBoxChild>()
+                        .and_then(|flow_child| flow_child.child())
+                    {
+                        if position == index {
+                            card.add_css_class("page-set-card-selected");
+                        } else {
+                            card.remove_css_class("page-set-card-selected");
+                        }
+                    }
+                    position += 1;
+                    child = flow_child.next_sibling();
+                }
+            }
+        };
+        let on_open = {
+            let open = handlers.open.clone();
+            let on_select = on_select.clone();
+            move |index: usize| {
+                on_select(index);
+                open(index);
+            }
+        };
+        let reorder = handlers.reorder.clone();
         let card = page_set_card::build(
             page_set,
             &report_title,
             selected_index.get() == page_set.index,
-            move |index| {
-                selected_index_for_callback.set(index);
-                details_for_callback.set_page_set(page_sets_for_callback.borrow().get(index));
-                rebuild_cards(
-                    &card_grid_for_callback,
-                    page_sets_for_callback.clone(),
-                    report_title_for_callback.clone(),
-                    selected_index_for_callback.clone(),
-                    details_for_callback.clone(),
-                );
-            },
-            move |index| {
-                let page_set = page_sets_for_edit.borrow().get(index).cloned();
-                if let Some(page_set) = page_set {
-                    PENDING_EDIT_HANDLER.with(|handler| {
-                        if let Some(on_edit) = handler.borrow().as_ref() {
-                            on_edit(page_set);
-                        }
-                    });
-                }
+            page_set_card::PageSetCardActions {
+                on_select: Box::new(on_select),
+                on_open: Box::new(on_open),
+                on_reorder: Box::new(move |from, to| reorder(from, to)),
             },
         );
         card_grid.insert(&card, -1);

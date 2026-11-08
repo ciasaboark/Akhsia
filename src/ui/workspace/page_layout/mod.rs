@@ -183,7 +183,7 @@ fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>, then_edit: bool) {
         Rc::new(move |choice| {
             let index = host_for_create.create_page_set(&choice);
             if then_edit {
-                show_page_layout_editor(&host_for_create, Some(index));
+                show_page_set_editor_screen(&host_for_create, index);
             } else {
                 show_page_layout_preview(&host_for_create, None);
             }
@@ -241,68 +241,72 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
         page_sets: host.page_sets.clone(),
         report_title: host.report_title.clone(),
         initial_page_set_id: initial_id,
-        on_edit: Rc::new(move |index| show_page_layout_editor(&host_for_edit, Some(index))),
-        on_show_list: Rc::new(move || show_page_layout_editor(&host_for_add, None)),
+        on_edit: Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
+        on_show_list: Rc::new(move || show_page_set_list_screen(&host_for_add)),
         on_page_set_changed: Rc::new(|page_set_id| layout_adapter::set_last_page_set_id(&page_set_id)),
     });
     host.root.append(&viewer);
 }
 
-/// Shows the page-set editor shell, optionally opening one page set directly.
-fn show_page_layout_editor(host: &Rc<PageLayoutHost>, open_index: Option<usize>) {
+/// Builds the top bar and content area shared by the list and editor screens.
+fn screen_shell(host: &Rc<PageLayoutHost>) -> (relm4::gtk::Box, relm4::gtk::Box) {
     clear_box_children(&host.root);
-
     let breadcrumb = relm4::gtk::Box::new(relm4::gtk::Orientation::Horizontal, 4);
     breadcrumb.set_hexpand(true);
     breadcrumb.set_margin_top(8);
     breadcrumb.set_margin_bottom(8);
     breadcrumb.set_margin_start(16);
     breadcrumb.set_margin_end(16);
-
     let content_host = relm4::gtk::Box::new(relm4::gtk::Orientation::Vertical, 0);
     content_host.set_hexpand(true);
     content_host.set_vexpand(true);
-
-    let close_view: Rc<dyn Fn()> = {
-        let host = host.clone();
-        Rc::new(move || show_page_layout_preview(&host, None))
-    };
-
-    let add_page_set_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let add_page_set: Rc<dyn Fn()> = {
-        let host = host.clone();
-        Rc::new(move || prompt_for_new_page_set(&host, true))
-    };
-    add_page_set_slot.replace(Some(add_page_set.clone()));
-
     host.root.append(&breadcrumb);
     host.root.append(&content_host);
+    (breadcrumb, content_host)
+}
 
-    match open_index.and_then(|index| host.page_sets.borrow().get(index).cloned()) {
-        Some(page_set) => editor::page_sets::show_page_set_editor(
-            &content_host,
-            &breadcrumb,
-            host.page_sets.clone(),
-            host.report_id,
-            host.report_title.clone(),
-            host.editor_behavior.clone(),
-            host.input_sender.clone(),
-            page_set,
-            add_page_set,
-            close_view,
-        ),
-        None => editor::page_sets::show_page_set_list(
-            &content_host,
-            &breadcrumb,
-            host.page_sets.clone(),
-            host.report_id,
-            host.report_title.clone(),
-            host.editor_behavior.clone(),
-            host.input_sender.clone(),
-            add_page_set,
-            close_view,
-        ),
+/// Root of the page layout view: every page set as a card, or the add-a-page-set prompt.
+fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
+    if host.page_sets.borrow().is_empty() {
+        show_page_layout_preview(host, None);
+        return;
     }
+    let (breadcrumb, content_host) = screen_shell(host);
+    let host_for_add = host.clone();
+    let host_for_edit = host.clone();
+    let host_for_open = host.clone();
+    editor::page_sets::show_page_set_list(
+        &content_host,
+        &breadcrumb,
+        host.page_sets.clone(),
+        host.report_id,
+        host.report_title.clone(),
+        host.input_sender.clone(),
+        Rc::new(move || prompt_for_new_page_set(&host_for_add, true)),
+        Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
+        Rc::new(move |index| show_page_layout_preview(&host_for_open, Some(index))),
+    );
+}
+
+/// Editor for one page set; its close button returns to viewing that page set.
+fn show_page_set_editor_screen(host: &Rc<PageLayoutHost>, index: usize) {
+    let Some(page_set) = host.page_sets.borrow().get(index).cloned() else {
+        show_page_set_list_screen(host);
+        return;
+    };
+    let (breadcrumb, content_host) = screen_shell(host);
+    let host_for_close = host.clone();
+    editor::page_sets::show_page_set_editor(
+        &content_host,
+        &breadcrumb,
+        host.page_sets.clone(),
+        host.report_id,
+        host.report_title.clone(),
+        host.editor_behavior.clone(),
+        host.input_sender.clone(),
+        page_set,
+        Rc::new(move || show_page_layout_preview(&host_for_close, Some(index))),
+    );
 }
 
 /// Removes all child widgets from one GTK box before rebuilding its contents.
