@@ -966,9 +966,11 @@ mod tests {
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field-a".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field-b".to_string(),
+                    source: None,
                 },
             ],
             rows: (0..4)

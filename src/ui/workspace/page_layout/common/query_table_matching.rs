@@ -176,6 +176,12 @@ pub(crate) fn refresh_query_table_columns(
     }
 }
 
+/// Returns whether the saved and current columns read the same SELECT expression.
+fn source_id_match(saved: &QueryTableColumnV1, current: &CurrentQueryColumnV1) -> bool {
+    matches!(&saved.source, QueryColumnSourceV1::Field { source_id: Some(id), .. }
+        if current.source_id.as_deref() == Some(id.as_str()))
+}
+
 /// Returns whether a saved field column clearly refers to a current result column.
 fn exact_column_match(saved: &QueryTableColumnV1, current: &CurrentQueryColumnV1) -> bool {
     if stable_query_column_key(current) == saved.id {
@@ -204,14 +210,26 @@ pub(crate) fn reconcile_query_table_columns(
     if !current_columns.is_empty() {
         let mut claimed = vec![false; current_columns.len()];
         let mut assignment: Vec<Option<usize>> = vec![None; reconciled_columns.len()];
-        for (saved_index, saved) in reconciled_columns.iter().enumerate() {
-            if let Some(position) = current_columns
-                .iter()
-                .enumerate()
-                .position(|(position, current)| !claimed[position] && exact_column_match(saved, current))
-            {
-                claimed[position] = true;
-                assignment[saved_index] = Some(position);
+        // The underlying SELECT expression survives alias edits and reordering, so it wins;
+        // plain names are the next best identity.
+        for by_source in [true, false] {
+            for (saved_index, saved) in reconciled_columns.iter().enumerate() {
+                if assignment[saved_index].is_some() {
+                    continue;
+                }
+                if let Some(position) = current_columns.iter().enumerate().position(
+                    |(position, current)| {
+                        !claimed[position]
+                            && if by_source {
+                                source_id_match(saved, current)
+                            } else {
+                                exact_column_match(saved, current)
+                            }
+                    },
+                ) {
+                    claimed[position] = true;
+                    assignment[saved_index] = Some(position);
+                }
             }
         }
         for (saved_index, saved) in reconciled_columns.iter().enumerate() {
@@ -293,6 +311,10 @@ fn reconcile_saved_query_table_column(
         source_id: current.source_id.clone(),
         name: current.name.clone(),
     };
+    // A label the user never changed keeps following the column's name.
+    if saved.last_seen_name.as_deref() == Some(saved.label.as_str()) {
+        saved.label = current.name.clone();
+    }
     saved.last_seen_name = Some(current.name.clone());
     saved.last_seen_index = Some(current.index);
 }
@@ -444,6 +466,26 @@ mod tests {
         let labels: Vec<&str> = reconciled.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["a", "c"]);
         assert_eq!(reconciled[1].width, 77.0);
+        assert_eq!(reconciled[1].last_seen_index, Some(1));
+    }
+
+    #[test]
+    fn source_expressions_follow_columns_through_alias_changes_and_reordering() {
+        let mut before = text_columns(&["a", "b", "c"]);
+        for (column, source) in before.iter_mut().zip(["expr:a", "expr:b", "expr:c"]) {
+            column.source_id = Some(source.to_string());
+        }
+        let mut initial = reconcile_query_table_columns(&[], &before);
+        initial[1].width = 42.0;
+        // Reorder and alias b -> total at once.
+        let mut after = text_columns(&["c", "total", "a"]);
+        for (column, source) in after.iter_mut().zip(["expr:c", "expr:b", "expr:a"]) {
+            column.source_id = Some(source.to_string());
+        }
+        let reconciled = reconcile_query_table_columns(&initial, &after);
+        let labels: Vec<&str> = reconciled.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["a", "total", "c"]);
+        assert_eq!(reconciled[1].width, 42.0);
         assert_eq!(reconciled[1].last_seen_index, Some(1));
     }
 

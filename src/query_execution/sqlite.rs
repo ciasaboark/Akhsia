@@ -65,8 +65,11 @@ pub(crate) fn execute_query_on_connection(
         .iter()
         .map(|name| ResultColumn {
             name: (*name).to_string(),
+            source: None,
         })
         .collect::<Vec<_>>();
+    let mut columns = columns;
+    super::select_sources::annotate_result_columns(&mut columns, &query.sql);
 
     let _ = sender.send(ReportExecutionEvent {
         report_id,

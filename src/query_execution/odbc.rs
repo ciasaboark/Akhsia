@@ -125,6 +125,7 @@ pub(crate) fn execute_query_on_connection(
                 execution_token,
                 connection_name,
                 query_index,
+                &query.sql,
             ),
             Ok(None) => Ok(0),
             Err(error) => Err(odbc_failure_from_error(error)),
@@ -144,6 +145,7 @@ pub(crate) fn execute_query_on_connection(
             execution_token,
             connection_name,
             query_index,
+            &query.sql,
         ),
         Ok(None) => Ok(0),
         Err(error) => Err(odbc_failure_from_error(error)),
@@ -224,6 +226,7 @@ fn read_result_set(
     execution_token: u64,
     connection_name: &str,
     query_index: usize,
+    sql: &str,
 ) -> Result<usize, OdbcExecutionFailureV1> {
     let batch_size = 100;
     let max_cell_width = 4096;
@@ -231,13 +234,15 @@ fn read_result_set(
     let columns = column_names
         .into_iter()
         .map(|name| {
-            name.map(|value| ResultColumn { name: value })
+            name.map(|value| ResultColumn { name: value, source: None })
                 .map_err(|error| OdbcExecutionFailureV1 {
                     message: format!("Unable to decode a result column name from ODBC: {error}"),
                     failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let mut columns = columns;
+    super::select_sources::annotate_result_columns(&mut columns, sql);
     let _ = sender.send(ReportExecutionEvent {
         report_id,
         execution_token,

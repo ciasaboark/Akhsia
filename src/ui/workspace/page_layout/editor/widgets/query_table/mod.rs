@@ -188,6 +188,7 @@ mod tests {
         let result = QueryResult {
             columns: vec![ResultColumn {
                 name: "first".to_string(),
+                source: None,
             }],
             rows: vec![
                 ResultRow {
@@ -344,6 +345,7 @@ mod tests {
         let result = QueryResult {
             columns: vec![ResultColumn {
                 name: "first".to_string(),
+                source: None,
             }],
             rows: vec![],
             row_count: 0,

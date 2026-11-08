@@ -1319,9 +1319,11 @@ format: Default::default(),
                 columns: vec![
                     ResultColumn {
                         name: "alpha".to_string(),
+                        source: None,
                     },
                     ResultColumn {
                         name: "beta".to_string(),
+                        source: None,
                     },
                 ],
                 rows: vec![

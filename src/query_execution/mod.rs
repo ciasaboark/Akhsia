@@ -5,6 +5,7 @@ mod connection_manager;
 pub(crate) mod odbc;
 mod parameters;
 mod schedule;
+pub(crate) mod select_sources;
 pub(crate) mod sqlite;
 
 pub(crate) use batch::{

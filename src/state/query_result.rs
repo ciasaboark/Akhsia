@@ -5,13 +5,20 @@ use super::query_table_column_matching::{ColumnValueTypeV1, CurrentQueryColumnV1
 pub(crate) struct ResultColumn {
     /// Display label for the result column.
     pub(crate) name: String,
+    /// Normalized SELECT expression this column reads, when the SQL could be analysed.
+    pub(crate) source: Option<String>,
 }
 
 impl ResultColumn {
     /// Converts one raw result column into the richer metadata shape used by
     /// the query-table reconciliation helpers.
     pub(crate) fn to_current_query_column(&self, index: usize) -> CurrentQueryColumnV1 {
-        CurrentQueryColumnV1::new(None, self.name.clone(), index, ColumnValueTypeV1::Unknown)
+        CurrentQueryColumnV1::new(
+            self.source.clone(),
+            self.name.clone(),
+            index,
+            ColumnValueTypeV1::Unknown,
+        )
     }
 }
 

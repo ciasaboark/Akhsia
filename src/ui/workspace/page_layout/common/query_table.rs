@@ -933,9 +933,11 @@ borders: Default::default(),
             columns: vec![
                 ResultColumn {
                     name: "left".to_string(),
+                    source: None,
                 },
                 ResultColumn {
                     name: "right".to_string(),
+                    source: None,
                 },
             ],
             rows: (0..5)

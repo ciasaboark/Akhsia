@@ -1939,6 +1939,7 @@ mod tests {
         let existing = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,
@@ -1946,6 +1947,7 @@ mod tests {
         let next = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,
@@ -1968,6 +1970,7 @@ mod tests {
         let result = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,

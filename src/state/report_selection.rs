@@ -407,12 +407,15 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: String::from("id"),
+                    source: None,
                 },
                 ResultColumn {
                     name: String::from("name"),
+                    source: None,
                 },
                 ResultColumn {
                     name: String::from("host"),
+                    source: None,
                 },
             ],
             rows: vec![

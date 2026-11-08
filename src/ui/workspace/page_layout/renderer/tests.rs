@@ -400,12 +400,15 @@ format: Default::default(),
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field1".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field2".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field3".to_string(),
+                    source: None,
                 },
             ],
             rows,
@@ -587,12 +590,15 @@ format: Default::default(),
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field1".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field2".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field3".to_string(),
+                    source: None,
                 },
             ],
             rows,
@@ -2077,6 +2083,7 @@ format: Default::default(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
+                        source: None,
                     }],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
@@ -2259,6 +2266,7 @@ format: Default::default(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
+                        source: None,
                     }],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],

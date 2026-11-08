@@ -74,6 +74,8 @@ pub(crate) struct PageLayoutQueryRuntime {
     pub(crate) query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
     /// Live query result rows keyed by report query name.
     pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    /// Live result column metadata, including SQL source expressions, by query name.
+    pub(crate) query_result_columns_by_query_name: HashMap<String, Vec<CurrentQueryColumnV1>>,
 }
 
 impl PageLayoutQueryRuntime {
@@ -112,9 +114,15 @@ impl PageLayoutQueryRuntime {
             })
             .collect::<HashMap<_, _>>();
 
+        let query_result_columns_by_query_name = query_results_by_query_name
+            .iter()
+            .map(|(name, result)| (name.clone(), result.current_query_columns()))
+            .collect();
+
         Self {
             query_result_column_names_by_query_name,
             query_results_by_query_name,
+            query_result_columns_by_query_name,
         }
     }
 
@@ -140,7 +148,16 @@ impl PageLayoutQueryRuntime {
         query_table_frame: &QueryTableFrameObjectV1,
         fallback_query_result_column_names: &[String],
     ) -> Vec<CurrentQueryColumnV1> {
-        self.live_query_result_column_names(query_table_frame, fallback_query_result_column_names)
+        let names = self
+            .live_query_result_column_names(query_table_frame, fallback_query_result_column_names);
+        if let Some(columns) = self
+            .query_result_columns_by_query_name
+            .get(query_table_frame.query_name.trim())
+            && columns.len() == names.len()
+        {
+            return columns.clone();
+        }
+        names
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
@@ -207,6 +224,7 @@ mod tests {
                 Some(&QueryResult {
                     columns: vec![ResultColumn {
                         name: "amount".to_string(),
+                        source: None,
                     }],
                     rows: Vec::new(),
                     row_count: 0,
@@ -242,9 +260,11 @@ mod tests {
                 columns: vec![
                     ResultColumn {
                         name: "first".to_string(),
+                        source: None,
                     },
                     ResultColumn {
                         name: "second".to_string(),
+                        source: None,
                     },
                 ],
                 rows: Vec::new(),

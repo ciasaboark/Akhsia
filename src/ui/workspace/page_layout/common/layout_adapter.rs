@@ -796,9 +796,11 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: "first".to_string(),
+                    source: None,
                 },
                 ResultColumn {
                     name: "second".to_string(),
+                    source: None,
                 },
             ],
             rows: Vec::new(),
@@ -860,6 +862,7 @@ mod tests {
         let query_result = QueryResult {
             columns: vec![ResultColumn {
                 name: "col-1".to_string(),
+                source: None,
             }],
             rows: (0..48)
                 .map(|index| ResultRow {
