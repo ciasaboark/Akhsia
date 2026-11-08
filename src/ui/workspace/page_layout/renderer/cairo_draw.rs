@@ -265,12 +265,11 @@ fn draw_image(
 ) {
     let rect = rect_points(bounds);
     fill_rect(cr, rect, frame.background_color.as_deref());
-    let decoded = resolve_image_source(
+    let Ok(cached) = crate::image_support::cached_image(
         &frame.source,
         &plan.attachments,
         plan.report_file_path.as_deref(),
-    );
-    let Ok(decoded) = decoded else {
+    ) else {
         draw_placeholder(cr, context, rect, "Image unavailable");
         return;
     };
@@ -278,32 +277,15 @@ fn draw_image(
         frame.fit_mode,
         rect.width,
         rect.height,
-        decoded.width,
-        decoded.height,
+        cached.width,
+        cached.height,
     );
     if placement.width <= 0.0 || placement.height <= 0.0 {
         return;
     }
-
-    // Cairo expects premultiplied native-endian ARGB32.
     let opacity = f64::from(frame.opacity_percent.min(100)) / 100.0;
-    let mut data = Vec::with_capacity(decoded.rgba.len());
-    for pixel in decoded.rgba.chunks_exact(4) {
-        let alpha = f64::from(pixel[3]) / 255.0 * opacity;
-        let premultiply = |channel: u8| (f64::from(channel) * alpha).round() as u8;
-        let argb = (u32::from((alpha * 255.0).round() as u8) << 24)
-            | (u32::from(premultiply(pixel[0])) << 16)
-            | (u32::from(premultiply(pixel[1])) << 8)
-            | u32::from(premultiply(pixel[2]));
-        data.extend_from_slice(&argb.to_ne_bytes());
-    }
-    let width = decoded.width as i32;
-    let height = decoded.height as i32;
-    let Ok(surface) =
-        cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, width, height, width * 4)
-    else {
-        return;
-    };
+    let surface = &cached.surface;
+    let (width, height) = (surface.width(), surface.height());
 
     let _ = cr.save();
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);
@@ -313,10 +295,10 @@ fn draw_image(
         placement.width / f64::from(width),
         placement.height / f64::from(height),
     );
-    let pattern = cairo::SurfacePattern::create(&surface);
+    let pattern = cairo::SurfacePattern::create(surface);
     pattern.set_filter(cairo::Filter::Good);
     let _ = cr.set_source(&pattern);
-    let _ = cr.paint();
+    let _ = cr.paint_with_alpha(opacity);
     let _ = cr.restore();
 }
 

@@ -535,20 +535,17 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path)
+    let Ok(cached) = crate::image_support::cached_image(&image_frame.source, attachments, report_file_path)
     else {
         return;
     };
-    let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
-        return;
-    };
-
+    let surface = &cached.surface;
     let placement = fit_image_to_frame(
         image_frame.fit_mode,
         length_to_points(rect.width),
         length_to_points(rect.height),
-        decoded.width,
-        decoded.height,
+        cached.width,
+        cached.height,
     );
     if placement.width <= 0.0 || placement.height <= 0.0 {
         return;
@@ -568,10 +565,10 @@ fn draw_image_frame(
         length_to_points(rect.y) + placement.y,
     );
     context.scale(
-        placement.width / decoded.width.max(1) as f64,
-        placement.height / decoded.height.max(1) as f64,
+        placement.width / f64::from(surface.width().max(1)),
+        placement.height / f64::from(surface.height().max(1)),
     );
-    let _ = context.set_source_surface(&surface, 0.0, 0.0);
+    let _ = context.set_source_surface(surface, 0.0, 0.0);
     let _ = context.paint_with_alpha(opacity);
     let _ = context.restore();
 

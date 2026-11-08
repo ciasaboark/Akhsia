@@ -714,3 +714,97 @@ pub(crate) fn resolve_image_source(
         }
     }
 }
+
+/// An image decoded once and kept as a ready-to-paint Cairo surface.
+pub(crate) struct CachedImage {
+    /// Original pixel width, used for fit calculations.
+    pub(crate) width: u32,
+    /// Original pixel height, used for fit calculations.
+    pub(crate) height: u32,
+    /// Surface for painting; downscaled when the original is very large.
+    pub(crate) surface: gtk::cairo::ImageSurface,
+}
+
+/// Longest side kept for painting; larger photos are scaled down once.
+const CACHED_IMAGE_MAX_SIDE: u32 = 3000;
+/// Number of prepared images kept in memory.
+const IMAGE_CACHE_LIMIT: usize = 12;
+
+thread_local! {
+    static IMAGE_CACHE: std::cell::RefCell<Vec<(String, std::rc::Rc<CachedImage>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns a key that changes when the image source or a linked file changes.
+fn image_cache_key(source: &ImageSourceV1, base_path: Option<&Path>) -> String {
+    let mut key = format!("{source:?}");
+    if let ImageSourceV1::Linked { path, .. } = source {
+        let candidate = Path::new(path);
+        let resolved = if candidate.is_absolute() {
+            Some(candidate.to_path_buf())
+        } else {
+            base_path.and_then(Path::parent).map(|dir| dir.join(path))
+        };
+        if let Some(modified) = resolved
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|meta| meta.modified().ok())
+        {
+            key.push_str(&format!("@{modified:?}"));
+        }
+    }
+    key
+}
+
+/// Resolves an image and returns its prepared surface, decoding and converting only once.
+pub(crate) fn cached_image(
+    source: &ImageSourceV1,
+    attachments: &ReportAttachmentsV1,
+    base_path: Option<&Path>,
+) -> Result<std::rc::Rc<CachedImage>, String> {
+    let key = image_cache_key(source, base_path);
+    if let Some(hit) = IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, image)| image.clone())
+    }) {
+        return Ok(hit);
+    }
+    let decoded = resolve_image_source(source, attachments, base_path)?;
+    if decoded.width == 0 || decoded.height == 0 {
+        return Err(String::from("Decoded image is empty."));
+    }
+    let (width, height) = (decoded.width, decoded.height);
+    let longest = width.max(height);
+    let prepared = if longest > CACHED_IMAGE_MAX_SIDE {
+        let scale = f64::from(CACHED_IMAGE_MAX_SIDE) / f64::from(longest);
+        let new_width = ((f64::from(width) * scale).round() as u32).max(1);
+        let new_height = ((f64::from(height) * scale).round() as u32).max(1);
+        let source_image = RgbaImage::from_raw(width, height, decoded.rgba)
+            .ok_or_else(|| String::from("Decoded image has inconsistent pixel data."))?;
+        let resized = image::imageops::resize(
+            &source_image,
+            new_width,
+            new_height,
+            image::imageops::FilterType::Triangle,
+        );
+        DecodedImageV1 {
+            width: new_width,
+            height: new_height,
+            rgba: resized.into_raw(),
+        }
+    } else {
+        decoded
+    };
+    let surface = decoded_image_to_cairo_surface(&prepared)?;
+    let image = std::rc::Rc::new(CachedImage { width, height, surface });
+    IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= IMAGE_CACHE_LIMIT {
+            cache.remove(0);
+        }
+        cache.push((key, image.clone()));
+    });
+    Ok(image)
+}
