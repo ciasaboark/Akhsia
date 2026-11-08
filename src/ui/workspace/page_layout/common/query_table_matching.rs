@@ -125,11 +125,27 @@ pub(crate) fn match_query_column(
     QueryColumnMatchV1::Missing
 }
 
+/// Returns the style shared by every column, or `None` when the columns differ or are empty.
+fn uniform_style(
+    columns: &[QueryTableColumnV1],
+    select: impl Fn(&QueryTableColumnV1) -> &crate::app_settings::TableTextStylePreference,
+) -> Option<crate::app_settings::TableTextStylePreference> {
+    let first = select(columns.first()?);
+    columns
+        .iter()
+        .all(|column| select(column) == first)
+        .then(|| first.clone())
+}
+
 /// Adds currently returned query columns that are not represented by saved table columns.
 pub(crate) fn refresh_query_table_columns(
     saved_columns: &mut Vec<QueryTableColumnV1>,
     current_columns: &[CurrentQueryColumnV1],
 ) {
+    // A new column looks like the existing ones when they all share one style.
+    let uniform_header = uniform_style(saved_columns, |column| &column.header_style);
+    let uniform_body = uniform_style(saved_columns, |column| &column.body_style);
+
     for saved in saved_columns.iter_mut() {
         if let Some(current_index) = matched_current_index(saved, current_columns) {
             saved.last_seen_index = Some(current_index);
@@ -148,7 +164,14 @@ pub(crate) fn refresh_query_table_columns(
         });
 
         if !has_saved_match {
-            saved_columns.push(saved_query_table_column_from_current(current));
+            let mut added = saved_query_table_column_from_current(current);
+            if let Some(style) = &uniform_header {
+                added.header_style = style.clone();
+            }
+            if let Some(style) = &uniform_body {
+                added.body_style = style.clone();
+            }
+            saved_columns.push(added);
         }
     }
 }
@@ -321,6 +344,38 @@ mod tests {
         assert_eq!(reconciled[0].id, "source:stable-1");
         assert_eq!(reconciled[1].label, "second");
         assert_eq!(reconciled[2].label, "third");
+    }
+
+    #[test]
+    fn new_columns_inherit_a_uniform_header_and_body_style() {
+        let mut styled = crate::app_settings::TableTextStylePreference::default();
+        styled.enabled = true;
+        styled.style.bold = true;
+        let mut saved = Vec::new();
+        for (index, name) in ["a", "b"].iter().enumerate() {
+            let mut column = saved_query_table_column_from_current(&CurrentQueryColumnV1::new(
+                None,
+                name.to_string(),
+                index,
+                ColumnValueTypeV1::Text,
+            ));
+            column.header_style = styled.clone();
+            saved.push(column);
+        }
+        let current = vec![
+            CurrentQueryColumnV1::new(None, "a".to_string(), 0, ColumnValueTypeV1::Text),
+            CurrentQueryColumnV1::new(None, "b".to_string(), 1, ColumnValueTypeV1::Text),
+            CurrentQueryColumnV1::new(None, "c".to_string(), 2, ColumnValueTypeV1::Text),
+        ];
+        let reconciled = reconcile_query_table_columns(&saved, &current);
+        assert_eq!(reconciled[2].header_style, styled);
+        // Body styles were uniform (default) so the new column keeps the same default.
+        assert_eq!(reconciled[2].body_style, reconciled[0].body_style);
+
+        // Mixed header styles are not inherited.
+        saved[1].header_style = crate::app_settings::TableTextStylePreference::default();
+        let reconciled = reconcile_query_table_columns(&saved, &current);
+        assert_ne!(reconciled[2].header_style, styled);
     }
 
     #[test]

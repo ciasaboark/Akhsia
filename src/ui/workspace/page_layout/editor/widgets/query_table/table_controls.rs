@@ -1,0 +1,342 @@
+//! Inspector controls for column formats, column arrangement and table borders.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use relm4::gtk;
+use relm4::gtk::prelude::*;
+
+use super::child::{QueryTableChildKindV1, QueryTableChildSelectionV1, update_query_table_frame};
+use crate::state::column_format::ColumnFormatV1;
+use crate::state::{
+    EditHistory, LengthV1, PageObjectV1, QueryTableFrameObjectV1, StrokeDashV1, StrokeV1,
+    TableBordersV1,
+};
+use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
+use crate::ui::workspace::page_layout::editor::PageEditorEdit;
+use crate::ui::workspace::page_layout::editor::inspector::field_label;
+
+/// Everything needed to edit the selected table and redraw the canvas.
+#[derive(Clone)]
+pub(crate) struct TableEditContext {
+    pub(crate) objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    pub(crate) history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    pub(crate) history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    pub(crate) objects_changed: Rc<dyn Fn()>,
+    pub(crate) object_id: String,
+    pub(crate) canvas: gtk::DrawingArea,
+}
+
+impl TableEditContext {
+    /// Applies one recorded edit to the table and redraws.
+    fn update(&self, change: impl FnOnce(&mut QueryTableFrameObjectV1)) {
+        update_query_table_frame(
+            &self.objects,
+            &self.history,
+            &self.history_changed,
+            &self.objects_changed,
+            &self.object_id,
+            change,
+        );
+        self.canvas.queue_draw();
+    }
+}
+
+const FORMAT_KINDS: [&str; 5] = ["General", "Number", "Currency", "Percent", "Date"];
+
+/// Splits a format into the control values: kind index, decimals, thousands, text.
+fn format_control_values(format: &ColumnFormatV1) -> (u32, u8, bool, String) {
+    match format {
+        ColumnFormatV1::General => (0, 2, true, String::new()),
+        ColumnFormatV1::Number { decimals, thousands } => (1, *decimals, *thousands, String::new()),
+        ColumnFormatV1::Currency { symbol, decimals } => (2, *decimals, true, symbol.clone()),
+        ColumnFormatV1::Percent { decimals } => (3, *decimals, false, String::new()),
+        ColumnFormatV1::Date { pattern } => (4, 2, false, pattern.clone()),
+    }
+}
+
+/// Builds a format from the control values.
+fn format_from_control_values(kind: u32, decimals: u8, thousands: bool, text: &str) -> ColumnFormatV1 {
+    match kind {
+        1 => ColumnFormatV1::Number { decimals, thousands },
+        2 => ColumnFormatV1::Currency {
+            symbol: if text.is_empty() { "$".to_string() } else { text.to_string() },
+            decimals,
+        },
+        3 => ColumnFormatV1::Percent { decimals },
+        4 => ColumnFormatV1::Date {
+            pattern: if text.is_empty() { "yyyy-MM-dd".to_string() } else { text.to_string() },
+        },
+        _ => ColumnFormatV1::General,
+    }
+}
+
+/// Appends the data-format controls for the selected columns.
+pub(crate) fn append_column_format_controls(
+    root: &gtk::Box,
+    context: &TableEditContext,
+    selection: &QueryTableChildSelectionV1,
+    initial: &ColumnFormatV1,
+) {
+    root.append(&field_label("Data Format"));
+    let (kind, decimals, thousands, text) = format_control_values(initial);
+    let kind_drop = gtk::DropDown::from_strings(&FORMAT_KINDS);
+    kind_drop.set_selected(kind);
+    let decimals_spin = gtk::SpinButton::with_range(0.0, 10.0, 1.0);
+    decimals_spin.set_value(f64::from(decimals));
+    decimals_spin.set_tooltip_text(Some("Decimal places"));
+    let thousands_check = gtk::CheckButton::with_label("Thousands separator");
+    thousands_check.set_active(thousands);
+    let text_entry = gtk::Entry::new();
+    text_entry.set_text(&text);
+    text_entry.set_tooltip_text(Some(
+        "Currency symbol, or a date pattern using yyyy, MM, MMM, MMMM, dd, HH, mm, ss",
+    ));
+
+    let refresh_visibility = {
+        let (decimals_spin, thousands_check, text_entry, kind_drop) = (
+            decimals_spin.clone(),
+            thousands_check.clone(),
+            text_entry.clone(),
+            kind_drop.clone(),
+        );
+        Rc::new(move || {
+            let kind = kind_drop.selected();
+            decimals_spin.set_visible(matches!(kind, 1..=3));
+            thousands_check.set_visible(kind == 1);
+            text_entry.set_visible(matches!(kind, 2 | 4));
+            text_entry.set_placeholder_text(Some(if kind == 2 { "Symbol, e.g. $" } else { "Pattern, e.g. MM/dd/yyyy" }));
+        })
+    };
+    refresh_visibility();
+
+    let apply = {
+        let (kind_drop, decimals_spin, thousands_check, text_entry) = (
+            kind_drop.clone(),
+            decimals_spin.clone(),
+            thousands_check.clone(),
+            text_entry.clone(),
+        );
+        let context = context.clone();
+        let selection = selection.clone();
+        let refresh_visibility = refresh_visibility.clone();
+        Rc::new(move || {
+            refresh_visibility();
+            let format = format_from_control_values(
+                kind_drop.selected(),
+                decimals_spin.value() as u8,
+                thousands_check.is_active(),
+                text_entry.text().as_str(),
+            );
+            let indices = selection.column_indices.clone();
+            context.update(move |table| {
+                for index in &indices {
+                    if let Some(column) = table.table.columns.get_mut(*index) {
+                        column.format = format.clone();
+                    }
+                }
+            });
+        })
+    };
+    {
+        let apply = apply.clone();
+        kind_drop.connect_selected_notify(move |_| apply());
+    }
+    {
+        let apply = apply.clone();
+        decimals_spin.connect_value_changed(move |_| apply());
+    }
+    {
+        let apply = apply.clone();
+        thousands_check.connect_toggled(move |_| apply());
+    }
+    text_entry.connect_changed(move |_| apply());
+
+    root.append(&kind_drop);
+    root.append(&decimals_spin);
+    root.append(&thousands_check);
+    root.append(&text_entry);
+}
+
+/// Appends Move Left / Move Right and "apply to all columns" buttons for the selected column.
+pub(crate) fn append_column_arrangement_controls(
+    root: &gtk::Box,
+    context: &TableEditContext,
+    selection: &QueryTableChildSelectionV1,
+    go_to_table: Rc<dyn Fn()>,
+) {
+    root.append(&field_label("Arrange"));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    for (label, step) in [("Move Left", -1isize), ("Move Right", 1isize)] {
+        let button = gtk::Button::with_label(label);
+        button.set_tooltip_text(Some("Move the column past its neighbor"));
+        let context = context.clone();
+        let selection = selection.clone();
+        let go_to_table = go_to_table.clone();
+        button.connect_clicked(move |_| {
+            let Some(index) = selection.column_indices.first().copied() else { return };
+            context.update(|table| move_visible_column(&mut table.table.columns, index, step));
+            go_to_table();
+        });
+        row.append(&button);
+    }
+    root.append(&row);
+
+    let label = match selection.kind {
+        QueryTableChildKindV1::HeaderCell => "Apply Style to Whole Header",
+        QueryTableChildKindV1::Column => "Apply Style to All Body Columns",
+    };
+    let apply_all = gtk::Button::with_label(label);
+    apply_all.set_tooltip_text(Some("Copy this style to every column"));
+    let context = context.clone();
+    let selection = selection.clone();
+    apply_all.connect_clicked(move |_| {
+        let Some(source) = selection.column_indices.first().copied() else { return };
+        let kind = selection.kind.clone();
+        context.update(move |table| {
+            let Some(column) = table.table.columns.get(source) else { return };
+            let style = match kind {
+                QueryTableChildKindV1::HeaderCell => column.header_style.clone(),
+                QueryTableChildKindV1::Column => column.body_style.clone(),
+            };
+            for column in &mut table.table.columns {
+                match kind {
+                    QueryTableChildKindV1::HeaderCell => column.header_style = style.clone(),
+                    QueryTableChildKindV1::Column => column.body_style = style.clone(),
+                }
+            }
+        });
+    });
+    root.append(&apply_all);
+}
+
+/// Swaps a visible column with the next visible column in the given direction.
+pub(crate) fn move_visible_column(
+    columns: &mut [crate::state::QueryTableColumnV1],
+    index: usize,
+    step: isize,
+) {
+    if index >= columns.len() {
+        return;
+    }
+    let mut target = index as isize + step;
+    while target >= 0 && (target as usize) < columns.len() && !columns[target as usize].visible {
+        target += step;
+    }
+    if target < 0 || target as usize >= columns.len() {
+        return;
+    }
+    columns.swap(index, target as usize);
+}
+
+/// Appends the four border editors for the table.
+pub(crate) fn append_borders_controls(
+    root: &gtk::Box,
+    context: &TableEditContext,
+    borders: &TableBordersV1,
+) {
+    root.append(&field_label("Borders"));
+    type Accessor = fn(&mut TableBordersV1) -> &mut Option<StrokeV1>;
+    let rows: [(&str, &Option<StrokeV1>, Accessor); 4] = [
+        ("Outer", &borders.outer, |b| &mut b.outer),
+        ("Between columns", &borders.between_columns, |b| &mut b.between_columns),
+        ("Header / body", &borders.header_body, |b| &mut b.header_body),
+        ("Between rows", &borders.between_rows, |b| &mut b.between_rows),
+    ];
+    for (label, current, accessor) in rows {
+        let enabled = gtk::CheckButton::with_label(label);
+        enabled.set_active(current.is_some());
+        let stroke = current.clone().unwrap_or_else(|| StrokeV1 {
+            color: "#6b7280".to_string(),
+            width: LengthV1::points(0.75),
+            ..StrokeV1::default()
+        });
+        let color = gtk::ColorButton::new();
+        color.set_rgba(&rgba_from_hex(&stroke.color));
+        let width = gtk::SpinButton::with_range(0.25, 8.0, 0.25);
+        width.set_value(crate::state::length_to_points(stroke.width));
+        width.set_tooltip_text(Some("Width in points"));
+        let dash = gtk::DropDown::from_strings(&["Solid", "Dashed", "Dotted"]);
+        dash.set_selected(match stroke.dash {
+            StrokeDashV1::Solid => 0,
+            StrokeDashV1::Dashed => 1,
+            StrokeDashV1::Dotted => 2,
+        });
+
+        let apply = {
+            let (enabled, color, width, dash) =
+                (enabled.clone(), color.clone(), width.clone(), dash.clone());
+            let context = context.clone();
+            Rc::new(move || {
+                let value = enabled.is_active().then(|| StrokeV1 {
+                    color: hex_from_rgba(&color.rgba()),
+                    width: LengthV1::points(width.value()),
+                    dash: match dash.selected() {
+                        1 => StrokeDashV1::Dashed,
+                        2 => StrokeDashV1::Dotted,
+                        _ => StrokeDashV1::Solid,
+                    },
+                    ..StrokeV1::default()
+                });
+                context.update(move |table| *accessor(&mut table.table.borders) = value);
+            })
+        };
+        {
+            let apply = apply.clone();
+            enabled.connect_toggled(move |_| apply());
+        }
+        {
+            let apply = apply.clone();
+            color.connect_rgba_notify(move |_| apply());
+        }
+        {
+            let apply = apply.clone();
+            width.connect_value_changed(move |_| apply());
+        }
+        dash.connect_selected_notify(move |_| apply());
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        enabled.set_hexpand(true);
+        row.append(&enabled);
+        row.append(&color);
+        row.append(&width);
+        row.append(&dash);
+        root.append(&row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_visible_column;
+    use crate::state::QueryTableColumnV1;
+
+    fn columns(visibility: &[bool]) -> Vec<QueryTableColumnV1> {
+        visibility
+            .iter()
+            .enumerate()
+            .map(|(index, visible)| {
+                let mut column =
+                    QueryTableColumnV1::field(format!("c{index}"), format!("f{index}"), format!("L{index}"));
+                column.visible = *visible;
+                column
+            })
+            .collect()
+    }
+
+    #[test]
+    fn moving_a_column_skips_hidden_neighbors() {
+        let mut columns = columns(&[true, false, true]);
+        move_visible_column(&mut columns, 0, 1);
+        let ids: Vec<&str> = columns.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["c2", "c1", "c0"]);
+    }
+
+    #[test]
+    fn moving_past_the_ends_does_nothing() {
+        let mut columns = columns(&[true, true]);
+        move_visible_column(&mut columns, 0, -1);
+        move_visible_column(&mut columns, 1, 1);
+        let ids: Vec<&str> = columns.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["c0", "c1"]);
+    }
+}

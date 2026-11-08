@@ -785,7 +785,9 @@ mod tests {
                 query_name: "missing-query".to_string(),
                 query_uuid: None,
                 table: QueryTableObjectV1 {
+borders: Default::default(),
                     columns: vec![QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-1".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,
@@ -1345,8 +1347,10 @@ mod tests {
             query_name: "example-query".to_string(),
             query_uuid: None,
             table: QueryTableObjectV1 {
+borders: Default::default(),
                 columns: vec![
                     QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-1".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,
@@ -1363,6 +1367,7 @@ mod tests {
                         width: 80.0,
                     },
                     QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-2".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,

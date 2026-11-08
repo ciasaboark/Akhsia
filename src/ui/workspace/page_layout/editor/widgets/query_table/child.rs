@@ -334,6 +334,7 @@ mod tests {
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
+borders: Default::default(),
                 columns: vec![
                     {
                         let mut column = QueryTableColumnV1::field(
@@ -382,6 +383,7 @@ mod tests {
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
+borders: Default::default(),
                 columns: vec![
                     QueryTableColumnV1::field(
                         "A".to_string(),
@@ -419,6 +421,7 @@ mod tests {
                 query_name: "Sales".to_string(),
                 query_uuid: None,
                 table: crate::state::QueryTableObjectV1 {
+borders: Default::default(),
                     columns: vec![
                         QueryTableColumnV1::field(
                             "A".to_string(),

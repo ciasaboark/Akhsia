@@ -1,5 +1,6 @@
 mod app_state;
 pub(crate) mod conditional_formatting;
+pub(crate) mod column_format;
 mod connection_profile;
 mod connection_runtime_state;
 pub(crate) mod default_page_report;
@@ -44,7 +45,7 @@ pub(crate) use report_layout::{
     PageSetupV1, PageUnitSystemV1, PaperSizeV1, QueryColumnSourceV1,
     QueryPageSetReconciliationResultV1, QueryTableColumnV1, QueryTableFrameObjectV1,
     QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentKindV1, ReportAttachmentV1,
-    ReportAttachmentsV1, ReportLayout, ReportLayoutV5, StrokeDashV1, StrokeV1, TableLayoutV1, TextAlignmentV1,
+    ReportAttachmentsV1, ReportLayout, ReportLayoutV5, StrokeDashV1, StrokeV1, TableBordersV1, TableLayoutV1, TextAlignmentV1,
     TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
     WatermarkObjectV1, WatermarkPresetV1, length_to_points,
 };

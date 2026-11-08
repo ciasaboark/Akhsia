@@ -538,16 +538,7 @@ fn draw_query_table(
 
     let header_height = QUERY_TABLE_HEADER_HEIGHT_POINTS;
     let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
-    let separator = StrokeV1 {
-        color: "#c8ccd4".to_string(),
-        width: crate::state::LengthV1::points(0.5),
-        ..StrokeV1::default()
-    };
-    let header_rule = StrokeV1 {
-        color: "#6b7280".to_string(),
-        width: crate::state::LengthV1::points(1.0),
-        ..StrokeV1::default()
-    };
+    let borders = &table.table.borders;
 
     let mut cursor_x = rect.x;
     for column in page_columns {
@@ -575,7 +566,9 @@ fn draw_query_table(
         cursor_x += width;
     }
     let table_right = cursor_x;
-    draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, &header_rule);
+    if let Some(stroke) = &borders.header_body {
+        draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, stroke);
+    }
 
     // Build one layout, appearance and source index per column and reuse them for every row.
     let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize)> = page_columns
@@ -609,7 +602,7 @@ fn draw_query_table(
             draw_cell_text(
                 cr,
                 layout,
-                body_cell_text(column, *visible_index, row),
+                &column.format.apply(body_cell_text(column, *visible_index, row)),
                 *color,
                 PointRect {
                     x: cell.x + TABLE_CELL_PADDING_POINTS,
@@ -620,7 +613,25 @@ fn draw_query_table(
             cell_x += width;
         }
         row_top += row_height;
-        draw_horizontal_rule(cr, rect.x, table_right, row_top, &separator);
+        if let Some(stroke) = &borders.between_rows {
+            draw_horizontal_rule(cr, rect.x, table_right, row_top, stroke);
+        }
+    }
+    let table_bottom = row_top;
+    if let Some(stroke) = &borders.between_columns {
+        let mut edge = rect.x;
+        for column in page_columns.iter().take(page_columns.len().saturating_sub(1)) {
+            edge += column.width.max(1.0).min(rect.width.max(1.0));
+            draw_vertical_rule(cr, edge, rect.y, table_bottom, stroke);
+        }
+    }
+    if let Some(stroke) = &borders.outer {
+        let _ = cr.save();
+        if apply_stroke(cr, stroke) {
+            cr.rectangle(rect.x, rect.y, table_right - rect.x, table_bottom - rect.y);
+            let _ = cr.stroke();
+        }
+        let _ = cr.restore();
     }
     let _ = cr.restore();
 }
@@ -657,6 +668,17 @@ fn draw_horizontal_rule(cr: &cairo::Context, x1: f64, x2: f64, y: f64, stroke: &
     if apply_stroke(cr, stroke) {
         cr.move_to(x1, y);
         cr.line_to(x2, y);
+        let _ = cr.stroke();
+    }
+    let _ = cr.restore();
+}
+
+/// Draws a vertical rule between two y positions.
+fn draw_vertical_rule(cr: &cairo::Context, x: f64, y1: f64, y2: f64, stroke: &StrokeV1) {
+    let _ = cr.save();
+    if apply_stroke(cr, stroke) {
+        cr.move_to(x, y1);
+        cr.line_to(x, y2);
         let _ = cr.stroke();
     }
     let _ = cr.restore();

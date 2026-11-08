@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::app_settings::TableTextStylePreference;
+use crate::state::column_format::ColumnFormatV1;
 
 /// Returns all embedded attachment hashes referenced by image widgets in a report.
 pub(crate) fn get_referenced_attachment_hashes(objects: &[PageObjectV1]) -> Vec<String> {
@@ -1516,6 +1517,49 @@ fn is_zero_i32(value: &i32) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableObjectV1 {
     pub(crate) columns: Vec<QueryTableColumnV1>,
+    /// Borders drawn around and inside the table.
+    #[serde(default, skip_serializing_if = "TableBordersV1::is_default")]
+    pub(crate) borders: TableBordersV1,
+}
+
+/// Border strokes for a table; `None` means that border is not drawn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TableBordersV1 {
+    /// Rectangle around the whole table slice.
+    pub(crate) outer: Option<StrokeV1>,
+    /// Vertical lines between columns.
+    pub(crate) between_columns: Option<StrokeV1>,
+    /// Line between the header row and the body.
+    pub(crate) header_body: Option<StrokeV1>,
+    /// Horizontal lines between body rows.
+    pub(crate) between_rows: Option<StrokeV1>,
+}
+
+impl Default for TableBordersV1 {
+    fn default() -> Self {
+        Self {
+            outer: None,
+            between_columns: None,
+            header_body: Some(StrokeV1 {
+                color: "#6b7280".to_string(),
+                width: LengthV1::points(1.0),
+                ..StrokeV1::default()
+            }),
+            between_rows: Some(StrokeV1 {
+                color: "#c8ccd4".to_string(),
+                width: LengthV1::points(0.5),
+                ..StrokeV1::default()
+            }),
+        }
+    }
+}
+
+impl TableBordersV1 {
+    /// Returns true when the borders match the defaults, so they are not written to files.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl QueryTableObjectV1 {
@@ -1523,6 +1567,7 @@ impl QueryTableObjectV1 {
     pub(crate) fn new() -> Self {
         Self {
             columns: Vec::new(),
+            borders: TableBordersV1::default(),
         }
     }
 }
@@ -1575,6 +1620,9 @@ pub(crate) struct QueryTableColumnV1 {
     /// Style applied to the body cells for this column.
     #[serde(default)]
     pub(crate) body_style: TableTextStylePreference,
+    /// How this column's values are formatted (numbers, currency, percent, dates).
+    #[serde(default, skip_serializing_if = "ColumnFormatV1::is_general")]
+    pub(crate) format: ColumnFormatV1,
     /// Explicit display width for this column.
     pub(crate) width: f64,
 }
@@ -1596,6 +1644,7 @@ impl QueryTableColumnV1 {
             last_seen_index: None,
             header_style: TableTextStylePreference::default(),
             body_style: TableTextStylePreference::default(),
+            format: ColumnFormatV1::default(),
             width: 0.0,
         }
     }

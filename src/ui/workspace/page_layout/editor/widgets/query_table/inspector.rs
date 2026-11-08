@@ -11,6 +11,10 @@ use super::child::{
     restore_hidden_query_table_column_to_far_right, update_query_table_frame,
 };
 use super::controls::append_query_table_style_controls;
+use super::table_controls::{
+    TableEditContext, append_borders_controls, append_column_arrangement_controls,
+    append_column_format_controls,
+};
 use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
@@ -83,6 +87,19 @@ pub(crate) fn build_query_table_widget_inspector(
             geometry_canvas.queue_draw();
         },
     ));
+
+    append_borders_controls(
+        &root,
+        &TableEditContext {
+            objects: objects.clone(),
+            history: history.clone(),
+            history_changed: history_changed.clone(),
+            objects_changed: objects_changed.clone(),
+            object_id: object_id.clone(),
+            canvas: canvas.clone(),
+        },
+        &query_table.table.borders,
+    );
 
     root.append(&field_label("Hidden Columns"));
     let hidden_columns = query_table
@@ -317,9 +334,26 @@ pub(crate) fn build_query_table_child_inspector(
             .columns
             .get(selection.column_indices.first().copied().unwrap_or(0))
             .map_or(100.0, |column| column.width),
-        go_to_table,
+        go_to_table.clone(),
         canvas.clone(),
     );
+
+    let table_context = TableEditContext {
+        objects: objects.clone(),
+        history: history.clone(),
+        history_changed: history_changed.clone(),
+        objects_changed: objects_changed.clone(),
+        object_id: object_id.clone(),
+        canvas: canvas.clone(),
+    };
+    append_column_arrangement_controls(&root, &table_context, &selection, go_to_table);
+    let initial_format = query_table
+        .table
+        .columns
+        .get(selection.column_indices.first().copied().unwrap_or(0))
+        .map(|column| column.format.clone())
+        .unwrap_or_default();
+    append_column_format_controls(&root, &table_context, &selection, &initial_format);
 
     content.append(&scroller);
     content.append(&build_delete_object_button(

@@ -2,6 +2,7 @@ pub(crate) mod child;
 pub(crate) mod controls;
 pub(crate) mod inspector;
 pub(crate) mod selection;
+pub(crate) mod table_controls;
 
 use pangocairo::functions as pangocairo;
 use relm4::gtk;

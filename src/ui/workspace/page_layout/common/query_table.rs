@@ -917,6 +917,7 @@ mod tests {
     #[test]
     fn apply_query_table_column_widths_updates_visible_columns_in_order() {
         let mut table = QueryTableObjectV1 {
+borders: Default::default(),
             columns: vec![query_column("a", 10.0), query_column("b", 20.0)],
         };
 

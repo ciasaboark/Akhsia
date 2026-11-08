@@ -297,6 +297,7 @@ mod tests {
         // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
         let columns = vec![
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-1".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -313,6 +314,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-2".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -329,6 +331,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-3".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -414,7 +417,7 @@ mod tests {
             .insert("test-query".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+        let query_table_object = crate::state::QueryTableObjectV1 { columns, borders: Default::default() };
 
         // Create query table frame (no id or bounds - those are in PageObjectV1)
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
@@ -481,6 +484,7 @@ mod tests {
         // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
         let columns = vec![
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-1".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -497,6 +501,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-2".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -513,6 +518,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-3".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -598,7 +604,7 @@ mod tests {
             .insert("test-query".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+        let query_table_object = crate::state::QueryTableObjectV1 { columns, borders: Default::default() };
 
         // Create query table frame
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
@@ -844,7 +850,7 @@ mod tests {
                 crate::state::QueryTableFrameObjectV1 {
                     query_name: "test-query".to_string(),
                     query_uuid: None,
-                    table: crate::state::QueryTableObjectV1 { columns: vec![] },
+                    table: crate::state::QueryTableObjectV1 { columns: vec![], borders: Default::default() },
                 },
             ),
             page_count: 2,
@@ -2013,7 +2019,9 @@ mod tests {
                                     query_name: "test-query".to_string(),
                                     query_uuid: None,
                                     table: crate::state::QueryTableObjectV1 {
+borders: Default::default(),
                                         columns: vec![crate::state::QueryTableColumnV1 {
+format: Default::default(),
                                             id: "col-1".to_string(),
                                             source: crate::state::QueryColumnSourceV1::Field {
                                                 source_id: None,
@@ -2170,7 +2178,9 @@ mod tests {
                                     query_name: "test-query".to_string(),
                                     query_uuid: None,
                                     table: crate::state::QueryTableObjectV1 {
+borders: Default::default(),
                                         columns: vec![crate::state::QueryTableColumnV1 {
+format: Default::default(),
                                             id: "col-1".to_string(),
                                             source: crate::state::QueryColumnSourceV1::Field {
                                                 source_id: None,
