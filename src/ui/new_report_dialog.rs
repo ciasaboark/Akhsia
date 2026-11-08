@@ -1611,11 +1611,17 @@ fn delete_prompt_token_near_cursor(
             false,
         )
         .to_string();
-    let Some((start_offset, end_offset)) =
-        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names, true)
-    else {
+    // GTK offsets are characters; the span helper works on byte offsets.
+    let Some((start_byte, end_byte)) = prompt_token_span_around_offset(
+        &sql_text,
+        char_offset_to_byte_offset(&sql_text, cursor_offset),
+        prompt_names,
+        true,
+    ) else {
         return false;
     };
+    let start_offset = sql_text[..start_byte].chars().count();
+    let end_offset = sql_text[..end_byte].chars().count();
 
     let mut start = editor_buffer.iter_at_offset(start_offset as i32);
     let mut end = editor_buffer.iter_at_offset(end_offset as i32);
@@ -1791,7 +1797,15 @@ fn current_prompt_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Opti
             false,
         )
         .to_string();
-    prompt_completion_prefix_at(&sql_text, cursor_offset)
+    // GTK reports the cursor in characters; the prefix helper works on byte offsets.
+    prompt_completion_prefix_at(&sql_text, char_offset_to_byte_offset(&sql_text, cursor_offset))
+}
+
+/// Converts a character offset into a byte offset, clamping to the end of the text.
+fn char_offset_to_byte_offset(text: &str, char_offset: usize) -> usize {
+    text.char_indices()
+        .nth(char_offset)
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Returns the active prompt-completion prefix at one byte offset.
@@ -3929,6 +3943,24 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use super::char_offset_to_byte_offset;
+
+    #[test]
+    fn character_offsets_convert_to_byte_offsets_for_multibyte_text() {
+        let text = "a\u{fc}\u{65e5}x";
+        assert_eq!(char_offset_to_byte_offset(text, 0), 0);
+        assert_eq!(char_offset_to_byte_offset(text, 2), 3);
+        assert_eq!(char_offset_to_byte_offset(text, 3), 6);
+        assert_eq!(char_offset_to_byte_offset(text, 99), text.len());
+    }
+
+    #[test]
+    fn prompt_prefix_lookup_survives_text_before_the_cursor_with_accents() {
+        let text = "SELECT 'Z\u{fc}rich', ??na";
+        let cursor = char_offset_to_byte_offset(text, text.chars().count());
+        assert_eq!(super::prompt_completion_prefix_at(text, cursor).as_deref(), Some("na"));
+    }
+
     use relm4::gtk;
     use relm4::gtk::glib;
     use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
