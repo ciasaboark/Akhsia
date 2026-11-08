@@ -30,10 +30,10 @@ const PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.1;
 const MAX_ZOOM: f64 = 4.0;
 const ZOOM_STEP: f64 = 1.2;
-const MINIMAP_MAX_WIDTH_PX: f64 = 190.0;
-const MINIMAP_MAX_HEIGHT_PX: f64 = 320.0;
-/// Smallest minimap cell width at which page thumbnails are rendered.
-const MINIMAP_THUMBNAIL_MIN_PX: f64 = 22.0;
+/// Width of the minimap pane.
+const MINIMAP_WIDTH_PX: f64 = 150.0;
+/// Space around the minimap grid.
+const MINIMAP_PAD_PX: f64 = 8.0;
 
 /// View options shared with the View menu.
 #[derive(Clone, Copy, Debug)]
@@ -198,6 +198,8 @@ struct Viewer {
     scroller: gtk::ScrolledWindow,
     canvas: gtk::DrawingArea,
     minimap: gtk::DrawingArea,
+    minimap_scroller: gtk::ScrolledWindow,
+    minimap_pane: gtk::Box,
     zoom_label: gtk::Label,
     zoom_in_button: gtk::Button,
     zoom_out_button: gtk::Button,
@@ -263,9 +265,11 @@ impl Viewer {
         self.canvas.set_content_width(width.ceil() as i32);
         self.canvas.set_content_height(height.ceil() as i32);
         if let Some(active) = &self.state.borrow().active {
-            let (_, _, _, total_w, total_h) = minimap_geometry(active);
-            self.minimap.set_content_width(total_w.ceil() as i32 + 16);
-            self.minimap.set_content_height(total_h.ceil() as i32 + 16);
+            let geometry = minimap_geometry(active, self.state.borrow().zoom);
+            self.minimap
+                .set_content_width((geometry.total_w + MINIMAP_PAD_PX * 2.0).ceil() as i32);
+            self.minimap
+                .set_content_height((geometry.total_h + MINIMAP_PAD_PX * 2.0).ceil() as i32);
         }
         self.canvas.queue_draw();
         self.minimap.queue_draw();
@@ -495,6 +499,7 @@ impl Viewer {
             if !viewer.state.borrow().single {
                 viewer.scroll_to_cell(focused.0, focused.1, false);
             }
+            sync_minimap_scroll(&viewer);
             viewer.canvas.queue_draw();
         });
     }
@@ -585,7 +590,8 @@ fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width
             state
                 .cache
                 .iter()
-                .find(|((index, _), _)| *index == page_index)
+                .filter(|((index, _), _)| *index == page_index)
+                .max_by_key(|(_, surface)| surface.width())
                 .map(|(_, surface)| surface.clone())
         })
     };
@@ -719,132 +725,173 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     viewer.state.borrow_mut().visible = visible;
 }
 
-/// Returns the minimap cell width, cell height, gap and total size for the whole grid.
-///
-/// Cells keep the page aspect ratio unless the grid is too tall, in which case
-/// they are squashed so the minimap never outgrows its box.
-fn minimap_geometry(active: &ActivePageSet) -> (f64, f64, f64, f64, f64) {
-    let aspect = active.page_height / active.page_width;
-    let (cols, rows) = (active.cols as f64, active.rows as f64);
-    let fit = |gap: f64| {
-        let cell_w = ((MINIMAP_MAX_WIDTH_PX - gap * (cols - 1.0)) / cols).min(40.0);
-        let cell_h = ((MINIMAP_MAX_HEIGHT_PX - gap * (rows - 1.0)) / rows).min(cell_w * aspect);
-        (cell_w, cell_h)
-    };
-    let (w2, h2) = fit(2.0);
-    let gap = if w2 >= 6.0 && h2 >= 6.0 { 2.0 } else { 0.0 };
-    let (cell_w, cell_h) = fit(gap);
-    let total_w = cols * cell_w + (cols - 1.0) * gap;
-    let total_h = rows * cell_h + (rows - 1.0) * gap;
-    (cell_w, cell_h, gap, total_w, total_h)
+/// Size of the minimap grid; everything is the main view's grid scaled by `scale`.
+#[derive(Clone, Copy)]
+struct MinimapGeometry {
+    cell_w: f64,
+    cell_h: f64,
+    gap: f64,
+    total_w: f64,
+    total_h: f64,
+    /// Minimap pixels per main-view pixel, the same on both axes.
+    scale: f64,
 }
 
-/// Draws the minimap with the visible region highlighted.
-fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, height: i32) {
-    let state = viewer.state.borrow();
-    let Some(active) = &state.active else { return };
-    let (cell_w, cell_h, gap, total_w, total_h) = minimap_geometry(active);
-    let origin_x = (f64::from(width) - total_w) / 2.0;
-    let origin_y = (f64::from(height) - total_h) / 2.0;
-    let focused = state.focused;
-    let thumb_width_px = (cell_w * 2.0).ceil().max(8.0) as u32;
-    let aspect_kept = cell_h >= cell_w * (active.page_height / active.page_width) * 0.95;
-    let draw_thumbs = cell_w >= MINIMAP_THUMBNAIL_MIN_PX && aspect_kept;
-    let individual = cell_h >= 3.0;
-    let (rows, cols, count) = (active.rows, active.cols, active.cells.len());
-    drop(state);
+/// Fits the grid's columns into the minimap pane, keeping the main view's proportions.
+fn minimap_geometry(active: &ActivePageSet, zoom: f64) -> MinimapGeometry {
+    let cols = active.cols as f64;
+    let rows = active.rows as f64;
+    let page_px = active.page_width * zoom;
+    let gap_ratio = PAGE_GAP_PX / page_px.max(1.0);
+    let avail = MINIMAP_WIDTH_PX - MINIMAP_PAD_PX * 2.0;
+    let cell_w = (avail / (cols + (cols - 1.0) * gap_ratio)).max(3.0);
+    let scale = cell_w / page_px.max(1.0);
+    let cell_h = active.page_height * zoom * scale;
+    let gap = PAGE_GAP_PX * scale;
+    MinimapGeometry {
+        cell_w,
+        cell_h,
+        gap,
+        total_w: cols * cell_w + (cols - 1.0) * gap,
+        total_h: rows * cell_h + (rows - 1.0) * gap,
+        scale,
+    }
+}
 
-    // Background for the whole grid; huge grids stop here and show only structure.
-    cr.set_source_rgb(1.0, 1.0, 1.0);
-    cr.rectangle(origin_x, origin_y, total_w, total_h);
-    let _ = cr.fill();
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-    cr.set_line_width(0.5);
-    if individual {
-        for page_index in 0..count {
-            let (row, col) = (page_index / cols, page_index % cols);
-            let x = origin_x + col as f64 * (cell_w + gap);
-            let y = origin_y + row as f64 * (cell_h + gap);
-            if draw_thumbs {
-                let surface = viewer.state.borrow().cache.get(&(page_index, thumb_width_px)).cloned();
-                match surface {
-                    Some(surface) => {
-                        let _ = cr.save();
-                        cr.translate(x, y);
-                        let factor = cell_w / f64::from(surface.width());
-                        cr.scale(factor, factor);
-                        let _ = cr.set_source_surface(&surface, 0.0, 0.0);
-                        let _ = cr.paint();
-                        let _ = cr.restore();
-                    }
-                    None => viewer.request_render(page_index, thumb_width_px, false),
-                }
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+/// Draws the visible part of the minimap with the main view's area outlined.
+fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: i32) {
+    cr.set_source_rgb(0.96, 0.96, 0.97);
+    let _ = cr.paint();
+    let (geometry, focused, rows, cols, count, single, zoom) = {
+        let state = viewer.state.borrow();
+        let Some(active) = &state.active else { return };
+        (
+            minimap_geometry(active, state.zoom),
+            state.focused,
+            active.rows,
+            active.cols,
+            active.cells.len(),
+            state.single,
+            state.zoom,
+        )
+    };
+    let _ = zoom;
+    let g = geometry;
+    let scale_factor = f64::from(viewer.minimap.scale_factor().max(1));
+    let thumb_width_px = (((g.cell_w * scale_factor) / 8.0).ceil() * 8.0).max(8.0) as u32;
+    let v = viewer.minimap_scroller.vadjustment();
+    let row_pitch = (g.cell_h + g.gap).max(0.5);
+    let first_row = (((v.value() - MINIMAP_PAD_PX) / row_pitch).floor().max(0.0) as usize)
+        .min(rows.saturating_sub(1));
+    let last_row = (((v.value() + v.page_size() - MINIMAP_PAD_PX) / row_pitch)
+        .floor()
+        .max(0.0) as usize)
+        .min(rows.saturating_sub(1));
+    for row in first_row..=last_row {
+        for col in 0..cols {
+            let page_index = row * cols + col;
+            if page_index >= count {
+                continue;
             }
-            cr.rectangle(x, y, cell_w, cell_h);
+            let x = MINIMAP_PAD_PX + col as f64 * (g.cell_w + g.gap);
+            let y = MINIMAP_PAD_PX + row as f64 * row_pitch;
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.rectangle(x, y, g.cell_w, g.cell_h);
+            let _ = cr.fill();
+            let surface = viewer.state.borrow().cache.get(&(page_index, thumb_width_px)).cloned();
+            match surface {
+                Some(surface) => {
+                    let _ = cr.save();
+                    cr.translate(x, y);
+                    let factor = g.cell_w / f64::from(surface.width());
+                    cr.scale(factor, factor);
+                    let pattern = cairo::SurfacePattern::create(&surface);
+                    pattern.set_filter(cairo::Filter::Good);
+                    let _ = cr.set_source(&pattern);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+                None => viewer.request_render(page_index, thumb_width_px, false),
+            }
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.3);
+            cr.set_line_width(0.5);
+            cr.rectangle(x, y, g.cell_w, g.cell_h);
             let _ = cr.stroke();
+            if (row, col) == focused {
+                cr.set_source_rgba(0.20, 0.52, 0.89, 0.25);
+                cr.rectangle(x, y, g.cell_w, g.cell_h);
+                let _ = cr.fill();
+            }
         }
-    } else {
-        for col in 1..cols {
-            let x = origin_x + col as f64 * (cell_w + gap) - gap / 2.0;
-            cr.move_to(x, origin_y);
-            cr.line_to(x, origin_y + total_h);
-        }
-        cr.rectangle(origin_x, origin_y, total_w, total_h);
-        let _ = cr.stroke();
     }
-    let _ = rows;
-    let x = origin_x + focused.1 as f64 * (cell_w + gap);
-    let y = origin_y + focused.0 as f64 * (cell_h + gap);
-    cr.set_source_rgba(0.20, 0.52, 0.89, 0.30);
-    cr.rectangle(x, y, cell_w, cell_h.max(2.0));
-    let _ = cr.fill();
-
-    // Outline the area currently visible in the main canvas.
-    let (content_w, content_h) = viewer.content_size();
+    if single {
+        return;
+    }
+    // The main view's visible area, scaled exactly like the pages so its shape matches.
     let (mx, my) = viewer.margin();
-    if content_w > 0.0 && content_h > 0.0 && !viewer.state.borrow().single {
-        let h = viewer.scroller.hadjustment();
-        let v = viewer.scroller.vadjustment();
-        let sx = total_w / (content_w - mx * 2.0).max(1.0);
-        let sy = total_h / (content_h - my * 2.0).max(1.0);
-        let vx = origin_x + (h.value() - mx) * sx;
-        let vy = origin_y + (v.value() - my) * sy;
-        let vw = h.page_size() * sx;
-        let vh = v.page_size() * sy;
-        cr.set_source_rgba(0.20, 0.52, 0.89, 0.95);
-        cr.set_line_width(1.5);
-        cr.rectangle(vx, vy, vw.max(3.0), vh.max(3.0));
-        let _ = cr.stroke();
-    }
+    let h = viewer.scroller.hadjustment();
+    let vv = viewer.scroller.vadjustment();
+    cr.set_source_rgba(0.20, 0.52, 0.89, 0.18);
+    let rect = (
+        MINIMAP_PAD_PX + (h.value() - mx) * g.scale,
+        MINIMAP_PAD_PX + (vv.value() - my) * g.scale,
+        h.page_size() * g.scale,
+        vv.page_size() * g.scale,
+    );
+    cr.rectangle(rect.0, rect.1, rect.2, rect.3);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.20, 0.52, 0.89, 0.95);
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
+}
+
+/// Scrolls the minimap pane so it follows the main view, like a code editor's minimap.
+fn sync_minimap_scroll(viewer: &Viewer) {
+    let main = viewer.scroller.vadjustment();
+    let mini = viewer.minimap_scroller.vadjustment();
+    let range = (mini.upper() - mini.page_size()).max(0.0);
+    let (single, focused_row, geometry) = {
+        let state = viewer.state.borrow();
+        let Some(active) = &state.active else { return };
+        (state.single, state.focused.0, minimap_geometry(active, state.zoom))
+    };
+    let value = if single {
+        let pitch = geometry.cell_h + geometry.gap;
+        MINIMAP_PAD_PX + focused_row as f64 * pitch + geometry.cell_h / 2.0 - mini.page_size() / 2.0
+    } else {
+        let main_range = (main.upper() - main.page_size()).max(1.0);
+        range * (main.value() / main_range)
+    };
+    mini.set_value(value.clamp(0.0, range));
 }
 
 /// Moves the main view to the grid position under a minimap point.
 fn jump_from_minimap(viewer: &Rc<Viewer>, x: f64, y: f64) {
-    let (total_w, total_h, width, height) = {
+    let (geometry, rows, cols, single) = {
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
-        let (_, _, _, total_w, total_h) = minimap_geometry(active);
-        (
-            total_w,
-            total_h,
-            f64::from(viewer.minimap.width()),
-            f64::from(viewer.minimap.height()),
-        )
+        (minimap_geometry(active, state.zoom), active.rows, active.cols, state.single)
     };
-    let (content_w, content_h) = viewer.content_size();
+    // Position inside the grid in main-view pixels.
+    let grid_x = (x - MINIMAP_PAD_PX) / geometry.scale;
+    let grid_y = (y - MINIMAP_PAD_PX) / geometry.scale;
+    if single {
+        let pitch_x = (geometry.cell_w + geometry.gap).max(0.5);
+        let pitch_y = (geometry.cell_h + geometry.gap).max(0.5);
+        let col = (((x - MINIMAP_PAD_PX) / pitch_x).floor().max(0.0) as usize).min(cols.saturating_sub(1));
+        let row = (((y - MINIMAP_PAD_PX) / pitch_y).floor().max(0.0) as usize).min(rows.saturating_sub(1));
+        let (cur_row, cur_col) = viewer.state.borrow().focused;
+        if (row, col) != (cur_row, cur_col) {
+            move_focus(viewer, row as isize - cur_row as isize, col as isize - cur_col as isize);
+        }
+        return;
+    }
     let (mx, my) = viewer.margin();
-    let origin_x = (width - total_w) / 2.0;
-    let origin_y = (height - total_h) / 2.0;
-    let fx = ((x - origin_x) / total_w.max(1.0)).clamp(0.0, 1.0);
-    let fy = ((y - origin_y) / total_h.max(1.0)).clamp(0.0, 1.0);
-    let center_x = mx + fx * (content_w - mx * 2.0);
-    let center_y = my + fy * (content_h - my * 2.0);
     let h = viewer.scroller.hadjustment();
     let v = viewer.scroller.vadjustment();
     viewer.animate_to(
-        (center_x - h.page_size() / 2.0).clamp(0.0, (h.upper() - h.page_size()).max(0.0)),
-        (center_y - v.page_size() / 2.0).clamp(0.0, (v.upper() - v.page_size()).max(0.0)),
+        (mx + grid_x - h.page_size() / 2.0).clamp(0.0, (h.upper() - h.page_size()).max(0.0)),
+        (my + grid_y - v.page_size() / 2.0).clamp(0.0, (v.upper() - v.page_size()).max(0.0)),
         false,
     );
 }
@@ -862,6 +909,7 @@ fn move_focus(viewer: &Rc<Viewer>, d_row: isize, d_col: isize) {
     if viewer.state.borrow().single {
         viewer.update_status();
         viewer.canvas.queue_draw();
+        sync_minimap_scroll(viewer);
         viewer.minimap.queue_draw();
         return;
     }
@@ -938,18 +986,22 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     scroller.set_kinetic_scrolling(true);
     scroller.set_child(Some(&canvas));
     let minimap = gtk::DrawingArea::new();
-    minimap.set_content_width(MINIMAP_MAX_WIDTH_PX as i32 + 16);
-    minimap.set_content_height(MINIMAP_MAX_HEIGHT_PX as i32 + 16);
-    minimap.set_halign(gtk::Align::End);
-    minimap.set_valign(gtk::Align::End);
-    minimap.set_margin_end(24);
-    minimap.set_margin_bottom(20);
-    minimap.add_css_class("card");
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&scroller));
-    overlay.add_overlay(&minimap);
-    overlay.set_vexpand(true);
-    root.append(&overlay);
+    minimap.set_halign(gtk::Align::Start);
+    minimap.set_valign(gtk::Align::Start);
+    let minimap_scroller = gtk::ScrolledWindow::new();
+    minimap_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    minimap_scroller.set_kinetic_scrolling(false);
+    minimap_scroller.set_vexpand(true);
+    minimap_scroller.set_size_request(MINIMAP_WIDTH_PX as i32, -1);
+    minimap_scroller.set_child(Some(&minimap));
+    let minimap_pane = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    minimap_pane.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    minimap_pane.append(&minimap_scroller);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.set_vexpand(true);
+    body.append(&scroller);
+    body.append(&minimap_pane);
+    root.append(&body);
 
     let status_label = gtk::Label::new(None);
     status_label.set_xalign(0.0);
@@ -990,6 +1042,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         scroller: scroller.clone(),
         canvas: canvas.clone(),
         minimap: minimap.clone(),
+        minimap_scroller: minimap_scroller.clone(),
+        minimap_pane: minimap_pane.clone(),
         zoom_label,
         zoom_in_button: zoom_in.clone(),
         zoom_out_button: zoom_out.clone(),
@@ -1025,9 +1079,18 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             }
         });
     }
+    {
+        let viewer = viewer.clone();
+        minimap_scroller
+            .vadjustment()
+            .connect_value_changed(move |_| viewer.minimap.queue_draw());
+    }
     for adjustment in [scroller.hadjustment(), scroller.vadjustment()] {
         let viewer = viewer.clone();
-        adjustment.connect_value_changed(move |_| viewer.sync_focus_from_scroll());
+        adjustment.connect_value_changed(move |_| {
+            viewer.sync_focus_from_scroll();
+            sync_minimap_scroll(&viewer);
+        });
     }
     {
         let viewer = viewer.clone();
@@ -1046,7 +1109,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         let weak = Rc::downgrade(&viewer);
         let apply: Rc<dyn Fn(ViewerOptions)> = Rc::new(move |options| {
             if let Some(viewer) = weak.upgrade() {
-                viewer.minimap.set_visible(options.minimap);
+                viewer.minimap_pane.set_visible(options.minimap);
                 let canvas = viewer.canvas.clone();
                 glib::idle_add_local_once(move || {
                     canvas.grab_focus();

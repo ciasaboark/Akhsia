@@ -752,25 +752,23 @@ fn build_view_menu(capabilities: ReportViewCapabilities, is_page_layout: bool) -
 
 /// Populates the View menu based on the active renderer capabilities.
 fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
-    append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
-    append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
-    let section = gio::Menu::new();
-    menu.append_section(None, &section);
+    let layouts = gio::Menu::new();
+    append_menu_radio(&layouts, "_Table Layout", "menu.table-layout");
+    append_menu_radio(&layouts, "_Page Layout", "menu.page-layout");
+    menu.append_section(None, &layouts);
+    let options = gio::Menu::new();
     if capabilities.supports_zoom {
-        append_menu_action(&menu, "_Zoom", "menu.zoom");
+        append_menu_action(&options, "_Zoom", "menu.zoom");
     }
     if capabilities.supports_minimap {
-        append_menu_toggle(&menu, "Show _Minimap", "menu.show-table-minimap");
+        append_menu_toggle(&options, "Show _Minimap", "menu.show-table-minimap");
     }
     if is_page_layout {
-        let pages = gio::Menu::new();
-        append_menu_radio(&pages, "_Continuous", "menu.page-continuous");
-        append_menu_radio(&pages, "_Single Page", "menu.page-single");
-        menu.append_section(None, &pages);
-        let extras = gio::Menu::new();
-        append_menu_toggle(&extras, "Show Page _Minimap", "menu.page-minimap");
-        menu.append_section(None, &extras);
+        append_menu_radio(&options, "_Continuous", "menu.page-continuous");
+        append_menu_radio(&options, "_Single Page", "menu.page-single");
+        append_menu_toggle(&options, "Show Page _Minimap", "menu.page-minimap");
     }
+    menu.append_section(None, &options);
 }
 
 /// Rebuilds the View menu when renderer-specific commands change.
