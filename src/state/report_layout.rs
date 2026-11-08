@@ -1671,6 +1671,21 @@ mod tests {
     };
     use crate::app_settings::TableTextStylePreference;
 
+    /// Files saved before formats, borders and per-page-set setup existed still load with defaults.
+    #[test]
+    fn older_query_table_json_loads_with_default_format_and_borders() {
+        let json = r##"{"columns":[{"id":"a","source":{"kind":"field","source_id":null,"name":"a"},"label":"A","width":80.0}]}"##;
+        let table: QueryTableObjectV1 = serde_json::from_str(json).expect("older table loads");
+        assert_eq!(table.columns.len(), 1);
+        assert!(table.columns[0].format.is_general());
+        assert!(table.columns[0].visible);
+        assert!(table.borders.is_default());
+        // Defaults are not written back, so unchanged tables keep the old file shape.
+        let written = serde_json::to_string(&table).unwrap();
+        assert!(!written.contains("borders"));
+        assert!(!written.contains("format"));
+    }
+
     /// Confirms v5 layout defaults match the persisted file contract.
     #[test]
     fn v5_layout_defaults_use_first_implementation_choices() {
