@@ -69,3 +69,9 @@ so M1 replaces both with a Cairo renderer. See the temp notes for details.
 
 - Latest scripted rerun: `/tmp/claude-feature-2026-page-layout-workflow/UAT-6` (45 pass, 4 blocked, 56 not rerun). It covers the navigation rework, print dialog change, border fit and hidden-column badge only through the scripted lifecycle.
 - Not done: report-level page setup (the New Page Set dialog already asks for size and orientation); print on Windows and macOS; page set drag-reorder and editor close button not exercised by script.
+
+## Status after UAT-7
+
+- `/tmp/claude-feature-2026-page-layout-workflow/UAT-7`: 51 pass, 4 blocked (print dialog), 52 not rerun. Adds second page set, drag reorder, editor close, Legal/A4, Query Table widget, HiDPI (scale 2) and opening an older file.
+- Fixed: segfault when a second page set existed (page-set drop-down re-entrancy in the viewer).
+- Still not verified: system print dialog (all platforms), Image widget (file chooser), print Esc fix.
