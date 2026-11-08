@@ -334,6 +334,7 @@ mod tests {
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                 columns: vec![
                     {
@@ -383,6 +384,7 @@ borders: Default::default(),
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                 columns: vec![
                     QueryTableColumnV1::field(
@@ -421,6 +423,7 @@ borders: Default::default(),
                 query_name: "Sales".to_string(),
                 query_uuid: None,
                 table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                     columns: vec![
                         QueryTableColumnV1::field(

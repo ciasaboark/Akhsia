@@ -50,6 +50,7 @@ pub(crate) fn draw_page(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
+    selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
@@ -64,6 +65,7 @@ pub(crate) fn draw_page(
         attachments,
         report_file_path,
         selected_object_id,
+        selected_cells,
         report_title,
         query_result,
         zoom,
@@ -99,6 +101,7 @@ pub(crate) fn draw_page_objects(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
+    selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
@@ -152,7 +155,9 @@ pub(crate) fn draw_page_objects(
         }
         let _ = context.stroke();
         context.set_dash(&[], 0.0);
-        if selected {
+        // Selected cells show their own handles instead of the whole widget's.
+        let cells_for_object = selected_cells.filter(|cells| cells.object_id == object.id);
+        if selected && cells_for_object.is_none() {
             draw_resize_handles(context, &rect, zoom);
         }
         if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
@@ -165,6 +170,9 @@ pub(crate) fn draw_page_objects(
                 page_count,
                 pango_context,
             );
+            if let Some(cells) = cells_for_object {
+                super::column_drag::draw_cell_selection(context, object, cells, page_index, zoom);
+            }
         }
     }
 }
@@ -208,6 +216,7 @@ pub(crate) fn draw_editor_view(
     let page_height = state.page_height;
     let page_setup = state.page_setup.clone();
     let selected_object_id = state.selected_object_id.clone();
+    let selected_cells = state.selected_cells.clone();
     let drag_snap_point = state.drag_snap_point;
     let column_drop = state.column_drop;
     let selected_origin_point =
@@ -233,6 +242,7 @@ pub(crate) fn draw_editor_view(
             attachments,
             report_file_path,
             selected_object_id.as_deref(),
+            selected_cells.as_ref(),
             report_title,
             query_result,
             zoom,

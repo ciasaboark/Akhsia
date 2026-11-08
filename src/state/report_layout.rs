@@ -1525,6 +1525,22 @@ pub(crate) struct QueryTableObjectV1 {
     /// Borders drawn around and inside the table.
     #[serde(default, skip_serializing_if = "TableBordersV1::is_default")]
     pub(crate) borders: TableBordersV1,
+    /// Height of the header row in points.
+    #[serde(default = "default_table_header_height", skip_serializing_if = "is_default_table_header_height")]
+    pub(crate) header_height: f64,
+}
+
+/// Default header row height in points.
+pub(crate) const DEFAULT_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
+
+/// Serde default for the header height.
+fn default_table_header_height() -> f64 {
+    DEFAULT_TABLE_HEADER_HEIGHT_POINTS
+}
+
+/// Returns true when the header height is the default, so it is not written.
+fn is_default_table_header_height(value: &f64) -> bool {
+    (*value - DEFAULT_TABLE_HEADER_HEIGHT_POINTS).abs() < f64::EPSILON
 }
 
 /// Border strokes for a table; `None` means that border is not drawn.
@@ -1573,6 +1589,7 @@ impl QueryTableObjectV1 {
         Self {
             columns: Vec::new(),
             borders: TableBordersV1::default(),
+            header_height: DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
         }
     }
 }

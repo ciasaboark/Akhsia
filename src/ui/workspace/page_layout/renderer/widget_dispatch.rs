@@ -798,6 +798,7 @@ row_number:  0,
                 query_name: "missing-query".to_string(),
                 query_uuid: None,
                 table: QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                     columns: vec![QueryTableColumnV1 {
 format: Default::default(),
@@ -1375,6 +1376,7 @@ page_label:  None,
             query_name: "example-query".to_string(),
             query_uuid: None,
             table: QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                 columns: vec![
                     QueryTableColumnV1 {

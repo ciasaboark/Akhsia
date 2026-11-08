@@ -1,9 +1,7 @@
 //! Drag-and-drop reordering of query-table columns by their header cells.
 
+use relm4::gtk;
 use crate::state::{PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1};
-use crate::ui::workspace::page_layout::common::query_table::{
-    QUERY_TABLE_HEADER_HEIGHT_POINTS,
-};
 use crate::ui::workspace::page_layout::editor::interaction::rect_to_points;
 
 /// Where a dragged column would land.
@@ -30,6 +28,40 @@ pub(crate) struct ColumnHit {
     pub(crate) right: f64,
 }
 
+/// Returns every visible column on one editor page with its horizontal extent.
+pub(crate) fn column_spans(
+    object_rect_x: f64,
+    object_width: f64,
+    table: &QueryTableFrameObjectV1,
+    page_index: usize,
+) -> Vec<ColumnHit> {
+    use crate::ui::workspace::page_layout::common::query_table::{
+        ColumnFit, MIN_COLUMN_WIDTH_POINTS, paginate_query_table_columns_fit,
+    };
+    let fit = ColumnFit::from_table(&table.table);
+    let slices = paginate_query_table_columns_fit(&table.table.columns, object_width, fit);
+    let Some(slice) = slices.get(page_index) else {
+        return Vec::new();
+    };
+    let usable = (object_width - fit.fixed).max(1.0);
+    let mut left = object_rect_x + fit.fixed / 2.0;
+    let mut spans = Vec::new();
+    for column in slice {
+        let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable);
+        let right = left + width;
+        if let Some(column_index) = table
+            .table
+            .columns
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, *column))
+        {
+            spans.push(ColumnHit { column_index, left, right });
+        }
+        left = right + fit.per_column;
+    }
+    spans
+}
+
 /// Returns the column of `table` whose cell is at page-local x on editor page `page_index`.
 pub(crate) fn column_at(
     object_rect_x: f64,
@@ -38,32 +70,143 @@ pub(crate) fn column_at(
     page_index: usize,
     page_x: f64,
 ) -> Option<ColumnHit> {
-    use crate::ui::workspace::page_layout::common::query_table::{ColumnFit, paginate_query_table_columns_fit};
-    let fit = ColumnFit::from_borders(&table.table.borders);
-    let slices = paginate_query_table_columns_fit(&table.table.columns, object_width, fit);
-    let slice = slices.get(page_index)?;
-    let usable = (object_width - fit.fixed).max(1.0);
-    let mut left = object_rect_x + fit.fixed / 2.0;
-    let last = slice.len().checked_sub(1)?;
-    for (position, column) in slice.iter().enumerate() {
-        let width = column.width.max(1.0).min(usable);
-        let right = left + width;
-        if page_x >= left && (page_x < right || position == last && page_x <= right) {
-            let column_index = table
-                .table
-                .columns
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, *column))?;
-            return Some(ColumnHit { column_index, left, right });
+    let spans = column_spans(object_rect_x, object_width, table, page_index);
+    let last = spans.len().checked_sub(1)?;
+    spans
+        .iter()
+        .enumerate()
+        .find(|(position, span)| page_x >= span.left && (page_x < span.right || (*position == last && page_x <= span.right)))
+        .map(|(_, span)| *span)
+}
+
+/// Returns true when a page-local y is inside the table's header band.
+pub(crate) fn in_header_band(object_top: f64, page_y: f64, header_height: f64) -> bool {
+    page_y >= object_top && page_y <= object_top + header_height
+}
+
+/// Which cells of a table are selected in the editor.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SelectedCells {
+    /// The table object that owns the cells.
+    pub(crate) object_id: String,
+    /// True when header cells are selected, false when body columns are.
+    pub(crate) header: bool,
+    /// Indexes into the table's column list.
+    pub(crate) columns: Vec<usize>,
+}
+
+/// A resize handle on a selected cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CellHandleKind {
+    /// Right edge: changes the column width, pushing later columns out.
+    Right,
+    /// Left edge: takes width from the column on its left.
+    Left,
+    /// Bottom edge of a header: changes the height of every header.
+    Bottom,
+}
+
+/// One handle hit: which column and which edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CellHandleHit {
+    pub(crate) column_index: usize,
+    pub(crate) kind: CellHandleKind,
+}
+
+/// Returns the handle centers for one selected cell: (kind, x, y) in page coordinates.
+fn handle_centers(
+    span: &ColumnHit,
+    first_on_page: bool,
+    header: bool,
+    top: f64,
+    header_height: f64,
+    object_height: f64,
+) -> Vec<(CellHandleKind, f64, f64)> {
+    let (cell_top, cell_height) = if header {
+        (top, header_height)
+    } else {
+        (top + header_height, (object_height - header_height).max(1.0))
+    };
+    let mid_y = cell_top + cell_height / 2.0;
+    let mut handles = vec![(CellHandleKind::Right, span.right, mid_y)];
+    if !first_on_page {
+        handles.push((CellHandleKind::Left, span.left, mid_y));
+    }
+    if header {
+        handles.push((CellHandleKind::Bottom, (span.left + span.right) / 2.0, cell_top + cell_height));
+    }
+    handles
+}
+
+/// Finds the resize handle under a page-local point on a selected cell.
+pub(crate) fn cell_handle_at(
+    object: &PageObjectV1,
+    cells: &SelectedCells,
+    page_index: usize,
+    page_x: f64,
+    page_y: f64,
+    zoom: f64,
+) -> Option<CellHandleHit> {
+    let (x, y, width, table) = table_geometry(object)?;
+    let height = length_to_points_f(object.top_left_rect().height);
+    let spans = column_spans(x, width, table, page_index);
+    let reach = 7.0 / zoom;
+    for (position, span) in spans.iter().enumerate() {
+        if !cells.columns.contains(&span.column_index) {
+            continue;
         }
-        left = right + fit.per_column;
+        for (kind, hx, hy) in handle_centers(span, position == 0, cells.header, y, table.table.header_height, height) {
+            if (page_x - hx).abs() <= reach && (page_y - hy).abs() <= reach.max(10.0 / zoom) {
+                return Some(CellHandleHit { column_index: span.column_index, kind });
+            }
+        }
     }
     None
 }
 
-/// Returns true when a page-local y is inside the table's header band.
-pub(crate) fn in_header_band(object_top: f64, page_y: f64) -> bool {
-    page_y >= object_top && page_y <= object_top + QUERY_TABLE_HEADER_HEIGHT_POINTS
+/// Converts a layout length to points.
+fn length_to_points_f(length: crate::state::LengthV1) -> f64 {
+    crate::state::length_to_points(length)
+}
+
+/// Draws the selected cells' outlines and resize handles on one editor page.
+pub(crate) fn draw_cell_selection(
+    context: &gtk::cairo::Context,
+    object: &PageObjectV1,
+    cells: &SelectedCells,
+    page_index: usize,
+    zoom: f64,
+) {
+    let Some((x, y, width, table)) = table_geometry(object) else {
+        return;
+    };
+    let height = length_to_points_f(object.top_left_rect().height);
+    let header_height = table.table.header_height;
+    let handle = 8.0 / zoom;
+    for (position, span) in column_spans(x, width, table, page_index).iter().enumerate() {
+        if !cells.columns.contains(&span.column_index) {
+            continue;
+        }
+        let (cell_top, cell_height) = if cells.header {
+            (y, header_height)
+        } else {
+            (y + header_height, (height - header_height).max(1.0))
+        };
+        context.set_source_rgba(0.10, 0.65, 1.0, 0.16);
+        context.rectangle(span.left, cell_top, span.right - span.left, cell_height);
+        let _ = context.fill_preserve();
+        context.set_source_rgb(0.10, 0.65, 1.0);
+        context.set_line_width(2.0 / zoom);
+        let _ = context.stroke();
+        for (_, hx, hy) in handle_centers(span, position == 0, cells.header, y, header_height, height) {
+            context.set_source_rgb(1.0, 1.0, 1.0);
+            context.rectangle(hx - handle / 2.0, hy - handle / 2.0, handle, handle);
+            let _ = context.fill_preserve();
+            context.set_source_rgb(0.10, 0.65, 1.0);
+            context.set_line_width(1.5 / zoom);
+            let _ = context.stroke();
+        }
+    }
 }
 
 /// Finds the first visible table's geometry for a selected object.
@@ -93,8 +236,139 @@ pub(crate) fn move_column_to(
     columns.insert(insert_at.min(columns.len()), column);
 }
 
+/// What a resize drag changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResizeKind {
+    /// The column's right edge.
+    Right,
+    /// The column's left edge; width is taken from or given to the column on the left.
+    Left { neighbor: usize },
+    /// The shared header height.
+    HeaderHeight,
+}
+
+/// Bookkeeping for one live resize drag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResizeState {
+    pub(crate) kind: ResizeKind,
+    pub(crate) column: usize,
+    pub(crate) original: f64,
+    pub(crate) neighbor_original: f64,
+    pub(crate) zoom: f64,
+    pub(crate) usable_width: f64,
+    pub(crate) max_header: f64,
+    /// Latest main value (width, or header height).
+    pub(crate) latest: f64,
+    /// Latest neighbor width for left-edge drags.
+    pub(crate) neighbor_latest: f64,
+}
+
+/// Computes the new (main, neighbor) values for a drag of `delta` points.
+///
+/// Columns never drop below the minimum width or exceed the table; header height never drops
+/// below its minimum or leaves less than one data row of room.
+pub(crate) fn compute_resize(
+    kind: ResizeKind,
+    original: f64,
+    neighbor_original: f64,
+    delta: f64,
+    usable_width: f64,
+    max_header: f64,
+) -> (f64, f64) {
+    use crate::ui::workspace::page_layout::common::query_table::{
+        MIN_COLUMN_WIDTH_POINTS as MIN_W, MIN_HEADER_HEIGHT_POINTS as MIN_H,
+    };
+    match kind {
+        ResizeKind::Right => ((original + delta).clamp(MIN_W, usable_width.max(MIN_W)), neighbor_original),
+        ResizeKind::Left { .. } => {
+            let lowest = (-(neighbor_original - MIN_W)).max(original - usable_width.max(MIN_W));
+            let highest = (original - MIN_W).max(lowest);
+            let delta = delta.clamp(lowest, highest);
+            (original - delta, neighbor_original + delta)
+        }
+        ResizeKind::HeaderHeight => ((original + delta).clamp(MIN_H, max_header.max(MIN_H)), neighbor_original),
+    }
+}
+
+impl ResizeState {
+    /// Updates the latest values for a drag offset in screen pixels.
+    pub(crate) fn drag_to(&mut self, offset_x: f64, offset_y: f64) {
+        let delta = match self.kind {
+            ResizeKind::HeaderHeight => offset_y / self.zoom,
+            _ => offset_x / self.zoom,
+        };
+        let (main, neighbor) = compute_resize(
+            self.kind,
+            self.original,
+            self.neighbor_original,
+            delta,
+            self.usable_width,
+            self.max_header,
+        );
+        self.latest = main;
+        self.neighbor_latest = neighbor;
+    }
+
+    /// Writes either the latest or the original values into the table.
+    pub(crate) fn write(&self, table: &mut QueryTableFrameObjectV1, latest: bool) {
+        let (main, neighbor) = if latest {
+            (self.latest, self.neighbor_latest)
+        } else {
+            (self.original, self.neighbor_original)
+        };
+        match self.kind {
+            ResizeKind::HeaderHeight => table.table.header_height = main,
+            ResizeKind::Right => {
+                if let Some(column) = table.table.columns.get_mut(self.column) {
+                    column.width = main;
+                }
+            }
+            ResizeKind::Left { neighbor: neighbor_index } => {
+                if let Some(column) = table.table.columns.get_mut(self.column) {
+                    column.width = main;
+                }
+                if let Some(column) = table.table.columns.get_mut(neighbor_index) {
+                    column.width = neighbor;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{ResizeKind, compute_resize};
+
+    #[test]
+    fn right_edge_clamps_to_minimum_and_table_width() {
+        let (w, _) = compute_resize(ResizeKind::Right, 100.0, 0.0, -500.0, 400.0, 100.0);
+        assert_eq!(w, 24.0);
+        let (w, _) = compute_resize(ResizeKind::Right, 100.0, 0.0, 900.0, 400.0, 100.0);
+        assert_eq!(w, 400.0);
+    }
+
+    #[test]
+    fn left_edge_moves_width_between_neighbors_without_going_below_minimum() {
+        let kind = ResizeKind::Left { neighbor: 0 };
+        // Dragging left widens this column and shrinks the neighbor by the same amount.
+        let (w, n) = compute_resize(kind, 100.0, 80.0, -30.0, 400.0, 100.0);
+        assert_eq!((w, n), (130.0, 50.0));
+        // The neighbor stops at the minimum width.
+        let (w, n) = compute_resize(kind, 100.0, 80.0, -500.0, 400.0, 100.0);
+        assert_eq!((w, n), (156.0, 24.0));
+        // Dragging right shrinks this column, stopping at the minimum.
+        let (w, n) = compute_resize(kind, 100.0, 80.0, 500.0, 400.0, 100.0);
+        assert_eq!((w, n), (24.0, 156.0));
+    }
+
+    #[test]
+    fn header_height_keeps_room_for_a_data_row() {
+        let (h, _) = compute_resize(ResizeKind::HeaderHeight, 20.0, 0.0, 999.0, 400.0, 150.0);
+        assert_eq!(h, 150.0);
+        let (h, _) = compute_resize(ResizeKind::HeaderHeight, 20.0, 0.0, -999.0, 400.0, 150.0);
+        assert_eq!(h, 14.0);
+    }
+
     use super::move_column_to;
     use crate::state::QueryTableColumnV1;
 

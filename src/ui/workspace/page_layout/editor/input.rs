@@ -6,7 +6,8 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::column_drag::{
-    ColumnDropIndicator, column_at, in_header_band, move_column_to, table_geometry,
+    CellHandleKind, ColumnDropIndicator, ResizeKind, ResizeState, SelectedCells, cell_handle_at, column_at,
+    column_spans, in_header_band, move_column_to, table_geometry,
 };
 use super::{PAN_KEY_STEP_PX, ZOOM_STEP, object_frame, object_page_id};
 use crate::state::{
@@ -14,7 +15,7 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::editor::inspector;
 use crate::ui::workspace::page_layout::editor::interaction::{
-    PointRect, cursor_names_for_drag_mode, drag_snap_point_for_rect, rect_from_points,
+    PointRect, cursor_names_for_drag_mode, rect_contains_point, drag_snap_point_for_rect, rect_from_points,
     rect_to_points, select_object_at, selected_object_drag_mode, selected_object_interaction,
     set_cursor_from_names, set_pan_cursor, snap_drag_rect, transformed_drag_rect,
     update_object_frame_from_drag,
@@ -156,12 +157,38 @@ fn install_primary_selection(
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_PRIMARY);
     let area_for_click = area.clone();
-    click.connect_released(move |gesture, _, x, y| {
+    click.connect_released(move |gesture, presses, x, y| {
         if suppressed_by_drag.replace(false) {
             return;
         }
         if let Some(widget) = gesture.widget() {
             let _ = widget.grab_focus();
+        }
+        // A click on a selected cell's resize handle never changes the selection; a double
+        // click on one fits the column or header to its content.
+        if on_selected_cell_handle(&state, &objects.borrow(), x, y) {
+            if presses >= 2 {
+                autosize_at_handle(&state, &objects, &history, &history_changed, &objects_changed, x, y);
+                refresh_views();
+                area_for_click.queue_draw();
+            }
+            return;
+        }
+        // Inside the already-selected table, a click selects a header cell or a column.
+        let extend = gesture
+            .current_event_state()
+            .intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK);
+        if let Some(target) = table_cell_target(&state, &objects.borrow(), x, y) {
+            let mut selection = selection_state.borrow_mut();
+            if extend {
+                selection.toggle(target);
+            } else {
+                selection.replace(target);
+            }
+            drop(selection);
+            refresh_views();
+            area_for_click.queue_draw();
+            return;
         }
         let selected_object_id = select_object_at(&state, &objects.borrow(), x, y);
         if let Some(selected_object_id) = selected_object_id.clone() {
@@ -184,6 +211,114 @@ fn install_primary_selection(
         area_for_click.queue_draw();
     });
     area.add_controller(click);
+}
+
+/// Returns true when a screen point is on a resize handle of the selected cells.
+fn on_selected_cell_handle(
+    state: &Rc<RefCell<EditorViewportState>>,
+    objects: &[PageObjectV1],
+    screen_x: f64,
+    screen_y: f64,
+) -> bool {
+    let viewport = state.borrow();
+    let Some(cells) = viewport.selected_cells.as_ref() else {
+        return false;
+    };
+    let (page_index, local_x, local_y) = viewport.screen_to_page_index(screen_x, screen_y);
+    objects
+        .iter()
+        .find(|object| object.id == cells.object_id)
+        .and_then(|object| cell_handle_at(object, cells, page_index, local_x, local_y, viewport.zoom))
+        .is_some()
+}
+
+/// Fits the column or header row under the handle at a screen point to its content.
+fn autosize_at_handle(
+    state: &Rc<RefCell<EditorViewportState>>,
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: &Rc<dyn Fn()>,
+    screen_x: f64,
+    screen_y: f64,
+) {
+    use crate::ui::workspace::page_layout::renderer::cairo_draw::{measure_column_fit_width, measure_header_fit_height};
+    let (cells, hit, query_result) = {
+        let viewport = state.borrow();
+        let Some(cells) = viewport.selected_cells.clone() else {
+            return;
+        };
+        let (page_index, local_x, local_y) = viewport.screen_to_page_index(screen_x, screen_y);
+        let hit = objects
+            .borrow()
+            .iter()
+            .find(|object| object.id == cells.object_id)
+            .and_then(|object| cell_handle_at(object, &cells, page_index, local_x, local_y, viewport.zoom));
+        let Some(hit) = hit else {
+            return;
+        };
+        (cells, hit, viewport.query_result.clone())
+    };
+    let Some((table_width, table_height)) = objects
+        .borrow()
+        .iter()
+        .find(|object| object.id == cells.object_id)
+        .map(|object| {
+            let rect = object.top_left_rect();
+            (crate::state::length_to_points(rect.width), crate::state::length_to_points(rect.height))
+        })
+    else {
+        return;
+    };
+    crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame(
+        objects,
+        history,
+        history_changed,
+        objects_changed,
+        &cells.object_id,
+        |table| match hit.kind {
+            CellHandleKind::Bottom => {
+                table.table.header_height = measure_header_fit_height(table, table_height);
+            }
+            CellHandleKind::Right | CellHandleKind::Left => {
+                let width = measure_column_fit_width(table, table_width, hit.column_index, query_result.as_deref());
+                if let Some(column) = table.table.columns.get_mut(hit.column_index) {
+                    column.width = width;
+                }
+            }
+        },
+    );
+}
+
+/// Returns the header cell or column of the selected table under a screen point, if any.
+///
+/// Only a table that is already selected (as a whole or by cells) offers sub-components, so the
+/// first click on a table always selects the entire widget.
+fn table_cell_target(
+    state: &Rc<RefCell<EditorViewportState>>,
+    objects: &[PageObjectV1],
+    screen_x: f64,
+    screen_y: f64,
+) -> Option<SelectionTargetV1> {
+    let (selected_id, page_index, local_x, local_y) = {
+        let viewport = state.borrow();
+        let selected_id = viewport.selected_object_id.clone()?;
+        let (page_index, local_x, local_y) = viewport.screen_to_page_index(screen_x, screen_y);
+        (selected_id, page_index, local_x, local_y)
+    };
+    let object = objects.iter().find(|object| object.id == selected_id)?;
+    let (table_x, table_y, table_width, table) = table_geometry(object)?;
+    let height = crate::state::length_to_points(object.top_left_rect().height);
+    // Anything on top of the table keeps the usual widget selection.
+    if local_y < table_y || local_y > table_y + height {
+        return None;
+    }
+    let hit = column_at(table_x, table_width, table, page_index, local_x)?;
+    let group = if in_header_band(table_y, local_y, table.table.header_height) { "header" } else { "column" };
+    Some(SelectionTargetV1::SubComponent {
+        widget_id: selected_id,
+        component_id: format!("{group}:{}", hit.column_index),
+    })
 }
 
 /// Installs primary-button dragging for moving or resizing the selected object.
@@ -236,16 +371,11 @@ fn install_primary_object_drag(
                             if let Some(active) = column_drag.replace(None)
                                 && let Some(resize) = active.resize
                             {
-                                // Put back the width the live resize changed.
-                                let index = active.source_index;
+                                // Put back the sizes the live resize changed.
                                 crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame_without_recording(
                                     &objects_for_escape,
                                     &active.object_id,
-                                    |table| {
-                                        if let Some(column) = table.table.columns.get_mut(index) {
-                                            column.width = resize.original_width;
-                                        }
-                                    },
+                                    |table| resize.write(table, false),
                                 );
                             }
                             state.borrow_mut().column_drop = None;
@@ -279,28 +409,74 @@ fn install_primary_object_drag(
                 return;
             };
             let rect = rect_to_points(&object.top_left_rect());
-            let mode = selected_object_drag_mode(&rect, page_x, page_y, zoom);
-            // A press on a table header cell (not a resize handle) starts a column drag.
-            if !matches!(mode, Some(ObjectDragMode::Resize(_)))
+            let cells = state
+                .borrow()
+                .selected_cells
+                .clone()
+                .filter(|cells| cells.object_id == object.id);
+            // With cells selected, the whole-widget resize handles are hidden, so only moving applies.
+            let mode = if cells.is_some() {
+                rect_contains_point(&rect, page_x, page_y).then_some(ObjectDragMode::Move)
+            } else {
+                selected_object_drag_mode(&rect, page_x, page_y, zoom)
+            };
+            if let Some(cells) = cells
                 && let Some((table_x, table_y, table_width, table)) = table_geometry(object)
             {
                 let (page_index, local_x, local_y) = state.borrow().screen_to_page_index(x, y);
-                if in_header_band(table_y, local_y)
-                    && let Some(hit) = column_at(table_x, table_width, table, page_index, local_x)
-                {
+                let height = crate::state::length_to_points(object.top_left_rect().height);
+                let usable = table_width
+                    - crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table).fixed;
+                let begin = |resize: Option<ResizeState>, source_index: usize| {
                     column_drag.replace(Some(ColumnDragState {
                         object_id: object.id.clone(),
-                        source_index: hit.column_index,
+                        source_index,
                         start: (x, y),
                         target: None,
-                        resize: ((hit.right - local_x).abs() * zoom <= 8.0).then(|| ColumnResize {
-                            original_width: table.table.columns[hit.column_index].width,
-                            latest_width: table.table.columns[hit.column_index].width,
-                            zoom,
-                            max_width: table_width,
-                        }),
+                        resize,
                     }));
                     drag_state.replace(None);
+                };
+                if let Some(hit) = cell_handle_at(object, &cells, page_index, local_x, local_y, zoom) {
+                    let spans = column_spans(table_x, table_width, table, page_index);
+                    let position = spans.iter().position(|span| span.column_index == hit.column_index);
+                    let width_of = |index: usize| table.table.columns.get(index).map_or(0.0, |column| column.width);
+                    let (kind, original, neighbor_original) = match hit.kind {
+                        CellHandleKind::Right => (ResizeKind::Right, width_of(hit.column_index), 0.0),
+                        CellHandleKind::Left => {
+                            let neighbor = position
+                                .and_then(|position| position.checked_sub(1))
+                                .map(|previous| spans[previous].column_index);
+                            match neighbor {
+                                Some(neighbor) => (ResizeKind::Left { neighbor }, width_of(hit.column_index), width_of(neighbor)),
+                                None => return,
+                            }
+                        }
+                        CellHandleKind::Bottom => (ResizeKind::HeaderHeight, table.table.header_height, 0.0),
+                    };
+                    begin(
+                        Some(ResizeState {
+                            kind,
+                            column: hit.column_index,
+                            original,
+                            neighbor_original,
+                            zoom,
+                            usable_width: usable,
+                            max_header: crate::ui::workspace::page_layout::renderer::cairo_draw::max_header_height(height),
+                            latest: original,
+                            neighbor_latest: neighbor_original,
+                        }),
+                        hit.column_index,
+                    );
+                    return;
+                }
+                // Dragging a selected header cell moves its column.
+                if cells.header
+                    && in_header_band(table_y, local_y, table.table.header_height)
+                    && let Some(hit) = column_at(table_x, table_width, table, page_index, local_x)
+                    && cells.columns.contains(&hit.column_index)
+                {
+                    begin(None, hit.column_index);
                     return;
                 }
             }
@@ -327,18 +503,13 @@ fn install_primary_object_drag(
                     suppressed_click.set(true);
                 }
                 if let Some(resize) = active.resize.as_mut() {
-                    // Dragging a column's right edge changes its width live; the edit is recorded on release.
-                    let width = (resize.original_width + offset_x / resize.zoom).clamp(20.0, resize.max_width.max(20.0));
-                    resize.latest_width = width;
-                    let index = active.source_index;
+                    // Resizing applies live; the edit is recorded once on release.
+                    resize.drag_to(offset_x, offset_y);
+                    let snapshot = *resize;
                     crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame_without_recording(
                         &objects,
                         &active.object_id,
-                        |table| {
-                            if let Some(column) = table.table.columns.get_mut(index) {
-                                column.width = width;
-                            }
-                        },
+                        |table| snapshot.write(table, true),
                     );
                     area_for_drag.queue_draw();
                     return;
@@ -417,12 +588,9 @@ fn install_primary_object_drag(
                     use crate::ui::workspace::page_layout::editor::widgets::query_table::child::{
                         update_query_table_frame, update_query_table_frame_without_recording,
                     };
-                    let index = active.source_index;
-                    // Put the original width back silently, then apply the final one as one recorded edit.
+                    // Put the original sizes back silently, then apply the final ones as one recorded edit.
                     update_query_table_frame_without_recording(&objects, &active.object_id, |table| {
-                        if let Some(column) = table.table.columns.get_mut(index) {
-                            column.width = resize.original_width;
-                        }
+                        resize.write(table, false)
                     });
                     update_query_table_frame(
                         &objects,
@@ -430,11 +598,7 @@ fn install_primary_object_drag(
                         &history_changed,
                         &objects_changed,
                         &active.object_id,
-                        |table| {
-                            if let Some(column) = table.table.columns.get_mut(index) {
-                                column.width = resize.latest_width;
-                            }
-                        },
+                        |table| resize.write(table, true),
                     );
                     refresh_views();
                     area_for_drag_end.queue_draw();
@@ -731,17 +895,8 @@ struct ColumnDragState {
     start: (f64, f64),
     /// Column index to drop next to, and whether the drop is after it.
     target: Option<(usize, bool)>,
-    /// Set when the press was on a column's right edge: the width at the start and the latest width.
-    resize: Option<ColumnResize>,
-}
-
-/// Width bookkeeping for dragging a column edge.
-#[derive(Clone, Copy)]
-struct ColumnResize {
-    original_width: f64,
-    latest_width: f64,
-    zoom: f64,
-    max_width: f64,
+    /// Set when the press was on a resize handle.
+    resize: Option<ResizeState>,
 }
 
 /// Internal drag state for the active object interaction.

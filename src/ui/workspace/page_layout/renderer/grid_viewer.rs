@@ -156,7 +156,7 @@ fn build_active(page_set: &PageSetSummary, report_title: &str) -> Option<ActiveP
                     crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
                         &table.table.columns,
                         crate::state::length_to_points(widget.bounds.width),
-                        crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders),
+                        crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
                     )
                     .len()
                     .max(1),

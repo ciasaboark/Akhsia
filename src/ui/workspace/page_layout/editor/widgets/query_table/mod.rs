@@ -130,7 +130,7 @@ pub(crate) fn draw_query_table_widget(
     let slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
         &query_table.table.columns,
         rect.width,
-        crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&query_table.table.borders),
+        crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&query_table.table),
     );
     if slices.get(page_index).is_none() {
         return;
@@ -189,7 +189,7 @@ pub(crate) fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64
                 crate::ui::workspace::page_layout::common::query_table::query_table_page_count_fit(
                     &query_table.table.columns,
                     length_to_points(object.top_left_rect().width),
-                    crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&query_table.table.borders),
+                    crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&query_table.table),
                 ),
             ),
             _ => None,

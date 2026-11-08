@@ -210,7 +210,7 @@ pub(crate) fn derive_page_render_plan(
                         crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
                             &table.table.columns,
                             crate::state::length_to_points(widget.bounds.width),
-                            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders),
+                            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
                         )
                         .len()
                         .max(1),
@@ -480,7 +480,13 @@ pub fn page_render_widget_slice_context_for_widget(
 
     // Get the table dimensions from the widget
     let table_width = widget.bounds.width.value;
-    let table_height = widget.bounds.height.value;
+    let table_height = widget.bounds.height.value
+        - match &widget.source {
+            PageObjectKindV1::QueryTable(qt) => {
+                (qt.table.header_height - crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS).max(0.0)
+            }
+            _ => 0.0,
+        };
 
     // Calculate total page count using the query table helper
     let total_pages =
@@ -558,7 +564,7 @@ fn render_widget_from_object(
                 .unwrap_or_default(),
             length_to_points(object.top_left_rect().width),
             length_to_points(object.top_left_rect().height),
-            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders),
+            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
         ),
         _ => 1,
     };

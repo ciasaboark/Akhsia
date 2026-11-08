@@ -18,7 +18,8 @@ use crate::state::{
     TextFrameObjectV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::query_table::{
-    QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns,
+    MIN_COLUMN_WIDTH_POINTS, MIN_HEADER_HEIGHT_POINTS, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
+    QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns,
     paginate_query_table_rows, query_table_rows_for_page_slice,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
@@ -451,7 +452,7 @@ fn body_cell_text<'a>(
 }
 
 /// Builds a reusable single-line layout for one table column style.
-fn make_cell_layout(context: &pango::Context, style: &TextStyleV1) -> pango::Layout {
+fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -> pango::Layout {
     build_pango_text_layout(
         context,
         &PangoTextLayoutSpec {
@@ -463,18 +464,20 @@ fn make_cell_layout(context: &pango::Context, style: &TextStyleV1) -> pango::Lay
             italic: style.italic,
             underline: style.underline,
             alignment: style.alignment,
-            wrap: false,
+            wrap,
             ellipsize: pango::EllipsizeMode::End,
         },
     )
 }
 
 /// Draws text with a prepared layout, clipped and vertically centered in a cell.
-fn draw_cell_text(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect) {
+fn draw_cell_text(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect, wrap: bool) {
     if text.is_empty() || rect.width <= 0.0 {
         return;
     }
     layout.set_text(text);
+    // A wrapping layout may use as many lines as fit the cell; otherwise it stays on one line.
+    layout.set_height(if wrap { (rect.height * f64::from(pango::SCALE)) as i32 } else { -1 });
     layout.set_width(crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(rect.width));
     let offset = pango_text_vertical_offset(rect.height, layout_height_points(layout));
     let _ = cr.save();
@@ -496,12 +499,12 @@ fn draw_query_table(
 ) {
     let rect = rect_points(&widget.bounds);
     let columns = &table.table.columns;
-    let fit = crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders);
+    let fit = crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table);
     let usable_width = (rect.width - fit.fixed).max(1.0);
     let column_slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(columns, rect.width, fit);
     let column_page_count = column_slices.len().max(1);
     let row_page_count = query_result
-        .map(|result| paginate_query_table_rows(&result.rows, rect.height).len())
+        .map(|result| paginate_query_table_rows(&result.rows, fit.rows_height(rect.height)).len())
         .unwrap_or(1)
         .max(1);
     let total_pages = column_page_count.saturating_mul(row_page_count).max(1);
@@ -513,7 +516,7 @@ fn draw_query_table(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let page_rows = query_result
-        .map(|result| query_table_rows_for_page_slice(&result.rows, rect.height, row_index))
+        .map(|result| query_table_rows_for_page_slice(&result.rows, fit.rows_height(rect.height), row_index))
         .unwrap_or_default();
     let visible_columns: Vec<&QueryTableColumnV1> =
         columns.iter().filter(|column| column.visible).collect();
@@ -522,13 +525,13 @@ fn draw_query_table(
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);
     cr.clip();
 
-    let header_height = QUERY_TABLE_HEADER_HEIGHT_POINTS;
+    let header_height = table.table.header_height.max(MIN_HEADER_HEIGHT_POINTS);
     let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
     let borders = &table.table.borders;
 
     let mut cursor_x = rect.x + fit.fixed / 2.0;
     for column in page_columns {
-        let width = column.width.max(1.0).min(usable_width);
+        let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width);
         let cell = PointRect {
             x: cursor_x,
             y: rect.y,
@@ -540,7 +543,7 @@ fn draw_query_table(
         fill_rect(cr, cell, appearance.background.as_deref());
         draw_cell_text(
             cr,
-            &make_cell_layout(context, &appearance.style),
+            &make_cell_layout(context, &appearance.style, true),
             &column.label,
             parse_color(&appearance.style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0)),
             PointRect {
@@ -548,6 +551,7 @@ fn draw_query_table(
                 width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
                 ..cell
             },
+            true,
         );
         cursor_x += width + fit.per_column;
     }
@@ -561,7 +565,7 @@ fn draw_query_table(
         .iter()
         .map(|column| {
             let appearance = cell_appearance(&column.body_style, false, None);
-            let layout = make_cell_layout(context, &appearance.style);
+            let layout = make_cell_layout(context, &appearance.style, false);
             let color = parse_color(&appearance.style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0));
             let visible_index = visible_columns
                 .iter()
@@ -577,7 +581,7 @@ fn draw_query_table(
         for (column, (appearance, layout, color, visible_index)) in
             page_columns.iter().zip(body_columns.iter())
         {
-            let width = column.width.max(1.0).min(usable_width);
+            let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width);
             let cell = PointRect {
                 x: cell_x,
                 y: row_top,
@@ -595,6 +599,7 @@ fn draw_query_table(
                     width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
                     ..cell
                 },
+                false,
             );
             cell_x += width + fit.per_column;
         }
@@ -607,7 +612,7 @@ fn draw_query_table(
     if let Some(stroke) = &borders.between_columns {
         let mut edge = rect.x + fit.fixed / 2.0;
         for column in page_columns.iter().take(page_columns.len().saturating_sub(1)) {
-            edge += column.width.max(1.0).min(usable_width) + fit.per_column;
+            edge += column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width) + fit.per_column;
             draw_vertical_rule(cr, edge - fit.per_column / 2.0, rect.y, table_bottom, stroke);
         }
     }
@@ -620,6 +625,88 @@ fn draw_query_table(
         let _ = cr.restore();
     }
     let _ = cr.restore();
+}
+
+/// Creates a scratch Pango context for measuring text without a visible surface.
+fn measuring_context() -> Option<pango::Context> {
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
+    let cr = cairo::Context::new(&surface).ok()?;
+    Some(text_context(&cr))
+}
+
+/// Returns the width one column needs to show its header and every row without clipping.
+///
+/// The result is clamped between the minimum column width and the table's usable width.
+pub(crate) fn measure_column_fit_width(
+    table: &QueryTableFrameObjectV1,
+    table_width: f64,
+    column_index: usize,
+    query_result: Option<&QueryResult>,
+) -> f64 {
+    let fit = crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table);
+    let usable = (table_width - fit.fixed).max(MIN_COLUMN_WIDTH_POINTS);
+    let Some(context) = measuring_context() else {
+        return MIN_COLUMN_WIDTH_POINTS;
+    };
+    let Some(column) = table.table.columns.get(column_index) else {
+        return MIN_COLUMN_WIDTH_POINTS;
+    };
+    let text_width = |layout: &pango::Layout, text: &str| -> f64 {
+        layout.set_text(text);
+        layout.set_width(-1);
+        let (_, logical) = layout.extents();
+        f64::from(logical.width()) / f64::from(pango::SCALE)
+    };
+    let header = cell_appearance(&column.header_style, true, Some(DEFAULT_TABLE_HEADER_FILL));
+    let header_layout = make_cell_layout(&context, &header.style, false);
+    let mut widest = text_width(&header_layout, &column.label);
+    let body = cell_appearance(&column.body_style, false, None);
+    let body_layout = make_cell_layout(&context, &body.style, false);
+    let visible_index = table
+        .table
+        .columns
+        .iter()
+        .filter(|candidate| candidate.visible)
+        .position(|candidate| std::ptr::eq(candidate, column))
+        .unwrap_or(0);
+    if let Some(result) = query_result {
+        for row in &result.rows {
+            let text = column.format.apply(body_cell_text(column, visible_index, row));
+            widest = widest.max(text_width(&body_layout, &text));
+        }
+    }
+    (widest + TABLE_CELL_PADDING_POINTS * 2.0 + 2.0).clamp(MIN_COLUMN_WIDTH_POINTS, usable)
+}
+
+/// Returns the tallest height any header cell needs when its text wraps at its column width.
+///
+/// The result stays between the minimum header height and what leaves room for one data row.
+pub(crate) fn measure_header_fit_height(table: &QueryTableFrameObjectV1, table_height: f64) -> f64 {
+    let max_height = max_header_height(table_height);
+    let Some(context) = measuring_context() else {
+        return MIN_HEADER_HEIGHT_POINTS;
+    };
+    let mut tallest = MIN_HEADER_HEIGHT_POINTS;
+    for column in table.table.columns.iter().filter(|column| column.visible) {
+        let header = cell_appearance(&column.header_style, true, Some(DEFAULT_TABLE_HEADER_FILL));
+        let layout = make_cell_layout(&context, &header.style, true);
+        layout.set_text(&column.label);
+        layout.set_height(-1000);
+        layout.set_ellipsize(pango::EllipsizeMode::None);
+        layout.set_width(
+            crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(
+                (column.width.max(MIN_COLUMN_WIDTH_POINTS) - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
+            ),
+        );
+        tallest = tallest.max(layout_height_points(&layout) + 4.0);
+    }
+    tallest.clamp(MIN_HEADER_HEIGHT_POINTS, max_height)
+}
+
+/// Returns the tallest a header may be while one data row still fits in the table.
+pub(crate) fn max_header_height(table_height: f64) -> f64 {
+    (table_height - QUERY_TABLE_FOOTER_HEIGHT_POINTS - QUERY_TABLE_ROW_HEIGHT_POINTS)
+        .max(MIN_HEADER_HEIGHT_POINTS)
 }
 
 /// Draws one horizontal slice of a query table for the page editor canvas.

@@ -209,6 +209,7 @@ fn build_editor_page(
         page_width,
         page_height,
     )));
+    state.borrow_mut().query_result = query_result.clone().map(Rc::new);
     let objects = Rc::new(RefCell::new(page_set.objects));
     let selection_state = Rc::new(RefCell::new(SelectionState::new()));
     let assets_changed: Rc<dyn Fn()> = {
@@ -395,6 +396,10 @@ pub(crate) struct EditorViewportState {
     drag_snap_point: Option<(f64, f64)>,
     /// Insertion line shown while a column header is being dragged.
     pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
+    /// Header cells or body columns currently selected in a table.
+    pub(crate) selected_cells: Option<column_drag::SelectedCells>,
+    /// Query result used to measure content for auto-sizing.
+    pub(crate) query_result: Option<Rc<QueryResult>>,
 }
 
 /// Stores page-set editor behavior toggles that control snapping and guides.
@@ -596,6 +601,8 @@ impl EditorViewportState {
             selected_object_id: None,
             drag_snap_point: None,
             column_drop: None,
+            selected_cells: None,
+            query_result: None,
         }
     }
 
@@ -700,6 +707,18 @@ fn refresh_editor_sidebars(
         .borrow()
         .primary_widget_id()
         .map(ToString::to_string);
+    // Remember which header cells or columns are selected so the canvas can draw their handles.
+    let selected_cells = state.borrow().selected_object_id.clone().and_then(|object_id| {
+        widgets::query_table::child::query_table_child_selection(&selection_state.borrow(), &object_id).map(
+            |selection| column_drag::SelectedCells {
+                object_id,
+                header: matches!(selection.kind, widgets::query_table::child::QueryTableChildKindV1::HeaderCell),
+                columns: selection.column_indices,
+            },
+        )
+    });
+    state.borrow_mut().selected_cells = selected_cells;
+    canvas.queue_draw();
 
     let page_id_for_widgets = page_id.clone();
     let query_result_column_names_for_refresh = query_result_column_names.clone();

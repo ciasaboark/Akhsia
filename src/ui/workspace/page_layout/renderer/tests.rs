@@ -427,7 +427,8 @@ format: Default::default(),
             .insert("test-query".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns, borders: Default::default() };
+        let query_table_object = crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, columns, borders: Default::default() };
 
         // Create query table frame (no id or bounds - those are in PageObjectV1)
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
@@ -619,7 +620,8 @@ format: Default::default(),
             .insert("test-query".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns, borders: Default::default() };
+        let query_table_object = crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, columns, borders: Default::default() };
 
         // Create query table frame
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
@@ -875,7 +877,8 @@ row_number:  0,
                 crate::state::QueryTableFrameObjectV1 {
                     query_name: "test-query".to_string(),
                     query_uuid: None,
-                    table: crate::state::QueryTableObjectV1 { columns: vec![], borders: Default::default() },
+                    table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, columns: vec![], borders: Default::default() },
                 },
             ),
             page_count: 2,
@@ -2018,6 +2021,7 @@ row_number:  0,
                                     query_name: "test-query".to_string(),
                                     query_uuid: None,
                                     table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                                         columns: vec![crate::state::QueryTableColumnV1 {
 format: Default::default(),
@@ -2180,6 +2184,7 @@ row_number:  0,
                                     query_name: "test-query".to_string(),
                                     query_uuid: None,
                                     table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
 borders: Default::default(),
                                         columns: vec![crate::state::QueryTableColumnV1 {
 format: Default::default(),
