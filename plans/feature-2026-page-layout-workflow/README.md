@@ -26,10 +26,10 @@ one page right. Shrinking may pull a pushed column back left; borders count towa
 
 ## Milestones
 
-- [ ] M0 Baseline: build, fabricate UAT SQLite DB, UAT harness script (Xvfb + openbox)
-- [ ] M1 Entry point and page setup: convert/create page layout, report-level page setup, last view restored
-- [ ] M2 Widgets and design workflow fixes found while composing a page
-- [ ] M3 Page viewer: full pages visible, scrolling, zoom, thumbnails for all pages
+- [x] M0 Baseline: build, fabricate UAT SQLite DB, UAT harness script (Xvfb + openbox)
+- [ ] M1 Cairo renderer foundation: one Cairo drawing path (Pango text, strokes, fills, images, watermark, query table) replacing pdf-writer and pdfium; PDF via cairo PdfSurface, preview via ImageSurface
+- [ ] M2 Page viewer: thumbnails for every page, full pages visible, scrolling, zoom; page setup and report-level defaults; last view restored
+- [ ] M3 Widgets and design workflow fixes found while composing a page
 - [ ] M4 Column management: rename, hide/show with hidden-column UI, reorder, drag and drop, resize
 - [ ] M5 Column pagination: push/pull across pages, clamp rule
 - [ ] M6 SQL change reconciliation and style inheritance for new columns
@@ -45,3 +45,6 @@ one page right. Shrinking may pull a pushed column back left; borders count towa
 
 Feature branch: feature/2026-page-layout-workflow
 Started from: 308a13c (testing)
+
+M0 finding: the preview needs system libpdfium (absent) and the PDF writer only emits Helvetica,
+so M1 replaces both with a Cairo renderer. See the temp notes for details.
