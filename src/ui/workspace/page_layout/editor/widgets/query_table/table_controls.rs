@@ -254,6 +254,7 @@ pub(crate) fn append_borders_controls(
         let color = gtk::ColorButton::new();
         color.set_rgba(&rgba_from_hex(&stroke.color));
         let width = gtk::SpinButton::with_range(0.25, 8.0, 0.25);
+        width.set_digits(2);
         width.set_value(crate::state::length_to_points(stroke.width));
         width.set_tooltip_text(Some("Width in points"));
         let dash = gtk::DropDown::from_strings(&["Solid", "Dashed", "Dotted"]);
