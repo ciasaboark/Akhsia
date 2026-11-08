@@ -544,7 +544,8 @@ mod tests {
                     fit_mode: Default::default(),
                 }),
             )],
-        });
+        last_page_set_id: None,
+});
 
         let attachments = ReportAttachmentsV1::default();
 
@@ -589,7 +590,8 @@ mod tests {
                     fit_mode: Default::default(),
                 }),
             )],
-        });
+        last_page_set_id: None,
+});
 
         let mut attachments = ReportAttachmentsV1::default();
         attachments.attachments.insert(

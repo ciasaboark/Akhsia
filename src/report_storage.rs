@@ -150,26 +150,18 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
     match report.layout {
         ReportLayout::Table => ReportLayoutV5::Table(TableLayoutV1::default()),
         ReportLayout::Page => {
-            if let Some(page_layout) = report.page_layout.clone() {
+            if let Some(mut page_layout) = report.page_layout.clone() {
+                // Remember which page set was showing so reopening lands on it.
+                if let Some(id) = crate::ui::workspace::page_layout::common::layout_adapter::last_page_set_id()
+                    && page_layout.page_definitions.iter().any(|page| page.id == id)
+                {
+                    page_layout.last_page_set_id = Some(id);
+                }
                 return ReportLayoutV5::Page(page_layout);
             }
 
-            let query_names: Vec<String> = report
-                .queries
-                .iter()
-                .map(|query| query.name.clone())
-                .collect();
-            let query_uuids: Vec<uuid::Uuid> = report
-                .queries
-                .iter()
-                .map(|query| query.query_uuid)
-                .collect();
-
-            // Older in-memory reports may not yet have a concrete page layout.
-            ReportLayoutV5::Page(build_default_page_layout_for_queries(
-                &query_names,
-                &query_uuids,
-            ))
+            // New page-layout reports start with no page sets; the user adds them.
+            ReportLayoutV5::Page(crate::state::PageLayoutV1::default())
         }
     }
 }
@@ -1355,16 +1347,9 @@ mod tests {
             panic!("Page reports should save a page layout payload.");
         };
 
-        assert_eq!(page_layout.page_definitions.len(), 1);
-        let query_table = page_layout
-            .objects
-            .iter()
-            .find_map(|object| match &object.kind {
-                PageObjectKindV1::QueryTable(query_table) => Some(query_table),
-                _ => None,
-            })
-            .expect("Default page layout should include a query table object.");
-        assert_eq!(query_table.query_name, "sales");
+        // New page-layout reports start empty; the user adds page sets.
+        assert!(page_layout.page_definitions.is_empty());
+        assert!(page_layout.objects.is_empty());
     }
 
     /// Confirms edited page layouts are saved instead of regenerated defaults.
@@ -1378,7 +1363,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("edited-title"),
             String::from("custom-page"),
@@ -1733,42 +1719,9 @@ mod tests {
             panic!("A page workspace report should save a page layout payload.");
         };
 
-        assert_eq!(
-            page_layout.page_definitions.len(),
-            1,
-            "The default saved page report should contain one page definition."
-        );
-
-        let object_ids = page_layout
-            .objects
-            .iter()
-            .map(|object| object.id.as_str())
-            .collect::<Vec<_>>();
         assert!(
-            object_ids.contains(&"report-title-1"),
-            "The default saved page layout should include the title frame object."
-        );
-        assert!(
-            object_ids.contains(&"generated-date-1"),
-            "The default saved page layout should include the generated-date frame object."
-        );
-        assert!(
-            object_ids.contains(&"header-divider-1"),
-            "The default saved page layout should include the header divider object."
-        );
-        assert!(
-            object_ids.contains(&"query-table-1-1"),
-            "The default saved page layout should include the query table object."
-        );
-        assert!(
-            page_layout.objects.iter().any(|object| {
-                matches!(
-                    &object.kind,
-                    PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
-                )
-            }),
-            "The saved query table should remain bound to the report's sales query."
+            page_layout.page_definitions.is_empty() && page_layout.objects.is_empty(),
+            "A new saved page report should contain no page sets."
         );
     }
 
@@ -1795,7 +1748,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("saved-edited-title"),
             String::from("edited-page"),
@@ -2256,13 +2210,16 @@ mod tests {
                         ..PageSetupV1::default()
                     },
                     page_definitions: vec![PageDefinitionV1 {
+ setup: None,
+ query_name: None,
                         id: String::from("page-1"),
                         name: String::from("Page 1"),
                         width: 612.0,
                         height: 792.0,
                     }],
                     objects: Vec::new(),
-                }),
+                last_page_set_id: None,
+}),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
                 attachments: ReportAttachmentsV1::default(),
@@ -2364,7 +2321,8 @@ mod tests {
                         fit_mode: Default::default(),
                     }),
                 )],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2463,7 +2421,8 @@ mod tests {
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2559,7 +2518,8 @@ mod tests {
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,

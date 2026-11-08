@@ -1,0 +1,277 @@
+//! Pre-defined page-set templates offered to new users.
+
+use std::path::PathBuf;
+
+use uuid::Uuid;
+
+use crate::state::{
+    InsetsV1, LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
+    PageUnitSystemV1, PaperSizeV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1,
+    TextAlignmentV1, TextFrameObjectV1, TextRunV1, TextStyleV1,
+};
+use crate::ui::workspace::page_layout::common::layout_adapter::{
+    DefaultQueryPageSetSpecV1, PageSetSummary, build_default_page_set_for_query,
+    page_size_points, recompute_page_count_for_page_set,
+};
+
+/// Margin used by every template in points.
+const TEMPLATE_MARGIN_POINTS: f64 = 36.0;
+
+/// A ready-made page layout the user can start from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageTemplateV1 {
+    /// US Letter, portrait.
+    LetterPortrait,
+    /// 11 x 17 inch tabloid, landscape.
+    TabloidLandscape,
+    /// A4, portrait.
+    A4Portrait,
+}
+
+impl PageTemplateV1 {
+    /// Every template in the order it is offered.
+    pub(crate) const ALL: [PageTemplateV1; 3] = [
+        PageTemplateV1::LetterPortrait,
+        PageTemplateV1::TabloidLandscape,
+        PageTemplateV1::A4Portrait,
+    ];
+
+    /// Short title shown on the template card.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::LetterPortrait => "US Letter, portrait",
+            Self::TabloidLandscape => "11 x 17, landscape",
+            Self::A4Portrait => "A4, portrait",
+        }
+    }
+
+    /// One-line description shown under the title.
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::LetterPortrait => "8.5 x 11 in. Title, data table and page numbers.",
+            Self::TabloidLandscape => "17 x 11 in. A wide page for tables with many columns.",
+            Self::A4Portrait => "210 x 297 mm. Title, data table and page numbers.",
+        }
+    }
+
+    /// Page setup used by this template.
+    pub(crate) fn setup(self) -> PageSetupV1 {
+        let (paper_size, orientation, unit_system) = match self {
+            Self::LetterPortrait => (
+                PaperSizeV1::Letter,
+                PageOrientationV1::Portrait,
+                PageUnitSystemV1::UsCustomary,
+            ),
+            Self::TabloidLandscape => (
+                PaperSizeV1::Tabloid,
+                PageOrientationV1::Landscape,
+                PageUnitSystemV1::UsCustomary,
+            ),
+            Self::A4Portrait => (
+                PaperSizeV1::A4,
+                PageOrientationV1::Portrait,
+                PageUnitSystemV1::Metric,
+            ),
+        };
+        PageSetupV1 {
+            paper_size,
+            unit_system,
+            orientation,
+            margins: InsetsV1::all(LengthV1::points(TEMPLATE_MARGIN_POINTS)),
+            background_color: None,
+        }
+    }
+}
+
+/// Everything needed to create a new page set.
+pub(crate) struct NewPageSetRequestV1<'a> {
+    /// Zero-based index of the new page set.
+    pub(crate) index: usize,
+    /// Display name of the page set.
+    pub(crate) name: String,
+    /// Page setup for the new page set.
+    pub(crate) setup: PageSetupV1,
+    /// Whether to fill the page with the template's title, table and page numbers.
+    pub(crate) with_template_content: bool,
+    /// Query the page set renders.
+    pub(crate) query_name: String,
+    /// UUID of that query.
+    pub(crate) query_uuid: Uuid,
+    /// Most recent result of that query, if it has run.
+    pub(crate) query_result: Option<QueryResult>,
+    /// Report assets.
+    pub(crate) assets: &'a ReportAssetsV1,
+    /// Report attachments.
+    pub(crate) attachments: &'a ReportAttachmentsV1,
+    /// Report file path for relative image links.
+    pub(crate) report_file_path: Option<PathBuf>,
+}
+
+/// Returns an ID not used by any existing page set.
+fn next_page_id(existing: &[PageSetSummary]) -> (usize, String) {
+    let mut number = existing.len() + 1;
+    loop {
+        let id = format!("page-{number}");
+        if !existing.iter().any(|page_set| page_set.page_id == id) {
+            return (number - 1, id);
+        }
+        number += 1;
+    }
+}
+
+/// Builds a new page set, laying the template content out for the page size.
+pub(crate) fn build_new_page_set(
+    request: NewPageSetRequestV1<'_>,
+    existing: &[PageSetSummary],
+) -> PageSetSummary {
+    let (unique_index, page_id) = next_page_id(existing);
+    let spec = DefaultQueryPageSetSpecV1 {
+        query_name: request.query_name.clone(),
+        query_uuid: request.query_uuid,
+        query_result: request.query_result.clone(),
+        page_set_index: unique_index,
+        report_file_path: request.report_file_path.clone(),
+    };
+    let mut page_set = build_default_page_set_for_query(&spec, request.assets, request.attachments);
+    page_set.index = request.index;
+    page_set.page_id = page_id.clone();
+    page_set.name = request.name.clone();
+    page_set.page.id = page_id.clone();
+    page_set.page.name = request.name;
+    page_set.setup = request.setup;
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    page_set.page.width = page_width;
+    page_set.page.height = page_height;
+
+    if request.with_template_content {
+        layout_template_objects(&mut page_set, page_width, page_height);
+    } else {
+        page_set.objects.clear();
+    }
+    for object in &mut page_set.objects {
+        object.page_id = page_id.clone();
+    }
+    recompute_page_count_for_page_set(&mut page_set);
+    page_set
+}
+
+/// Positions the default objects for the page size and adds a page-number footer.
+fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_height: f64) {
+    let margin = TEMPLATE_MARGIN_POINTS;
+    let content_width = (page_width - margin * 2.0).max(72.0);
+    let footer_height = 18.0;
+    let table_top = 84.0;
+    let table_height = (page_height - table_top - margin - footer_height - 6.0).max(72.0);
+    let pt = LengthV1::points;
+
+    let mut objects = Vec::new();
+    for object in std::mem::take(&mut page_set.objects) {
+        let rect = if object.id.starts_with("report-title") {
+            RectV1::new(pt(margin), pt(24.0), pt(content_width * 0.66), pt(36.0))
+        } else if object.id.starts_with("generated-date") {
+            RectV1::new(
+                pt(margin + content_width * 0.66),
+                pt(24.0),
+                pt(content_width * 0.34),
+                pt(24.0),
+            )
+        } else if object.id.starts_with("header-divider") {
+            RectV1::new(pt(margin), pt(72.0), pt(content_width), pt(1.0))
+        } else if object.id.starts_with("query-table") {
+            RectV1::new(pt(margin), pt(table_top), pt(content_width), pt(table_height))
+        } else {
+            objects.push(object);
+            continue;
+        };
+        let mut kind = object.kind.clone();
+        if let PageObjectKindV1::Line(line) = &mut kind {
+            line.start.x = pt(margin);
+            line.end.x = pt(margin + content_width);
+        }
+        let mut moved = PageObjectV1::new(object.id.clone(), object.page_id.clone(), rect, kind);
+        moved.z_index = object.z_index;
+        moved.visible = object.visible;
+        moved.locked = object.locked;
+        objects.push(moved);
+    }
+
+    let footer = TextFrameObjectV1 {
+        runs: vec![
+            TextRunV1::Literal {
+                value: "Page ".to_string(),
+            },
+            TextRunV1::PageNumber,
+        ],
+        style: TextStyleV1 {
+            font_size: pt(10.0),
+            alignment: TextAlignmentV1::Center,
+            ..TextStyleV1::default()
+        },
+        ..TextFrameObjectV1::default()
+    };
+    let mut footer_object = PageObjectV1::new(
+        format!("page-number-{}", page_set.page_id),
+        page_set.page_id.clone(),
+        RectV1::new(
+            pt(margin),
+            pt(page_height - margin - footer_height),
+            pt(content_width),
+            pt(footer_height),
+        ),
+        PageObjectKindV1::TextFrame(footer),
+    );
+    footer_object.z_index = 5;
+    objects.push(footer_object);
+    page_set.objects = objects;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Confirms every template has a distinct label and a non-empty description.
+    #[test]
+    fn templates_have_unique_labels() {
+        let mut labels: Vec<&str> = PageTemplateV1::ALL.iter().map(|t| t.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), PageTemplateV1::ALL.len());
+        assert!(PageTemplateV1::ALL.iter().all(|t| !t.description().is_empty()));
+    }
+
+    /// Confirms a template page set carries a title, table and page number footer within the page.
+    #[test]
+    fn template_page_set_contains_title_table_and_page_numbers() {
+        for template in PageTemplateV1::ALL {
+            let page_set = build_new_page_set(
+                NewPageSetRequestV1 {
+                    index: 0,
+                    name: "Sales".to_string(),
+                    setup: template.setup(),
+                    with_template_content: true,
+                    query_name: "Query 1".to_string(),
+                    query_uuid: Uuid::nil(),
+                    query_result: None,
+                    assets: &ReportAssetsV1::default(),
+                    attachments: &ReportAttachmentsV1::default(),
+                    report_file_path: None,
+                },
+                &[],
+            );
+            let kinds: Vec<&PageObjectKindV1> =
+                page_set.objects.iter().map(|object| &object.kind).collect();
+            assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::QueryTable(_))));
+            assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::TextFrame(_))));
+            let (width, height) = page_size_points(&page_set.setup, &page_set.page);
+            for object in &page_set.objects {
+                let rect = object.top_left_rect();
+                let right = crate::state::length_to_points(rect.x)
+                    + crate::state::length_to_points(rect.width);
+                let bottom = crate::state::length_to_points(rect.y)
+                    + crate::state::length_to_points(rect.height);
+                assert!(right <= width + 0.5, "{} overflows width", object.id);
+                assert!(bottom <= height + 0.5, "{} overflows height", object.id);
+            }
+        }
+    }
+}

@@ -168,7 +168,11 @@ pub(crate) fn derive_page_render_plan(
             for continuation_index in 0..page_count {
                 let mut page_widgets = widgets
                     .iter()
-                    .filter(|widget| continuation_index < widget.page_count)
+                    // Tables continue across pages; every other widget repeats on each page.
+                    .filter(|widget| {
+                        continuation_index < widget.page_count
+                            || widget.kind != PageRenderWidgetKindV1::QueryTable
+                    })
                     .cloned()
                     .map(|mut widget| {
                         widget.page_index = continuation_index;

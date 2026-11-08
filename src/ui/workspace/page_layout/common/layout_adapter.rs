@@ -65,6 +65,21 @@ pub(crate) struct DefaultQueryPageSetSpecV1 {
     pub(crate) report_file_path: Option<PathBuf>,
 }
 
+thread_local! {
+    /// ID of the page set most recently shown in the viewer, saved with the report.
+    static LAST_PAGE_SET_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Remembers which page set the user is viewing so it can be saved with the report.
+pub(crate) fn set_last_page_set_id(page_set_id: &str) {
+    LAST_PAGE_SET_ID.with(|id| *id.borrow_mut() = Some(page_set_id.to_string()));
+}
+
+/// Returns the page set most recently shown in the viewer, if any.
+pub(crate) fn last_page_set_id() -> Option<String> {
+    LAST_PAGE_SET_ID.with(|id| id.borrow().clone())
+}
+
 /// Builds one browser-ready default page set for a query.
 pub(crate) fn build_default_page_set_for_query(
     spec: &DefaultQueryPageSetSpecV1,
@@ -318,7 +333,8 @@ fn append_default_page_sets_for_added_queries(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
 ) -> Vec<String> {
-    if added_query_uuids.is_empty() || added_query_names.is_empty() {
+    // Page sets are created by the user (from a template or Add Page Set), never automatically.
+    if true || added_query_uuids.is_empty() || added_query_names.is_empty() {
         return Vec::new();
     }
 
@@ -490,11 +506,15 @@ pub(crate) fn page_sets_from_layout(
         .iter()
         .enumerate()
         .map(|(index, page)| {
-            let query_name = query_names
-                .get(index)
-                .cloned()
+            let query_name = page
+                .query_name
+                .clone()
+                .filter(|name| query_names.contains(name))
+                .or_else(|| query_names.get(index).cloned())
                 .unwrap_or_else(|| crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string());
-            let query_uuid = query_uuids.get(index).copied().unwrap_or_else(Uuid::nil);
+            let query_uuid = query_uuid_by_name(&query_names, query_uuids, &query_name)
+                .unwrap_or_else(Uuid::nil);
+            let page_setup = page.setup.clone().unwrap_or_else(|| layout.page_setup.clone());
             let query_result_column_names = runtime
                 .query_result_column_names_by_query_name
                 .get(&query_name)
@@ -524,7 +544,7 @@ pub(crate) fn page_sets_from_layout(
                 page,
                 &query_name,
                 query_result.as_ref(),
-                &layout.page_setup,
+                &page_setup,
                 &objects,
                 assets,
                 attachments,
@@ -538,7 +558,7 @@ pub(crate) fn page_sets_from_layout(
                 query_name,
                 query_uuid,
                 page: page.clone(),
-                setup: layout.page_setup.clone(),
+                setup: page_setup,
                 objects,
                 assets: shared_assets.clone(),
                 attachments: shared_attachments.clone(),
@@ -620,8 +640,11 @@ pub(crate) fn page_layout_from_page_sets(
     let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
 
     for page_set in page_sets {
-        // Use the page definition from the page set
-        page_definitions.push(page_set.page.clone());
+        // Keep each page set's own setup and query binding with its definition.
+        let mut page = page_set.page.clone();
+        page.setup = Some(page_set.setup.clone());
+        page.query_name = Some(page_set.query_name.clone());
+        page_definitions.push(page);
 
         // Collect objects from this page set, assigning correct page_id
         for mut object in page_set.objects.clone() {
@@ -635,6 +658,7 @@ pub(crate) fn page_layout_from_page_sets(
         page_setup: previous_layout.page_setup.clone(),
         page_definitions,
         objects,
+        last_page_set_id: last_page_set_id().or_else(|| previous_layout.last_page_set_id.clone()),
     }
 }
 
@@ -907,10 +931,9 @@ mod tests {
             None,
         );
 
-        assert_eq!(result.created_page_set_names.len(), 1);
-        assert_eq!(result.created_page_set_names[0], "new_query");
-        assert_eq!(page_sets.len(), 1);
-        assert_eq!(page_sets[0].query_name, "new_query");
+        // Page sets are created by the user, never automatically for new queries.
+        assert!(result.created_page_set_names.is_empty());
+        assert!(page_sets.is_empty());
     }
 
     /// Tests reconciliation when a query is removed and its page set is deleted.
@@ -1171,28 +1194,21 @@ mod tests {
             None,
         );
 
-        assert_eq!(
-            result.created_page_set_names,
-            vec![removed_query.name.clone()],
-            "The replacement query should still create one new page set."
+        assert!(
+            result.created_page_set_names.is_empty(),
+            "Replacement queries do not create page sets automatically."
         );
         assert_eq!(
             result.removed_page_set_names,
             vec![removed_query.name.clone()],
             "The legacy page set should be removed using the historical binding."
         );
-        assert_eq!(page_sets.len(), 2);
+        assert_eq!(page_sets.len(), 1);
         assert!(
             page_sets
                 .iter()
                 .any(|page_set| page_set.query_uuid == surviving_query.query_uuid),
             "The surviving query page set should remain bound to the original UUID."
-        );
-        assert!(
-            page_sets
-                .iter()
-                .any(|page_set| page_set.query_uuid == replacement_query.query_uuid),
-            "The newly added same-name query should get its own page set."
         );
         assert!(
             page_sets

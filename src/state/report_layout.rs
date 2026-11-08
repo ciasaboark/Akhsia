@@ -135,6 +135,9 @@ pub(crate) struct PageLayoutV1 {
     /// Saved page objects in authoring order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) objects: Vec<PageObjectV1>,
+    /// ID of the page set the user was viewing when the report was last saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_page_set_id: Option<String>,
 }
 
 impl Default for PageLayoutV1 {
@@ -144,6 +147,7 @@ impl Default for PageLayoutV1 {
             page_setup: PageSetupV1::default(),
             page_definitions: Vec::new(),
             objects: Vec::new(),
+            last_page_set_id: None,
         }
     }
 }
@@ -760,6 +764,12 @@ impl ImageAssetV1 {
 /// Defines the canvas properties for a page-oriented report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageDefinitionV1 {
+    /// Page setup for this page set; older files fall back to the layout-wide setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) setup: Option<PageSetupV1>,
+    /// Name of the report query this page set renders; older files bind by position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) query_name: Option<String>,
     /// Stable ID for references to this page definition.
     pub(crate) id: String,
     /// User-visible page definition name.
@@ -773,6 +783,8 @@ pub(crate) struct PageDefinitionV1 {
 impl Default for PageDefinitionV1 {
     fn default() -> Self {
         Self {
+            setup: None,
+            query_name: None,
             id: String::new(),
             name: String::new(),
             width: 612.0,
@@ -787,6 +799,8 @@ impl PageDefinitionV1 {
     /// The `612.0 x 792.0` dimensions are US Letter size in PDF points.
     pub(crate) fn new_default(id: String, name: String) -> Self {
         Self {
+            setup: None,
+            query_name: None,
             id,
             name,
             width: 612.0,

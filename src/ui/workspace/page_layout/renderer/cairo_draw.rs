@@ -466,6 +466,42 @@ fn body_cell_text<'a>(
         .unwrap_or("")
 }
 
+/// Builds a reusable single-line layout for one table column style.
+fn make_cell_layout(context: &pango::Context, style: &TextStyleV1) -> pango::Layout {
+    build_pango_text_layout(
+        context,
+        &PangoTextLayoutSpec {
+            text: String::new(),
+            width_points: 100.0,
+            font_family: Some(style.font_family.clone()),
+            font_size_pt: length_to_points(style.font_size).max(1.0),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            alignment: style.alignment,
+            wrap: false,
+            ellipsize: pango::EllipsizeMode::End,
+        },
+    )
+}
+
+/// Draws text with a prepared layout, clipped and vertically centered in a cell.
+fn draw_cell_text(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect) {
+    if text.is_empty() || rect.width <= 0.0 {
+        return;
+    }
+    layout.set_text(text);
+    layout.set_width(crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(rect.width));
+    let offset = pango_text_vertical_offset(rect.height, layout_height_points(layout));
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+    set_color(cr, color);
+    cr.move_to(rect.x, rect.y + offset);
+    pangocairo::functions::show_layout(cr, layout);
+    let _ = cr.restore();
+}
+
 /// Draws one query-table page slice.
 fn draw_query_table(
     cr: &cairo::Context,
@@ -525,11 +561,11 @@ fn draw_query_table(
         let appearance =
             cell_appearance(&column.header_style, true, Some(DEFAULT_TABLE_HEADER_FILL));
         fill_rect(cr, cell, appearance.background.as_deref());
-        draw_text_in_rect(
+        draw_cell_text(
             cr,
-            context,
+            &make_cell_layout(context, &appearance.style),
             &column.label,
-            &appearance.style,
+            parse_color(&appearance.style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0)),
             PointRect {
                 x: cell.x + TABLE_CELL_PADDING_POINTS,
                 width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
@@ -541,28 +577,40 @@ fn draw_query_table(
     let table_right = cursor_x;
     draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, &header_rule);
 
-    let mut row_top = rect.y + header_height;
-    for row in &page_rows {
-        let mut cell_x = rect.x;
-        for column in page_columns {
-            let width = column.width.max(1.0);
+    // Build one layout, appearance and source index per column and reuse them for every row.
+    let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize)> = page_columns
+        .iter()
+        .map(|column| {
+            let appearance = cell_appearance(&column.body_style, false, None);
+            let layout = make_cell_layout(context, &appearance.style);
+            let color = parse_color(&appearance.style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0));
             let visible_index = visible_columns
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *column))
                 .unwrap_or(0);
+            (appearance, layout, color, visible_index)
+        })
+        .collect();
+
+    let mut row_top = rect.y + header_height;
+    for row in &page_rows {
+        let mut cell_x = rect.x;
+        for (column, (appearance, layout, color, visible_index)) in
+            page_columns.iter().zip(body_columns.iter())
+        {
+            let width = column.width.max(1.0);
             let cell = PointRect {
                 x: cell_x,
                 y: row_top,
                 width,
                 height: row_height,
             };
-            let appearance = cell_appearance(&column.body_style, false, None);
             fill_rect(cr, cell, appearance.background.as_deref());
-            draw_text_in_rect(
+            draw_cell_text(
                 cr,
-                context,
-                body_cell_text(column, visible_index, row),
-                &appearance.style,
+                layout,
+                body_cell_text(column, *visible_index, row),
+                *color,
                 PointRect {
                     x: cell.x + TABLE_CELL_PADDING_POINTS,
                     width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),

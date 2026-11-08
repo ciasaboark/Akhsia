@@ -136,9 +136,15 @@ pub(crate) fn page_layout_from_page_sets(page_sets: &[PageSetSummary]) -> PageLa
     if let Some(first_page_set) = page_sets.first() {
         layout.page_setup = first_page_set.setup.clone();
     }
+    layout.last_page_set_id = crate::ui::workspace::page_layout::common::layout_adapter::last_page_set_id();
     layout.page_definitions = page_sets
         .iter()
-        .map(|page_set| page_set.page.clone())
+        .map(|page_set| {
+            let mut page = page_set.page.clone();
+            page.setup = Some(page_set.setup.clone());
+            page.query_name = Some(page_set.query_name.clone());
+            page
+        })
         .collect();
     layout.objects = page_sets
         .iter()
