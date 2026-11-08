@@ -38,7 +38,7 @@ const MIN_EDITOR_CANVAS_WIDTH_PX: i32 = 320;
 /// Smallest canvas height the editor requests from its parent.
 const MIN_EDITOR_CANVAS_HEIGHT_PX: i32 = 240;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
-const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
+pub(crate) const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.10;
 
 /// Draws the current page shell, page contents, and selected-object outline in editor coordinates.
@@ -199,6 +199,7 @@ pub(crate) fn draw_editor_view(
     let page_setup = state.page_setup.clone();
     let selected_object_id = state.selected_object_id.clone();
     let drag_snap_point = state.drag_snap_point;
+    let column_drop = state.column_drop;
     let selected_origin_point =
         selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
@@ -235,6 +236,15 @@ pub(crate) fn draw_editor_view(
             } else if let Some((origin_x, origin_y)) = selected_origin_point {
                 draw_crosshair(context, origin_x, origin_y, zoom);
             }
+        }
+        if let Some(indicator) = column_drop
+            && indicator.page_index == page_index
+        {
+            context.set_source_rgb(0.10, 0.45, 0.95);
+            context.set_line_width(2.5 / zoom);
+            context.move_to(indicator.x, indicator.y);
+            context.line_to(indicator.x, indicator.y + indicator.height);
+            let _ = context.stroke();
         }
         if page_index > 0 {
             context.set_source_rgba(1.0, 1.0, 1.0, 0.26);

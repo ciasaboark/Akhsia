@@ -5,6 +5,9 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use super::column_drag::{
+    ColumnDropIndicator, column_at, in_header_band, move_column_to, table_geometry,
+};
 use super::{PAN_KEY_STEP_PX, ZOOM_STEP, object_frame, object_page_id};
 use crate::state::{
     EditHistory, FrameOriginV1, PageFrameV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
@@ -201,12 +204,16 @@ fn install_primary_object_drag(
     let drag = gtk::GestureDrag::new();
     drag.set_button(gtk::gdk::BUTTON_PRIMARY);
     let drag_state: Rc<RefCell<Option<ObjectDragState>>> = Rc::new(RefCell::new(None));
+    // Set while a table header cell is being dragged to a new column position.
+    let column_drag: Rc<RefCell<Option<ColumnDragState>>> = Rc::new(RefCell::new(None));
 
     {
         let state = state.clone();
         let objects = objects.clone();
         let drag_state = drag_state.clone();
+        let column_drag = column_drag.clone();
         drag.connect_drag_begin(move |gesture, x, y| {
+            column_drag.replace(None);
             if let Some(widget) = gesture.widget() {
                 let _ = widget.grab_focus();
             }
@@ -231,6 +238,24 @@ fn install_primary_object_drag(
             };
             let rect = rect_to_points(&object.top_left_rect());
             let mode = selected_object_drag_mode(&rect, page_x, page_y, zoom);
+            // A press on a table header cell (not a resize handle) starts a column drag.
+            if !matches!(mode, Some(ObjectDragMode::Resize(_)))
+                && let Some((table_x, table_y, table_width, table)) = table_geometry(object)
+            {
+                let (page_index, local_x, local_y) = state.borrow().screen_to_page_index(x, y);
+                if in_header_band(table_y, local_y)
+                    && let Some(hit) = column_at(table_x, table_width, table, page_index, local_x)
+                {
+                    column_drag.replace(Some(ColumnDragState {
+                        object_id: object.id.clone(),
+                        source_index: hit.column_index,
+                        start: (x, y),
+                        target: None,
+                    }));
+                    drag_state.replace(None);
+                    return;
+                }
+            }
             drag_state.replace(mode.map(|mode| ObjectDragState {
                 object_id: object.id.clone(),
                 mode,
@@ -247,7 +272,35 @@ fn install_primary_object_drag(
         let drag_state = drag_state.clone();
         let area_for_drag = area.clone();
         let suppressed_click = suppressed_click.clone();
+        let column_drag = column_drag.clone();
         drag.connect_drag_update(move |_, offset_x, offset_y| {
+            if let Some(active) = column_drag.borrow_mut().as_mut() {
+                if offset_x.hypot(offset_y) > 2.0 {
+                    suppressed_click.set(true);
+                }
+                let (x, y) = (active.start.0 + offset_x, active.start.1 + offset_y);
+                let (page_index, local_x, _) = state.borrow().screen_to_page_index(x, y);
+                let objects = objects.borrow();
+                let target = objects
+                    .iter()
+                    .find(|object| object.id == active.object_id)
+                    .and_then(|object| {
+                        let (table_x, table_y, table_width, table) = table_geometry(object)?;
+                        let hit = column_at(table_x, table_width, table, page_index, local_x)?;
+                        let after = local_x > (hit.left + hit.right) / 2.0;
+                        let indicator = ColumnDropIndicator {
+                            page_index,
+                            x: if after { hit.right } else { hit.left },
+                            y: table_y,
+                            height: crate::ui::workspace::page_layout::common::query_table::QUERY_TABLE_HEADER_HEIGHT_POINTS,
+                        };
+                        Some((hit.column_index, after, indicator))
+                    });
+                active.target = target.map(|(index, after, _)| (index, after));
+                state.borrow_mut().column_drop = target.map(|(_, _, indicator)| indicator);
+                area_for_drag.queue_draw();
+                return;
+            }
             let Some(drag) = drag_state.borrow().clone() else {
                 return;
             };
@@ -291,7 +344,24 @@ fn install_primary_object_drag(
         let objects_changed = objects_changed.clone();
         let area_for_drag_end = area.clone();
         let drag_state = drag_state.clone();
+        let column_drag = column_drag.clone();
         drag.connect_drag_end(move |_, _, _| {
+            if let Some(active) = column_drag.replace(None) {
+                state.borrow_mut().column_drop = None;
+                if let Some((target, after)) = active.target {
+                    crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame(
+                        &objects,
+                        &history,
+                        &history_changed,
+                        &objects_changed,
+                        &active.object_id,
+                        |table| move_column_to(&mut table.table.columns, active.source_index, target, after),
+                    );
+                    refresh_views();
+                }
+                area_for_drag_end.queue_draw();
+                return;
+            }
             let Some(drag) = drag_state.replace(None) else {
                 return;
             };
@@ -334,6 +404,23 @@ fn install_primary_object_drag(
         });
     }
 
+    // Escape cancels a column drag in progress.
+    {
+        let keys = gtk::EventControllerKey::new();
+        let column_drag = column_drag.clone();
+        let state = state.clone();
+        let area_for_escape = area.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape && column_drag.borrow().is_some() {
+                column_drag.replace(None);
+                state.borrow_mut().column_drop = None;
+                area_for_escape.queue_draw();
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        area.add_controller(keys);
+    }
     area.add_controller(drag);
 }
 
@@ -557,6 +644,18 @@ fn install_right_button_pan(area: &gtk::DrawingArea, state: Rc<RefCell<EditorVie
         });
     }
     area.add_controller(drag);
+}
+
+/// Internal state for dragging a table header cell to a new column position.
+struct ColumnDragState {
+    /// The table object being edited.
+    object_id: String,
+    /// Index of the dragged column in the table's full column list.
+    source_index: usize,
+    /// Screen position where the drag began.
+    start: (f64, f64),
+    /// Column index to drop next to, and whether the drop is after it.
+    target: Option<(usize, bool)>,
 }
 
 /// Internal drag state for the active object interaction.

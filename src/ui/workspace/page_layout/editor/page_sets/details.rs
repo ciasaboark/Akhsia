@@ -33,6 +33,7 @@ pub(crate) struct PageSetDetailsPanel {
     unit_system_combo: gtk::ComboBoxText,
     custom_size_row: gtk::Box,
     orientation_row: gtk::Box,
+    margin_spins: [gtk::SpinButton; 4],
     delete_button: gtk::Button,
 }
 
@@ -121,6 +122,28 @@ impl PageSetDetailsPanel {
         let unit_system_row = build_field_row("Units", &unit_system_combo);
         content.append(&unit_system_row);
 
+        // Margins in the display units, in top, right, bottom, left order.
+        content.append(&field_label("Margins"));
+        let margin_grid = gtk::Grid::new();
+        margin_grid.set_row_spacing(6);
+        margin_grid.set_column_spacing(8);
+        let margin_spins: [gtk::SpinButton; 4] = std::array::from_fn(|_| {
+            let spin = gtk::SpinButton::with_range(0.0, 500.0, 0.05);
+            spin.set_digits(2);
+            spin.set_hexpand(true);
+            spin
+        });
+        for (index, name) in ["Top", "Right", "Bottom", "Left"].iter().enumerate() {
+            let cell = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let label = gtk::Label::new(Some(name));
+            label.set_xalign(0.0);
+            label.add_css_class("dim-label");
+            cell.append(&label);
+            cell.append(&margin_spins[index]);
+            margin_grid.attach(&cell, (index % 2) as i32, (index / 2) as i32, 1, 1);
+        }
+        content.append(&margin_grid);
+
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer.set_halign(gtk::Align::End);
         footer.set_margin_top(4);
@@ -146,6 +169,7 @@ impl PageSetDetailsPanel {
             unit_system_combo,
             custom_size_row,
             orientation_row,
+            margin_spins,
             delete_button,
         };
         panel.install_handlers();
@@ -199,6 +223,14 @@ impl PageSetDetailsPanel {
                 let (width, height) = custom_page_size_values(&page_set.setup);
                 self.custom_width_entry.set_text(&format_dimension(width));
                 self.custom_height_entry.set_text(&format_dimension(height));
+                let margins = &page_set.setup.margins;
+                for (spin, length) in self
+                    .margin_spins
+                    .iter()
+                    .zip([margins.top, margins.right, margins.bottom, margins.left])
+                {
+                    spin.set_value(convert_length_to_display(length, page_set.setup.unit_system));
+                }
                 self.delete_button.set_sensitive(true);
             }
             None => {
@@ -216,6 +248,28 @@ impl PageSetDetailsPanel {
 
     /// Installs the widget signal handlers used to keep the selected page set in sync.
     fn install_handlers(&self) {
+        for (side, spin) in self.margin_spins.iter().enumerate() {
+            let selected_page_set = self.selected_page_set.clone();
+            let on_change = self.on_change.clone();
+            let syncing = self.syncing.clone();
+            spin.connect_value_changed(move |spin| {
+                if syncing.get() {
+                    return;
+                }
+                let value = spin.value();
+                update_selected_page_set(&selected_page_set, "page margin change", &on_change, |page_set| {
+                    let length = length_from_display(value, page_set.setup.unit_system);
+                    let margins = &mut page_set.setup.margins;
+                    match side {
+                        0 => margins.top = length,
+                        1 => margins.right = length,
+                        2 => margins.bottom = length,
+                        _ => margins.left = length,
+                    }
+                });
+            });
+        }
+
         self.name_entry.connect_changed({
             let selected_page_set = self.selected_page_set.clone();
             let on_change = self.on_change.clone();

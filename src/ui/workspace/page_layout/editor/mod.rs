@@ -7,6 +7,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 pub(crate) mod canvas;
+pub(crate) mod column_drag;
 pub(crate) mod geometry_controls;
 pub(crate) mod input;
 pub(crate) mod inspector;
@@ -372,6 +373,8 @@ pub(crate) struct EditorViewportState {
     fit_initialized: bool,
     pub(crate) selected_object_id: Option<String>,
     drag_snap_point: Option<(f64, f64)>,
+    /// Insertion line shown while a column header is being dragged.
+    pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
 }
 
 /// Stores page-set editor behavior toggles that control snapping and guides.
@@ -572,6 +575,7 @@ impl EditorViewportState {
             fit_initialized: false,
             selected_object_id: None,
             drag_snap_point: None,
+            column_drop: None,
         }
     }
 
@@ -627,6 +631,18 @@ impl EditorViewportState {
     }
 
     /// Converts a screen coordinate in the editor viewport into page points.
+    pub(crate) fn screen_to_page_index(&self, x: f64, y: f64) -> (usize, f64, f64) {
+        let stride = (self.page_width + canvas::CONTINUATION_PAGE_GAP_PX) * self.zoom;
+        let page_index = if stride > 0.0 {
+            (((x - self.pan_x) / stride).floor().max(0.0)) as usize
+        } else {
+            0
+        };
+        let (page_x, page_y) = self.screen_to_page(x - stride * page_index as f64, y);
+        (page_index, page_x, page_y)
+    }
+
+    /// Converts a screen point to page coordinates on the first page.
     pub(crate) fn screen_to_page(&self, x: f64, y: f64) -> (f64, f64) {
         ((x - self.pan_x) / self.zoom, (y - self.pan_y) / self.zoom)
     }
