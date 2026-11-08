@@ -207,9 +207,10 @@ pub(crate) fn derive_page_render_plan(
                 .iter()
                 .find_map(|widget| match &widget.source {
                     PageObjectKindV1::QueryTable(table) => Some(
-                        crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns(
+                        crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
                             &table.table.columns,
                             crate::state::length_to_points(widget.bounds.width),
+                            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders),
                         )
                         .len()
                         .max(1),
@@ -549,7 +550,7 @@ fn render_widget_from_object(
     query_results_by_query_name: &HashMap<String, QueryResult>,
 ) -> PageRenderWidgetV1 {
     let page_count = match &object.kind {
-        PageObjectKindV1::QueryTable(table) => query_table_total_page_count(
+        PageObjectKindV1::QueryTable(table) => crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count_fit(
             &table.table.columns,
             query_results_by_query_name
                 .get(&table.query_name)
@@ -557,6 +558,7 @@ fn render_widget_from_object(
                 .unwrap_or_default(),
             length_to_points(object.top_left_rect().width),
             length_to_points(object.top_left_rect().height),
+            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders),
         ),
         _ => 1,
     };

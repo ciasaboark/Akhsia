@@ -174,17 +174,60 @@ pub(crate) fn apply_query_table_column_widths(table: &mut QueryTableObjectV1, wi
     }
 }
 
-/// Slices visible query-table columns into the pages they fit on.
+/// Space table borders take, which counts toward whether a column fits on a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ColumnFit {
+    /// Width taken after every column by the between-columns border.
+    pub(crate) per_column: f64,
+    /// Width taken once by the outer border (half on each side).
+    pub(crate) fixed: f64,
+}
+
+impl ColumnFit {
+    /// No border space; used where borders are unknown.
+    pub(crate) const NONE: Self = Self { per_column: 0.0, fixed: 0.0 };
+
+    /// Returns the space the enabled borders take.
+    pub(crate) fn from_borders(borders: &crate::state::TableBordersV1) -> Self {
+        let width = |stroke: &Option<crate::state::StrokeV1>| {
+            stroke
+                .as_ref()
+                .map_or(0.0, |stroke| crate::state::length_to_points(stroke.width).max(0.25))
+        };
+        Self {
+            per_column: width(&borders.between_columns),
+            fixed: width(&borders.outer),
+        }
+    }
+
+    /// Returns the width a column occupies, including its trailing border.
+    pub(crate) fn column_pitch(&self, column: &QueryTableColumnV1, table_width_points: f64) -> f64 {
+        let usable = (table_width_points - self.fixed).max(1.0);
+        normalized_column_width(column).min(usable) + self.per_column
+    }
+}
+
+/// Slices visible query-table columns into the pages they fit on, ignoring borders.
 pub(crate) fn paginate_query_table_columns<'a>(
     columns: &'a [QueryTableColumnV1],
     table_width_points: f64,
 ) -> Vec<Vec<&'a QueryTableColumnV1>> {
+    paginate_query_table_columns_fit(columns, table_width_points, ColumnFit::NONE)
+}
+
+/// Slices visible query-table columns into the pages they fit on, counting border space.
+pub(crate) fn paginate_query_table_columns_fit<'a>(
+    columns: &'a [QueryTableColumnV1],
+    table_width_points: f64,
+    fit: ColumnFit,
+) -> Vec<Vec<&'a QueryTableColumnV1>> {
+    let table_width_points = table_width_points - fit.fixed;
     let mut pages: Vec<Vec<&'a QueryTableColumnV1>> = Vec::new();
     let mut current_page: Vec<&'a QueryTableColumnV1> = Vec::new();
     let mut current_width = 0.0;
 
     for column in columns.iter().filter(|column| column.visible) {
-        let column_width = normalized_column_width(column);
+        let column_width = normalized_column_width(column) + fit.per_column;
         let would_overflow =
             !current_page.is_empty() && current_width + column_width > table_width_points;
 
@@ -210,8 +253,18 @@ pub(crate) fn query_table_page_count(
     columns: &[QueryTableColumnV1],
     table_width_points: f64,
 ) -> usize {
-    let page_count = paginate_query_table_columns(columns, table_width_points).len();
-    page_count.max(1)
+    query_table_page_count_fit(columns, table_width_points, ColumnFit::NONE)
+}
+
+/// Returns the number of horizontal pages, counting border space.
+pub(crate) fn query_table_page_count_fit(
+    columns: &[QueryTableColumnV1],
+    table_width_points: f64,
+    fit: ColumnFit,
+) -> usize {
+    paginate_query_table_columns_fit(columns, table_width_points, fit)
+        .len()
+        .max(1)
 }
 
 /// Returns the number of vertical pages a query table needs for the supplied height.
@@ -227,7 +280,18 @@ pub(crate) fn query_table_total_page_count(
     table_width_points: f64,
     table_height_points: f64,
 ) -> usize {
-    query_table_page_count(columns, table_width_points)
+    query_table_total_page_count_fit(columns, rows, table_width_points, table_height_points, ColumnFit::NONE)
+}
+
+/// Returns the total page count, counting border space.
+pub(crate) fn query_table_total_page_count_fit(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+    table_width_points: f64,
+    table_height_points: f64,
+    fit: ColumnFit,
+) -> usize {
+    query_table_page_count_fit(columns, table_width_points, fit)
         .saturating_mul(query_table_row_page_count(rows, table_height_points))
         .max(1)
 }
@@ -403,6 +467,20 @@ mod tests {
     }
 
     /// Confirms total page counts combine horizontal and vertical pagination.
+    #[test]
+    fn border_widths_count_toward_whether_columns_fit() {
+        let columns = vec![query_column("a", 100.0), query_column("b", 100.0)];
+        // Two 100pt columns exactly fill 200pt without borders.
+        assert_eq!(paginate_query_table_columns(&columns, 200.0).len(), 1);
+        // A 1pt line after each column pushes the second one to the next page.
+        let fit = ColumnFit { per_column: 1.0, fixed: 0.0 };
+        assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, fit).len(), 2);
+        // The outer border takes space once.
+        let outer = ColumnFit { per_column: 0.0, fixed: 2.0 };
+        assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, outer).len(), 2);
+        assert_eq!(paginate_query_table_columns_fit(&columns, 202.0, outer).len(), 1);
+    }
+
     #[test]
     fn query_table_total_page_count_combines_column_and_row_slices() {
         let columns = vec![query_column("a", 100.0), query_column("b", 100.0)];

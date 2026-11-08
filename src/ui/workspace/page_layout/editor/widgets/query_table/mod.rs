@@ -127,7 +127,11 @@ pub(crate) fn draw_query_table_widget(
     _pango_context: &gtk::pango::Context,
 ) {
     let rect = rect_to_points(&object.top_left_rect());
-    let slices = paginate_query_table_columns(&query_table.table.columns, rect.width);
+    let slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
+        &query_table.table.columns,
+        rect.width,
+        crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&query_table.table.borders),
+    );
     if slices.get(page_index).is_none() {
         return;
     }
@@ -157,10 +161,13 @@ pub(crate) fn page_continuation_count(objects: &[PageObjectV1], _page_width: f64
     let continuation_pages = objects
         .iter()
         .filter_map(|object| match &object.kind {
-            PageObjectKindV1::QueryTable(query_table) => Some(query_table_page_count(
-                &query_table.table.columns,
-                length_to_points(object.top_left_rect().width),
-            )),
+            PageObjectKindV1::QueryTable(query_table) => Some(
+                crate::ui::workspace::page_layout::common::query_table::query_table_page_count_fit(
+                    &query_table.table.columns,
+                    length_to_points(object.top_left_rect().width),
+                    crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&query_table.table.borders),
+                ),
+            ),
             _ => None,
         })
         .max()

@@ -2,7 +2,7 @@
 
 use crate::state::{PageObjectKindV1, PageObjectV1, QueryTableColumnV1, QueryTableFrameObjectV1};
 use crate::ui::workspace::page_layout::common::query_table::{
-    QUERY_TABLE_HEADER_HEIGHT_POINTS, paginate_query_table_columns,
+    QUERY_TABLE_HEADER_HEIGHT_POINTS,
 };
 use crate::ui::workspace::page_layout::editor::interaction::rect_to_points;
 
@@ -38,12 +38,15 @@ pub(crate) fn column_at(
     page_index: usize,
     page_x: f64,
 ) -> Option<ColumnHit> {
-    let slices = paginate_query_table_columns(&table.table.columns, object_width);
+    use crate::ui::workspace::page_layout::common::query_table::{ColumnFit, paginate_query_table_columns_fit};
+    let fit = ColumnFit::from_borders(&table.table.borders);
+    let slices = paginate_query_table_columns_fit(&table.table.columns, object_width, fit);
     let slice = slices.get(page_index)?;
-    let mut left = object_rect_x;
+    let usable = (object_width - fit.fixed).max(1.0);
+    let mut left = object_rect_x + fit.fixed / 2.0;
     let last = slice.len().checked_sub(1)?;
     for (position, column) in slice.iter().enumerate() {
-        let width = column.width.max(1.0).min(object_width.max(1.0));
+        let width = column.width.max(1.0).min(usable);
         let right = left + width;
         if page_x >= left && (page_x < right || position == last && page_x <= right) {
             let column_index = table
@@ -53,7 +56,7 @@ pub(crate) fn column_at(
                 .position(|candidate| std::ptr::eq(candidate, *column))?;
             return Some(ColumnHit { column_index, left, right });
         }
-        left = right;
+        left = right + fit.per_column;
     }
     None
 }

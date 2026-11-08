@@ -514,7 +514,9 @@ fn draw_query_table(
 ) {
     let rect = rect_points(&widget.bounds);
     let columns = &table.table.columns;
-    let column_slices = paginate_query_table_columns(columns, rect.width);
+    let fit = crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_borders(&table.table.borders);
+    let usable_width = (rect.width - fit.fixed).max(1.0);
+    let column_slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(columns, rect.width, fit);
     let column_page_count = column_slices.len().max(1);
     let row_page_count = query_result
         .map(|result| paginate_query_table_rows(&result.rows, rect.height).len())
@@ -542,9 +544,9 @@ fn draw_query_table(
     let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
     let borders = &table.table.borders;
 
-    let mut cursor_x = rect.x;
+    let mut cursor_x = rect.x + fit.fixed / 2.0;
     for column in page_columns {
-        let width = column.width.max(1.0).min(rect.width.max(1.0));
+        let width = column.width.max(1.0).min(usable_width);
         let cell = PointRect {
             x: cursor_x,
             y: rect.y,
@@ -565,9 +567,9 @@ fn draw_query_table(
                 ..cell
             },
         );
-        cursor_x += width;
+        cursor_x += width + fit.per_column;
     }
-    let table_right = cursor_x;
+    let table_right = cursor_x - fit.per_column + fit.fixed / 2.0;
     if let Some(stroke) = &borders.header_body {
         draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, stroke);
     }
@@ -589,11 +591,11 @@ fn draw_query_table(
 
     let mut row_top = rect.y + header_height;
     for row in &page_rows {
-        let mut cell_x = rect.x;
+        let mut cell_x = rect.x + fit.fixed / 2.0;
         for (column, (appearance, layout, color, visible_index)) in
             page_columns.iter().zip(body_columns.iter())
         {
-            let width = column.width.max(1.0).min(rect.width.max(1.0));
+            let width = column.width.max(1.0).min(usable_width);
             let cell = PointRect {
                 x: cell_x,
                 y: row_top,
@@ -612,7 +614,7 @@ fn draw_query_table(
                     ..cell
                 },
             );
-            cell_x += width;
+            cell_x += width + fit.per_column;
         }
         row_top += row_height;
         if let Some(stroke) = &borders.between_rows {
@@ -621,10 +623,10 @@ fn draw_query_table(
     }
     let table_bottom = row_top;
     if let Some(stroke) = &borders.between_columns {
-        let mut edge = rect.x;
+        let mut edge = rect.x + fit.fixed / 2.0;
         for column in page_columns.iter().take(page_columns.len().saturating_sub(1)) {
-            edge += column.width.max(1.0).min(rect.width.max(1.0));
-            draw_vertical_rule(cr, edge, rect.y, table_bottom, stroke);
+            edge += column.width.max(1.0).min(usable_width) + fit.per_column;
+            draw_vertical_rule(cr, edge - fit.per_column / 2.0, rect.y, table_bottom, stroke);
         }
     }
     if let Some(stroke) = &borders.outer {
