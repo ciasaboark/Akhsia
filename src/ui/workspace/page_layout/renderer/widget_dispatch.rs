@@ -1138,7 +1138,7 @@ row_number:  0,
                 TextRunV1::Literal {
                     value: " page ".to_string(),
                 },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default() },
                 TextRunV1::Literal {
                     value: " on ".to_string(),
                 },

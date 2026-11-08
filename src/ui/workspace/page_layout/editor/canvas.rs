@@ -115,14 +115,11 @@ pub(crate) fn draw_page_objects(
             context,
             object,
             1,
-            // The editor shows one row, so its pages are 1, or 1A, 1B, ... when the table continues.
+            // The editor shows one row; continuation pages of a wide table add column letters A, B, ...
             Some(&if page_count > 1 {
-                format!(
-                    "1{}",
-                    crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_index)
-                )
+                crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_index)
             } else {
-                "1".to_string()
+                String::new()
             }),
             report_title,
         ) {

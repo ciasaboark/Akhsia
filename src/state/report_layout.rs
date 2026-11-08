@@ -1055,7 +1055,68 @@ pub(crate) enum TextRunV1 {
     /// Generated report creation or execution date value.
     GeneratedDate { format: Option<String> },
     /// Generated page number value.
-    PageNumber,
+    PageNumber {
+        /// How the number is written.
+        #[serde(default)]
+        format: PageNumberFormatV1,
+    },
+}
+
+/// How a page number is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PageNumberFormatV1 {
+    /// 1, 2, 3.
+    #[default]
+    Decimal,
+    /// i, ii, iii.
+    RomanLower,
+    /// I, II, III.
+    RomanUpper,
+}
+
+impl PageNumberFormatV1 {
+    /// Every format, in the order the UI lists them.
+    pub(crate) const ALL: [Self; 3] = [Self::Decimal, Self::RomanLower, Self::RomanUpper];
+
+    /// Returns the label shown in the format drop-down.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Decimal => "Numbers (1, 2, 3)",
+            Self::RomanLower => "Roman, lowercase (i, ii, iii)",
+            Self::RomanUpper => "Roman, uppercase (I, II, III)",
+        }
+    }
+
+    /// Writes a one-based number in this format; numbers Roman cannot show stay decimal.
+    pub(crate) fn format(self, number: usize) -> String {
+        match self {
+            Self::Decimal => number.to_string(),
+            Self::RomanUpper => roman_numeral(number).unwrap_or_else(|| number.to_string()),
+            Self::RomanLower => roman_numeral(number)
+                .map(|text| text.to_lowercase())
+                .unwrap_or_else(|| number.to_string()),
+        }
+    }
+}
+
+/// Converts 1..=3999 to an uppercase Roman numeral.
+fn roman_numeral(mut number: usize) -> Option<String> {
+    if number == 0 || number > 3999 {
+        return None;
+    }
+    const PARTS: [(usize, &str); 13] = [
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    let mut text = String::new();
+    for (value, symbol) in PARTS {
+        while number >= value {
+            text.push_str(symbol);
+            number -= value;
+        }
+    }
+    Some(text)
 }
 
 /// Runtime values used to render generated text runs into plain text.
@@ -1066,7 +1127,7 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) generated_date: String,
     /// One-based page number available to page number runs.
     pub(crate) page_number: usize,
-    /// Grid label such as `3` or `3B`; replaces the number when present.
+    /// Column letters such as `B`, appended to the number when a row has several pages.
     pub(crate) page_label: Option<String>,
 }
 
@@ -1077,10 +1138,11 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber => context
-                .page_label
-                .clone()
-                .unwrap_or_else(|| context.page_number.to_string()),
+            Self::PageNumber { format } => format!(
+                "{}{}",
+                format.format(context.page_number),
+                context.page_label.as_deref().unwrap_or("")
+            ),
         }
     }
 }
@@ -1105,6 +1167,45 @@ pub(crate) struct TextFrameObjectV1 {
 }
 
 impl TextFrameObjectV1 {
+    /// Creates a page number frame: prefix, the number, then suffix.
+    pub(crate) fn page_number(prefix: &str, suffix: &str, format: PageNumberFormatV1) -> Self {
+        let mut runs = Vec::new();
+        if !prefix.is_empty() {
+            runs.push(TextRunV1::Literal { value: prefix.to_string() });
+        }
+        runs.push(TextRunV1::PageNumber { format });
+        if !suffix.is_empty() {
+            runs.push(TextRunV1::Literal { value: suffix.to_string() });
+        }
+        Self {
+            runs,
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Returns (prefix, format, suffix) when this frame is a page number widget.
+    pub(crate) fn page_number_parts(&self) -> Option<(String, PageNumberFormatV1, String)> {
+        let position = self
+            .runs
+            .iter()
+            .position(|run| matches!(run, TextRunV1::PageNumber { .. }))?;
+        let TextRunV1::PageNumber { format } = self.runs[position] else {
+            return None;
+        };
+        let literal = |runs: &[TextRunV1]| {
+            runs.iter()
+                .map(|run| match run {
+                    TextRunV1::Literal { value } => value.clone(),
+                    _ => String::new(),
+                })
+                .collect::<String>()
+        };
+        Some((literal(&self.runs[..position]), format, literal(&self.runs[position + 1..])))
+    }
+
     /// Creates a text frame containing one literal text run.
     pub(crate) fn literal(value: String) -> Self {
         Self {
@@ -1688,6 +1789,39 @@ mod tests {
     };
     use crate::app_settings::TableTextStylePreference;
 
+    #[test]
+    fn page_number_formats_and_widget_parts() {
+        use super::PageNumberFormatV1 as F;
+        assert_eq!(F::Decimal.format(7), "7");
+        assert_eq!(F::RomanUpper.format(1994), "MCMXCIV");
+        assert_eq!(F::RomanLower.format(4), "iv");
+        // Roman cannot show zero or huge numbers, so they stay decimal.
+        assert_eq!(F::RomanUpper.format(0), "0");
+        assert_eq!(F::RomanUpper.format(4000), "4000");
+        let frame = TextFrameObjectV1::page_number("Page ", " of N", F::RomanLower);
+        assert_eq!(
+            frame.page_number_parts(),
+            Some(("Page ".to_string(), F::RomanLower, " of N".to_string()))
+        );
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 3,
+            page_label: Some("B".to_string()),
+        };
+        let text: String = frame.runs.iter().map(|run| run.render_plain_text(&context)).collect();
+        assert_eq!(text, "Page iiiB of N");
+        // Frames without a page number run are plain text.
+        assert!(TextFrameObjectV1::literal("hi".into()).page_number_parts().is_none());
+    }
+
+    /// Older files stored the page number run without a format.
+    #[test]
+    fn page_number_runs_without_a_format_load_as_decimal() {
+        let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number"}"#).unwrap();
+        assert_eq!(run, TextRunV1::PageNumber { format: Default::default() });
+    }
+
     /// Files saved before formats, borders and per-page-set setup existed still load with defaults.
     #[test]
     fn older_query_table_json_loads_with_default_format_and_borders() {
@@ -2192,7 +2326,7 @@ page_label: None,
             (TextRunV1::GeneratedDate { format: None }).render_plain_text(&context),
             "2026-05-30"
         );
-        assert_eq!(TextRunV1::PageNumber.render_plain_text(&context), "7");
+        assert_eq!(TextRunV1::PageNumber { format: Default::default() }.render_plain_text(&context), "7");
     }
 
     /// Confirms a text frame concatenates literal and generated runs without separators.
@@ -2209,7 +2343,7 @@ page_label: None,
                 TextRunV1::Literal {
                     value: "Page ".to_string(),
                 },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default() },
                 TextRunV1::Literal {
                     value: " of report ".to_string(),
                 },

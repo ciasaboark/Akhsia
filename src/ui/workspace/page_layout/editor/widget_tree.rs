@@ -16,6 +16,8 @@ use crate::ui::workspace::page_layout::editor::selection::{SelectionState, Selec
 pub(crate) enum PageWidgetCreationKindV1 {
     /// Creates a blank literal text frame.
     Text,
+    /// Creates a page number widget.
+    PageNumber,
     /// Creates a current-date widget.
     CurrentDate,
     /// Creates a line widget.
@@ -33,6 +35,7 @@ impl PageWidgetCreationKindV1 {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Text => "Text",
+            Self::PageNumber => "Page Number",
             Self::CurrentDate => "Current Date",
             Self::Line => "Line",
             Self::Image => "Image",
@@ -42,9 +45,10 @@ impl PageWidgetCreationKindV1 {
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 6] {
+    pub(crate) fn all() -> [Self; 7] {
         [
             Self::Text,
+            Self::PageNumber,
             Self::CurrentDate,
             Self::Line,
             Self::Image,
@@ -425,7 +429,7 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
         }
         [TextRunV1::GeneratedDate { .. }] => "Text".to_string(),
         [TextRunV1::ReportTitle] => "Text".to_string(),
-        [TextRunV1::PageNumber] => "Page Number".to_string(),
+        _ if text_frame.page_number_parts().is_some() => "Page Number".to_string(),
         _ => "Text".to_string(),
     }
 }
@@ -853,6 +857,7 @@ mod tests {
             labels,
             vec![
                 "Text",
+                "Page Number",
                 "Current Date",
                 "Line",
                 "Image",

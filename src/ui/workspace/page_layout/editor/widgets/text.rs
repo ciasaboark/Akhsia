@@ -94,7 +94,7 @@ pub(crate) fn editable_text_value(text_frame: &TextFrameObjectV1) -> String {
             TextRunV1::Literal { value } => value.clone(),
             TextRunV1::ReportTitle => "Report Title".to_string(),
             TextRunV1::GeneratedDate { .. } => "Generated Date".to_string(),
-            TextRunV1::PageNumber => "Page Number".to_string(),
+            TextRunV1::PageNumber { .. } => "Page Number".to_string(),
         })
         .collect()
 }
@@ -136,7 +136,11 @@ pub(crate) fn build_text_frame_inspector(
     root.set_margin_end(14);
     scroller.set_child(Some(&root));
 
-    let title = gtk::Label::new(Some("Text Frame"));
+    let title = gtk::Label::new(Some(if text_frame.page_number_parts().is_some() {
+        "Page Number"
+    } else {
+        "Text Frame"
+    }));
     title.add_css_class("heading");
     title.set_xalign(0.0);
     root.append(&title);
@@ -163,7 +167,20 @@ pub(crate) fn build_text_frame_inspector(
         },
     ));
 
-    if let Some(format) = generated_date_format(&text_frame) {
+    if let Some((prefix, number_format, suffix)) = text_frame.page_number_parts() {
+        append_page_number_controls(
+            &root,
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            prefix,
+            number_format,
+            suffix,
+            canvas.clone(),
+        );
+    } else if let Some(format) = generated_date_format(&text_frame) {
         append_date_format_controls(
             &root,
             objects.clone(),
@@ -264,6 +281,83 @@ fn append_literal_text_controls(
         canvas.queue_draw();
     });
     root.append(&entry);
+}
+
+/// Appends the prefix, suffix and numbering style controls of a page number widget.
+fn append_page_number_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    prefix: String,
+    number_format: crate::state::PageNumberFormatV1,
+    suffix: String,
+    canvas: gtk::DrawingArea,
+) {
+    use crate::state::PageNumberFormatV1;
+    let current = Rc::new(RefCell::new((prefix.clone(), number_format, suffix.clone())));
+    let prefix_entry = gtk::Entry::new();
+    prefix_entry.set_text(&prefix);
+    prefix_entry.set_placeholder_text(Some("Text before the number"));
+    let suffix_entry = gtk::Entry::new();
+    suffix_entry.set_text(&suffix);
+    suffix_entry.set_placeholder_text(Some("Text after the number"));
+    let labels: Vec<&str> = PageNumberFormatV1::ALL.iter().map(|format| format.label()).collect();
+    let format_drop = gtk::DropDown::from_strings(&labels);
+    format_drop.set_selected(
+        PageNumberFormatV1::ALL
+            .iter()
+            .position(|format| *format == number_format)
+            .unwrap_or(0) as u32,
+    );
+
+    // Any control rebuilds the runs from the three current values, keeping the text style.
+    let apply = Rc::new({
+        let current = current.clone();
+        move || {
+            let (prefix, format, suffix) = current.borrow().clone();
+            update_text_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| frame.runs = TextFrameObjectV1::page_number(&prefix, &suffix, format).runs,
+            );
+            canvas.queue_draw();
+        }
+    });
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        prefix_entry.connect_changed(move |entry| {
+            current.borrow_mut().0 = entry.text().to_string();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        suffix_entry.connect_changed(move |entry| {
+            current.borrow_mut().2 = entry.text().to_string();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        format_drop.connect_selected_notify(move |drop| {
+            if let Some(format) = PageNumberFormatV1::ALL.get(drop.selected() as usize) {
+                current.borrow_mut().1 = *format;
+                apply();
+            }
+        });
+    }
+    root.append(&field_label("Text Before"));
+    root.append(&prefix_entry);
+    root.append(&field_label("Number Style"));
+    root.append(&format_drop);
+    root.append(&field_label("Text After"));
+    root.append(&suffix_entry);
 }
 
 /// Appends date format controls for generated date frames.
@@ -647,7 +741,7 @@ mod tests {
                 },
                 TextRunV1::ReportTitle,
                 TextRunV1::GeneratedDate { format: None },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default() },
             ],
             ..TextFrameObjectV1::literal(String::new())
         };

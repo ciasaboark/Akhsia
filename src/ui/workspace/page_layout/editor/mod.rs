@@ -1207,6 +1207,12 @@ fn create_new_page_widget(
             LengthV1::points(180.0),
             LengthV1::points(36.0),
         ),
+        PageWidgetCreationKindV1::PageNumber => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points((page_height - 36.0 - 24.0).max(36.0)),
+            LengthV1::points((page_width - 72.0).max(72.0)),
+            LengthV1::points(24.0),
+        ),
         PageWidgetCreationKindV1::CurrentDate => RectV1::new(
             LengthV1::points(396.0),
             LengthV1::points(24.0),
@@ -1239,6 +1245,13 @@ fn create_new_page_widget(
         PageWidgetCreationKindV1::Text => {
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::new()))
         }
+        PageWidgetCreationKindV1::PageNumber => PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+            style: crate::state::TextStyleV1 {
+                alignment: crate::state::TextAlignmentV1::Center,
+                ..crate::state::TextStyleV1::default()
+            },
+            ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::Decimal)
+        }),
         PageWidgetCreationKindV1::CurrentDate => PageObjectKindV1::CurrentDate(
             CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string())),
         ),

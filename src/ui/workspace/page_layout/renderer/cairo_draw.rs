@@ -805,7 +805,9 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
         .unwrap_or(page.page_index)
         + 1;
     let page_number = if page.row_number > 0 { page.row_number } else { positional };
-    let page_label = (!page.number_label.is_empty()).then_some(page.number_label.as_str());
+    // Only the column letters (the `B` of `3B`) are appended to the formatted row number.
+    let letters = page.number_label.trim_start_matches(|c: char| c.is_ascii_digit());
+    let page_label = (!letters.is_empty()).then_some(letters);
 
     let _ = cr.save();
     let background = page
