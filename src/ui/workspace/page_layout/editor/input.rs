@@ -212,10 +212,52 @@ fn install_primary_object_drag(
         let objects = objects.clone();
         let drag_state = drag_state.clone();
         let column_drag = column_drag.clone();
+        let escape_installed = Rc::new(Cell::new(false));
+        let area_for_escape = area.clone();
+        let objects_for_escape = objects.clone();
         drag.connect_drag_begin(move |gesture, x, y| {
             column_drag.replace(None);
             if let Some(widget) = gesture.widget() {
                 let _ = widget.grab_focus();
+                // Escape cancels a column drag. It is caught at the window in the capture phase,
+                // because other handlers on the canvas or window would otherwise take the key.
+                if !escape_installed.get()
+                    && let Some(root) = widget.root()
+                {
+                    escape_installed.set(true);
+                    let keys = gtk::EventControllerKey::new();
+                    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+                    let column_drag = column_drag.clone();
+                    let state = state.clone();
+                    let area = area_for_escape.clone();
+                    let objects_for_escape = objects_for_escape.clone();
+                    keys.connect_key_pressed(move |_, key, _, _| {
+                        if key == gtk::gdk::Key::Escape && column_drag.borrow().is_some() {
+                            if let Some(active) = column_drag.replace(None)
+                                && let Some(resize) = active.resize
+                            {
+                                // Put back the width the live resize changed.
+                                let index = active.source_index;
+                                crate::ui::workspace::page_layout::editor::widgets::query_table::child::update_query_table_frame_without_recording(
+                                    &objects_for_escape,
+                                    &active.object_id,
+                                    |table| {
+                                        if let Some(column) = table.table.columns.get_mut(index) {
+                                            column.width = resize.original_width;
+                                        }
+                                    },
+                                );
+                            }
+                            state.borrow_mut().column_drop = None;
+                            area.queue_draw();
+                            return gtk::glib::Propagation::Stop;
+                        }
+                        gtk::glib::Propagation::Proceed
+                    });
+                    if let Some(window) = root.dynamic_cast_ref::<gtk::Widget>() {
+                        window.add_controller(keys);
+                    }
+                }
             }
             state.borrow_mut().drag_snap_point = None;
             let viewport = state.borrow();
@@ -454,23 +496,6 @@ fn install_primary_object_drag(
         });
     }
 
-    // Escape cancels a column drag in progress.
-    {
-        let keys = gtk::EventControllerKey::new();
-        let column_drag = column_drag.clone();
-        let state = state.clone();
-        let area_for_escape = area.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape && column_drag.borrow().is_some() {
-                column_drag.replace(None);
-                state.borrow_mut().column_drop = None;
-                area_for_escape.queue_draw();
-                return gtk::glib::Propagation::Stop;
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        area.add_controller(keys);
-    }
     area.add_controller(drag);
 }
 
