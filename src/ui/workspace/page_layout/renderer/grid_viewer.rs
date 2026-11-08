@@ -207,6 +207,8 @@ struct Viewer {
     status_label: gtk::Label,
     selector: gtk::DropDown,
     suppress_scroll_sync: Cell<bool>,
+    /// Set while the page-set drop-down is rebuilt, so its change signal is ignored.
+    updating_selector: Cell<bool>,
 }
 
 impl Viewer {
@@ -569,8 +571,11 @@ impl Viewer {
             })
             .collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        // Replacing the model resets the selection and would re-enter show_page_set.
+        self.updating_selector.set(true);
         self.selector.set_model(Some(&gtk::StringList::new(&refs)));
         self.selector.set_selected(active_index as u32);
+        self.updating_selector.set(false);
     }
 }
 
@@ -1058,6 +1063,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         status_label,
         selector: selector.clone(),
         suppress_scroll_sync: Cell::new(false),
+        updating_selector: Cell::new(false),
     });
 
     {
@@ -1103,6 +1109,9 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     {
         let viewer = viewer.clone();
         selector.connect_selected_notify(move |selector| {
+            if viewer.updating_selector.get() {
+                return;
+            }
             let index = selector.selected() as usize;
             if index < viewer.config.page_sets.borrow().len() && viewer.state.borrow().active_index != index {
                 viewer.show_page_set(index);
