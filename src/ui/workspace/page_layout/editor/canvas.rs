@@ -108,12 +108,13 @@ pub(crate) fn draw_page_objects(
 ) {
     for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = object.top_left_rect();
-        if let PageObjectKindV1::TextFrame(text_frame) = &object.kind {
-            draw_text_frame(context, &rect, text_frame, report_title, pango_context);
-        } else if let PageObjectKindV1::CurrentDate(current_date) = &object.kind {
-            draw_current_date(context, &rect, current_date, pango_context);
-        } else if let PageObjectKindV1::Watermark(watermark) = &object.kind {
-            draw_watermark(context, &rect, watermark, pango_context);
+        if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
+            context,
+            object,
+            page_index + 1,
+            report_title,
+        ) {
+            // Drawn by the shared renderer, so it matches the preview and PDF.
         } else if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
             draw_image_frame(context, &rect, image_frame, attachments, report_file_path);
         }

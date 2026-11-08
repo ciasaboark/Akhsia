@@ -684,6 +684,41 @@ fn draw_vertical_rule(cr: &cairo::Context, x: f64, y1: f64, y2: f64, stroke: &St
     let _ = cr.restore();
 }
 
+/// Draws a text, date, watermark or line object with the same code the preview and PDF use.
+///
+/// Returns false for kinds the editor still draws itself (images and tables).
+pub(crate) fn draw_simple_object_for_editor(
+    cr: &cairo::Context,
+    object: &crate::state::PageObjectV1,
+    page_number: usize,
+    report_title: &str,
+) -> bool {
+    let context = text_context(cr);
+    let bounds = object.top_left_rect();
+    let _ = cr.save();
+    let drawn = match &object.kind {
+        PageObjectKindV1::TextFrame(frame) => {
+            draw_text_frame(cr, &context, frame, &bounds, page_number, report_title);
+            true
+        }
+        PageObjectKindV1::CurrentDate(date) => {
+            draw_current_date(cr, &context, date, &bounds);
+            true
+        }
+        PageObjectKindV1::Watermark(watermark) => {
+            draw_watermark(cr, &context, watermark, &bounds);
+            true
+        }
+        PageObjectKindV1::Line(line) => {
+            draw_line(cr, line);
+            true
+        }
+        _ => false,
+    };
+    let _ = cr.restore();
+    drawn
+}
+
 /// Draws one page of a render plan onto a cairo context whose units are points.
 pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &PageRenderPageV1) {
     let (page_width, page_height) = page_size_points(&page.page_setup);
