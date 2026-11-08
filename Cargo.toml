@@ -37,6 +37,7 @@ showfile = { version = "0.1.1", default-features = false, features = ["gio"] }
 sqlparser = "0.62"
 sourceview5 = "0.10"
 pangocairo = "0.21"
+cairo-rs = { version = "0.21", features = ["pdf"] }
 
 [build-dependencies]
 serde_json = "1"

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use crate::image_support::{
     decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
@@ -9,7 +8,6 @@ use crate::state::{
     PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
     TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
 use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
@@ -23,7 +21,7 @@ use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
 use crate::ui::workspace::page_layout::renderer::page_renderer::render_page_layout_target;
-use crate::ui::workspace::page_layout::renderer::pdf::render_page_result_to_pdf_bytes;
+use crate::ui::workspace::page_layout::renderer::cairo_draw::{PageBitmapV1, render_page_bitmap};
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
@@ -39,6 +37,8 @@ use uuid::Uuid;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
+/// Thumbnails are rasterized at twice their logical width so they stay sharp on HiDPI displays.
+const THUMBNAIL_RENDER_SCALE: f64 = 2.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
 
 /// Snapshot of one browser tile render request.
@@ -73,15 +73,7 @@ pub(crate) struct PageThumbnailRenderRequestV1 {
 }
 
 /// Rasterized thumbnail image produced by the async renderer.
-#[derive(Clone, Debug)]
-pub(crate) struct ThumbnailBitmapV1 {
-    /// Pixel width of the image.
-    pub(crate) width: i32,
-    /// Pixel height of the image.
-    pub(crate) height: i32,
-    /// Raw RGBA bytes in row-major order.
-    pub(crate) rgba: Vec<u8>,
-}
+pub(crate) type ThumbnailBitmapV1 = PageBitmapV1;
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
 pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
@@ -205,63 +197,70 @@ fn legacy_current_date_text_for_gtk(format: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Converts one shared render result into a rasterized thumbnail bitmap.
-pub(crate) fn render_page_result_to_thumbnail_bitmap(
-    result: &PageRenderResultV1,
+/// Renders one browser page tile into a rasterized thumbnail bitmap.
+///
+/// This runs on a worker thread and never touches GTK widgets.
+pub(crate) fn render_page_thumbnail_bitmap(
+    request: &PageThumbnailRenderRequestV1,
 ) -> Result<ThumbnailBitmapV1, String> {
-    let pango_context = pango::Context::new();
-    let pdf_bytes = render_page_result_to_pdf_bytes(result, &pango_context)
-        .map_err(|error| format!("{error:?}"))?;
-    let pdfium =
-        Pdfium::new(Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?);
-    let document = pdfium
-        .load_pdf_from_byte_vec(pdf_bytes, None)
-        .map_err(|error| format!("{error:?}"))?;
-    let page = document
-        .pages()
-        .get(0)
-        .map_err(|error| format!("{error:?}"))?;
-    let image = page
-        .render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
-                .set_maximum_height(1024),
-        )
-        .map_err(|error| format!("{error:?}"))?
-        .as_image();
-    let rgba = image.to_rgba8();
+    let query_results = [request.query_result.as_ref()];
+    let plan = derive_page_render_plan(
+        request.report_title.as_str(),
+        std::slice::from_ref(&request.query_name),
+        &request.page_layout,
+        &request.assets,
+        &request.attachments,
+        request.report_file_path.as_deref(),
+        &query_results,
+    )
+    .map_err(|error| error.to_string())?;
 
-    Ok(ThumbnailBitmapV1 {
-        width: rgba.width() as i32,
-        height: rgba.height() as i32,
-        rgba: rgba.into_raw(),
-    })
+    render_page_bitmap(
+        &plan,
+        request.page_index,
+        THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE,
+    )
 }
 
 /// Converts rasterized thumbnail data into a GTK widget.
 pub(crate) fn thumbnail_bitmap_to_widget(bitmap: ThumbnailBitmapV1) -> gtk::Widget {
-    let width = bitmap.width;
-    let height = bitmap.height;
-    let stride = width.saturating_mul(4);
-    let bytes = gtk::glib::Bytes::from_owned(bitmap.rgba);
-    let texture = gtk::gdk::MemoryTexture::new(
-        width,
-        height,
-        gtk::gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        stride as usize,
-    );
-
-    let picture = gtk::Picture::for_paintable(&texture);
-    picture.add_css_class("page-layout-thumbnail");
-    picture.set_can_shrink(false);
-    picture.set_width_request(width);
-    picture.set_height_request(height);
-
+    let area = bitmap_to_drawing_area(bitmap);
     let frame = gtk::Frame::new(None);
     frame.add_css_class("page-layout-thumbnail-frame");
-    frame.set_child(Some(&picture));
+    frame.set_child(Some(&area));
     frame.upcast()
+}
+
+/// Wraps a rasterized page in a drawing area sized at its logical (non-HiDPI) dimensions.
+fn bitmap_to_drawing_area(bitmap: ThumbnailBitmapV1) -> gtk::DrawingArea {
+    let logical_width = (f64::from(bitmap.width) / THUMBNAIL_RENDER_SCALE).round() as i32;
+    let logical_height = (f64::from(bitmap.height) / THUMBNAIL_RENDER_SCALE).round() as i32;
+    let surface = gtk::cairo::ImageSurface::create_for_data(
+        bitmap.pixels,
+        gtk::cairo::Format::ARgb32,
+        bitmap.width,
+        bitmap.height,
+        bitmap.stride as i32,
+    )
+    .ok();
+    if let Some(surface) = &surface {
+        surface.set_device_scale(THUMBNAIL_RENDER_SCALE, THUMBNAIL_RENDER_SCALE);
+    }
+
+    let area = gtk::DrawingArea::new();
+    area.add_css_class("page-layout-thumbnail");
+    area.set_content_width(logical_width);
+    area.set_content_height(logical_height);
+    area.set_halign(gtk::Align::Center);
+    area.set_valign(gtk::Align::Center);
+    area.set_draw_func(move |_, context, _, _| {
+        if let Some(surface) = &surface
+            && context.set_source_surface(surface, 0.0, 0.0).is_ok()
+        {
+            let _ = context.paint();
+        }
+    });
+    area
 }
 
 /// Builds a preview widget from one shared render result.
@@ -310,42 +309,8 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
         &query_results,
     )
     .ok()?;
-    let pango_context = pango::Context::new();
-    let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).ok()?;
-    let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
-    let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
-    let page = document.pages().get(0).ok()?;
-    let image = page
-        .render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
-                .set_maximum_height(1024),
-        )
-        .ok()?
-        .as_image();
-    let rgba = image.to_rgba8();
-    let width = rgba.width() as i32;
-    let height = rgba.height() as i32;
-    let stride = width.saturating_mul(4);
-    let bytes = gtk::glib::Bytes::from_owned(rgba.into_raw());
-    let texture = gtk::gdk::MemoryTexture::new(
-        width,
-        height,
-        gtk::gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        stride as usize,
-    );
-
-    let picture = gtk::Picture::for_paintable(&texture);
-    picture.add_css_class("page-layout-thumbnail");
-    picture.set_can_shrink(false);
-    picture.set_width_request(width);
-    picture.set_height_request(height);
-
-    let frame = gtk::Frame::new(None);
-    frame.add_css_class("page-layout-thumbnail-frame");
-    frame.set_child(Some(&picture));
-    Some(frame.upcast())
+    let bitmap = render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE).ok()?;
+    Some(thumbnail_bitmap_to_widget(bitmap))
 }
 
 /// Builds the fallback Cairo thumbnail when PDF rendering is unavailable.

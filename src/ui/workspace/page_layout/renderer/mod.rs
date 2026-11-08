@@ -1,5 +1,6 @@
 //! Renderer helpers for the page-layout subsystem.
 
+pub(crate) mod cairo_draw;
 pub(crate) mod page_renderer;
 pub(crate) mod pdf;
 pub(crate) mod preview;

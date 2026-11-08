@@ -1,0 +1,780 @@
+//! Cairo drawing for page-layout pages.
+//!
+//! One drawing path serves PDF export, on-screen previews, thumbnails, and
+//! printing so every output shows the same fonts, colors, and pagination.
+
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
+
+use relm4::gtk::cairo;
+use relm4::gtk::pango;
+
+use crate::app_settings::TableTextStylePreference;
+use crate::image_support::{fit_image_to_frame, resolve_image_source};
+use crate::state::{
+    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageObjectKindV1, QueryResult,
+    QueryTableColumnV1, QueryTableFrameObjectV1, RectV1, StrokeDashV1, StrokeV1, TextAlignmentV1,
+    TextFrameObjectV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
+};
+use crate::ui::workspace::page_layout::common::query_table::{
+    QUERY_TABLE_HEADER_HEIGHT_POINTS, QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns,
+    paginate_query_table_rows, query_table_rows_for_page_slice,
+};
+use crate::ui::workspace::page_layout::common::text_layout::{
+    PangoTextLayoutSpec, build_pango_text_layout, pango_text_vertical_offset,
+};
+use crate::ui::workspace::page_layout::common::watermark::{
+    watermark_repeat_step, watermark_tile_positions,
+};
+use crate::ui::workspace::page_layout::renderer::pdf::{
+    PdfExportError, current_date_text, current_generated_date_text, page_size_points,
+};
+use crate::ui::workspace::page_layout::renderer::render_plan::{
+    PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
+};
+
+/// Horizontal padding inside table cells in page points.
+const TABLE_CELL_PADDING_POINTS: f64 = 4.0;
+/// Default body text size for table cells in points.
+const DEFAULT_TABLE_FONT_SIZE_POINTS: f64 = 10.0;
+/// Default table text color.
+const DEFAULT_TABLE_TEXT_COLOR: &str = "#111111";
+/// Default header fill used when no custom header style is enabled.
+const DEFAULT_TABLE_HEADER_FILL: &str = "#eef2f8";
+
+/// A rasterized page ready to upload as a GTK texture.
+#[derive(Clone, Debug)]
+pub(crate) struct PageBitmapV1 {
+    /// Pixel width of the bitmap.
+    pub(crate) width: i32,
+    /// Pixel height of the bitmap.
+    pub(crate) height: i32,
+    /// Row stride in bytes.
+    pub(crate) stride: usize,
+    /// Premultiplied native-endian ARGB32 pixel data.
+    pub(crate) pixels: Vec<u8>,
+}
+
+/// An RGBA color with channels in the range 0.0..=1.0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgba(f64, f64, f64, f64);
+
+/// Parses `#rrggbb` or `#rrggbbaa` into a color.
+fn parse_color(value: &str) -> Option<Rgba> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    let channel = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&hex[range], 16)
+            .ok()
+            .map(|value| f64::from(value) / 255.0)
+    };
+    Some(Rgba(
+        channel(0..2)?,
+        channel(2..4)?,
+        channel(4..6)?,
+        if hex.len() == 8 { channel(6..8)? } else { 1.0 },
+    ))
+}
+
+/// Sets the cairo source color.
+fn set_color(cr: &cairo::Context, color: Rgba) {
+    cr.set_source_rgba(color.0, color.1, color.2, color.3);
+}
+
+/// Resolved rectangle in page points with a top-left origin.
+#[derive(Clone, Copy, Debug)]
+struct PointRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Converts a stored page rectangle into points.
+fn rect_points(bounds: &RectV1) -> PointRect {
+    PointRect {
+        x: length_to_points(bounds.x),
+        y: length_to_points(bounds.y),
+        width: length_to_points(bounds.width),
+        height: length_to_points(bounds.height),
+    }
+}
+
+/// Creates a Pango context whose point sizes map one-to-one onto cairo user units.
+fn text_context(cr: &cairo::Context) -> pango::Context {
+    let context = pangocairo::functions::create_context(cr);
+    pangocairo::functions::context_set_resolution(&context, 72.0);
+    context
+}
+
+/// Returns the logical height of a layout in points.
+fn layout_height_points(layout: &pango::Layout) -> f64 {
+    let (_, logical) = layout.extents();
+    f64::from(logical.height()) / f64::from(pango::SCALE)
+}
+
+/// Applies a stroke style to the cairo context.
+fn apply_stroke(cr: &cairo::Context, stroke: &StrokeV1) -> bool {
+    let Some(mut color) = parse_color(&stroke.color) else {
+        return false;
+    };
+    color.3 *= f64::from(stroke.alpha) / 255.0;
+    set_color(cr, color);
+    let width = length_to_points(stroke.width).max(0.25);
+    cr.set_line_width(width);
+    match stroke.dash {
+        StrokeDashV1::Solid => cr.set_dash(&[], 0.0),
+        StrokeDashV1::Dashed => cr.set_dash(&[width * 4.0, width * 3.0], 0.0),
+        StrokeDashV1::Dotted => {
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_dash(&[0.1, width * 2.0], 0.0);
+        }
+    }
+    true
+}
+
+/// Fills a rectangle with an optional color string.
+fn fill_rect(cr: &cairo::Context, rect: PointRect, color: Option<&str>) {
+    let Some(color) = color.and_then(parse_color) else {
+        return;
+    };
+    set_color(cr, color);
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    let _ = cr.fill();
+}
+
+/// Strokes the border of a rectangle, inset so the full line width stays inside it.
+fn stroke_rect(cr: &cairo::Context, rect: PointRect, stroke: &StrokeV1) {
+    let _ = cr.save();
+    if apply_stroke(cr, stroke) {
+        let half = length_to_points(stroke.width).max(0.25) / 2.0;
+        cr.rectangle(
+            rect.x + half,
+            rect.y + half,
+            (rect.width - half * 2.0).max(0.0),
+            (rect.height - half * 2.0).max(0.0),
+        );
+        let _ = cr.stroke();
+    }
+    let _ = cr.restore();
+}
+
+/// Draws text inside a rectangle with clipping and vertical centering.
+fn draw_text_in_rect(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    text: &str,
+    style: &TextStyleV1,
+    rect: PointRect,
+) {
+    if text.is_empty() || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let layout = build_pango_text_layout(
+        context,
+        &PangoTextLayoutSpec {
+            text: text.to_string(),
+            width_points: rect.width,
+            font_family: Some(style.font_family.clone()),
+            font_size_pt: length_to_points(style.font_size).max(1.0),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            alignment: style.alignment,
+            wrap: true,
+            ellipsize: pango::EllipsizeMode::None,
+        },
+    );
+    let offset = pango_text_vertical_offset(rect.height, layout_height_points(&layout));
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+    set_color(
+        cr,
+        parse_color(&style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0)),
+    );
+    cr.move_to(rect.x, rect.y + offset);
+    pangocairo::functions::show_layout(cr, &layout);
+    let _ = cr.restore();
+}
+
+/// Draws a text frame widget.
+fn draw_text_frame(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    frame: &TextFrameObjectV1,
+    bounds: &RectV1,
+    page_number: usize,
+    report_title: &str,
+) {
+    let rect = rect_points(bounds);
+    fill_rect(cr, rect, frame.background_color.as_deref());
+    let text = frame.render_plain_text(&TextRenderContextV1 {
+        report_title: report_title.to_string(),
+        generated_date: current_generated_date_text(),
+        page_number,
+    });
+    draw_text_in_rect(cr, context, &text, &frame.style, rect);
+    if let Some(border) = &frame.border {
+        stroke_rect(cr, rect, border);
+    }
+}
+
+/// Draws a current-date widget.
+fn draw_current_date(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    current_date: &CurrentDateObjectV1,
+    bounds: &RectV1,
+) {
+    let rect = rect_points(bounds);
+    fill_rect(cr, rect, current_date.background_color.as_deref());
+    let text = current_date_text(&current_date.format);
+    draw_text_in_rect(cr, context, &text, &current_date.style, rect);
+    if let Some(border) = &current_date.border {
+        stroke_rect(cr, rect, border);
+    }
+}
+
+/// Draws a line widget.
+fn draw_line(cr: &cairo::Context, line: &LineObjectV1) {
+    let _ = cr.save();
+    if apply_stroke(cr, &line.stroke) {
+        cr.move_to(
+            length_to_points(line.start.x),
+            length_to_points(line.start.y),
+        );
+        cr.line_to(length_to_points(line.end.x), length_to_points(line.end.y));
+        let _ = cr.stroke();
+    }
+    let _ = cr.restore();
+}
+
+/// Draws an image widget, or a labeled placeholder when the image cannot be decoded.
+fn draw_image(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    plan: &PageRenderPlanV1,
+    frame: &ImageFrameObjectV1,
+    bounds: &RectV1,
+) {
+    let rect = rect_points(bounds);
+    fill_rect(cr, rect, frame.background_color.as_deref());
+    let decoded = resolve_image_source(
+        &frame.source,
+        &plan.attachments,
+        plan.report_file_path.as_deref(),
+    );
+    let Ok(decoded) = decoded else {
+        draw_placeholder(cr, context, rect, "Image unavailable");
+        return;
+    };
+    let placement = fit_image_to_frame(
+        frame.fit_mode,
+        rect.width,
+        rect.height,
+        decoded.width,
+        decoded.height,
+    );
+    if placement.width <= 0.0 || placement.height <= 0.0 {
+        return;
+    }
+
+    // Cairo expects premultiplied native-endian ARGB32.
+    let opacity = f64::from(frame.opacity_percent.min(100)) / 100.0;
+    let mut data = Vec::with_capacity(decoded.rgba.len());
+    for pixel in decoded.rgba.chunks_exact(4) {
+        let alpha = f64::from(pixel[3]) / 255.0 * opacity;
+        let premultiply = |channel: u8| (f64::from(channel) * alpha).round() as u8;
+        let argb = (u32::from((alpha * 255.0).round() as u8) << 24)
+            | (u32::from(premultiply(pixel[0])) << 16)
+            | (u32::from(premultiply(pixel[1])) << 8)
+            | u32::from(premultiply(pixel[2]));
+        data.extend_from_slice(&argb.to_ne_bytes());
+    }
+    let width = decoded.width as i32;
+    let height = decoded.height as i32;
+    let Ok(surface) =
+        cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, width, height, width * 4)
+    else {
+        return;
+    };
+
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+    cr.translate(rect.x + placement.x, rect.y + placement.y);
+    cr.scale(
+        placement.width / f64::from(width),
+        placement.height / f64::from(height),
+    );
+    let pattern = cairo::SurfacePattern::create(&surface);
+    pattern.set_filter(cairo::Filter::Good);
+    let _ = cr.set_source(&pattern);
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
+
+/// Draws a gray labeled box for content that cannot be rendered.
+fn draw_placeholder(cr: &cairo::Context, context: &pango::Context, rect: PointRect, label: &str) {
+    fill_rect(cr, rect, Some("#e6e6e6"));
+    stroke_rect(
+        cr,
+        rect,
+        &StrokeV1 {
+            color: "#888888".to_string(),
+            ..StrokeV1::default()
+        },
+    );
+    draw_text_in_rect(
+        cr,
+        context,
+        label,
+        &TextStyleV1 {
+            alignment: TextAlignmentV1::Center,
+            ..TextStyleV1::default()
+        },
+        rect,
+    );
+}
+
+/// Draws a watermark widget, tiled when repeat is enabled.
+fn draw_watermark(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    watermark: &WatermarkObjectV1,
+    bounds: &RectV1,
+) {
+    let text = watermark.resolved_text();
+    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
+    if text.trim().is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let rect = rect_points(bounds);
+    let font_size = length_to_points(watermark.style.font_size).max(1.0);
+    let layout = build_pango_text_layout(
+        context,
+        &PangoTextLayoutSpec {
+            text,
+            width_points: 0.0,
+            font_family: Some(watermark.style.font_family.clone()),
+            font_size_pt: font_size,
+            bold: watermark.style.bold,
+            italic: watermark.style.italic,
+            underline: watermark.style.underline,
+            alignment: TextAlignmentV1::Left,
+            wrap: false,
+            ellipsize: pango::EllipsizeMode::None,
+        },
+    );
+    layout.set_width(-1);
+    let (_, logical) = layout.extents();
+    let text_width = f64::from(logical.width()) / f64::from(pango::SCALE);
+    let text_height = f64::from(logical.height()) / f64::from(pango::SCALE);
+    let (step_x, step_y) = watermark_repeat_step(text_width.max(font_size), font_size);
+    let positions = watermark_tile_positions(
+        rect.width,
+        rect.height,
+        watermark.repeat,
+        step_x,
+        step_y,
+        font_size,
+    );
+    let mut color = parse_color(&watermark.style.color).unwrap_or(Rgba(0.0, 0.0, 0.0, 1.0));
+    color.3 *= opacity;
+
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+    set_color(cr, color);
+    for tile in positions {
+        let _ = cr.save();
+        cr.translate(
+            rect.x + rect.width / 2.0 + tile.x,
+            rect.y + rect.height / 2.0 + tile.y,
+        );
+        cr.rotate((-45.0_f64).to_radians());
+        cr.move_to(-text_width / 2.0, -text_height / 2.0);
+        pangocairo::functions::show_layout(cr, &layout);
+        let _ = cr.restore();
+    }
+    let _ = cr.restore();
+}
+
+/// Effective cell appearance after applying an optional custom style.
+#[derive(Clone, Debug)]
+struct CellAppearance {
+    style: TextStyleV1,
+    background: Option<String>,
+}
+
+/// Resolves the appearance for one header or body cell.
+fn cell_appearance(
+    preference: &TableTextStylePreference,
+    header: bool,
+    fallback_background: Option<&str>,
+) -> CellAppearance {
+    if !preference.enabled {
+        return CellAppearance {
+            style: TextStyleV1 {
+                font_size: crate::state::LengthV1::points(DEFAULT_TABLE_FONT_SIZE_POINTS),
+                bold: header,
+                color: DEFAULT_TABLE_TEXT_COLOR.to_string(),
+                ..TextStyleV1::default()
+            },
+            background: fallback_background.map(str::to_string),
+        };
+    }
+    let custom = &preference.style;
+    let default_style = TextStyleV1::default();
+    CellAppearance {
+        style: TextStyleV1 {
+            font_family: custom
+                .font_family
+                .clone()
+                .unwrap_or_else(|| default_style.font_family.clone()),
+            font_size: crate::state::LengthV1::points(
+                custom
+                    .size_pt
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(DEFAULT_TABLE_FONT_SIZE_POINTS),
+            ),
+            bold: custom.bold,
+            italic: custom.italic,
+            underline: custom.underline,
+            color: custom.text_color.clone(),
+            alignment: custom.alignment,
+        },
+        background: Some(custom.background_color.clone()),
+    }
+}
+
+/// Returns the text shown in one body cell.
+fn body_cell_text<'a>(
+    column: &QueryTableColumnV1,
+    visible_index: usize,
+    row: &'a crate::state::ResultRow,
+) -> &'a str {
+    column
+        .last_seen_index
+        .and_then(|index| row.values.get(index))
+        .or_else(|| row.values.get(visible_index))
+        .map(|cell| cell.text_or_null())
+        .unwrap_or("")
+}
+
+/// Draws one query-table page slice.
+fn draw_query_table(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    widget: &PageRenderWidgetV1,
+    table: &QueryTableFrameObjectV1,
+    query_result: Option<&QueryResult>,
+) {
+    let rect = rect_points(&widget.bounds);
+    let columns = &table.table.columns;
+    let column_slices = paginate_query_table_columns(columns, rect.width);
+    let column_page_count = column_slices.len().max(1);
+    let row_page_count = query_result
+        .map(|result| paginate_query_table_rows(&result.rows, rect.height).len())
+        .unwrap_or(1)
+        .max(1);
+    let total_pages = column_page_count.saturating_mul(row_page_count).max(1);
+    let page_index = widget.page_index.min(total_pages - 1);
+    let column_index = page_index % column_page_count;
+    let row_index = page_index / column_page_count;
+    let page_columns = column_slices
+        .get(column_index)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let page_rows = query_result
+        .map(|result| query_table_rows_for_page_slice(&result.rows, rect.height, row_index))
+        .unwrap_or_default();
+    let visible_columns: Vec<&QueryTableColumnV1> =
+        columns.iter().filter(|column| column.visible).collect();
+
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+
+    let header_height = QUERY_TABLE_HEADER_HEIGHT_POINTS;
+    let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
+    let separator = StrokeV1 {
+        color: "#c8ccd4".to_string(),
+        width: crate::state::LengthV1::points(0.5),
+        ..StrokeV1::default()
+    };
+    let header_rule = StrokeV1 {
+        color: "#6b7280".to_string(),
+        width: crate::state::LengthV1::points(1.0),
+        ..StrokeV1::default()
+    };
+
+    let mut cursor_x = rect.x;
+    for column in page_columns {
+        let width = column.width.max(1.0);
+        let cell = PointRect {
+            x: cursor_x,
+            y: rect.y,
+            width,
+            height: header_height,
+        };
+        let appearance =
+            cell_appearance(&column.header_style, true, Some(DEFAULT_TABLE_HEADER_FILL));
+        fill_rect(cr, cell, appearance.background.as_deref());
+        draw_text_in_rect(
+            cr,
+            context,
+            &column.label,
+            &appearance.style,
+            PointRect {
+                x: cell.x + TABLE_CELL_PADDING_POINTS,
+                width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
+                ..cell
+            },
+        );
+        cursor_x += width;
+    }
+    let table_right = cursor_x;
+    draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, &header_rule);
+
+    let mut row_top = rect.y + header_height;
+    for row in &page_rows {
+        let mut cell_x = rect.x;
+        for column in page_columns {
+            let width = column.width.max(1.0);
+            let visible_index = visible_columns
+                .iter()
+                .position(|candidate| std::ptr::eq(*candidate, *column))
+                .unwrap_or(0);
+            let cell = PointRect {
+                x: cell_x,
+                y: row_top,
+                width,
+                height: row_height,
+            };
+            let appearance = cell_appearance(&column.body_style, false, None);
+            fill_rect(cr, cell, appearance.background.as_deref());
+            draw_text_in_rect(
+                cr,
+                context,
+                body_cell_text(column, visible_index, row),
+                &appearance.style,
+                PointRect {
+                    x: cell.x + TABLE_CELL_PADDING_POINTS,
+                    width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
+                    ..cell
+                },
+            );
+            cell_x += width;
+        }
+        row_top += row_height;
+        draw_horizontal_rule(cr, rect.x, table_right, row_top, &separator);
+    }
+    let _ = cr.restore();
+}
+
+/// Draws a horizontal rule between two x positions.
+fn draw_horizontal_rule(cr: &cairo::Context, x1: f64, x2: f64, y: f64, stroke: &StrokeV1) {
+    let _ = cr.save();
+    if apply_stroke(cr, stroke) {
+        cr.move_to(x1, y);
+        cr.line_to(x2, y);
+        let _ = cr.stroke();
+    }
+    let _ = cr.restore();
+}
+
+/// Draws one page of a render plan onto a cairo context whose units are points.
+pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &PageRenderPageV1) {
+    let (page_width, page_height) = page_size_points(&page.page_setup);
+    let context = text_context(cr);
+
+    let _ = cr.save();
+    let background = page
+        .page_setup
+        .background_color
+        .as_deref()
+        .and_then(parse_color)
+        .unwrap_or(Rgba(1.0, 1.0, 1.0, 1.0));
+    set_color(cr, background);
+    cr.rectangle(0.0, 0.0, page_width, page_height);
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    let mut widgets: Vec<&PageRenderWidgetV1> = page.widgets.iter().collect();
+    widgets.sort_by_key(|widget| widget.z_index);
+    for widget in widgets {
+        let _ = cr.save();
+        match (&widget.kind, &widget.source) {
+            (PageRenderWidgetKindV1::TextFrame, PageObjectKindV1::TextFrame(frame)) => {
+                draw_text_frame(
+                    cr,
+                    &context,
+                    frame,
+                    &widget.bounds,
+                    page.page_index + 1,
+                    &plan.report_title,
+                );
+            }
+            (PageRenderWidgetKindV1::CurrentDate, PageObjectKindV1::CurrentDate(current_date)) => {
+                draw_current_date(cr, &context, current_date, &widget.bounds);
+            }
+            (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => draw_line(cr, line),
+            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(frame)) => {
+                draw_image(cr, &context, plan, frame, &widget.bounds);
+            }
+            (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
+                draw_watermark(cr, &context, watermark, &widget.bounds);
+            }
+            (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
+                draw_query_table(
+                    cr,
+                    &context,
+                    widget,
+                    table,
+                    plan.query_results_by_query_name.get(&table.query_name),
+                );
+            }
+            _ => draw_placeholder(cr, &context, rect_points(&widget.bounds), "Widget"),
+        }
+        let _ = cr.restore();
+    }
+}
+
+/// Collects PDF bytes written by cairo.
+struct SharedBuffer(Rc<RefCell<Vec<u8>>>);
+
+impl Write for SharedBuffer {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Converts a cairo error into the export error type.
+fn export_error(error: impl std::fmt::Display) -> PdfExportError {
+    PdfExportError {
+        message: error.to_string(),
+    }
+}
+
+/// Renders the selected zero-based pages of a plan into PDF bytes.
+///
+/// Passing `None` exports every page. Page indexes outside the plan are ignored.
+pub(crate) fn render_plan_pages_to_pdf(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+) -> Result<Vec<u8>, PdfExportError> {
+    let selected: Vec<&PageRenderPageV1> = match page_indexes {
+        None => plan.pages.iter().collect(),
+        Some(indexes) => indexes
+            .iter()
+            .filter_map(|index| plan.pages.get(*index))
+            .collect(),
+    };
+    if selected.is_empty() {
+        return Err(export_error("no pages selected for PDF export"));
+    }
+
+    let buffer = Rc::new(RefCell::new(Vec::new()));
+    let (first_width, first_height) = page_size_points(&selected[0].page_setup);
+    let surface = cairo::PdfSurface::for_stream(
+        first_width,
+        first_height,
+        SharedBuffer(Rc::clone(&buffer)),
+    )
+    .map_err(export_error)?;
+    // PDF 1.4 keeps page dictionaries readable and works with every viewer and printer driver.
+    let _ = surface.restrict(cairo::PdfVersion::_1_4);
+    {
+        let cr = cairo::Context::new(&surface).map_err(export_error)?;
+        for page in selected {
+            let (width, height) = page_size_points(&page.page_setup);
+            surface.set_size(width, height).map_err(export_error)?;
+            draw_page(&cr, plan, page);
+            cr.show_page().map_err(export_error)?;
+        }
+    }
+    surface.finish();
+    drop(surface);
+    let bytes = buffer.borrow().clone();
+    Ok(bytes)
+}
+
+/// Rasterizes one page to a bitmap that is `width_px` wide.
+pub(crate) fn render_page_bitmap(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    width_px: f64,
+) -> Result<PageBitmapV1, String> {
+    let page = plan
+        .pages
+        .get(page_index)
+        .ok_or_else(|| format!("page index {page_index} is out of range"))?;
+    let (page_width, page_height) = page_size_points(&page.page_setup);
+    let scale = width_px / page_width;
+    let width = width_px.round().max(1.0) as i32;
+    let height = (page_height * scale).round().max(1.0) as i32;
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
+        .map_err(|error| error.to_string())?;
+    {
+        let cr = cairo::Context::new(&surface).map_err(|error| error.to_string())?;
+        cr.scale(scale, scale);
+        draw_page(&cr, plan, page);
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let pixels = surface
+        .data()
+        .map_err(|error| error.to_string())?
+        .to_vec();
+    Ok(PageBitmapV1 {
+        width,
+        height,
+        stride,
+        pixels,
+    })
+}
+
+/// Counts the pages in a PDF produced by cairo.
+#[cfg(test)]
+pub(crate) fn pdf_page_count(bytes: &[u8]) -> usize {
+    String::from_utf8_lossy(bytes).matches("/Type /Page %").count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Confirms an empty page selection is reported instead of producing an empty PDF.
+    #[test]
+    fn pdf_export_rejects_an_empty_page_selection() {
+        let plan = PageRenderPlanV1 {
+            report_title: "Empty".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_name: Default::default(),
+            pages: Vec::new(),
+        };
+
+        assert!(render_plan_pages_to_pdf(&plan, None).is_err());
+    }
+
+    /// Confirms the color parser accepts six- and eight-digit hex values only.
+    #[test]
+    fn parse_color_accepts_rgb_and_rgba_hex() {
+        assert_eq!(parse_color("#ff0000"), Some(Rgba(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(parse_color("#00000080").map(|color| color.3 > 0.49), Some(true));
+        assert_eq!(parse_color("red"), None);
+        assert_eq!(parse_color("#12345"), None);
+    }
+}

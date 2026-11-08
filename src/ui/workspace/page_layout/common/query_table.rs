@@ -535,13 +535,11 @@ mod tests {
 
         let pango_context = pango::Context::new();
         let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
-        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
-        let first = pdf_text.find(&plan.pages[0].label).unwrap();
-        let second = pdf_text.find(&plan.pages[1].label).unwrap();
-        let third = pdf_text.find(&plan.pages[2].label).unwrap();
-        let fourth = pdf_text.find(&plan.pages[3].label).unwrap();
 
-        assert!(first < second && second < third && third < fourth);
+        assert_eq!(
+            crate::ui::workspace::page_layout::renderer::cairo_draw::pdf_page_count(&pdf_bytes),
+            plan.pages.len()
+        );
     }
 
     /// Confirms query-table columns remain in source order and hidden ones are skipped.

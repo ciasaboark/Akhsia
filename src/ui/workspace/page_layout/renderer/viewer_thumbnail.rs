@@ -4,8 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use log::warn;
 
 use crate::ui::workspace::page_layout::renderer::preview::{
-    render_page_result_to_thumbnail_bitmap, render_page_thumbnail_result,
-    thumbnail_bitmap_to_widget,
+    ThumbnailBitmapV1, render_page_thumbnail_bitmap, thumbnail_bitmap_to_widget,
 };
 use crate::ui::workspace::page_layout::renderer::viewer_card::PageThumbnailTileV1;
 use crate::ui::workspace::page_layout::renderer::viewer_state::PreviewPageRefV1;
@@ -34,11 +33,8 @@ enum PageThumbnailJobMessageV1 {
         page_set_name: String,
         /// One-based page number for the failed or completed tile.
         page_number: usize,
-        /// Shared render result, or a render error.
-        result: Result<
-            crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1,
-            String,
-        >,
+        /// Rasterized thumbnail, or a render error.
+        result: Result<ThumbnailBitmapV1, String>,
     },
 }
 
@@ -90,7 +86,7 @@ impl ViewerThumbnailJobQueueV1 {
 
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let result = render_page_thumbnail_result(&request);
+            let result = render_page_thumbnail_bitmap(&request);
             let _ = sender.send(PageThumbnailJobMessageV1::Completed {
                 job_id: job.job_id,
                 page_ref: job.page_ref,
@@ -150,22 +146,7 @@ impl ViewerThumbnailJobQueueV1 {
 
                     if let Some(tile) = page_tiles.get(&page_ref) {
                         match result {
-                            Ok(render_result) => {
-                                match render_page_result_to_thumbnail_bitmap(&render_result) {
-                                    Ok(bitmap) => {
-                                        tile.show_thumbnail(thumbnail_bitmap_to_widget(bitmap))
-                                    }
-                                    Err(_) => {
-                                        log_thumbnail_failure(
-                                            &query_name,
-                                            &query_uuid,
-                                            &page_set_name,
-                                            page_number,
-                                        );
-                                        tile.show_error();
-                                    }
-                                }
-                            }
+                            Ok(bitmap) => tile.show_thumbnail(thumbnail_bitmap_to_widget(bitmap)),
                             Err(_) => {
                                 log_thumbnail_failure(
                                     &query_name,

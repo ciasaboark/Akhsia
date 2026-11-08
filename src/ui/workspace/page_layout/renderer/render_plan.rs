@@ -735,12 +735,12 @@ mod tests {
         let pdf_bytes =
             crate::export::pdf::render_page_render_plan_to_pdf_bytes(&plan, &pango_context)
                 .unwrap();
-        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
-        let first_label_index = pdf_text.find(&plan.pages[0].label).unwrap();
-        let second_label_index = pdf_text.find(&plan.pages[1].label).unwrap();
 
         assert_eq!(render_plan_pages(&plan).len(), 2);
-        assert!(first_label_index < second_label_index);
+        assert_eq!(
+            crate::ui::workspace::page_layout::renderer::cairo_draw::pdf_page_count(&pdf_bytes),
+            2
+        );
         assert_eq!(plan.pages[0].page_id, "page-1");
         assert_eq!(plan.pages[1].page_id, "page-2");
     }

@@ -32,123 +32,9 @@ pub(crate) struct PdfExportError {
 /// Converts one derived page render plan into a printable PDF byte stream.
 pub(crate) fn render_page_render_plan_to_pdf_bytes(
     plan: &PageRenderPlanV1,
-    pango_context: &pango::Context,
+    _pango_context: &pango::Context,
 ) -> Result<Vec<u8>, PdfExportError> {
-    let mut pdf = Pdf::new();
-    let catalog_ref = Ref::new(1);
-    let pages_ref = Ref::new(2);
-    pdf.catalog(catalog_ref).pages(pages_ref);
-
-    let mut page_refs = Vec::new();
-    let mut next_ref = 3;
-
-    for page in &plan.pages {
-        let page_ref = Ref::new(next_ref);
-        next_ref += 1;
-        let contents_ref = Ref::new(next_ref);
-        next_ref += 1;
-        let font_ref = Ref::new(next_ref);
-        next_ref += 1;
-        let mut image_specs = Vec::new();
-        let mut watermark_specs = Vec::new();
-
-        for widget in &page.widgets {
-            if let (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(image_frame)) =
-                (&widget.kind, &widget.source)
-                && let Some(spec) =
-                    build_image_xobject_spec(widget, image_frame, plan, &mut next_ref)
-            {
-                next_ref = spec.next_ref;
-                image_specs.push(spec.spec);
-            }
-            if let (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) =
-                (&widget.kind, &widget.source)
-                && let Some(spec) = build_watermark_spec(widget, watermark, &mut next_ref)
-            {
-                next_ref = spec.next_ref;
-                watermark_specs.push(spec.spec);
-            }
-        }
-
-        for watermark_spec in &watermark_specs {
-            let mut state = pdf.ext_graphics(watermark_spec.gstate_ref);
-            state
-                .non_stroking_alpha(watermark_spec.opacity)
-                .stroking_alpha(watermark_spec.opacity);
-            state.finish();
-        }
-
-        let (page_width, page_height) = page_size_points(&page.page_setup);
-        pdf.type1_font(font_ref).base_font(Name(b"Helvetica"));
-        for image_spec in &image_specs {
-            let mut image = pdf.image_xobject(image_spec.image_ref, &image_spec.rgb);
-            image.width(image_spec.width as i32);
-            image.height(image_spec.height as i32);
-            image.color_space().device_rgb();
-            image.bits_per_component(8);
-            if let Some(mask_ref) = image_spec.mask_ref {
-                image.s_mask(mask_ref);
-            }
-            image.finish();
-
-            if let Some(alpha) = &image_spec.alpha
-                && let Some(mask_ref) = image_spec.mask_ref
-            {
-                let mut mask = pdf.image_xobject(mask_ref, alpha);
-                mask.width(image_spec.width as i32);
-                mask.height(image_spec.height as i32);
-                mask.color_space().device_gray();
-                mask.bits_per_component(8);
-                mask.finish();
-            }
-        }
-        {
-            let mut page_builder = pdf.page(page_ref);
-            page_builder.parent(pages_ref).media_box(Rect::new(
-                0.0_f32,
-                0.0_f32,
-                page_width as f32,
-                page_height as f32,
-            ));
-            page_builder.resources().fonts().pair(Name(b"F1"), font_ref);
-            for watermark_spec in &watermark_specs {
-                page_builder.resources().ext_g_states().pair(
-                    Name(watermark_spec.name.as_bytes()),
-                    watermark_spec.gstate_ref,
-                );
-            }
-            for image_spec in &image_specs {
-                page_builder
-                    .resources()
-                    .x_objects()
-                    .pair(Name(image_spec.name.as_bytes()), image_spec.image_ref);
-            }
-            page_builder.contents(contents_ref);
-        }
-
-        let image_specs = image_specs
-            .into_iter()
-            .map(|spec| (spec.name.clone(), spec))
-            .collect::<HashMap<_, _>>();
-        let content = build_page_content(
-            page,
-            page_width,
-            page_height,
-            plan.report_title.as_str(),
-            &plan.query_results_by_query_name,
-            &image_specs,
-            &watermark_specs,
-            pango_context,
-        );
-        pdf.stream(contents_ref, &content);
-        page_refs.push(page_ref);
-    }
-
-    pdf.pages(pages_ref)
-        .kids(page_refs)
-        .count(plan.pages.len() as i32);
-
-    Ok(pdf.finish())
+    crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(plan, None)
 }
 
 /// Converts one shared render result into a printable PDF byte stream.
@@ -944,7 +830,7 @@ fn page_rect(bounds: &crate::state::RectV1, page_height: f64) -> (f64, f64, f64,
 }
 
 /// Returns the page size in PDF points for one page setup.
-fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
+pub(crate) fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
     let (mut width, mut height) =
         setup
             .paper_size
@@ -964,7 +850,7 @@ fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
 }
 
 /// Returns the current generated date string used for PDF-only report rendering.
-fn current_generated_date_text() -> String {
+pub(crate) fn current_generated_date_text() -> String {
     let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
         return String::new();
     };
@@ -974,7 +860,7 @@ fn current_generated_date_text() -> String {
 }
 
 /// Formats the current date with an optional saved format string.
-fn current_date_text(format: &Option<String>) -> String {
+pub(crate) fn current_date_text(format: &Option<String>) -> String {
     let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
         return String::new();
     };
@@ -1085,12 +971,13 @@ mod tests {
         .unwrap();
         let pango_context = Context::new();
         let bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        let first = text.find(&plan.pages[0].label).unwrap();
-        let second = text.find(&plan.pages[1].label).unwrap();
 
-        assert!(first < second);
+        assert!(bytes.starts_with(b"%PDF"));
         assert_eq!(plan.pages.len(), 2);
+        assert_eq!(
+            crate::ui::workspace::page_layout::renderer::cairo_draw::pdf_page_count(&bytes),
+            2
+        );
     }
 
     /// Confirms watermark text uses measured layout width for repeat spacing.
@@ -1151,9 +1038,17 @@ mod tests {
 
         let pango_context = Context::new();
         let bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
-        let pdf_text = String::from_utf8_lossy(&bytes);
+        assert!(bytes.starts_with(b"%PDF"));
 
-        // The watermark should appear in the PDF output
-        assert!(pdf_text.contains("WATERMARK"));
+        // The watermark is drawn as text, so the page must contain non-background pixels.
+        let bitmap = crate::ui::workspace::page_layout::renderer::cairo_draw::render_page_bitmap(
+            &plan, 0, 300.0,
+        )
+        .unwrap();
+        let white = 0xFFFF_FFFFu32.to_ne_bytes();
+        assert!(
+            bitmap.pixels.chunks_exact(4).any(|pixel| pixel != white),
+            "watermark should leave visible pixels on the page"
+        );
     }
 }
