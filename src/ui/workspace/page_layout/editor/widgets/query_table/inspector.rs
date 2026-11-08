@@ -144,6 +144,7 @@ pub(crate) fn build_query_table_widget_inspector(
                         },
                     );
                     canvas.queue_draw();
+                    crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
                 });
             }
             row.append(&label);
@@ -224,6 +225,10 @@ pub(crate) fn build_query_table_child_inspector(
                 .replace(SelectionTargetV1::Widget {
                     widget_id: object_id.clone(),
                 });
+            // Rebuild the tree too, so hidden or moved columns show up correctly.
+            if crate::ui::workspace::page_layout::editor::request_sidebar_refresh() {
+                return;
+            }
             show_selected_object_inspector(
                 &host,
                 state.clone(),

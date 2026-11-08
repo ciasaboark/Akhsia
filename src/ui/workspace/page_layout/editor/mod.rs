@@ -60,6 +60,8 @@ const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const ZOOM_STEP: f64 = 1.12;
 
 thread_local! {
+    /// Rebuilds the widget tree and inspector of the open editor.
+    static SIDEBAR_REFRESH: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Stores callbacks for the currently rendered page editor.
     static ACTIVE_PAGE_EDITOR: RefCell<Option<ActivePageEditor>> = const { RefCell::new(None) };
 }
@@ -125,7 +127,20 @@ pub(crate) fn build(
 }
 
 /// Clears the active page editor command target when the editor view is not rendered.
+pub(crate) fn request_sidebar_refresh() -> bool {
+    let refresh = SIDEBAR_REFRESH.with(|slot| slot.borrow().clone());
+    match refresh {
+        Some(refresh) => {
+            refresh();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Forgets the open editor so shell-level commands stop targeting it.
 pub(crate) fn clear_active_page_editor() {
+    SIDEBAR_REFRESH.with(|slot| slot.replace(None));
     ACTIVE_PAGE_EDITOR.with(|active_editor| active_editor.replace(None));
 }
 
@@ -324,6 +339,11 @@ fn build_editor_page(
             );
         })
     };
+
+    {
+        let refresh: Rc<dyn Fn()> = refresh_sidebars.clone();
+        SIDEBAR_REFRESH.with(|slot| slot.replace(Some(refresh)));
+    }
 
     install_editor_input_handlers(
         input_profile,
