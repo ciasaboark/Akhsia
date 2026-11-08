@@ -33,6 +33,10 @@ use crate::ui::workspace::page_layout::editor::widgets::query_table::{
 };
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
 
+/// Smallest canvas size the editor requests from its parent.
+const MIN_EDITOR_CANVAS_WIDTH_PX: i32 = 320;
+/// Smallest canvas height the editor requests from its parent.
+const MIN_EDITOR_CANVAS_HEIGHT_PX: i32 = 240;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.10;
@@ -115,10 +119,11 @@ pub(crate) fn draw_page_objects(
         }
 
         let selected = selected_object_id == Some(object.id.as_str());
+        // Unselected frames are outline-only so the design shows its real colors.
         if selected {
-            context.set_source_rgba(0.20, 0.72, 1.0, 0.22);
+            context.set_source_rgba(0.20, 0.72, 1.0, 0.10);
         } else {
-            context.set_source_rgba(0.55, 0.55, 0.55, 0.16);
+            context.set_source_rgba(0.55, 0.55, 0.55, 0.0);
         }
         context.rectangle(
             length_to_points(rect.x),
@@ -131,10 +136,12 @@ pub(crate) fn draw_page_objects(
             context.set_source_rgb(0.10, 0.65, 1.0);
             context.set_line_width(2.2);
         } else {
-            context.set_source_rgb(0.45, 0.45, 0.45);
-            context.set_line_width(1.5);
+            context.set_source_rgba(0.45, 0.45, 0.45, 0.7);
+            context.set_line_width(1.0);
+            context.set_dash(&[4.0, 3.0], 0.0);
         }
         let _ = context.stroke();
+        context.set_dash(&[], 0.0);
         if selected {
             draw_resize_handles(context, &rect, zoom);
         }
@@ -155,15 +162,17 @@ pub(crate) fn draw_page_objects(
 /// Updates the drawing area size so continuation pages remain reachable by scrolling.
 pub(crate) fn update_editor_canvas_extent(
     area: &gtk::DrawingArea,
-    page_width: f64,
-    page_height: f64,
-    objects: &[PageObjectV1],
+    _page_width: f64,
+    _page_height: f64,
+    _objects: &[PageObjectV1],
 ) {
-    let continuation_pages = page_continuation_count(objects, page_width);
-    let content_width = (page_width + CONTINUATION_PAGE_GAP_PX) * continuation_pages as f64;
-    let content_height = page_height + PAGE_SHADOW_OFFSET_PX;
-    area.set_content_width(content_width.ceil() as i32);
-    area.set_content_height(content_height.ceil() as i32);
+    /*
+     * The canvas pans and zooms inside its own viewport, so it must not ask
+     * for the full width of every continuation page. Doing that made the
+     * window grow wider than the screen and pushed the sidebars off-screen.
+     */
+    area.set_content_width(MIN_EDITOR_CANVAS_WIDTH_PX);
+    area.set_content_height(MIN_EDITOR_CANVAS_HEIGHT_PX);
 }
 
 /// Draws the editor page, object frames, and current selection using viewport state.

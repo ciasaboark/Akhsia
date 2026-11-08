@@ -577,6 +577,32 @@ fn draw_query_table(
     let _ = cr.restore();
 }
 
+/// Draws one horizontal slice of a query table for the page editor canvas.
+///
+/// The editor uses the same drawing code as the preview, PDF, and print output
+/// so what the user designs is what they get.
+pub(crate) fn draw_query_table_for_editor(
+    cr: &cairo::Context,
+    object: &crate::state::PageObjectV1,
+    table: &QueryTableFrameObjectV1,
+    query_result: Option<&QueryResult>,
+    page_index: usize,
+    page_count: usize,
+) {
+    let widget = PageRenderWidgetV1 {
+        object_id: object.id.clone(),
+        z_index: object.z_index,
+        kind: PageRenderWidgetKindV1::QueryTable,
+        bounds: object.top_left_rect(),
+        editable: true,
+        source: PageObjectKindV1::QueryTable(table.clone()),
+        page_count,
+        page_index,
+    };
+    let context = text_context(cr);
+    draw_query_table(cr, &context, &widget, table, query_result);
+}
+
 /// Draws a horizontal rule between two x positions.
 fn draw_horizontal_rule(cr: &cairo::Context, x1: f64, x2: f64, y: f64, stroke: &StrokeV1) {
     let _ = cr.save();

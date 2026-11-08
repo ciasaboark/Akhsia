@@ -122,137 +122,32 @@ pub(crate) fn draw_query_table_widget(
     query_table: &QueryTableFrameObjectV1,
     query_result: Option<&QueryResult>,
     page_index: usize,
-    _page_count: usize,
-    pango_context: &gtk::pango::Context,
+    page_count: usize,
+    _pango_context: &gtk::pango::Context,
 ) {
     let rect = rect_to_points(&object.top_left_rect());
     let slices = paginate_query_table_columns(&query_table.table.columns, rect.width);
-    let Some(columns) = slices.get(page_index) else {
+    if slices.get(page_index).is_none() {
         return;
-    };
-
-    let header_height = QUERY_TABLE_HEADER_HEIGHT_POINTS;
-    let footer_height = QUERY_TABLE_FOOTER_HEIGHT_POINTS;
-    let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
-    let visible_rows = query_table_visible_rows(query_result, rect.height);
-    let mut cursor_x = rect.x;
-    context.save().ok();
-    if page_index > 0 {
-        context.set_source_rgba(0.2, 0.34, 0.48, 0.16);
-    } else {
-        context.set_source_rgba(0.2, 0.34, 0.48, 0.12);
     }
-    context.rectangle(rect.x, rect.y, rect.width, rect.height);
-    let _ = context.fill_preserve();
-    context.set_source_rgb(0.2, 0.34, 0.48);
-    context.set_line_width(1.0);
-    let _ = context.stroke();
 
+    // Continuation pages are dimmed so they read as derived copies of the first page.
     let _ = context.save();
-    context.rectangle(rect.x, rect.y, rect.width, rect.height);
-    context.clip();
-
-    // Measure column widths using the shared helper and the hard-coded defaults.
-    let typography = DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1;
-    let column_widths: Vec<f64> = measure_query_table_column_widths(
-        &query_table.table.columns,
-        query_result.map(|r| &r.rows[..]).unwrap_or(&[]),
-        &typography,
-        |text, font_size| {
-            let layout = build_pango_text_layout(
-                pango_context,
-                &PangoTextLayoutSpec {
-                    text: text.to_string(),
-                    width_points: 1000.0,
-                    font_family: None,
-                    font_size_pt: font_size,
-                    bold: true,
-                    italic: false,
-                    underline: false,
-                    alignment: TextAlignmentV1::Left,
-                    wrap: false,
-                    ellipsize: pango::EllipsizeMode::None,
-                },
-            );
-            let (width, _height) = layout.pixel_size();
-            width as f64
-        },
+    if page_index > 0 {
+        context.push_group();
+    }
+    crate::ui::workspace::page_layout::renderer::cairo_draw::draw_query_table_for_editor(
+        context,
+        object,
+        query_table,
+        query_result,
+        page_index,
+        page_count,
     );
-
-    let page_column_widths =
-        query_table_page_widths(&query_table.table.columns, columns, &column_widths);
-
-    for (column, &width) in columns.iter().zip(page_column_widths.iter()) {
-        let width = width.max(1.0);
-        context.set_source_rgba(0.94, 0.96, 0.99, if page_index > 0 { 0.84 } else { 1.0 });
-        context.rectangle(cursor_x, rect.y, width, header_height);
-        let _ = context.fill_preserve();
-        context.set_source_rgb(0.2, 0.34, 0.48);
-        let _ = context.stroke();
-
-        let layout = build_pango_text_layout(
-            pango_context,
-            &query_table_header_layout_spec(&column.label, width, &column.header_style),
-        );
-
-        context.save().ok();
-        context.rectangle(cursor_x, rect.y, width, header_height);
-        context.clip();
-        let _ = pangocairo::show_layout(context, &layout);
-        context.restore().ok();
-
-        cursor_x += width;
+    if page_index > 0 {
+        let _ = context.pop_group_to_source();
+        let _ = context.paint_with_alpha(0.6);
     }
-
-    let mut row_top = rect.y + header_height;
-    for row in &visible_rows {
-        if row_top + row_height > rect.y + rect.height - footer_height {
-            break;
-        }
-
-        let mut cell_x = rect.x;
-        for (column_offset, (column, &width)) in
-            columns.iter().zip(page_column_widths.iter()).enumerate()
-        {
-            let width = width.max(1.0);
-            context.set_source_rgba(1.0, 1.0, 1.0, if page_index > 0 { 0.82 } else { 1.0 });
-            context.rectangle(cell_x, row_top, width, row_height);
-            let _ = context.fill_preserve();
-            context.set_source_rgb(0.2, 0.34, 0.48);
-            let _ = context.stroke();
-
-            let cell_text = column
-                .last_seen_index
-                .and_then(|index| row.values.get(index))
-                .or_else(|| row.values.get(column_offset))
-                .map(|cell| cell.text_or_null())
-                .unwrap_or("");
-
-            let layout = build_pango_text_layout(
-                pango_context,
-                &query_table_cell_layout_spec(&cell_text, width, &column.body_style),
-            );
-
-            context.save().ok();
-            context.rectangle(cell_x, row_top, width, row_height);
-            context.clip();
-            let _ = pangocairo::show_layout(context, &layout);
-            context.restore().ok();
-
-            cell_x += width;
-        }
-
-        row_top += row_height;
-    }
-
-    context.move_to(rect.x + 4.0, rect.y + rect.height - 4.0);
-    let _ = context.show_text(&format!(
-        "{} page {} / {}",
-        query_table.query_name,
-        page_index + 1,
-        query_table_page_count(&query_table.table.columns, rect.width)
-    ));
-    let _ = context.restore();
     let _ = context.restore();
 }
 
