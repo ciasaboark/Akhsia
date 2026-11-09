@@ -289,7 +289,7 @@ pub(crate) fn build_image_frame_inspector(
     root.append(&file_row);
 
     let background_row = inspector_setting_row("Background");
-    let background_button = gtk::ColorButton::new();
+    let background_button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     if let Some(color) = image_frame.background_color.as_deref() {
         background_button.set_rgba(&rgba_from_hex(color));
     }

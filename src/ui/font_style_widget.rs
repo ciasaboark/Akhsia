@@ -332,7 +332,7 @@ fn build_color_selector(
     label.set_xalign(0.0);
     row.append(&label);
 
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     button.set_rgba(&rgba_from_hex(&selected_style.borrow().text_color));
     button.connect_rgba_notify({
         let selected_style = selected_style.clone();

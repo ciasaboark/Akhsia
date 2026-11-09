@@ -337,7 +337,7 @@ fn append_current_date_color_button_row<F>(
     F: Fn(&mut CurrentDateObjectV1, String) + 'static,
 {
     let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     button.set_rgba(&rgba_from_hex(value));
     button.connect_rgba_notify(move |button| {
         let value = hex_from_rgba(&button.rgba());
@@ -371,7 +371,7 @@ fn append_current_date_optional_color_button_row<F>(
     F: Fn(&mut CurrentDateObjectV1, Option<String>) + 'static,
 {
     let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     let initial_color = if value.trim().is_empty() {
         "#ffffff"
     } else {

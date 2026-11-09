@@ -355,7 +355,7 @@ fn append_watermark_color_row<F>(
     F: Fn(&mut WatermarkObjectV1, String) + 'static,
 {
     let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     button.set_rgba(&rgba_from_hex(value));
     button.connect_rgba_notify(move |button| {
         let value = hex_from_rgba(&button.rgba());

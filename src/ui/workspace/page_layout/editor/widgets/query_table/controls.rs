@@ -102,9 +102,8 @@ fn build_query_table_color_entry(
     state: SelectionPropertyStateV1<String>,
     mixed_placeholder: &'static str,
     on_changed: impl Fn(String) + Clone + 'static,
-) -> gtk::ColorButton {
-    let button = gtk::ColorButton::new();
-    button.set_use_alpha(true);
+) -> gtk::ColorDialogButton {
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(true);
     button.set_halign(gtk::Align::Start);
     match state {
         SelectionPropertyStateV1::Exact(value) => button.set_rgba(&rgba_from_hex(&value)),

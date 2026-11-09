@@ -17,6 +17,17 @@ pub(crate) fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
+/// Creates a colour button that opens a resizable colour dialog.
+///
+/// The older colour button's dialog had a fixed size and needed a scrollbar to reach all of its
+/// controls; the colour dialog button does not.
+pub(crate) fn new_color_button(with_alpha: bool) -> gtk::ColorDialogButton {
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_with_alpha(with_alpha);
+    dialog.set_modal(true);
+    gtk::ColorDialogButton::new(Some(dialog))
+}
+
 /// Parses a CSS hex color into a GDK color for color swatch buttons.
 pub(crate) fn rgba_from_hex(value: &str) -> gtk::gdk::RGBA {
     gtk::gdk::RGBA::parse(value).unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))

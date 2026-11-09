@@ -251,7 +251,7 @@ pub(crate) fn append_borders_controls(
             width: LengthV1::points(0.75),
             ..StrokeV1::default()
         });
-        let color = gtk::ColorButton::new();
+        let color = crate::ui::workspace::page_layout::common::color::new_color_button(false);
         color.set_rgba(&rgba_from_hex(&stroke.color));
         let width = gtk::SpinButton::with_range(0.25, 8.0, 0.25);
         width.set_digits(2);

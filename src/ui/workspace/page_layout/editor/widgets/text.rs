@@ -466,7 +466,7 @@ fn append_optional_color_button_row<F>(
     F: Fn(&mut TextFrameObjectV1, Option<String>) + 'static,
 {
     let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     let initial_color = if value.trim().is_empty() {
         "#ffffff"
     } else {

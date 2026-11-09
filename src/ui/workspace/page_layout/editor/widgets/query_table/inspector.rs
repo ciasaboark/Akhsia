@@ -66,6 +66,19 @@ pub(crate) fn build_query_table_widget_inspector(
     title.set_xalign(0.0);
     root.append(&title);
 
+    append_query_binding_controls(
+        &root,
+        &TableEditContext {
+            objects: objects.clone(),
+            history: history.clone(),
+            history_changed: history_changed.clone(),
+            objects_changed: objects_changed.clone(),
+            object_id: object_id.clone(),
+            canvas: canvas.clone(),
+        },
+        &query_table.query_name,
+    );
+
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
     let geometry_history = history.clone();
@@ -87,19 +100,6 @@ pub(crate) fn build_query_table_widget_inspector(
             geometry_canvas.queue_draw();
         },
     ));
-
-    append_query_binding_controls(
-        &root,
-        &TableEditContext {
-            objects: objects.clone(),
-            history: history.clone(),
-            history_changed: history_changed.clone(),
-            objects_changed: objects_changed.clone(),
-            object_id: object_id.clone(),
-            canvas: canvas.clone(),
-        },
-        &query_table.query_name,
-    );
 
     append_borders_controls(
         &root,
