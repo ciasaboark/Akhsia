@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/phobotic/akhsia">
+    <file alias="icons/scalable/actions/show-grid-symbolic.svg">icons/scalable/actions/show-grid-symbolic.svg</file>
+    <file alias="icons/scalable/actions/show-margins-symbolic.svg">icons/scalable/actions/show-margins-symbolic.svg</file>
+    <file alias="icons/scalable/actions/snap-to-grid-symbolic.svg">icons/scalable/actions/snap-to-grid-symbolic.svg</file>
+    <file alias="icons/scalable/actions/snap-to-margin-symbolic.svg">icons/scalable/actions/snap-to-margin-symbolic.svg</file>
+    <file alias="icons/scalable/actions/snap-to-object-symbolic.svg">icons/scalable/actions/snap-to-object-symbolic.svg</file>
+    <file alias="icons/scalable/actions/state-locked-symbolic.svg">icons/scalable/actions/state-locked-symbolic.svg</file>
+    <file alias="icons/scalable/actions/state-unlocked-symbolic.svg">icons/scalable/actions/state-unlocked-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-date-time-symbolic.svg">icons/scalable/actions/widget-date-time-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-image-symbolic.svg">icons/scalable/actions/widget-image-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-page-number-symbolic.svg">icons/scalable/actions/widget-page-number-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-query-table-symbolic.svg">icons/scalable/actions/widget-query-table-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-text-symbolic.svg">icons/scalable/actions/widget-text-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-vertical-divider-symbolic.svg">icons/scalable/actions/widget-vertical-divider-symbolic.svg</file>
+    <file alias="icons/scalable/actions/widget-watermark-symbolic.svg">icons/scalable/actions/widget-watermark-symbolic.svg</file>
+  </gresource>
+</gresources>

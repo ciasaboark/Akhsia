@@ -67,6 +67,8 @@ pub(crate) struct SelectableNodeV1 {
     pub(crate) kind: TreeRowKindV1,
     /// Label shown to the user.
     pub(crate) label: String,
+    /// Name of the icon drawn before the label, for top-level widgets.
+    pub(crate) icon_name: Option<&'static str>,
     /// Tree depth used for indentation.
     pub(crate) depth: usize,
     /// Deterministic render order for stable testing.
@@ -295,6 +297,7 @@ fn build_widget_tree_node(
         },
         kind: TreeRowKindV1::TopLevelWidget,
         label: widget_tree_label(&object),
+        icon_name: Some(widget_icon_name(&object)),
         depth: 0,
         z_index: object.z_index,
         has_children,
@@ -346,6 +349,7 @@ fn query_table_child_nodes(
             },
             kind: TreeRowKindV1::QueryTableHeader,
             label: header_label,
+            icon_name: None,
             depth: 1,
             z_index: object.z_index,
             has_children: false,
@@ -359,6 +363,7 @@ fn query_table_child_nodes(
             },
             kind: TreeRowKindV1::QueryTableBodyColumn,
             label: body_label,
+            icon_name: None,
             depth: 1,
             z_index: object.z_index,
             has_children: false,
@@ -418,6 +423,26 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
                 format!("Query Table <{}>", table.query_name)
             }
         }
+    }
+}
+
+/// Returns the bundled icon that stands for a widget in the page components list.
+fn widget_icon_name(object: &PageObjectV1) -> &'static str {
+    match &object.kind {
+        PageObjectKindV1::TextFrame(text_frame) => {
+            if text_frame.page_number_parts().is_some() {
+                "widget-page-number-symbolic"
+            } else if crate::ui::workspace::page_layout::editor::widgets::text::generated_date_format(text_frame).is_some() {
+                "widget-date-time-symbolic"
+            } else {
+                "widget-text-symbolic"
+            }
+        }
+        PageObjectKindV1::CurrentDate(_) => "widget-date-time-symbolic",
+        PageObjectKindV1::ImageFrame(_) => "widget-image-symbolic",
+        PageObjectKindV1::Watermark(_) => "widget-watermark-symbolic",
+        PageObjectKindV1::Line(_) => "widget-vertical-divider-symbolic",
+        PageObjectKindV1::QueryTable(_) => "widget-query-table-symbolic",
     }
 }
 
@@ -617,6 +642,12 @@ fn append_tree_node(
     content.set_hexpand(true);
     content.set_halign(gtk::Align::Fill);
     content.append(&prefix);
+    if let Some(icon_name) = node.icon_name {
+        let icon = gtk::Image::from_icon_name(icon_name);
+        icon.set_pixel_size(16);
+        icon.add_css_class("page-layout-tree-icon");
+        content.append(&icon);
+    }
     content.append(&button);
     row.set_child(Some(&content));
     list.append(&row);

@@ -146,22 +146,16 @@ fn show_page_set_editor_breadcrumb(
     spacer.set_hexpand(true);
     breadcrumb.append(&spacer);
 
-    let behavior_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    behavior_toolbar.add_css_class("linked");
+    // Two groups: what the editor shows, and what objects snap to.
+    let view_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    view_group.add_css_class("linked");
+    let snap_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    snap_group.add_css_class("linked");
+    snap_group.set_margin_start(12);
 
     let editor_behavior_snapshot = editor_behavior.borrow().clone();
-    behavior_toolbar.append(&build_editor_behavior_toggle(
-        "Grid",
-        "Show the page grid overlay",
-        editor_behavior_snapshot.show_grid_overlay,
-        editor_behavior.clone(),
-        "grid overlay toggle",
-        move |behavior, active| {
-            behavior.show_grid_overlay = active;
-        },
-    ));
-    behavior_toolbar.append(&build_editor_behavior_toggle(
-        "Margins",
+    view_group.append(&build_editor_behavior_toggle(
+        "show-margins-symbolic",
         "Show the page margins as corner marks",
         editor_behavior_snapshot.show_margins,
         editor_behavior.clone(),
@@ -170,28 +164,18 @@ fn show_page_set_editor_breadcrumb(
             behavior.show_margins = active;
         },
     ));
-    behavior_toolbar.append(&build_editor_behavior_toggle(
-        "Snap Grid",
-        "Snap objects to the page grid",
-        editor_behavior_snapshot.snap_to_grid,
+    view_group.append(&build_editor_behavior_toggle(
+        "show-grid-symbolic",
+        "Show the page grid overlay",
+        editor_behavior_snapshot.show_grid_overlay,
         editor_behavior.clone(),
-        "grid snap toggle",
+        "grid overlay toggle",
         move |behavior, active| {
-            behavior.snap_to_grid = active;
+            behavior.show_grid_overlay = active;
         },
     ));
-    behavior_toolbar.append(&build_editor_behavior_toggle(
-        "Snap Objects",
-        "Snap moving and resizing objects to nearby edges",
-        editor_behavior_snapshot.snap_to_objects,
-        editor_behavior.clone(),
-        "object snap toggle",
-        move |behavior, active| {
-            behavior.snap_to_objects = active;
-        },
-    ));
-    behavior_toolbar.append(&build_editor_behavior_toggle(
-        "Snap Margins",
+    snap_group.append(&build_editor_behavior_toggle(
+        "snap-to-margin-symbolic",
         "Snap objects to the page margin guides",
         editor_behavior_snapshot.snap_to_margins,
         editor_behavior.clone(),
@@ -200,7 +184,28 @@ fn show_page_set_editor_breadcrumb(
             behavior.snap_to_margins = active;
         },
     ));
-    breadcrumb.append(&behavior_toolbar);
+    snap_group.append(&build_editor_behavior_toggle(
+        "snap-to-grid-symbolic",
+        "Snap objects to the page grid",
+        editor_behavior_snapshot.snap_to_grid,
+        editor_behavior.clone(),
+        "grid snap toggle",
+        move |behavior, active| {
+            behavior.snap_to_grid = active;
+        },
+    ));
+    snap_group.append(&build_editor_behavior_toggle(
+        "snap-to-object-symbolic",
+        "Snap moving and resizing objects to nearby edges",
+        editor_behavior_snapshot.snap_to_objects,
+        editor_behavior.clone(),
+        "object snap toggle",
+        move |behavior, active| {
+            behavior.snap_to_objects = active;
+        },
+    ));
+    breadcrumb.append(&view_group);
+    breadcrumb.append(&snap_group);
 
     let close_button = gtk::Button::new();
     close_button.set_tooltip_text(Some("Close the editor and return to the page set"));
@@ -212,14 +217,15 @@ fn show_page_set_editor_breadcrumb(
 
 /// Builds one toggle button used by the page-set editor toolbar.
 fn build_editor_behavior_toggle(
-    label: &str,
+    icon_name: &str,
     tooltip: &str,
     active: bool,
     editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     change_label: &'static str,
     update: impl Fn(&mut editor::EditorBehaviorState, bool) + Clone + 'static,
 ) -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::with_label(label);
+    let button = gtk::ToggleButton::new();
+    button.set_icon_name(icon_name);
     button.set_tooltip_text(Some(tooltip));
     button.set_active(active);
     button.connect_toggled(move |button| {

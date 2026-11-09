@@ -1,0 +1,30 @@
+//! Custom symbolic icons bundled into the application.
+
+use relm4::gtk;
+use relm4::gtk::prelude::*;
+use relm4::gtk::{gio, glib};
+
+/// GResource data holding the icons, compiled by `build.rs`.
+const ICON_RESOURCE: &[u8] = include_bytes!(env!("AKHSIA_GRESOURCE"));
+
+/// Where the icons live inside the resource bundle.
+const ICON_RESOURCE_PATH: &str = "/io/phobotic/akhsia/icons";
+
+/// Makes the bundled icons available by name, like `widget-text-symbolic`, to every widget.
+///
+/// Call once after GTK is initialized.
+pub(crate) fn register() {
+    let resource = match gio::Resource::from_data(&glib::Bytes::from_static(ICON_RESOURCE)) {
+        Ok(resource) => resource,
+        Err(error) => {
+            log::error!("The bundled icons could not be loaded: {error}");
+            return;
+        }
+    };
+    gio::resources_register(&resource);
+    let Some(display) = gtk::gdk::Display::default() else {
+        log::error!("The bundled icons were not added: there is no display.");
+        return;
+    };
+    gtk::IconTheme::for_display(&display).add_resource_path(ICON_RESOURCE_PATH);
+}
