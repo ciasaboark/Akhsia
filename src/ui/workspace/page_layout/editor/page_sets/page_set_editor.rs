@@ -160,6 +160,16 @@ fn show_page_set_editor_breadcrumb(
         },
     ));
     behavior_toolbar.append(&build_editor_behavior_toggle(
+        "Margins",
+        "Show the page margins as corner marks",
+        editor_behavior_snapshot.show_margins,
+        editor_behavior.clone(),
+        "margin guide toggle",
+        move |behavior, active| {
+            behavior.show_margins = active;
+        },
+    ));
+    behavior_toolbar.append(&build_editor_behavior_toggle(
         "Snap Grid",
         "Snap objects to the page grid",
         editor_behavior_snapshot.snap_to_grid,

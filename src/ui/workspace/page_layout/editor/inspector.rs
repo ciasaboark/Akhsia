@@ -540,7 +540,6 @@ pub(crate) fn delete_selected_object(
     objects_changed: &Rc<dyn Fn()>,
     inspector_host: &gtk::Box,
 ) -> bool {
-    let _ = selection_state;
     let selected_object_id = { state.borrow().selected_object_id.clone() };
     let Some(selected_object_id) = selected_object_id else {
         return false;
@@ -566,7 +565,11 @@ pub(crate) fn delete_selected_object(
         );
         objects_changed();
         state.borrow_mut().selected_object_id = None;
+        state.borrow_mut().selected_cells = None;
+        selection_state.borrow_mut().clear();
         show_empty_inspector(inspector_host);
+        // The widget tree must drop the deleted row right away, not on the next click.
+        super::request_sidebar_refresh();
     }
     deleted
 }

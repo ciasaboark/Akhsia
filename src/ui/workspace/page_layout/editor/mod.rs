@@ -415,6 +415,8 @@ pub(crate) struct EditorBehaviorState {
     pub(crate) snap_to_margins: bool,
     /// Shows the page grid overlay in the editor viewport.
     pub(crate) show_grid_overlay: bool,
+    /// Shows L-shaped marks at the page margins, like a word processor's text boundaries.
+    pub(crate) show_margins: bool,
 }
 
 impl Default for EditorBehaviorState {
@@ -425,6 +427,7 @@ impl Default for EditorBehaviorState {
             snap_to_objects: false,
             snap_to_margins: false,
             show_grid_overlay: false,
+            show_margins: true,
         }
     }
 }

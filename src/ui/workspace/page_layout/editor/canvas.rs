@@ -58,7 +58,6 @@ pub(crate) fn draw_page(
     page_count: usize,
     pango_context: &gtk::pango::Context,
 ) {
-    draw_page_shell(context, page_width, page_height);
     draw_page_objects(
         context,
         objects,
@@ -227,10 +226,14 @@ pub(crate) fn draw_editor_view(
         let _ = context.save();
         context.translate(pan_x + page_stride * zoom * page_index as f64, pan_y);
         context.scale(zoom, zoom);
+        // The paper goes down first so the grid and margin marks sit on top of it.
+        draw_page_shell(context, page_width, page_height);
         if behavior_state.show_grid_overlay {
             draw_grid_overlay(context, page_width, page_height, &page_setup);
         }
-        draw_margin_guides(context, page_width, page_height, &page_setup);
+        if behavior_state.show_margins {
+            draw_margin_guides(context, page_width, page_height, &page_setup);
+        }
         draw_page(
             context,
             page_width,
@@ -780,7 +783,7 @@ fn draw_grid_overlay(
     }
     let origin_x = length_to_points(setup.margins.left);
     let origin_y = length_to_points(setup.margins.top);
-    let line_color = (0.93, 0.94, 0.95, 1.0);
+    let line_color = (0.30, 0.50, 0.85, 0.22);
     let _ = context.save();
     context.set_source_rgba(line_color.0, line_color.1, line_color.2, line_color.3);
     context.set_line_width(0.5);
