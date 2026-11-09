@@ -12,7 +12,7 @@ use super::child::{
 };
 use super::controls::append_query_table_style_controls;
 use super::table_controls::{
-    TableEditContext, append_borders_controls, append_column_arrangement_controls,
+    TableEditContext, append_borders_controls, append_query_binding_controls, append_column_arrangement_controls,
     append_column_format_controls,
 };
 use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
@@ -87,6 +87,19 @@ pub(crate) fn build_query_table_widget_inspector(
             geometry_canvas.queue_draw();
         },
     ));
+
+    append_query_binding_controls(
+        &root,
+        &TableEditContext {
+            objects: objects.clone(),
+            history: history.clone(),
+            history_changed: history_changed.clone(),
+            objects_changed: objects_changed.clone(),
+            object_id: object_id.clone(),
+            canvas: canvas.clone(),
+        },
+        &query_table.query_name,
+    );
 
     append_borders_controls(
         &root,

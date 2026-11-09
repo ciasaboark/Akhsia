@@ -58,6 +58,21 @@ pub(crate) fn build_page_layout_widget(
     _zoom_percent: f64,
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
+    layout_adapter::set_available_queries(
+        query_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| layout_adapter::AvailableQuery {
+                name: name.clone(),
+                uuid: query_uuids.get(index).copied().unwrap_or_else(uuid::Uuid::nil),
+                result: query_results
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|result| Rc::new(result.clone())),
+            })
+            .collect(),
+    );
     let page_sets = Rc::new(RefCell::new(match page_layout {
         Some(page_layout) => {
             let runtime = PageLayoutQueryRuntime::from_query_results(query_names, query_results);

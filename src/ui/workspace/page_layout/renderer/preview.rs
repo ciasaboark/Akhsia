@@ -297,8 +297,10 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
     };
     let assets = page_set.assets.borrow();
     let attachments = page_set.attachments.borrow();
-    let query_names = vec![page_set.query_name.clone()];
-    let query_results = [page_set.query_result.as_ref()];
+    let (query_names, owned_results) =
+        crate::ui::workspace::page_layout::common::layout_adapter::plan_queries_for_page_set(page_set);
+    let query_results: Vec<Option<&crate::state::QueryResult>> =
+        owned_results.iter().map(Option::as_ref).collect();
     let plan = derive_page_render_plan(
         report_title,
         &query_names,

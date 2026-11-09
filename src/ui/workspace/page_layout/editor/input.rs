@@ -339,7 +339,17 @@ fn autosize_at_handle(
                 table.table.header_height = measure_header_fit_height(table, table_height);
             }
             CellHandleKind::Right | CellHandleKind::Left => {
-                let width = measure_column_fit_width(table, table_width, hit.column_index, query_result.as_deref());
+                // Measure against the query this table is bound to.
+                let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
+                    .iter()
+                    .find(|query| query.name == table.query_name)
+                    .and_then(|query| query.result.clone());
+                let width = measure_column_fit_width(
+                    table,
+                    table_width,
+                    hit.column_index,
+                    bound.as_deref().or(query_result.as_deref()),
+                );
                 if let Some(column) = table.table.columns.get_mut(hit.column_index) {
                     column.width = width;
                 }

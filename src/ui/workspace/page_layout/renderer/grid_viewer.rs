@@ -135,14 +135,18 @@ fn build_active(page_set: &PageSetSummary, report_title: &str) -> Option<ActiveP
     };
     let assets = page_set.assets.borrow();
     let attachments = page_set.attachments.borrow();
+    let (query_names, query_results) =
+        crate::ui::workspace::page_layout::common::layout_adapter::plan_queries_for_page_set(page_set);
+    let result_refs: Vec<Option<&crate::state::QueryResult>> =
+        query_results.iter().map(Option::as_ref).collect();
     let plan = derive_page_render_plan(
         report_title,
-        std::slice::from_ref(&page_set.query_name),
+        &query_names,
         &layout,
         &assets,
         &attachments,
         page_set.report_file_path.as_deref(),
-        &[page_set.query_result.as_ref()],
+        &result_refs,
     )
     .ok()?;
 

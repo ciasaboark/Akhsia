@@ -306,9 +306,163 @@ pub(crate) fn append_borders_controls(
     }
 }
 
+/// Re-binds a table to another query: per-column styling is dropped and columns are rebuilt
+/// from the new query's fields, then sized to fit their header text and data.
+///
+/// Borders, the header height and the widget's size are kept.
+pub(crate) fn rebind_table_to_query(
+    table: &mut QueryTableFrameObjectV1,
+    query: &crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery,
+    table_width: f64,
+    table_height: f64,
+) {
+    use crate::ui::workspace::page_layout::common::query_table_matching::reconcile_query_table_columns;
+    use crate::ui::workspace::page_layout::renderer::cairo_draw::{
+        measure_column_fit_width, measure_header_fit_height,
+    };
+    table.query_name = query.name.clone();
+    table.query_uuid = Some(query.uuid).filter(|uuid| !uuid.is_nil());
+    let current = query
+        .result
+        .as_ref()
+        .map(|result| result.current_query_columns())
+        .unwrap_or_default();
+    table.table.columns = reconcile_query_table_columns(&[], &current);
+    for column in &mut table.table.columns {
+        column.width = 100.0;
+    }
+    for index in 0..table.table.columns.len() {
+        let width = measure_column_fit_width(table, table_width, index, query.result.as_deref());
+        table.table.columns[index].width = width;
+    }
+    // A header that was made taller stays within what the new widths need.
+    let fitted = measure_header_fit_height(table, table_height);
+    table.table.header_height = table.table.header_height.min(fitted.max(crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS));
+}
+
+/// Appends the "Query" drop-down that binds the table to a report query.
+///
+/// Changing the query asks first, because per-column styling is lost.
+pub(crate) fn append_query_binding_controls(
+    root: &gtk::Box,
+    context: &TableEditContext,
+    current_query_name: &str,
+) {
+    use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
+    use crate::ui::workspace::page_layout::common::layout_adapter::available_queries;
+    let queries = available_queries();
+    if queries.is_empty() {
+        return;
+    }
+    root.append(&field_label("Query"));
+    let names: Vec<&str> = queries.iter().map(|query| query.name.as_str()).collect();
+    let drop = gtk::DropDown::from_strings(&names);
+    let current_index = queries
+        .iter()
+        .position(|query| query.name == current_query_name)
+        .unwrap_or(0);
+    drop.set_selected(current_index as u32);
+    drop.set_tooltip_text(Some("The report query this table shows"));
+    let reverting = Rc::new(std::cell::Cell::new(false));
+    let selected = Rc::new(std::cell::Cell::new(current_index));
+    {
+        let context = context.clone();
+        let reverting = reverting.clone();
+        let selected = selected.clone();
+        drop.connect_selected_notify(move |drop| {
+            if reverting.get() {
+                return;
+            }
+            let new_index = drop.selected() as usize;
+            let previous = selected.get();
+            if new_index == previous {
+                return;
+            }
+            let Some(query) = queries.get(new_index).cloned() else {
+                return;
+            };
+            let (table_width, table_height) = context
+                .objects
+                .borrow()
+                .iter()
+                .find(|object| object.id == context.object_id)
+                .map(|object| {
+                    let rect = object.top_left_rect();
+                    (crate::state::length_to_points(rect.width), crate::state::length_to_points(rect.height))
+                })
+                .unwrap_or((540.0, 360.0));
+            let revert = {
+                let drop = drop.clone();
+                let reverting = reverting.clone();
+                move || {
+                    reverting.set(true);
+                    drop.set_selected(previous as u32);
+                    reverting.set(false);
+                }
+            };
+            let apply = {
+                let context = context.clone();
+                let selected = selected.clone();
+                move || {
+                    selected.set(new_index);
+                    let query = query.clone();
+                    context.update(move |table| rebind_table_to_query(table, &query, table_width, table_height));
+                    crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
+                }
+            };
+            AkhAlertDialog::new()
+                .with_title("Change Query")
+                .with_message(
+                    "Changing the query will remove the styling of individual header cells and columns, \
+                     and the columns will be resized to fit the new data. Borders and the widget's size are kept.\n\n\
+                     Do you want to change the query?",
+                )
+                .with_cancel_button("Cancel", revert)
+                .with_primary_button("Change Query", apply)
+                .present();
+        });
+    }
+    root.append(&drop);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::move_visible_column;
+    use super::{move_visible_column, rebind_table_to_query};
+
+    #[test]
+    fn rebinding_drops_column_styling_keeps_borders_and_refits_widths() {
+        use crate::state::{QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, ResultCell, ResultColumn, ResultRow};
+        use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
+        let mut table = QueryTableFrameObjectV1 {
+            query_name: "Old".to_string(),
+            query_uuid: None,
+            table: QueryTableObjectV1::new(),
+        };
+        let mut styled = QueryTableColumnV1::field("old".into(), "old".into(), "Custom label".into());
+        styled.header_style.enabled = true;
+        styled.width = 400.0;
+        table.table.columns.push(styled);
+        let borders = table.table.borders.clone();
+        let result = QueryResult {
+            columns: vec![
+                ResultColumn { name: "id".into(), source: None },
+                ResultColumn { name: "a_rather_long_description".into(), source: None },
+            ],
+            rows: vec![ResultRow { values: vec![ResultCell::value("1".into()), ResultCell::value("short".into())] }],
+            row_count: 1,
+        };
+        let query = AvailableQuery {
+            name: "New".to_string(),
+            uuid: uuid::Uuid::new_v4(),
+            result: Some(std::rc::Rc::new(result)),
+        };
+        rebind_table_to_query(&mut table, &query, 540.0, 360.0);
+        assert_eq!(table.query_name, "New");
+        assert_eq!(table.table.columns.len(), 2);
+        assert!(table.table.columns.iter().all(|column| !column.header_style.enabled && column.width < 400.0));
+        assert!(table.table.columns[1].width > table.table.columns[0].width, "long header needs more room");
+        assert_eq!(table.table.borders, borders);
+    }
     use crate::state::QueryTableColumnV1;
 
     fn columns(visibility: &[bool]) -> Vec<QueryTableColumnV1> {

@@ -50,6 +50,45 @@ pub(crate) struct PageSetSummary {
     pub(crate) page_count: usize,
 }
 
+/// One report query a query table widget can be bound to.
+#[derive(Clone, Debug)]
+pub(crate) struct AvailableQuery {
+    /// Query name shown to the user and stored in query table widgets.
+    pub(crate) name: String,
+    /// Stable query UUID.
+    pub(crate) uuid: Uuid,
+    /// Latest fetched result, when the query has been run.
+    pub(crate) result: Option<Rc<QueryResult>>,
+}
+
+/// Records the report's queries so editors and viewers can resolve any table's query.
+pub(crate) fn set_available_queries(queries: Vec<AvailableQuery>) {
+    AVAILABLE_QUERIES.with(|slot| *slot.borrow_mut() = Rc::new(queries));
+}
+
+/// Returns the report's queries in report order.
+pub(crate) fn available_queries() -> Rc<Vec<AvailableQuery>> {
+    AVAILABLE_QUERIES.with(|slot| slot.borrow().clone())
+}
+
+/// Returns the query names and results a render plan needs for one page set.
+///
+/// Every report query is included so tables bound to a different query than the page set's own
+/// still render; without known queries it falls back to the page set's single query.
+pub(crate) fn plan_queries_for_page_set(page_set: &PageSetSummary) -> (Vec<String>, Vec<Option<QueryResult>>) {
+    let queries = available_queries();
+    if queries.is_empty() {
+        return (vec![page_set.query_name.clone()], vec![page_set.query_result.clone()]);
+    }
+    (
+        queries.iter().map(|query| query.name.clone()).collect(),
+        queries
+            .iter()
+            .map(|query| query.result.as_deref().cloned())
+            .collect(),
+    )
+}
+
 /// Describes the data needed to synthesize one default page set for a query.
 #[derive(Clone, Debug)]
 pub(crate) struct DefaultQueryPageSetSpecV1 {
@@ -67,6 +106,7 @@ pub(crate) struct DefaultQueryPageSetSpecV1 {
 
 thread_local! {
     /// ID of the page set most recently shown in the viewer, saved with the report.
+    static AVAILABLE_QUERIES: RefCell<Rc<Vec<AvailableQuery>>> = RefCell::new(Rc::new(Vec::new()));
     static LAST_PAGE_SET_ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 

@@ -108,6 +108,7 @@ pub(crate) fn draw_page_objects(
     page_count: usize,
     pango_context: &gtk::pango::Context,
 ) {
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
     for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = object.top_left_rect();
         if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
@@ -157,11 +158,17 @@ pub(crate) fn draw_page_objects(
             draw_resize_handles(context, &rect, zoom);
         }
         if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
+            // A table may be bound to any report query, not just the page set's own.
+            let table_result = queries
+                .iter()
+                .find(|query| query.name == query_table.query_name)
+                .and_then(|query| query.result.as_deref())
+                .or(query_result);
             draw_query_table_widget(
                 context,
                 object,
                 query_table,
-                query_result,
+                table_result,
                 page_index,
                 page_count,
                 pango_context,
