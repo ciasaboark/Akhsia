@@ -1047,7 +1047,7 @@ mod tests {
         let fitted = parts.fit(540.0, &|text| text_width_points(&context, text, &frame.style));
         eprintln!("full {} -> {fitted} ({})", text_width_points(&context, &parts.full(), &frame.style), text_width_points(&context, &fitted, &frame.style));
         assert!(text_width_points(&context, &fitted, &frame.style) <= 540.0);
-        assert!(fitted.contains("9999A"));
+        assert!(fitted.contains(&format!("{}A", crate::locale_format::format_count(9999))));
     }
 
     /// Confirms an empty page selection is reported instead of producing an empty PDF.

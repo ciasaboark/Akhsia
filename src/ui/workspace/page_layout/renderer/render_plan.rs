@@ -150,6 +150,8 @@ pub(crate) struct PageSetPages {
     pub(crate) name: String,
     /// One-based number of the set's first row.
     pub(crate) first_row: usize,
+    /// Index in the plan of the set's first sheet, used to draw its preview.
+    pub(crate) first_sheet: usize,
     /// How many sheets each of the set's rows prints (more than one when a table spills sideways).
     pub(crate) row_sheets: Vec<usize>,
 }
@@ -172,14 +174,14 @@ impl PageRenderPlanV1 {
         let mut sets: Vec<PageSetPages> = Vec::new();
         let mut last_page_id: Option<&str> = None;
         let mut last_row = 0usize;
-        for page in self.pages.iter().filter(|page| page.row_number > 0) {
+        for (sheet, page) in self.pages.iter().enumerate().filter(|(_, page)| page.row_number > 0) {
             if last_page_id != Some(page.page_id.as_str()) {
                 let name = if page.page_set_name.is_empty() {
                     format!("Page set {}", sets.len() + 1)
                 } else {
                     page.page_set_name.clone()
                 };
-                sets.push(PageSetPages { name, first_row: page.row_number, row_sheets: Vec::new() });
+                sets.push(PageSetPages { name, first_row: page.row_number, first_sheet: sheet, row_sheets: Vec::new() });
                 last_page_id = Some(page.page_id.as_str());
                 last_row = page.row_number - 1;
             }

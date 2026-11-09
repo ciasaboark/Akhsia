@@ -271,7 +271,7 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
     let parent_for_print = parent.clone();
     let job_name = job_name.to_string();
     let for_selection = plan.clone();
-    super::page_selection::show_print_selection_dialog(parent, plan.page_sets(), move |selection| {
+    super::page_selection::show_print_selection_dialog(parent, plan.clone(), move |selection| {
         let rows = match selection {
             super::page_selection::Selection::Everything => (0..for_selection.row_count()).collect(),
             super::page_selection::Selection::Rows(rows) => rows,

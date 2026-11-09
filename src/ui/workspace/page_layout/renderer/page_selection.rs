@@ -3,6 +3,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::locale_format::format_count;
+use crate::ui::workspace::page_layout::renderer::cairo_draw::draw_page;
+use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
+use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
+
 use relm4::gtk::{self, prelude::*};
 
 use crate::ui::workspace::page_layout::common::page_ranges::parse_page_ranges_within;
@@ -30,6 +35,8 @@ pub(crate) enum Selection {
 pub(crate) struct PageSelectionPicker {
     widget: gtk::Box,
     summary: gtk::Label,
+    /// Cards show their own state and the window shows the total, so the summary only reports errors.
+    compact: bool,
     rows: Rc<Vec<SetRow>>,
     listeners: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
 }
@@ -37,7 +44,6 @@ pub(crate) struct PageSelectionPicker {
 impl PageSelectionPicker {
     /// Builds a picker for the given page sets, all included.
     pub(crate) fn new(sets: Vec<PageSetPages>) -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let rows: Vec<SetRow> = sets
             .into_iter()
@@ -47,14 +53,42 @@ impl PageSelectionPicker {
                 row
             })
             .collect();
+        Self::assemble(list.upcast(), rows, false)
+    }
+
+    /// Builds a picker that shows each page set as a card in a grid; clicking a card
+    /// includes or excludes the set.
+    pub(crate) fn new_cards(sets: Vec<PageSetPages>, plan: &Rc<PageRenderPlanV1>) -> Self {
+        let grid = gtk::FlowBox::new();
+        grid.set_selection_mode(gtk::SelectionMode::None);
+        grid.set_homogeneous(true);
+        grid.set_valign(gtk::Align::Start);
+        grid.set_column_spacing(14);
+        grid.set_row_spacing(14);
+        grid.set_min_children_per_line(1);
+        grid.set_max_children_per_line(12);
+        let rows: Vec<SetRow> = sets
+            .into_iter()
+            .map(|set| {
+                let row = Self::build_row(set);
+                grid.append(&Self::card_widget(&row, plan));
+                row
+            })
+            .collect();
+        Self::assemble(grid.upcast(), rows, true)
+    }
+
+    fn assemble(body: gtk::Widget, rows: Vec<SetRow>, compact: bool) -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let summary = gtk::Label::new(None);
         summary.set_xalign(0.0);
         summary.set_wrap(true);
-        widget.append(&list);
+        widget.append(&body);
         widget.append(&summary);
         let picker = Self {
             widget,
             summary,
+            compact,
             rows: Rc::new(rows),
             listeners: Rc::new(RefCell::new(Vec::new())),
         };
@@ -91,6 +125,75 @@ impl PageSelectionPicker {
             2 => format!("{}, {}", set.first_row, set.last_row()),
             _ => format!("{}, {}-{}", set.first_row, set.first_row + 1, set.last_row()),
         }
+    }
+
+    /// Builds a card with the set's first page and its page entry below it.
+    fn card_widget(row: &SetRow, plan: &Rc<PageRenderPlanV1>) -> gtk::Box {
+        const CARD_WIDTH_PX: i32 = 210;
+        const CARD_HEIGHT_PX: i32 = 270;
+        const PREVIEW_BOX: (f64, f64) = (160.0, 190.0);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.set_size_request(CARD_WIDTH_PX, CARD_HEIGHT_PX);
+        card.add_css_class("page-set-card");
+        let name = gtk::Label::new(Some(&row.set.name));
+        name.add_css_class("heading");
+        name.set_margin_top(10);
+        name.set_margin_start(10);
+        name.set_margin_end(10);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        name.set_single_line_mode(true);
+        card.append(&name);
+
+        let preview = gtk::DrawingArea::new();
+        preview.set_halign(gtk::Align::Center);
+        preview.set_valign(gtk::Align::Center);
+        preview.set_vexpand(true);
+        preview.set_margin_bottom(10);
+        if let Some(page) = plan.pages.get(row.set.first_sheet) {
+            let (width, height) = page_size_points(&page.page_setup);
+            let scale = (PREVIEW_BOX.0 / width).min(PREVIEW_BOX.1 / height);
+            preview.set_content_width((width * scale).ceil() as i32);
+            preview.set_content_height((height * scale).ceil() as i32);
+            let plan = plan.clone();
+            let sheet = row.set.first_sheet;
+            preview.set_draw_func(move |_, cr, _, _| {
+                cr.scale(scale, scale);
+                if let Some(page) = plan.pages.get(sheet) {
+                    draw_page(cr, &plan, page);
+                }
+            });
+        }
+        card.append(&preview);
+
+        // The check button only holds the state; the card is what the user clicks.
+        let check = row.check.clone();
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, _, _| check.set_active(!check.is_active()));
+        card.add_controller(click);
+        let restyle = {
+            let card = card.clone();
+            move |active: bool| {
+                if active {
+                    card.add_css_class("page-set-card-selected");
+                } else {
+                    card.remove_css_class("page-set-card-selected");
+                }
+            }
+        };
+        restyle(row.check.is_active());
+        row.check.connect_toggled(move |check| restyle(check.is_active()));
+
+        // A long message wraps under its card instead of widening every card in the grid.
+        row.message.set_width_chars(1);
+        row.message.set_max_width_chars(26);
+        row.message.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
+        let block = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        block.set_halign(gtk::Align::Start);
+        block.set_size_request(CARD_WIDTH_PX, -1);
+        block.append(&card);
+        block.append(&row.entry);
+        block.append(&row.message);
+        block
     }
 
     fn row_widget(row: &SetRow) -> gtk::Box {
@@ -151,6 +254,25 @@ impl PageSelectionPicker {
         Ok(rows)
     }
 
+    /// Returns how many sheets the current choices print, counting 1A, 1B and 1C as three.
+    pub(crate) fn sheet_count(&self) -> usize {
+        self.chosen_rows().map_or(0, |rows| self.sheets_in(&rows))
+    }
+
+    fn sheets_in(&self, rows: &[usize]) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|row| {
+                rows.iter().filter_map(move |page| {
+                    (*page + 1 >= row.set.first_row)
+                        .then(|| row.set.row_sheets.get(*page + 1 - row.set.first_row))
+                        .flatten()
+                        .copied()
+                })
+            })
+            .sum()
+    }
+
     /// Returns whether the current choices can be used.
     pub(crate) fn is_valid(&self) -> bool {
         self.chosen_rows().is_ok()
@@ -178,7 +300,7 @@ impl PageSelectionPicker {
                     row.message.add_css_class("dim-label");
                     row.message.set_text(&format!(
                         "{} {} selected.",
-                        pages.len(),
+                        format_count(pages.len()),
                         if pages.len() == 1 { "page" } else { "pages" }
                     ));
                 }
@@ -193,27 +315,21 @@ impl PageSelectionPicker {
         self.summary.remove_css_class("dim-label");
         match self.chosen_rows() {
             Ok(rows) => {
-                let sheets: usize = self
-                    .rows
-                    .iter()
-                    .flat_map(|row| {
-                        rows.iter().filter_map(move |page| {
-                            (*page + 1 >= row.set.first_row)
-                                .then(|| row.set.row_sheets.get(*page + 1 - row.set.first_row))
-                                .flatten()
-                                .copied()
-                        })
-                    })
-                    .sum();
+                let sheets = self.sheets_in(&rows);
                 self.summary.add_css_class("dim-label");
+                if self.compact {
+                    self.summary.set_text("");
+                    return;
+                }
                 self.summary.set_text(&if sheets > rows.len() {
                     format!(
-                        "{} {} selected ({sheets} sheets). A page number prints every sheet in its row, such as 3A and 3B.",
-                        rows.len(),
-                        if rows.len() == 1 { "page" } else { "pages" }
+                        "{} {} selected ({} sheets). A page number prints every sheet in its row, such as 3A and 3B.",
+                        format_count(rows.len()),
+                        if rows.len() == 1 { "page" } else { "pages" },
+                        format_count(sheets)
                     )
                 } else {
-                    format!("{} {} selected.", rows.len(), if rows.len() == 1 { "page" } else { "pages" })
+                    format!("{} {} selected.", format_count(rows.len()), if rows.len() == 1 { "page" } else { "pages" })
                 });
             }
             // A problem inside one page set is already shown under that set.
@@ -228,30 +344,32 @@ impl PageSelectionPicker {
     }
 }
 
+/// Returns `<n> pages` with the count written for the user's locale.
+fn pages_text(count: usize) -> String {
+    format!("{} {}", format_count(count), if count == 1 { "page" } else { "pages" })
+}
+
 /// Asks which page sets and pages to print, then calls `on_accept` with the choice.
 ///
 /// This is the step before the system print dialog, whose own page range cannot be hidden.
+/// Page sets are cards in a grid; the title bar shows how many sheets would print.
 pub(crate) fn show_print_selection_dialog(
     parent: &gtk::ApplicationWindow,
-    sets: Vec<PageSetPages>,
+    plan: Rc<PageRenderPlanV1>,
     on_accept: impl Fn(Selection) + 'static,
 ) {
     let window = gtk::Window::new();
     window.set_title(Some("Print"));
     window.set_modal(true);
     window.set_transient_for(Some(parent));
-    window.set_default_size(520, 420);
+    window.set_default_size(760, 600);
 
-    let picker = PageSelectionPicker::new(sets);
-    let heading = gtk::Label::new(Some("Choose the pages to print"));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
+    let picker = PageSelectionPicker::new_cards(plan.page_sets(), &plan);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_top(16);
     content.set_margin_bottom(16);
     content.set_margin_start(20);
     content.set_margin_end(20);
-    content.append(&heading);
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_vexpand(true);
     scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -260,13 +378,19 @@ pub(crate) fn show_print_selection_dialog(
 
     let next = gtk::Button::with_label("Continue");
     next.add_css_class("suggested-action");
+    let total = gtk::Label::new(None);
+    total.add_css_class("heading");
     {
-        let (checked, next) = (picker.clone(), next.clone());
-        let update = move || next.set_sensitive(checked.is_valid());
+        let (checked, next, total) = (picker.clone(), next.clone(), total.clone());
+        let update = move || {
+            next.set_sensitive(checked.is_valid());
+            total.set_text(&pages_text(checked.sheet_count()));
+        };
         update();
         picker.connect_changed(update);
     }
     let header = gtk::HeaderBar::new();
+    header.set_title_widget(Some(&total));
     header.pack_end(&next);
     window.set_titlebar(Some(&header));
     window.set_child(Some(&content));
@@ -295,4 +419,16 @@ pub(crate) fn show_print_selection_dialog(
     }
     window.add_controller(keys);
     window.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pages_text;
+
+    #[test]
+    fn page_counts_are_singular_or_plural() {
+        assert_eq!(pages_text(1), "1 page");
+        assert_eq!(pages_text(0), "0 pages");
+        assert!(pages_text(12).ends_with(" pages"));
+    }
 }

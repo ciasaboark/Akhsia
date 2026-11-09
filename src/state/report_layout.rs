@@ -1114,11 +1114,12 @@ impl PageNumberFormatV1 {
     /// Writes a one-based number in this format; numbers Roman cannot show stay decimal.
     pub(crate) fn format(self, number: usize) -> String {
         match self {
-            Self::Decimal => number.to_string(),
-            Self::RomanUpper => roman_numeral(number).unwrap_or_else(|| number.to_string()),
+            // Roman numerals are the same everywhere; digits follow the user's locale.
+            Self::Decimal => crate::locale_format::format_count(number),
+            Self::RomanUpper => roman_numeral(number).unwrap_or_else(|| crate::locale_format::format_count(number)),
             Self::RomanLower => roman_numeral(number)
                 .map(|text| text.to_lowercase())
-                .unwrap_or_else(|| number.to_string()),
+                .unwrap_or_else(|| crate::locale_format::format_count(number)),
         }
     }
 }
@@ -1843,6 +1844,14 @@ impl QueryTableColumnV1 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn decimal_page_numbers_use_locale_digits_and_roman_ones_do_not() {
+        let digits = |text: String| text.chars().filter(char::is_ascii_digit).collect::<String>();
+        assert_eq!(digits(super::PageNumberFormatV1::Decimal.format(9999)), "9999");
+        assert_eq!(super::PageNumberFormatV1::Decimal.format(7), "7");
+        assert_eq!(super::PageNumberFormatV1::RomanUpper.format(1994), "MCMXCIV");
+    }
+
+    #[test]
     fn page_number_set_name_flag_is_omitted_when_off_and_round_trips_when_on() {
         let off = TextFrameObjectV1::page_number("Page ", "", super::PageNumberFormatV1::Decimal);
         assert!(!serde_json::to_string(&off).unwrap().contains("include_set_name"));
@@ -1897,7 +1906,8 @@ mod tests {
         assert_eq!(F::RomanLower.format(4), "iv");
         // Roman cannot show zero or huge numbers, so they stay decimal.
         assert_eq!(F::RomanUpper.format(0), "0");
-        assert_eq!(F::RomanUpper.format(4000), "4000");
+        // The digits follow the user's locale, so compare them without separators.
+        assert_eq!(F::RomanUpper.format(4000).replace(|c: char| !c.is_ascii_digit(), ""), "4000");
         let frame = TextFrameObjectV1::page_number("Page ", " of N", F::RomanLower);
         assert_eq!(
             frame.page_number_parts(),

@@ -6,6 +6,7 @@ mod build_info;
 mod connection_storage;
 mod export;
 mod i18n;
+mod locale_format;
 mod image_support;
 mod import;
 mod prompt_validation;
