@@ -26,6 +26,20 @@ thread_local! {
     static PROCESSED: RefCell<Vec<(String, cairo::ImageSurface)>> = const { RefCell::new(Vec::new()) };
     static RESIZED: RefCell<Vec<(String, cairo::ImageSurface)>> = const { RefCell::new(Vec::new()) };
     static PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Set when a draw had to show an image plainly because its processing was still running.
+    static DEFERRED_SEEN: Cell<bool> = const { Cell::new(false) };
+    /// Counts finished background processing jobs, so cached drawings made earlier can be redone.
+    static COMPLETED_JOBS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Returns whether any image was drawn plainly since the last call, then forgets it.
+pub(crate) fn take_deferred_flag() -> bool {
+    DEFERRED_SEEN.with(|flag| flag.replace(false))
+}
+
+/// Returns a number that changes each time a background image job finishes.
+pub(crate) fn completed_jobs() -> u64 {
+    COMPLETED_JOBS.with(Cell::get)
 }
 
 /// Processed bitmaps kept for every thread together, so a page's thumbnail, the viewer and a
@@ -276,6 +290,7 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
         remember(&PROCESSED, key, surface.clone());
         return Some(surface);
     }
+    DEFERRED_SEEN.with(|flag| flag.set(true));
     if PENDING.with(|pending| !pending.borrow_mut().insert(key.clone())) {
         return None;
     }
@@ -290,6 +305,7 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
             }
         }
         PENDING.with(|pending| pending.borrow_mut().remove(&key));
+        COMPLETED_JOBS.with(|count| count.set(count.get() + 1));
         queue_draw_everywhere();
     });
     None

@@ -29,6 +29,9 @@ const GRID_MARGIN_PX: f64 = 72.0;
 const PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.1;
 const MAX_ZOOM: f64 = 4.0;
+/// Tallest or widest the page canvas may get. Cairo positions drawing in fixed-point numbers that
+/// stop at 2^23 pixels, and a canvas past that draws nothing at all.
+const MAX_CANVAS_PX: f64 = 8_000_000.0;
 const ZOOM_STEP: f64 = 1.2;
 /// Width of the minimap pane.
 const MINIMAP_WIDTH_PX: f64 = 150.0;
@@ -103,6 +106,10 @@ struct ViewerState {
     zoom: f64,
     focused: (usize, usize),
     cache: HashMap<(usize, u32), cairo::ImageSurface>,
+    /// Cached bitmaps drawn while an image was still being processed; redone once it finishes.
+    incomplete: HashSet<(usize, u32)>,
+    /// The finished-image job count the cache was last checked against.
+    seen_jobs: u64,
     pending: Vec<(usize, u32)>,
     render_scheduled: bool,
     generation: u64,
@@ -355,6 +362,7 @@ impl Viewer {
         let ((page_index, width_px), plan, generation) = job;
         if let Some(plan) = plan
             && let Ok(bitmap) = render_page_bitmap(&plan, page_index, f64::from(width_px))
+            && let incomplete = bitmap.incomplete
             && let Some(surface) = bitmap_surface(bitmap)
         {
             let mut state = self.state.borrow_mut();
@@ -368,6 +376,11 @@ impl Viewer {
                     }
                 }
                 state.cache.insert((page_index, width_px), surface);
+                if incomplete {
+                    state.incomplete.insert((page_index, width_px));
+                } else {
+                    state.incomplete.remove(&(page_index, width_px));
+                }
             }
         }
         self.canvas.queue_draw();
@@ -453,9 +466,23 @@ impl Viewer {
         self.minimap.queue_draw();
     }
 
+    /// Returns the largest zoom at which the whole page canvas still fits the drawing limit.
+    fn max_zoom(&self) -> f64 {
+        let state = self.state.borrow();
+        let Some(active) = &state.active else { return MAX_ZOOM };
+        // The margins around the pages are at most a viewport on each side.
+        let room = |pages: usize, page: f64, viewport: f64| {
+            let gaps = (pages.max(1) - 1) as f64 * PAGE_GAP_PX;
+            (MAX_CANVAS_PX - gaps - 2.0 * viewport) / (pages.max(1) as f64 * page)
+        };
+        let by_height = room(active.rows, active.page_height, f64::from(self.scroller.height()));
+        let by_width = room(active.cols, active.page_width, f64::from(self.scroller.width()));
+        by_height.min(by_width).clamp(MIN_ZOOM, MAX_ZOOM)
+    }
+
     /// Changes zoom while keeping the viewport center fixed.
     fn set_zoom(self: &Rc<Self>, zoom: f64) {
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom = zoom.clamp(MIN_ZOOM, self.max_zoom());
         let h = self.scroller.hadjustment();
         let v = self.scroller.vadjustment();
         let old_zoom = self.state.borrow().zoom;
@@ -511,7 +538,7 @@ impl Viewer {
             self.update_canvas_size();
             return;
         }
-        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, self.max_zoom());
         self.state.borrow_mut().zoom = zoom;
         self.update_canvas_size();
         let focused = self.state.borrow().focused;
@@ -673,6 +700,18 @@ fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width
 
 /// Draws the page grid for the visible region.
 fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
+    // Pages drawn while an image was still being processed are drawn again once it is ready.
+    {
+        let jobs = super::image_processing::completed_jobs();
+        let mut state = viewer.state.borrow_mut();
+        if state.seen_jobs != jobs {
+            state.seen_jobs = jobs;
+            let stale: Vec<(usize, u32)> = state.incomplete.drain().collect();
+            for key in stale {
+                state.cache.remove(&key);
+            }
+        }
+    }
     // The area around the pages follows the theme; the pages themselves stay white paper.
     if relm4::adw::StyleManager::default().is_dark() {
         cr.set_source_rgb(0.14, 0.14, 0.15);
@@ -1091,6 +1130,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             zoom: 1.0,
             focused: (0, 0),
             cache: HashMap::new(),
+            incomplete: HashSet::new(),
+            seen_jobs: 0,
             pending: Vec::new(),
             render_scheduled: false,
             generation: 0,

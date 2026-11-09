@@ -55,6 +55,8 @@ pub(crate) struct PageBitmapV1 {
     pub(crate) stride: usize,
     /// Premultiplied native-endian ARGB32 pixel data.
     pub(crate) pixels: Vec<u8>,
+    /// True when an image was drawn plainly because its rendering method was still being applied.
+    pub(crate) incomplete: bool,
 }
 
 /// An RGBA color with channels in the range 0.0..=1.0.
@@ -986,6 +988,7 @@ pub(crate) fn render_page_bitmap(
         .get(page_index)
         .ok_or_else(|| format!("page index {page_index} is out of range"))?;
     let _mode = super::image_processing::enter_mode(super::image_processing::bitmap_mode());
+    let _ = super::image_processing::take_deferred_flag();
     let (page_width, page_height) = page_size_points(&page.page_setup);
     let scale = width_px / page_width;
     let width = width_px.round().max(1.0) as i32;
@@ -997,6 +1000,7 @@ pub(crate) fn render_page_bitmap(
         cr.scale(scale, scale);
         draw_page(&cr, plan, page);
     }
+    let incomplete = super::image_processing::take_deferred_flag();
     surface.flush();
     let stride = surface.stride() as usize;
     let pixels = surface
@@ -1008,6 +1012,7 @@ pub(crate) fn render_page_bitmap(
         height,
         stride,
         pixels,
+        incomplete,
     })
 }
 
