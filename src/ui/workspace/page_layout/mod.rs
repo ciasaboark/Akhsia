@@ -166,12 +166,61 @@ impl PageLayoutHost {
             attachments: &self.factory.attachments,
             report_file_path: self.factory.report_file_path.clone(),
         };
-        let page_set = page_templates::build_new_page_set(request, &self.page_sets.borrow());
+        let mut page_set = page_templates::build_new_page_set(request, &self.page_sets.borrow());
+        self.bind_query_tables(&mut page_set);
         let index = page_set.index;
         layout_adapter::set_last_page_set_id(&page_set.page_id);
         self.page_sets.borrow_mut().push(page_set);
         self.persist();
         index
+    }
+
+    /// Binds each query table of a new page set to the next report query no table uses yet.
+    ///
+    /// Queries are taken in report order, skipping those already bound by a table in another page
+    /// set or earlier in this one. Tables left over when every query is taken stay unbound.
+    fn bind_query_tables(&self, page_set: &mut layout_adapter::PageSetSummary) {
+        let queries = layout_adapter::available_queries();
+        if queries.is_empty() {
+            return;
+        }
+        let mut used: std::collections::HashSet<String> = self
+            .page_sets
+            .borrow()
+            .iter()
+            .flat_map(|existing| existing.objects.iter())
+            .filter_map(|object| match &object.kind {
+                crate::state::PageObjectKindV1::QueryTable(table) if !table.query_name.is_empty() => {
+                    Some(table.query_name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut first_bound: Option<layout_adapter::AvailableQuery> = None;
+        for object in page_set.objects.iter_mut() {
+            let rect = object.top_left_rect();
+            let (width, height) = (crate::state::length_to_points(rect.width), crate::state::length_to_points(rect.height));
+            let crate::state::PageObjectKindV1::QueryTable(table) = &mut object.kind else {
+                continue;
+            };
+            match queries.iter().find(|query| !used.contains(&query.name)) {
+                Some(query) => {
+                    used.insert(query.name.clone());
+                    editor::widgets::query_table::table_controls::rebind_table_to_query(table, query, width, height);
+                    first_bound.get_or_insert_with(|| query.clone());
+                }
+                None => {
+                    table.query_name = String::new();
+                    table.query_uuid = None;
+                    table.table.columns.clear();
+                }
+            }
+        }
+        if let Some(query) = first_bound {
+            page_set.query_name = query.name.clone();
+            page_set.query_uuid = query.uuid;
+            page_set.query_result = query.result.as_deref().cloned();
+        }
     }
 
     /// Returns the window that hosts the view, for dialogs.
@@ -194,7 +243,6 @@ fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>, then_edit: bool) {
     page_set_intro::show_new_page_set_dialog(
         host.parent_window().as_ref(),
         host.default_name(),
-        host.factory.query_names.clone(),
         Rc::new(move |choice| {
             let index = host_for_create.create_page_set(&choice);
             if then_edit {
@@ -218,22 +266,11 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
     });
 
     if host.page_sets.borrow().is_empty() {
-        let host_for_template = host.clone();
-        let host_for_add = host.clone();
-        let view = page_set_intro::build_empty_view(
-            host.report_id,
-            Rc::new(move |template| {
-                let choice = page_set_intro::NewPageSetChoice {
-                    name: template.label().to_string(),
-                    setup: template.setup(),
-                    with_template_content: true,
-                    query_index: 0,
-                };
-                host_for_template.create_page_set(&choice);
-                show_page_layout_preview(&host_for_template, None);
-            }),
-            Rc::new(move || prompt_for_new_page_set(&host_for_add, true)),
-        );
+        let host_for_create = host.clone();
+        let view = page_set_intro::build_empty_view(Rc::new(move |choice| {
+            host_for_create.create_page_set(&choice);
+            show_page_layout_preview(&host_for_create, None);
+        }));
         host.root.append(&view);
         return;
     }
