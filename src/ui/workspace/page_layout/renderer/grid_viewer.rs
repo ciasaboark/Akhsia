@@ -212,6 +212,8 @@ struct Viewer {
     zoom_out_button: gtk::Button,
     status_label: gtk::Label,
     selector: gtk::DropDown,
+    /// The drop-down's list, edited in place so GTK never has to swap the whole model.
+    selector_model: gtk::StringList,
     suppress_scroll_sync: Cell<bool>,
     /// Set while the page-set drop-down is rebuilt, so its change signal is ignored.
     updating_selector: Cell<bool>,
@@ -598,10 +600,20 @@ impl Viewer {
             })
             .collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        // Replacing the model resets the selection and would re-enter show_page_set.
+        // Changing the list resets the selection and would re-enter show_page_set. The list is
+        // edited in place, and only when it changed: replacing the drop-down's model while it
+        // is handling its own selection crashes GTK.
         self.updating_selector.set(true);
-        self.selector.set_model(Some(&gtk::StringList::new(&refs)));
-        self.selector.set_selected(active_index as u32);
+        let current: Vec<String> = (0..self.selector_model.n_items())
+            .filter_map(|position| self.selector_model.string(position))
+            .map(|label| label.to_string())
+            .collect();
+        if current != labels {
+            self.selector_model.splice(0, self.selector_model.n_items(), &refs);
+        }
+        if self.selector.selected() != active_index as u32 {
+            self.selector.set_selected(active_index as u32);
+        }
         self.updating_selector.set(false);
     }
 }
@@ -999,7 +1011,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     toolbar.set_margin_bottom(8);
     let back_button = gtk::Button::with_label("‹ Page sets");
     back_button.set_tooltip_text(Some("Show all page sets"));
-    let selector = gtk::DropDown::new(Some(gtk::StringList::new(&[])), gtk::Expression::NONE);
+    let selector_model = gtk::StringList::new(&[]);
+    let selector = gtk::DropDown::new(Some(selector_model.clone()), gtk::Expression::NONE);
     selector.set_tooltip_text(Some("Choose the page set to view"));
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -1099,6 +1112,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         zoom_out_button: zoom_out.clone(),
         status_label,
         selector: selector.clone(),
+        selector_model,
         suppress_scroll_sync: Cell::new(false),
         updating_selector: Cell::new(false),
     });
