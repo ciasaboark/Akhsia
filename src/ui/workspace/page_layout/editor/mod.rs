@@ -64,6 +64,48 @@ thread_local! {
     static SIDEBAR_REFRESH: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Stores callbacks for the currently rendered page editor.
     static ACTIVE_PAGE_EDITOR: RefCell<Option<ActivePageEditor>> = const { RefCell::new(None) };
+    /// Undo history of the editor opened last, so a rebuilt view can carry on with it.
+    static LAST_EDIT_HISTORY: RefCell<Option<KeptEditHistory>> = const { RefCell::new(None) };
+    /// Set while the view is rebuilt, so the next editor for the same page set reuses its history.
+    static REUSE_EDIT_HISTORY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An editor's undo history together with the page set it belongs to.
+struct KeptEditHistory {
+    report_id: u64,
+    page_id: String,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+}
+
+/// Makes the next editor opened for the same page set continue the previous editor's undo history.
+///
+/// Used when the view is rebuilt behind the user's back, such as after a data refresh.
+pub(crate) fn reuse_edit_history_for_next_editor() {
+    REUSE_EDIT_HISTORY.with(|flag| flag.set(true));
+}
+
+/// Returns the undo history for a new editor: the previous one when a rebuild asked for it.
+fn edit_history_for_new_editor(
+    report_id: u64,
+    page_id: &str,
+) -> Rc<RefCell<EditHistory<PageEditorEdit>>> {
+    let reuse = REUSE_EDIT_HISTORY.with(|flag| flag.replace(false));
+    let kept = LAST_EDIT_HISTORY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|kept| reuse && kept.report_id == report_id && kept.page_id == page_id)
+            .map(|kept| kept.history.clone())
+    });
+    let history = kept
+        .unwrap_or_else(|| Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT))));
+    LAST_EDIT_HISTORY.with(|slot| {
+        slot.replace(Some(KeptEditHistory {
+            report_id,
+            page_id: page_id.to_string(),
+            history: history.clone(),
+        }));
+    });
+    history
 }
 
 /// Builds the basic page-set editor view for one logical page set.
@@ -252,7 +294,7 @@ fn build_editor_page(
             )
         }
     });
-    let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
+    let history = edit_history_for_new_editor(report_id, &page_id);
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
         Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
             input_sender.emit(WorkspaceInput::PageEditHistoryChanged {

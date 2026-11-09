@@ -152,7 +152,11 @@ fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
                 .iter()
                 .position(|page_set| page_set.page_id == page_id);
             match index {
-                Some(index) => show_page_set_editor_screen(host, index),
+                Some(index) => {
+                    // The view is being rebuilt, not reopened, so undo must keep working.
+                    editor::reuse_edit_history_for_next_editor();
+                    show_page_set_editor_screen(host, index);
+                }
                 None => show_page_layout_preview(host, None),
             }
         }
