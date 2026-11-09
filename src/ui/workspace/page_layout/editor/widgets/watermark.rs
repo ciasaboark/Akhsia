@@ -14,7 +14,7 @@ use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label,
+    build_delete_object_button, pinned_footer, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
@@ -60,7 +60,7 @@ pub(crate) fn build_watermark_inspector(
     let geometry_history_changed = history_changed.clone();
     let geometry_objects_changed = objects_changed.clone();
     let geometry_canvas = canvas.clone();
-    root.append(&geometry_controls::build(
+    let alignment = geometry_controls::build(
         &object_frame,
         MIN_OBJECT_SIZE_PT,
         move |frame| {
@@ -74,7 +74,7 @@ pub(crate) fn build_watermark_inspector(
             );
             geometry_canvas.queue_draw();
         },
-    ));
+    );
 
     let preset_row = inspector_setting_row("Watermark Text");
     let preset = gtk::ComboBoxText::new();
@@ -189,7 +189,10 @@ pub(crate) fn build_watermark_inspector(
     );
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    root.append(&alignment);
+
+    let footer = pinned_footer();
+    footer.append(&build_delete_object_button(
         state,
         objects,
         selection_state,
@@ -199,6 +202,7 @@ pub(crate) fn build_watermark_inspector(
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
 }
 

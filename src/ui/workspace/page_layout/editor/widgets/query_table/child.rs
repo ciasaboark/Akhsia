@@ -335,7 +335,7 @@ mod tests {
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
-borders: Default::default(),
+borders: Default::default(), background_color: None,
                 columns: vec![
                     {
                         let mut column = QueryTableColumnV1::field(
@@ -385,7 +385,7 @@ borders: Default::default(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
-borders: Default::default(),
+borders: Default::default(), background_color: None,
                 columns: vec![
                     QueryTableColumnV1::field(
                         "A".to_string(),
@@ -424,7 +424,7 @@ borders: Default::default(),
                 query_uuid: None,
                 table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
-borders: Default::default(),
+borders: Default::default(), background_color: None,
                     columns: vec![
                         QueryTableColumnV1::field(
                             "A".to_string(),

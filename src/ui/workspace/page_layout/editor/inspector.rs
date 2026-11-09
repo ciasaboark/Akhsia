@@ -11,6 +11,7 @@ use crate::state::{
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::widgets::current_date::build_current_date_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
+use crate::ui::workspace::page_layout::editor::widgets::line::build_line_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
@@ -172,24 +173,19 @@ pub(crate) fn show_selected_object_inspector(
                 canvas,
             );
         }
-        _ => {
-            let label = gtk::Label::new(Some("No controls for this object yet"));
-            label.set_margin_top(16);
-            label.set_margin_start(14);
-            label.set_margin_end(14);
-            label.set_xalign(0.0);
-            label.add_css_class("dim-label");
-            host.append(&label);
-            host.append(&build_delete_object_button(
+        PageObjectKindV1::Line(line) => {
+            build_line_inspector(
+                host,
                 state,
                 objects,
                 selection_state,
                 history,
                 history_changed,
                 objects_changed,
-                host.clone(),
+                object.id,
+                line,
                 canvas,
-            ));
+            );
         }
     }
 }
@@ -225,6 +221,45 @@ fn show_multi_object_inspector(
         return;
     }
     let _ = (&assets, &assets_changed);
+
+    // A line has endpoints instead of a frame, so a selection that holds one shares no controls.
+    if selected_objects
+        .iter()
+        .any(|object| matches!(object.kind, PageObjectKindV1::Line(_)))
+    {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.set_vexpand(true);
+        let note = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        note.set_vexpand(true);
+        note.set_margin_top(14);
+        note.set_margin_start(14);
+        note.set_margin_end(14);
+        let title = gtk::Label::new(Some("Multiple Widgets"));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        note.append(&title);
+        let text = gtk::Label::new(Some("The selected widgets have no common controls."));
+        text.set_xalign(0.0);
+        text.set_wrap(true);
+        text.add_css_class("dim-label");
+        note.append(&text);
+        content.append(&note);
+        let footer = pinned_footer();
+        footer.append(&build_delete_widgets_button(
+            state,
+            objects,
+            selection_state,
+            history,
+            history_changed,
+            objects_changed,
+            widget_ids,
+            host.clone(),
+            canvas,
+        ));
+        content.append(&footer);
+        host.append(&content);
+        return;
+    }
 
     let frames = selected_objects
         .iter()
@@ -286,6 +321,10 @@ fn show_multi_object_inspector(
     let x_objects_changed = objects_changed.clone();
     let x_widget_ids = widget_ids.clone();
     let x_canvas = canvas.clone();
+    let alignment_title = gtk::Label::new(Some("Alignment"));
+    alignment_title.add_css_class("heading");
+    alignment_title.set_xalign(0.0);
+    root.append(&alignment_title);
     root.append(&field_label("X"));
     root.append(&build_multi_value_entry(x_state, move |value| {
         update_multi_widget_frames(
@@ -401,16 +440,19 @@ fn show_multi_object_inspector(
     }));
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    let footer = pinned_footer();
+    footer.append(&build_delete_widgets_button(
         state,
         objects,
         selection_state,
         history,
         history_changed,
         objects_changed,
+        widget_ids,
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
 }
 
@@ -497,6 +539,19 @@ pub(crate) fn field_label(label: &str) -> gtk::Label {
     label
 }
 
+/// Builds the bottom strip of an inspector panel that holds its action buttons.
+///
+/// The strip sits outside the scrolling content, so its buttons stay at the bottom of the
+/// panel however little is shown above them.
+pub(crate) fn pinned_footer() -> gtk::Box {
+    let footer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    footer.set_margin_top(10);
+    footer.set_margin_bottom(14);
+    footer.set_margin_start(14);
+    footer.set_margin_end(14);
+    footer
+}
+
 /// Builds the destructive footer button that removes the currently selected page object.
 pub(crate) fn build_delete_object_button(
     state: Rc<RefCell<EditorViewportState>>,
@@ -509,10 +564,6 @@ pub(crate) fn build_delete_object_button(
     canvas: gtk::DrawingArea,
 ) -> gtk::Button {
     let button = gtk::Button::with_label("Delete Widget");
-    button.set_margin_top(10);
-    button.set_margin_bottom(14);
-    button.set_margin_start(14);
-    button.set_margin_end(14);
     button.add_css_class("destructive-action");
     button.connect_clicked(move |_| {
         if delete_selected_object(
@@ -524,6 +575,50 @@ pub(crate) fn build_delete_object_button(
             &objects_changed,
             &inspector_host,
         ) {
+            canvas.queue_draw();
+        }
+    });
+    button
+}
+
+/// Builds the footer button that removes every selected widget.
+pub(crate) fn build_delete_widgets_button(
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionState>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    widget_ids: Vec<String>,
+    inspector_host: gtk::Box,
+    canvas: gtk::DrawingArea,
+) -> gtk::Button {
+    let button = gtk::Button::with_label("Delete Widgets");
+    button.add_css_class("destructive-action");
+    button.connect_clicked(move |_| {
+        let mut deleted = false;
+        for widget_id in &widget_ids {
+            let Some((index, object)) = super::remove_object_by_id(&objects, widget_id) else {
+                continue;
+            };
+            deleted = true;
+            record_page_editor_edit(
+                &history,
+                &history_changed,
+                PageEditorEdit::DeleteObject {
+                    page_id: object.page_id.clone(),
+                    object,
+                    index,
+                },
+            );
+        }
+        if deleted {
+            objects_changed();
+            state.borrow_mut().selected_object_id = None;
+            state.borrow_mut().selected_cells = None;
+            selection_state.borrow_mut().clear();
+            show_empty_inspector(&inspector_host);
+            super::request_sidebar_refresh();
             canvas.queue_draw();
         }
     });

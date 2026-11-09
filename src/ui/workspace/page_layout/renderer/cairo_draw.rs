@@ -128,7 +128,11 @@ fn apply_stroke(cr: &cairo::Context, stroke: &StrokeV1) -> bool {
     cr.set_line_width(width);
     match stroke.dash {
         StrokeDashV1::Solid => cr.set_dash(&[], 0.0),
-        StrokeDashV1::Dashed => cr.set_dash(&[width * 4.0, width * 3.0], 0.0),
+        StrokeDashV1::Dashed => match stroke.dash_length.map(length_to_points) {
+            // A chosen dash length keeps the default 4:3 proportion of dash to gap.
+            Some(dash) if dash > 0.0 => cr.set_dash(&[dash, dash * 0.75], 0.0),
+            _ => cr.set_dash(&[width * 4.0, width * 3.0], 0.0),
+        },
         StrokeDashV1::Dotted => {
             cr.set_line_cap(cairo::LineCap::Round);
             cr.set_dash(&[0.1, width * 2.0], 0.0);
@@ -561,6 +565,7 @@ fn draw_query_table(
     let _ = cr.save();
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);
     cr.clip();
+    fill_rect(cr, rect, table.table.background_color.as_deref());
 
     let header_height = table.table.header_height.max(MIN_HEADER_HEIGHT_POINTS);
     let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;

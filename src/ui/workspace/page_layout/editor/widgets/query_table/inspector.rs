@@ -12,13 +12,13 @@ use super::child::{
 };
 use super::controls::append_query_table_style_controls;
 use super::table_controls::{
-    TableEditContext, append_borders_controls, append_query_binding_controls, append_column_arrangement_controls,
+    TableEditContext, append_borders_controls, append_table_background_controls, append_query_binding_controls, append_column_arrangement_controls,
     append_column_format_controls,
 };
 use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label, show_selected_object_inspector,
+    build_delete_object_button, field_label, pinned_footer, show_selected_object_inspector,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::{
@@ -79,41 +79,6 @@ pub(crate) fn build_query_table_widget_inspector(
         &query_table.query_name,
     );
 
-    let geometry_object_id = object_id.clone();
-    let geometry_objects = objects.clone();
-    let geometry_history = history.clone();
-    let geometry_history_changed = history_changed.clone();
-    let geometry_objects_changed = objects_changed.clone();
-    let geometry_canvas = canvas.clone();
-    root.append(&geometry_controls::build(
-        &object_frame,
-        MIN_OBJECT_SIZE_PT,
-        move |frame| {
-            update_object_frame_from_inspector(
-                &geometry_objects,
-                &geometry_history,
-                &geometry_history_changed,
-                &geometry_objects_changed,
-                &geometry_object_id,
-                frame,
-            );
-            geometry_canvas.queue_draw();
-        },
-    ));
-
-    append_borders_controls(
-        &root,
-        &TableEditContext {
-            objects: objects.clone(),
-            history: history.clone(),
-            history_changed: history_changed.clone(),
-            objects_changed: objects_changed.clone(),
-            object_id: object_id.clone(),
-            canvas: canvas.clone(),
-        },
-        &query_table.table.borders,
-    );
-
     root.append(&field_label("Hidden Columns"));
     let hidden_columns = query_table
         .table
@@ -137,7 +102,8 @@ pub(crate) fn build_query_table_widget_inspector(
             )));
             label.set_hexpand(true);
             label.set_xalign(0.0);
-            let restore = gtk::Button::with_label("Restore");
+            let restore = gtk::Button::from_icon_name("edit-undo-symbolic");
+            restore.set_tooltip_text(Some("Restore column"));
             {
                 let objects = objects.clone();
                 let history = history.clone();
@@ -166,8 +132,59 @@ pub(crate) fn build_query_table_widget_inspector(
         }
     }
 
+    let geometry_object_id = object_id.clone();
+    let geometry_objects = objects.clone();
+    let geometry_history = history.clone();
+    let geometry_history_changed = history_changed.clone();
+    let geometry_objects_changed = objects_changed.clone();
+    let geometry_canvas = canvas.clone();
+    let alignment = geometry_controls::build(
+        &object_frame,
+        MIN_OBJECT_SIZE_PT,
+        move |frame| {
+            update_object_frame_from_inspector(
+                &geometry_objects,
+                &geometry_history,
+                &geometry_history_changed,
+                &geometry_objects_changed,
+                &geometry_object_id,
+                frame,
+            );
+            geometry_canvas.queue_draw();
+        },
+    );
+
+    root.append(&alignment);
+
+    append_borders_controls(
+        &root,
+        &TableEditContext {
+            objects: objects.clone(),
+            history: history.clone(),
+            history_changed: history_changed.clone(),
+            objects_changed: objects_changed.clone(),
+            object_id: object_id.clone(),
+            canvas: canvas.clone(),
+        },
+        &query_table.table.borders,
+    );
+
+    append_table_background_controls(
+        &root,
+        &TableEditContext {
+            objects: objects.clone(),
+            history: history.clone(),
+            history_changed: history_changed.clone(),
+            objects_changed: objects_changed.clone(),
+            object_id: object_id.clone(),
+            canvas: canvas.clone(),
+        },
+        query_table.table.background_color.as_deref(),
+    );
+
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    let footer = pinned_footer();
+    footer.append(&build_delete_object_button(
         state,
         objects,
         selection_state,
@@ -177,6 +194,7 @@ pub(crate) fn build_query_table_widget_inspector(
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
 }
 
@@ -275,16 +293,6 @@ pub(crate) fn build_query_table_child_inspector(
         label.add_css_class("dim-label");
         root.append(&label);
         content.append(&scroller);
-        content.append(&build_delete_object_button(
-            state,
-            objects,
-            selection_state,
-            history,
-            history_changed,
-            objects_changed,
-            host.clone(),
-            canvas,
-        ));
         host.append(&content);
         return;
     };
@@ -339,7 +347,8 @@ pub(crate) fn build_query_table_child_inspector(
         canvas.clone(),
     );
 
-    append_query_table_column_controls(
+    let footer = pinned_footer();
+    let hide_button = append_query_table_column_controls(
         &root,
         objects.clone(),
         history.clone(),
@@ -364,7 +373,8 @@ pub(crate) fn build_query_table_child_inspector(
         object_id: object_id.clone(),
         canvas: canvas.clone(),
     };
-    append_column_arrangement_controls(&root, &table_context, &selection, go_to_table);
+    append_column_arrangement_controls(&footer, &table_context, &selection, go_to_table);
+    footer.append(&hide_button);
     let initial_format = query_table
         .table
         .columns
@@ -374,16 +384,7 @@ pub(crate) fn build_query_table_child_inspector(
     append_column_format_controls(&root, &table_context, &selection, &initial_format);
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
-        state,
-        objects,
-        selection_state,
-        history,
-        history_changed,
-        objects_changed,
-        host.clone(),
-        canvas,
-    ));
+    content.append(&footer);
     host.append(&content);
 }
 
@@ -442,7 +443,7 @@ fn append_query_table_column_controls(
     initial_width: f64,
     go_to_table: Rc<dyn Fn()>,
     canvas: gtk::DrawingArea,
-) {
+) -> gtk::Button {
     root.append(&field_label("Column width (points)"));
     let width = gtk::SpinButton::with_range(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT, 5.0);
     width.set_value(initial_width.clamp(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT));
@@ -498,7 +499,7 @@ fn append_query_table_column_controls(
         canvas.queue_draw();
         go_to_table();
     });
-    root.append(&hide);
+    hide
 }
 
 /// Narrowest width a column can be given in the inspector.

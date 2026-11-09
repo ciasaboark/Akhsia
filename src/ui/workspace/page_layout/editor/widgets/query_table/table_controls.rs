@@ -12,7 +12,9 @@ use crate::state::{
     EditHistory, LengthV1, PageObjectV1, QueryTableFrameObjectV1, StrokeDashV1, StrokeV1,
     TableBordersV1,
 };
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
+use crate::ui::workspace::page_layout::common::color::{
+    hex_alpha_from_rgba, hex_from_rgba, new_color_button, rgba_from_hex,
+};
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
 
@@ -158,42 +160,25 @@ pub(crate) fn append_column_format_controls(
     root.append(&text_entry);
 }
 
-/// Appends Move Left / Move Right and "apply to all columns" buttons for the selected column.
+/// Appends the footer buttons that apply a style to every column and shift the selected column.
 pub(crate) fn append_column_arrangement_controls(
     root: &gtk::Box,
     context: &TableEditContext,
     selection: &QueryTableChildSelectionV1,
     go_to_table: Rc<dyn Fn()>,
 ) {
-    root.append(&field_label("Arrange"));
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for (label, step) in [("Move Left", -1isize), ("Move Right", 1isize)] {
-        let button = gtk::Button::with_label(label);
-        button.set_tooltip_text(Some("Move the column past its neighbor"));
-        let context = context.clone();
-        let selection = selection.clone();
-        let go_to_table = go_to_table.clone();
-        button.connect_clicked(move |_| {
-            let Some(index) = selection.column_indices.first().copied() else { return };
-            context.update(|table| move_visible_column(&mut table.table.columns, index, step));
-            go_to_table();
-        });
-        row.append(&button);
-    }
-    root.append(&row);
-
     let label = match selection.kind {
         QueryTableChildKindV1::HeaderCell => "Apply Style to Whole Header",
         QueryTableChildKindV1::Column => "Apply Style to All Body Columns",
     };
     let apply_all = gtk::Button::with_label(label);
     apply_all.set_tooltip_text(Some("Copy this style to every column"));
-    let context = context.clone();
-    let selection = selection.clone();
+    let apply_context = context.clone();
+    let apply_selection = selection.clone();
     apply_all.connect_clicked(move |_| {
-        let Some(source) = selection.column_indices.first().copied() else { return };
-        let kind = selection.kind.clone();
-        context.update(move |table| {
+        let Some(source) = apply_selection.column_indices.first().copied() else { return };
+        let kind = apply_selection.kind.clone();
+        apply_context.update(move |table| {
             let Some(column) = table.table.columns.get(source) else { return };
             let style = match kind {
                 QueryTableChildKindV1::HeaderCell => column.header_style.clone(),
@@ -208,6 +193,23 @@ pub(crate) fn append_column_arrangement_controls(
         });
     });
     root.append(&apply_all);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.set_homogeneous(true);
+    for (label, step) in [("Shift Left", -1isize), ("Shift Right", 1isize)] {
+        let button = gtk::Button::with_label(label);
+        button.set_tooltip_text(Some("Move the column one place over"));
+        let context = context.clone();
+        let selection = selection.clone();
+        let go_to_table = go_to_table.clone();
+        button.connect_clicked(move |_| {
+            let Some(index) = selection.column_indices.first().copied() else { return };
+            context.update(|table| move_visible_column(&mut table.table.columns, index, step));
+            go_to_table();
+        });
+        row.append(&button);
+    }
+    root.append(&row);
+
 }
 
 /// Swaps a visible column with the next visible column in the given direction.
@@ -304,6 +306,29 @@ pub(crate) fn append_borders_controls(
         row.append(&dash);
         root.append(&row);
     }
+}
+
+/// Appends the fill behind the whole table, which stays transparent until a color is picked.
+pub(crate) fn append_table_background_controls(
+    root: &gtk::Box,
+    context: &TableEditContext,
+    background_color: Option<&str>,
+) {
+    root.append(&field_label("Background Color"));
+    let button = new_color_button(true);
+    button.set_halign(gtk::Align::Start);
+    button.set_rgba(&match background_color {
+        Some(color) => rgba_from_hex(color),
+        None => gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0),
+    });
+    let context = context.clone();
+    button.connect_rgba_notify(move |button| {
+        let rgba = button.rgba();
+        // A fully transparent pick is the same as no background at all.
+        let value = (rgba.alpha() > 0.0).then(|| hex_alpha_from_rgba(&rgba));
+        context.update(move |table| table.table.background_color = value);
+    });
+    root.append(&button);
 }
 
 /// Re-binds a table to another query: per-column styling is dropped and columns are rebuilt

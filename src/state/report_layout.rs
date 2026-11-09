@@ -726,6 +726,9 @@ pub(crate) struct StrokeV1 {
     pub(crate) width: LengthV1,
     /// Dash pattern for the stroke.
     pub(crate) dash: StrokeDashV1,
+    /// Length of one dash when the stroke is dashed; the default proportion of the width when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dash_length: Option<LengthV1>,
     /// Opacity of the stroke (0-255).
     #[serde(default = "default_alpha")]
     pub(crate) alpha: u8,
@@ -737,6 +740,7 @@ impl Default for StrokeV1 {
             color: "#000000".to_string(),
             width: LengthV1::points(1.0),
             dash: StrokeDashV1::Solid,
+            dash_length: None,
             alpha: default_alpha(),
         }
     }
@@ -1708,6 +1712,9 @@ pub(crate) struct QueryTableObjectV1 {
     /// Height of the header row in points.
     #[serde(default = "default_table_header_height", skip_serializing_if = "is_default_table_header_height")]
     pub(crate) header_height: f64,
+    /// Fill behind the whole table; transparent when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
 }
 
 /// Default header row height in points.
@@ -1770,6 +1777,7 @@ impl QueryTableObjectV1 {
             columns: Vec::new(),
             borders: TableBordersV1::default(),
             header_height: DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+            background_color: None,
         }
     }
 }

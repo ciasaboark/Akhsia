@@ -806,7 +806,7 @@ page_set_name: String::new(),
                 query_uuid: None,
                 table: QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
-borders: Default::default(),
+borders: Default::default(), background_color: None,
                     columns: vec![QueryTableColumnV1 {
 format: Default::default(),
                         id: "col-1".to_string(),
@@ -1274,6 +1274,7 @@ page_set_name: None,
                 color: "#000000".to_string(),
                 width: LengthV1::points(2.0),
                 dash: Default::default(),
+                dash_length: None,
                 alpha: 255,
             },
         );
@@ -1391,7 +1392,7 @@ page_set_name: None,
             query_uuid: None,
             table: QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
-borders: Default::default(),
+borders: Default::default(), background_color: None,
                 columns: vec![
                     QueryTableColumnV1 {
 format: Default::default(),

@@ -115,8 +115,49 @@ pub(crate) fn build_page_layout_widget(
         factory,
         initial_page_set_id: RefCell::new(initial_page_set_id),
     });
-    show_page_layout_preview(&host, None);
+    restore_remembered_screen(&host);
     root.upcast()
+}
+
+/// The screen of the page-layout view the user was last on.
+#[derive(Clone)]
+enum RememberedScreen {
+    Viewer,
+    PageSetList,
+    Editor { page_id: String },
+}
+
+thread_local! {
+    /// Last screen shown for each report, so rebuilding the view keeps the user where they were.
+    static REMEMBERED_SCREENS: RefCell<std::collections::HashMap<u64, RememberedScreen>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Records which screen a report's page-layout view is showing.
+fn remember_screen(report_id: u64, screen: RememberedScreen) {
+    REMEMBERED_SCREENS.with(|screens| {
+        screens.borrow_mut().insert(report_id, screen);
+    });
+}
+
+/// Shows the screen the user was last on, or the viewer for a report not shown before.
+fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
+    let remembered = REMEMBERED_SCREENS.with(|screens| screens.borrow().get(&host.report_id).cloned());
+    match remembered {
+        Some(RememberedScreen::PageSetList) => show_page_set_list_screen(host),
+        Some(RememberedScreen::Editor { page_id }) => {
+            let index = host
+                .page_sets
+                .borrow()
+                .iter()
+                .position(|page_set| page_set.page_id == page_id);
+            match index {
+                Some(index) => show_page_set_editor_screen(host, index),
+                None => show_page_layout_preview(host, None),
+            }
+        }
+        Some(RememberedScreen::Viewer) | None => show_page_layout_preview(host, None),
+    }
 }
 
 pub(crate) use editor::{
@@ -256,6 +297,7 @@ fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>, then_edit: bool) {
 
 /// Shows the viewer, or the intro and empty state when no page sets exist.
 fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
+    remember_screen(host.report_id, RememberedScreen::Viewer);
     clear_box_children(&host.root);
     editor::clear_active_page_editor();
     host.input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
@@ -323,6 +365,7 @@ fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
         show_page_layout_preview(host, None);
         return;
     }
+    remember_screen(host.report_id, RememberedScreen::PageSetList);
     let (breadcrumb, content_host) = screen_shell(host);
     let host_for_add = host.clone();
     let host_for_edit = host.clone();
@@ -348,6 +391,10 @@ fn show_page_set_editor_screen(host: &Rc<PageLayoutHost>, index: usize) {
         show_page_set_list_screen(host);
         return;
     };
+    remember_screen(
+        host.report_id,
+        RememberedScreen::Editor { page_id: page_set.page_id.clone() },
+    );
     let (breadcrumb, content_host) = screen_shell(host);
     let host_for_close = host.clone();
     editor::page_sets::show_page_set_editor(

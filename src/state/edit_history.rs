@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::{
-    CurrentDateObjectV1, ImageFrameObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
+    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
     TextFrameObjectV1, WatermarkObjectV1,
 };
 
@@ -62,6 +62,17 @@ pub(crate) enum PageLayoutEdit {
         before: WatermarkObjectV1,
         /// Watermark payload after the edit.
         after: WatermarkObjectV1,
+    },
+    /// Changed one line's end points or stroke.
+    UpdateLine {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Line payload before the edit.
+        before: LineObjectV1,
+        /// Line payload after the edit.
+        after: LineObjectV1,
     },
     /// Changed one image frame's asset or visual style.
     UpdateImageFrame {

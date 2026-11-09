@@ -31,7 +31,7 @@ pub(crate) fn build(
     let width = spin_from_points(length_to_points(display_frame.width), min_size_points);
     let height = spin_from_points(length_to_points(display_frame.height), min_size_points);
 
-    root.append(&section_label("Origin Point"));
+    root.append(&section_label("Alignment"));
     root.append(&two_column_labels("X Coordinate", "Y Coordinate"));
     root.append(&two_column_controls(&x, &y));
 

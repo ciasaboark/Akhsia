@@ -17,7 +17,7 @@ use crate::ui::workspace::page_layout::common::color::{
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label,
+    build_delete_object_button, pinned_footer, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
@@ -64,7 +64,7 @@ pub(crate) fn build_current_date_inspector(
     let geometry_history_changed = history_changed.clone();
     let geometry_objects_changed = objects_changed.clone();
     let geometry_canvas = canvas.clone();
-    root.append(&geometry_controls::build(
+    let alignment = geometry_controls::build(
         &object_frame,
         MIN_OBJECT_SIZE_PT,
         move |frame| {
@@ -78,7 +78,7 @@ pub(crate) fn build_current_date_inspector(
             );
             geometry_canvas.queue_draw();
         },
-    ));
+    );
 
     append_current_date_format_controls(
         &root,
@@ -112,6 +112,7 @@ pub(crate) fn build_current_date_inspector(
         canvas.clone(),
         |frame, value| frame.style.color = value,
     );
+    root.append(&alignment);
     append_current_date_optional_color_button_row(
         &root,
         "Background Color",
@@ -136,7 +137,8 @@ pub(crate) fn build_current_date_inspector(
     );
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    let footer = pinned_footer();
+    footer.append(&build_delete_object_button(
         state,
         objects,
         selection_state,
@@ -146,6 +148,7 @@ pub(crate) fn build_current_date_inspector(
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
 }
 

@@ -1035,6 +1035,9 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateWatermark {
             object_id, after, ..
         } => set_watermark_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::UpdateLine {
+            object_id, after, ..
+        } => widgets::line::set_line_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, after, ..
         } => set_image_frame_snapshot(objects, object_id, after.clone()),
@@ -1077,6 +1080,9 @@ fn undo_page_editor_edit(
         PageEditorEdit::UpdateWatermark {
             object_id, before, ..
         } => set_watermark_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::UpdateLine {
+            object_id, before, ..
+        } => widgets::line::set_line_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, before, ..
         } => set_image_frame_snapshot(objects, object_id, before.clone()),
