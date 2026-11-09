@@ -295,22 +295,40 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
         let (width_spin, height_spin) = (width_spin.clone(), height_spin.clone());
         let (unit_label_w, unit_label_h, custom_row) = (unit_label_w.clone(), unit_label_h.clone(), custom_row.clone());
         let updating = Rc::new(Cell::new(false));
+        let previous_units_known = Rc::new(Cell::new(false));
         Rc::new(move |units_changed: bool| {
             if updating.replace(true) {
                 return;
             }
             let metric = units_drop.selected() == 1;
             if units_changed {
+                // Keep the current size when the new units offer it; Custom works in both.
+                // Only a size that does not exist in the new units falls back to the default.
+                let old_sizes = if metric { &US_SIZES } else { &METRIC_SIZES };
+                let previous = old_sizes
+                    .get(size_drop.selected() as usize)
+                    .map(|(_, paper)| paper.clone());
+                let new_sizes = if metric { &METRIC_SIZES } else { &US_SIZES };
+                let keep = previous.and_then(|paper| new_sizes.iter().position(|(_, candidate)| *candidate == paper));
                 while size_model.n_items() > 0 {
                     size_model.remove(0);
                 }
-                for (label, _) in if metric { METRIC_SIZES.iter() } else { US_SIZES.iter() } {
+                for (label, _) in new_sizes.iter() {
                     size_model.append(label);
                 }
-                size_drop.set_selected(if metric { 2 } else { 0 });
-                let (w, h, unit) = if metric { (105.0, 95.0, "mm") } else { (4.0, 4.0, "in") };
-                width_spin.set_value(w);
-                height_spin.set_value(h);
+                size_drop.set_selected(keep.unwrap_or(if metric { 2 } else { 0 }) as u32);
+                // Custom dimensions keep their value, converted to the new units.
+                let (factor, unit) = if metric { (25.4, "mm") } else { (1.0 / 25.4, "in") };
+                if previous_units_known.replace(true) {
+                    width_spin.set_value((width_spin.value() * factor * 100.0).round() / 100.0);
+                    height_spin.set_value((height_spin.value() * factor * 100.0).round() / 100.0);
+                } else if metric {
+                    width_spin.set_value(105.0);
+                    height_spin.set_value(95.0);
+                } else {
+                    width_spin.set_value(4.0);
+                    height_spin.set_value(4.0);
+                }
                 unit_label_w.set_text(unit);
                 unit_label_h.set_text(unit);
             }

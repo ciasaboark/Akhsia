@@ -21,6 +21,8 @@ struct ListHandlers {
     edit: Rc<dyn Fn(usize)>,
     open: Rc<dyn Fn(usize)>,
     reorder: Rc<dyn Fn(usize, usize)>,
+    /// Called after the last page set is deleted.
+    emptied: Rc<dyn Fn()>,
 }
 
 thread_local! {
@@ -38,6 +40,7 @@ pub(crate) fn build(
     input_sender: relm4::Sender<WorkspaceInput>,
     on_edit: Rc<dyn Fn(usize)>,
     on_open: Rc<dyn Fn(usize)>,
+    on_emptied: Rc<dyn Fn()>,
 ) -> gtk::Widget {
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     root.add_css_class("page-layout-workspace");
@@ -164,6 +167,7 @@ pub(crate) fn build(
         slot.replace(Some(ListHandlers {
             edit: on_edit.clone(),
             open: on_open,
+            emptied: on_emptied,
             reorder,
         }));
     });
@@ -379,6 +383,12 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
         report_id: context.report_id,
         page_layout: super::page_set_editor::page_layout_from_page_sets(&context.page_sets.borrow()),
     });
+    // With no page sets left the view goes back to the create-a-page-set prompt.
+    if context.page_sets.borrow().is_empty()
+        && let Some(handlers) = LIST_HANDLERS.with(|slot| slot.borrow().clone())
+    {
+        (handlers.emptied)();
+    }
 }
 
 #[cfg(test)]

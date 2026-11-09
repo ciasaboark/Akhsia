@@ -399,6 +399,8 @@ pub(crate) struct EditorViewportState {
     /// Header cells or body columns currently selected in a table.
     pub(crate) selected_cells: Option<column_drag::SelectedCells>,
     /// Result of the previous Ctrl+A in a table, so repeated presses keep cycling.
+    /// Viewport size at the last draw, to scale the view when the window is resized.
+    last_viewport: Option<(f64, f64)>,
     pub(crate) last_select_all: Option<(column_drag::CellGroups, bool)>,
     /// Query result used to measure content for auto-sizing.
     pub(crate) query_result: Option<Rc<QueryResult>>,
@@ -608,6 +610,7 @@ impl EditorViewportState {
             column_drop: None,
             selected_cells: None,
             last_select_all: None,
+            last_viewport: None,
             query_result: None,
         }
     }
@@ -627,6 +630,40 @@ impl EditorViewportState {
             .clamp(MIN_ZOOM, MAX_ZOOM);
         self.center_page(viewport_width, viewport_height);
         self.fit_initialized = true;
+    }
+
+    /// Zoom at which the whole page fits a viewport.
+    fn fit_zoom_for(&self, viewport_width: f64, viewport_height: f64) -> f64 {
+        let available_width = (viewport_width - FIT_MARGIN_PX).max(1.0);
+        let available_height = (viewport_height - FIT_MARGIN_PX).max(1.0);
+        (available_width / (self.page_width + PAGE_SHADOW_OFFSET_PX))
+            .min(available_height / (self.page_height + PAGE_SHADOW_OFFSET_PX))
+    }
+
+    /// Keeps the page the same relative size when the viewport changes (resize, maximize, restore).
+    ///
+    /// The zoom scales with the fit zoom, and the page point at the viewport center stays there.
+    fn follow_viewport_resize(&mut self, viewport_width: f64, viewport_height: f64) {
+        let Some((old_width, old_height)) = self.last_viewport.replace((viewport_width, viewport_height)) else {
+            return;
+        };
+        if !self.fit_initialized
+            || (old_width - viewport_width).abs() < 1.0 && (old_height - viewport_height).abs() < 1.0
+            || old_width <= 0.0
+            || old_height <= 0.0
+        {
+            return;
+        }
+        let old_fit = self.fit_zoom_for(old_width, old_height);
+        let new_fit = self.fit_zoom_for(viewport_width, viewport_height);
+        if old_fit <= 0.0 {
+            return;
+        }
+        let anchor_x = (old_width / 2.0 - self.pan_x) / self.zoom;
+        let anchor_y = (old_height / 2.0 - self.pan_y) / self.zoom;
+        self.zoom = (self.zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan_x = viewport_width / 2.0 - anchor_x * self.zoom;
+        self.pan_y = viewport_height / 2.0 - anchor_y * self.zoom;
     }
 
     /// Centers the page in the current editor viewport.
@@ -1361,6 +1398,24 @@ pub(crate) fn set_object_frame(
 
 #[cfg(test)]
 mod tests {
+    /// Resizing the window scales the zoom so the page keeps its relative size and position.
+    #[test]
+    fn viewport_resize_scales_zoom_and_keeps_the_page_centered() {
+        let mut state = EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0);
+        state.fit_page_if_needed(1000.0, 900.0);
+        state.follow_viewport_resize(1000.0, 900.0);
+        let page_center = |state: &EditorViewportState, w: f64, h: f64| {
+            ((w / 2.0 - state.pan_x) / state.zoom, (h / 2.0 - state.pan_y) / state.zoom)
+        };
+        let before = (state.zoom, page_center(&state, 1000.0, 900.0));
+        state.follow_viewport_resize(500.0, 450.0);
+        assert!(state.zoom < before.0 * 0.6, "zoom {} should shrink with the window", state.zoom);
+        let after = page_center(&state, 500.0, 450.0);
+        assert!((after.0 - before.1.0).abs() < 1e-6 && (after.1 - before.1.1).abs() < 1e-6);
+        state.follow_viewport_resize(1000.0, 900.0);
+        assert!((state.zoom - before.0).abs() < 1e-6, "restoring the size restores the zoom");
+    }
+
     use super::PageWidgetCreationKindV1;
     use super::*;
     use crate::state::{LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1};

@@ -26,6 +26,7 @@ pub(crate) fn show_page_set_list(
     on_add_page_set: Rc<dyn Fn()>,
     on_edit: Rc<dyn Fn(usize)>,
     on_open: Rc<dyn Fn(usize)>,
+    on_emptied: Rc<dyn Fn()>,
 ) {
     clear_box_children(content_host);
     editor::clear_active_page_editor();
@@ -43,7 +44,7 @@ pub(crate) fn show_page_set_list(
     add_button.connect_clicked(move |_| on_add_page_set());
     breadcrumb.append(&add_button);
 
-    let content = build_page_set_browser(page_sets, report_id, &report_title, input_sender, on_edit, on_open);
+    let content = build_page_set_browser(page_sets, report_id, &report_title, input_sender, on_edit, on_open, on_emptied);
     content.set_hexpand(true);
     content.set_vexpand(true);
     content_host.append(&content);

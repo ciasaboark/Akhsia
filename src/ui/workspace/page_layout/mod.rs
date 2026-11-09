@@ -327,6 +327,7 @@ fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
     let host_for_add = host.clone();
     let host_for_edit = host.clone();
     let host_for_open = host.clone();
+    let host_for_empty = host.clone();
     editor::page_sets::show_page_set_list(
         &content_host,
         &breadcrumb,
@@ -337,6 +338,7 @@ fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
         Rc::new(move || prompt_for_new_page_set(&host_for_add, true)),
         Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
         Rc::new(move |index| show_page_layout_preview(&host_for_open, Some(index))),
+        Rc::new(move || show_page_layout_preview(&host_for_empty, None)),
     );
 }
 

@@ -212,6 +212,7 @@ pub(crate) fn draw_editor_view(
 ) {
     let mut state = state.borrow_mut();
     state.fit_page_if_needed(f64::from(width), f64::from(height));
+    state.follow_viewport_resize(f64::from(width), f64::from(height));
     let zoom = state.zoom;
     let pan_x = state.pan_x;
     let pan_y = state.pan_y;

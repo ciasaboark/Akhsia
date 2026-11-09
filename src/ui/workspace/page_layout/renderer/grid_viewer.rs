@@ -110,6 +110,8 @@ struct ViewerState {
     fitted: bool,
     /// Set once the user zooms, so resizes stop re-fitting the page.
     user_zoomed: bool,
+    /// Fit zoom at the last viewport size, so resizes can scale the user's zoom.
+    last_fit: f64,
     /// Show one page at a time, zoomed to fit.
     single: bool,
     /// Pages drawn by the last canvas paint; these are kept when the cache is trimmed.
@@ -498,12 +500,33 @@ impl Viewer {
             .clamp(MIN_ZOOM, 1.5)
     }
 
+    /// Scales the zoom by how much the fit zoom changed, keeping the focused page in view.
+    fn scale_zoom_with_viewport(self: &Rc<Self>) {
+        let new_fit = self.fit_zoom();
+        let old_fit = self.state.borrow().last_fit;
+        self.state.borrow_mut().last_fit = new_fit;
+        if old_fit <= 0.0 || (new_fit - old_fit).abs() < 1e-6 {
+            self.update_canvas_size();
+            return;
+        }
+        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.state.borrow_mut().zoom = zoom;
+        self.update_canvas_size();
+        let focused = self.state.borrow().focused;
+        let viewer = self.clone();
+        glib::idle_add_local_once(move || {
+            viewer.scroll_to_cell(focused.0, focused.1, false);
+            viewer.canvas.queue_draw();
+        });
+    }
+
     /// Re-fits the focused page to the viewport and centers it.
     fn refit(self: &Rc<Self>) {
         let zoom = self.fit_zoom();
         {
             let mut state = self.state.borrow_mut();
             state.zoom = zoom;
+            state.last_fit = zoom;
             state.user_zoomed = false;
         }
         self.update_canvas_size();
@@ -1061,6 +1084,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             animation: None,
             fitted: false,
             user_zoomed: false,
+            last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
         }),
@@ -1094,14 +1118,17 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             // React only to viewport resizes, not to our own content-size updates.
             if (adjustment.page_size() - last_page_size.get()).abs() > 0.5 {
                 last_page_size.set(adjustment.page_size());
-                let refit = {
+                let (refit, single) = {
                     let state = viewer.state.borrow();
-                    !state.user_zoomed && !state.single
+                    (!state.user_zoomed, state.single)
                 };
-                if refit {
+                if single {
+                    viewer.update_canvas_size();
+                } else if refit {
                     viewer.refit();
                 } else {
-                    viewer.update_canvas_size();
+                    // The user zoomed: scale with the window so pages keep their relative size.
+                    viewer.scale_zoom_with_viewport();
                 }
             }
         });
