@@ -1001,6 +1001,158 @@ impl Default for ImageFitModeV1 {
     }
 }
 
+/// Output resolution used when an image is processed for printing.
+pub(crate) const DEFAULT_IMAGE_RENDER_DPI: u32 = 300;
+
+/// Settings for the grayscale rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct GrayscaleParamsV1 {
+    /// Number of distinct gray levels, from 2 (black and white) to 256.
+    pub(crate) levels: u16,
+}
+
+impl Default for GrayscaleParamsV1 {
+    fn default() -> Self {
+        Self { levels: 256 }
+    }
+}
+
+/// How dithering spreads the error of rounding each pixel to the available colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DitherAlgorithmV1 {
+    /// Diffuses the whole error to neighbouring pixels.
+    #[default]
+    FloydSteinberg,
+    /// Diffuses part of the error, which keeps highlights and shadows cleaner.
+    Atkinson,
+    /// Compares each pixel with a fixed repeating pattern.
+    Ordered,
+}
+
+/// Settings for the dithering rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DitherParamsV1 {
+    pub(crate) algorithm: DitherAlgorithmV1,
+    /// Dither to a palette taken from the image instead of black and white.
+    pub(crate) color: bool,
+    /// Number of palette colors when `color` is on.
+    pub(crate) palette_colors: u16,
+}
+
+impl Default for DitherParamsV1 {
+    fn default() -> Self {
+        Self { algorithm: DitherAlgorithmV1::default(), color: false, palette_colors: 8 }
+    }
+}
+
+/// Shape of the printed dot in a halftone screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HalftoneShapeV1 {
+    #[default]
+    Round,
+    Square,
+    Line,
+}
+
+/// Settings for the halftone rendering method, which uses one ink.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct HalftoneParamsV1 {
+    /// Screen frequency in lines per inch.
+    pub(crate) lpi: f64,
+    /// Angle of the screen in degrees.
+    pub(crate) angle_degrees: f64,
+    pub(crate) shape: HalftoneShapeV1,
+    /// Color of the ink in hex format.
+    pub(crate) ink_color: String,
+}
+
+impl Default for HalftoneParamsV1 {
+    fn default() -> Self {
+        Self { lpi: 100.0, angle_degrees: 45.0, shape: HalftoneShapeV1::Round, ink_color: "#000000".to_string() }
+    }
+}
+
+/// Settings for the newsprint rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct NewsprintParamsV1 {
+    /// Screen frequency in lines per inch; newspapers use a coarse screen.
+    pub(crate) lpi: f64,
+    /// How much printed dots grow in the mid-tones, in percent.
+    pub(crate) dot_gain_percent: f64,
+    /// How far the color plates sit off each other, as a percent of one dot.
+    pub(crate) misregistration_percent: f64,
+    /// Color of the paper in hex format.
+    pub(crate) paper_tone: String,
+    /// Print with cyan, magenta, yellow and black plates; off prints black ink only.
+    pub(crate) color: bool,
+}
+
+impl Default for NewsprintParamsV1 {
+    fn default() -> Self {
+        Self {
+            lpi: 85.0,
+            dot_gain_percent: 20.0,
+            misregistration_percent: 10.0,
+            paper_tone: "#f2efe6".to_string(),
+            color: true,
+        }
+    }
+}
+
+/// How an image is turned into the pixels placed on the page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub(crate) enum ImageRenderMethodV1 {
+    /// Places the image as it is, resampled only when it is far larger than its frame.
+    #[default]
+    Normal,
+    Grayscale(GrayscaleParamsV1),
+    Dither(DitherParamsV1),
+    Halftone(HalftoneParamsV1),
+    Newsprint(NewsprintParamsV1),
+}
+
+impl ImageRenderMethodV1 {
+    /// Returns the name shown in the image panel.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Grayscale(_) => "Grayscale",
+            Self::Dither(_) => "Dithering",
+            Self::Halftone(_) => "Halftone",
+            Self::Newsprint(_) => "Newsprint",
+        }
+    }
+}
+
+/// The rendering method of an image frame and the resolution it is processed at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ImageRenderV1 {
+    pub(crate) method: ImageRenderMethodV1,
+    /// Output resolution in dots per inch for every method except Normal.
+    pub(crate) dpi: u32,
+}
+
+impl Default for ImageRenderV1 {
+    fn default() -> Self {
+        Self { method: ImageRenderMethodV1::Normal, dpi: DEFAULT_IMAGE_RENDER_DPI }
+    }
+}
+
+impl ImageRenderV1 {
+    /// Returns true for the default, which is not written to the file.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Payload for an image frame that points at an image asset by ID.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ImageFrameObjectV1 {
@@ -1018,6 +1170,9 @@ pub(crate) struct ImageFrameObjectV1 {
     /// Scaling policy used to fit the image into the frame bounds.
     #[serde(default)]
     pub(crate) fit_mode: ImageFitModeV1,
+    /// How the image is processed into the pixels placed on the page.
+    #[serde(default, skip_serializing_if = "ImageRenderV1::is_default")]
+    pub(crate) render: ImageRenderV1,
 }
 
 #[derive(Deserialize)]
@@ -1032,6 +1187,8 @@ struct ImageFrameObjectV1Serde {
     opacity_percent: u8,
     #[serde(default)]
     fit_mode: ImageFitModeV1,
+    #[serde(default)]
+    render: ImageRenderV1,
 }
 
 impl<'de> Deserialize<'de> for ImageFrameObjectV1 {
@@ -1066,6 +1223,7 @@ impl<'de> Deserialize<'de> for ImageFrameObjectV1 {
             background_color: raw.background_color,
             opacity_percent: raw.opacity_percent,
             fit_mode: raw.fit_mode,
+            render: raw.render,
         })
     }
 }
@@ -2150,6 +2308,7 @@ mod tests {
             background_color: None,
             opacity_percent: 100,
             fit_mode: Default::default(),
+            render: Default::default(),
         });
 
         let value = serde_json::to_value(kind).unwrap();
@@ -2250,6 +2409,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         );
 
@@ -2760,6 +2920,7 @@ page_set_name: None,
             background_color: Some("#ffffff".to_string()),
             opacity_percent: 80,
             fit_mode: ImageFitModeV1::Contain,
+            render: Default::default(),
         };
 
         let frame_linked = super::ImageFrameObjectV1 {
@@ -2771,6 +2932,7 @@ page_set_name: None,
             background_color: None,
             opacity_percent: 100,
             fit_mode: ImageFitModeV1::Cover,
+            render: Default::default(),
         };
 
         let embedded_json =
@@ -2876,4 +3038,37 @@ pub(crate) struct QueryPageSetReconciliationResultV1 {
     pub(crate) removed_page_set_names: Vec<String>,
     /// Count of query-table widgets that had their bindings cleared.
     pub(crate) reset_query_table_count: usize,
+}
+
+#[cfg(test)]
+mod image_render_tests {
+    use super::*;
+
+    /// Image rendering settings are saved only when they differ from Normal.
+    #[test]
+    fn image_render_settings_round_trip_and_default_to_normal() {
+        let frame = ImageFrameObjectV1 {
+            asset_id: None,
+            source: ImageSourceV1::Embedded { attachment_hash: "abc".to_string() },
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
+            render: Default::default(),
+        };
+        let plain = serde_json::to_value(&frame).expect("frame should serialize");
+        assert!(plain.get("render").is_none());
+
+        let mut halftone = frame.clone();
+        halftone.render = ImageRenderV1 {
+            method: ImageRenderMethodV1::Halftone(HalftoneParamsV1 { lpi: 60.0, ..HalftoneParamsV1::default() }),
+            dpi: 600,
+        };
+        let json = serde_json::to_value(&halftone).expect("frame should serialize");
+        let back: ImageFrameObjectV1 = serde_json::from_value(json).expect("frame should deserialize");
+        assert_eq!(back, halftone);
+
+        let old: ImageFrameObjectV1 = serde_json::from_value(plain).expect("old frames should load");
+        assert_eq!(old.render.method, ImageRenderMethodV1::Normal);
+        assert_eq!(old.render.dpi, DEFAULT_IMAGE_RENDER_DPI);
+    }
 }

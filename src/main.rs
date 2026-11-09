@@ -7,6 +7,7 @@ mod connection_storage;
 mod export;
 mod i18n;
 mod locale_format;
+mod image_render;
 mod image_support;
 mod import;
 mod prompt_validation;

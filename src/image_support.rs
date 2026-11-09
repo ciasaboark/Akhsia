@@ -736,7 +736,7 @@ thread_local! {
 }
 
 /// Returns a key that changes when the image source or a linked file changes.
-fn image_cache_key(source: &ImageSourceV1, base_path: Option<&Path>) -> String {
+pub(crate) fn image_cache_key(source: &ImageSourceV1, base_path: Option<&Path>) -> String {
     let mut key = format!("{source:?}");
     if let ImageSourceV1::Linked { path, .. } = source {
         let candidate = Path::new(path);

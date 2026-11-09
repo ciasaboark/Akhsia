@@ -1326,6 +1326,7 @@ page_set_name: None,
             background_color: Some("#ffffff".to_string()),
             opacity_percent: 100,
             fit_mode: ImageFitModeV1::Contain,
+            render: Default::default(),
         };
         let widget = legacy_widget(
             PageRenderWidgetKindV1::ImageFrame,

@@ -1372,6 +1372,7 @@ fn create_new_page_widget(
             background_color: None,
             opacity_percent: 100,
             fit_mode: Default::default(),
+            render: Default::default(),
         }),
         PageWidgetCreationKindV1::Watermark => {
             PageObjectKindV1::Watermark(WatermarkObjectV1::new())

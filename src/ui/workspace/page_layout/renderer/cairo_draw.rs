@@ -326,7 +326,12 @@ fn draw_image(
         return;
     }
     let opacity = f64::from(frame.opacity_percent.min(100)) / 100.0;
-    let surface = &cached.surface;
+    let source_key = crate::image_support::image_cache_key(&frame.source, plan.report_file_path.as_deref());
+    let frame_rect = (rect.x, rect.y, rect.width, rect.height);
+    if super::image_processing::paint_processed(cr, frame, &cached, &source_key, frame_rect, &placement, opacity) {
+        return;
+    }
+    let surface = &super::image_processing::normal_surface(&cached, &placement);
     let (width, height) = (surface.width(), surface.height());
 
     let _ = cr.save();
@@ -810,6 +815,7 @@ pub(crate) fn draw_simple_object_for_editor(
     page_set_name: &str,
     report_title: &str,
 ) -> bool {
+    let _mode = super::image_processing::enter_mode(super::image_processing::ImageRenderMode::Interactive);
     let context = text_context(cr);
     let bounds = object.top_left_rect();
     let _ = cr.save();
@@ -980,6 +986,7 @@ pub(crate) fn render_page_bitmap(
         .pages
         .get(page_index)
         .ok_or_else(|| format!("page index {page_index} is out of range"))?;
+    let _mode = super::image_processing::enter_mode(super::image_processing::bitmap_mode());
     let (page_width, page_height) = page_size_points(&page.page_setup);
     let scale = width_px / page_width;
     let width = width_px.round().max(1.0) as i32;

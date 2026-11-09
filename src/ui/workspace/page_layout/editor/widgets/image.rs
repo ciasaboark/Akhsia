@@ -357,6 +357,55 @@ pub(crate) fn build_image_frame_inspector(
     }
     root.append(&opacity);
 
+    root.append(&field_label("Rendering Method"));
+    let render_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let render_label = gtk::Label::new(Some(image_frame.render.method.label()));
+    render_label.set_hexpand(true);
+    render_label.set_xalign(0.0);
+    let render_gear = gtk::Button::from_icon_name("emblem-system-symbolic");
+    render_gear.set_tooltip_text(Some("Rendering method options"));
+    {
+        let render = Rc::new(RefCell::new(image_frame.render.clone()));
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let canvas = canvas.clone();
+        let render_label = render_label.clone();
+        render_gear.connect_clicked(move |button| {
+            let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+            let objects = objects.clone();
+            let history = history.clone();
+            let history_changed = history_changed.clone();
+            let objects_changed = objects_changed.clone();
+            let object_id = object_id.clone();
+            let canvas = canvas.clone();
+            let render_label = render_label.clone();
+            let remembered = render.clone();
+            super::image_render_dialog::show_image_render_dialog(
+                parent.as_ref(),
+                &render.borrow(),
+                Rc::new(move |chosen| {
+                    render_label.set_text(chosen.method.label());
+                    *remembered.borrow_mut() = chosen.clone();
+                    update_image_frame(
+                        &objects,
+                        &history,
+                        &history_changed,
+                        &objects_changed,
+                        &object_id,
+                        |frame| frame.render = chosen.clone(),
+                    );
+                    canvas.queue_draw();
+                }),
+            );
+        });
+    }
+    render_row.append(&render_label);
+    render_row.append(&render_gear);
+    root.append(&render_row);
+
     content.append(&scroller);
     root.append(&alignment);
 

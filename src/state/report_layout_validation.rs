@@ -251,6 +251,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -291,6 +292,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
         let assets = ReportAssetsV1::default();
@@ -398,6 +400,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -437,6 +440,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
         let errors = validate_image_attachment_references(&layout.objects, &ReportAttachmentsV1::default());
@@ -467,6 +471,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -568,6 +573,7 @@ mod tests {
                     background_color: None,
                     opacity_percent: 100,
                     fit_mode: Default::default(),
+                    render: Default::default(),
                 }),
             )],
         last_page_set_id: None,
@@ -614,6 +620,7 @@ mod tests {
                     background_color: None,
                     opacity_percent: 100,
                     fit_mode: Default::default(),
+                    render: Default::default(),
                 }),
             )],
         last_page_set_id: None,

@@ -157,6 +157,7 @@ impl PageSelectionPicker {
             let plan = plan.clone();
             let sheet = row.set.first_sheet;
             preview.set_draw_func(move |_, cr, _, _| {
+                let _mode = super::image_processing::enter_mode(super::image_processing::ImageRenderMode::Interactive);
                 cr.scale(scale, scale);
                 if let Some(page) = plan.pages.get(sheet) {
                     draw_page(cr, &plan, page);
