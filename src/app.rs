@@ -2176,7 +2176,7 @@ impl AppModel {
                         active_report.title(),
                         active_report.report.queries.len() > 1,
                         crate::ui::workspace::page_layout::renderer::output::plan_for_report(active_report)
-                            .map(|plan| (plan.row_count(), plan.pages.len())),
+                            .map(|plan| plan.page_sets()),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
                         move |path, request, export_settings, result_sender| {

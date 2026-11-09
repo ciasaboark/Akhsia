@@ -3,6 +3,7 @@
 pub(crate) mod cairo_draw;
 pub(crate) mod grid_viewer;
 pub(crate) mod output;
+pub(crate) mod page_selection;
 pub(crate) mod page_set_intro;
 pub(crate) mod page_renderer;
 pub(crate) mod pdf;

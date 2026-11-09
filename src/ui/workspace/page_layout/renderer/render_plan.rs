@@ -143,7 +143,57 @@ fn page_number_label(row_number: usize, column: usize, columns_per_row: usize) -
     }
 }
 
+/// The numbered rows (page numbers) that belong to one page set of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageSetPages {
+    /// Name shown for the page set.
+    pub(crate) name: String,
+    /// One-based number of the set's first row.
+    pub(crate) first_row: usize,
+    /// How many sheets each of the set's rows prints (more than one when a table spills sideways).
+    pub(crate) row_sheets: Vec<usize>,
+}
+
+impl PageSetPages {
+    /// Returns how many page numbers the set has.
+    pub(crate) fn rows(&self) -> usize {
+        self.row_sheets.len()
+    }
+
+    /// Returns the one-based number of the set's last row.
+    pub(crate) fn last_row(&self) -> usize {
+        self.first_row + self.rows().saturating_sub(1)
+    }
+}
+
 impl PageRenderPlanV1 {
+    /// Splits the plan's page numbers by page set, in plan order.
+    pub(crate) fn page_sets(&self) -> Vec<PageSetPages> {
+        let mut sets: Vec<PageSetPages> = Vec::new();
+        let mut last_page_id: Option<&str> = None;
+        let mut last_row = 0usize;
+        for page in self.pages.iter().filter(|page| page.row_number > 0) {
+            if last_page_id != Some(page.page_id.as_str()) {
+                let name = if page.page_set_name.is_empty() {
+                    format!("Page set {}", sets.len() + 1)
+                } else {
+                    page.page_set_name.clone()
+                };
+                sets.push(PageSetPages { name, first_row: page.row_number, row_sheets: Vec::new() });
+                last_page_id = Some(page.page_id.as_str());
+                last_row = page.row_number - 1;
+            }
+            let set = sets.last_mut().expect("a set was just pushed");
+            if page.row_number == last_row {
+                *set.row_sheets.last_mut().expect("the row was counted") += 1;
+            } else {
+                set.row_sheets.push(1);
+                last_row = page.row_number;
+            }
+        }
+        sets
+    }
+
     /// Returns how many numbered rows the plan has.
     pub(crate) fn row_count(&self) -> usize {
         self.pages.iter().map(|page| page.row_number).max().unwrap_or(0)
@@ -1318,6 +1368,19 @@ page_set_name: String::new(),
 
 #[cfg(test)]
 mod row_numbering_tests {
+    #[test]
+    fn page_sets_group_rows_by_page_definition() {
+        let mut plan = plan_with_rows(&[(1, ""), (2, "A"), (2, "B"), (3, ""), (4, "")]);
+        for (index, page) in plan.pages.iter_mut().enumerate() {
+            page.page_id = if index < 3 { "one" } else { "two" }.to_string();
+        }
+        plan.pages[0].page_set_name = "Orders".to_string();
+        let sets = plan.page_sets();
+        assert_eq!(sets.len(), 2);
+        assert_eq!((sets[0].name.as_str(), sets[0].first_row, sets[0].row_sheets.clone()), ("Orders", 1, vec![1, 2]));
+        assert_eq!((sets[1].name.as_str(), sets[1].first_row, sets[1].last_row()), ("Page set 2", 3, 4));
+    }
+
     use super::{PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, column_letters, page_number_label};
     use std::collections::HashMap;
 

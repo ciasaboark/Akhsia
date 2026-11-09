@@ -104,16 +104,48 @@ fn gtk_page_setup(page: &PageRenderPageV1) -> gtk::PageSetup {
     setup
 }
 
+/// Returns the page numbers a system print dialog range selects.
+///
+/// The dialog only knows the pages the user already chose, so its range counts those pages
+/// (zero-based) rather than the report's page numbers.
+fn rows_for_dialog_range(chosen_rows: &[usize], ranges: &[(i32, i32)]) -> Vec<usize> {
+    ranges
+        .iter()
+        .flat_map(|(start, end)| (*start.max(&0) as usize)..=(*end.max(&0) as usize))
+        .filter_map(|position| chosen_rows.get(position).copied())
+        .collect()
+}
+
+/// Returns the page numbers (zero-based) a print job covers after the dialog's own range.
+fn rows_to_print(chosen_rows: &[usize], settings: Option<&gtk::PrintSettings>) -> Vec<usize> {
+    match settings {
+        Some(settings) if settings.print_pages() == gtk::PrintPages::Ranges => {
+            let ranges: Vec<(i32, i32)> = settings
+                .page_ranges()
+                .iter()
+                .map(|range| (range.start(), range.end()))
+                .collect();
+            rows_for_dialog_range(chosen_rows, &ranges)
+        }
+        _ => chosen_rows.to_vec(),
+    }
+}
+
 /// Builds a print operation that draws the plan's pages with the shared renderer.
 ///
-/// The system dialog's page range counts page numbers (grid rows). A row prints every
-/// sheet in it, so `begin-print` expands the chosen rows into sheets.
-fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Option<gtk::PrintOperation> {
+/// `chosen_rows` are the page numbers (grid rows) picked before the dialog opened. The system
+/// dialog's page range counts those pages. A row prints every sheet in it, so `begin-print`
+/// expands the chosen rows into sheets.
+fn configure_print_operation(
+    plan: &Rc<PageRenderPlanV1>,
+    chosen_rows: Rc<Vec<usize>>,
+    job_name: &str,
+) -> Option<gtk::PrintOperation> {
     let first_page = plan.pages.first()?;
     let rows = plan.row_count();
     let operation = gtk::PrintOperation::new();
     operation.set_job_name(job_name);
-    operation.set_n_pages(if rows > 0 { rows as i32 } else { plan.pages.len() as i32 });
+    operation.set_n_pages(if rows > 0 { chosen_rows.len() as i32 } else { plan.pages.len() as i32 });
     operation.set_unit(gtk::Unit::Points);
     operation.set_use_full_page(true);
     operation.set_embed_page_setup(true);
@@ -130,14 +162,7 @@ fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Opt
                 return;
             }
             let settings = operation.print_settings();
-            let chosen: Vec<usize> = match &settings {
-                Some(settings) if settings.print_pages() == gtk::PrintPages::Ranges => settings
-                    .page_ranges()
-                    .iter()
-                    .flat_map(|range| range.start().max(0) as usize..=range.end().max(0) as usize)
-                    .collect(),
-                _ => (0..plan.row_count()).collect(),
-            };
+            let chosen = rows_to_print(&chosen_rows, settings.as_ref());
             let expanded = plan.page_indexes_for_rows(&chosen);
             operation.set_n_pages(expanded.len() as i32);
             *sheets.borrow_mut() = expanded;
@@ -175,7 +200,12 @@ fn configure_print_operation(plan: &Rc<PageRenderPlanV1>, job_name: &str) -> Opt
 /// Prints with the newer `GtkPrintDialog` (GTK 4.14+): the dialog only chooses a printer and
 /// settings, and the app renders the chosen sheets to PDF itself and writes them to the
 /// stream GTK hands back. Page numbers in the dialog's range are grid rows.
-fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, job_name: &str) {
+fn print_plan_with_print_dialog(
+    parent: &gtk::ApplicationWindow,
+    plan: Rc<PageRenderPlanV1>,
+    chosen_rows: Rc<Vec<usize>>,
+    job_name: &str,
+) {
     use relm4::gtk::gio;
     let Some(first_page) = plan.pages.first() else {
         show_nothing_to_output(parent);
@@ -199,17 +229,11 @@ fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRe
             }
         };
         let settings = setup.print_settings();
-        let rows = plan.row_count();
-        let chosen: Vec<usize> = if rows > 0 && settings.print_pages() == gtk::PrintPages::Ranges {
-            settings
-                .page_ranges()
-                .iter()
-                .flat_map(|range| range.start().max(0) as usize..=range.end().max(0) as usize)
-                .collect()
+        let sheets = if plan.row_count() > 0 {
+            plan.page_indexes_for_rows(&rows_to_print(&chosen_rows, Some(&settings)))
         } else {
-            (0..rows).collect()
+            (0..plan.pages.len()).collect()
         };
-        let sheets = if rows > 0 { plan.page_indexes_for_rows(&chosen) } else { (0..plan.pages.len()).collect() };
         let bytes = match crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, Some(&sheets)) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -232,19 +256,40 @@ fn print_plan_with_print_dialog(parent: &gtk::ApplicationWindow, plan: Rc<PageRe
     });
 }
 
-/// Opens the system print dialog: printers, page range (page numbers), copies, and the
-/// printer's own properties where the OS exposes them. Paper size and orientation come from
-/// the page layout and are not offered for change.
+/// Asks which page sets and pages to print, then opens the system print dialog.
+///
+/// The system dialog offers printers, copies and the printer's own properties where the OS
+/// exposes them; its page range cannot be hidden, so it applies to the pages chosen here.
+/// Paper size and orientation come from the page layout and are not offered for change.
+pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1, job_name: &str) {
+    let plan = Rc::new(plan);
+    if plan.row_count() == 0 {
+        // Plans without page numbers have nothing to choose between.
+        start_print(parent, plan, Rc::new(Vec::new()), job_name);
+        return;
+    }
+    let parent_for_print = parent.clone();
+    let job_name = job_name.to_string();
+    let for_selection = plan.clone();
+    super::page_selection::show_print_selection_dialog(parent, plan.page_sets(), move |selection| {
+        let rows = match selection {
+            super::page_selection::Selection::Everything => (0..for_selection.row_count()).collect(),
+            super::page_selection::Selection::Rows(rows) => rows,
+        };
+        start_print(&parent_for_print, for_selection.clone(), Rc::new(rows), &job_name);
+    });
+}
+
+/// Opens the system print dialog for the already chosen page numbers.
 ///
 /// Uses `GtkPrintDialog` by default; set `AKHSIA_PRINT_API=operation` to use the older
 /// `GtkPrintOperation` path for comparison.
-pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1, job_name: &str) {
+fn start_print(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, chosen_rows: Rc<Vec<usize>>, job_name: &str) {
     if std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
-        print_plan_with_print_dialog(parent, Rc::new(plan), job_name);
+        print_plan_with_print_dialog(parent, plan, chosen_rows, job_name);
         return;
     }
-    let plan = Rc::new(plan);
-    let Some(operation) = configure_print_operation(&plan, job_name) else {
+    let Some(operation) = configure_print_operation(&plan, chosen_rows, job_name) else {
         show_nothing_to_output(parent);
         return;
     };
@@ -270,10 +315,19 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
 
 #[cfg(test)]
 mod tests {
-    use super::configure_print_operation;
+    use super::{configure_print_operation, rows_for_dialog_range};
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
     use std::path::Path;
     use std::rc::Rc;
+
+    #[test]
+    fn the_dialog_range_counts_the_pages_already_chosen() {
+        let chosen = [0, 2, 4, 5, 8];
+        assert_eq!(rows_for_dialog_range(&chosen, &[(0, 1)]), vec![0, 2]);
+        assert_eq!(rows_for_dialog_range(&chosen, &[(1, 1), (3, 4)]), vec![2, 5, 8]);
+        // Positions past the chosen pages select nothing.
+        assert_eq!(rows_for_dialog_range(&chosen, &[(4, 9)]), vec![8]);
+    }
 
     /// Prints a four-page plan to a PDF file through GTK's print pipeline.
     ///
@@ -309,7 +363,7 @@ mod tests {
         assert_eq!(plan.pages.len(), 4);
         // GTK writes compressed PDFs, so compare sizes instead of counting pages.
         let export = |name: &str, settings: &gtk::PrintSettings| -> usize {
-            let operation = configure_print_operation(&plan, "test").unwrap();
+            let operation = configure_print_operation(&plan, Rc::new((0..plan.row_count()).collect()), "test").unwrap();
             let path = std::env::temp_dir().join(format!("akhsia-{name}-{}.pdf", std::process::id()));
             operation.set_export_filename(&path);
             operation.set_print_settings(Some(settings));
@@ -326,7 +380,7 @@ mod tests {
 
         // A page range from the system dialog selects page numbers (rows), zero-based.
         let page_count = |settings: &gtk::PrintSettings| -> Option<usize> {
-            let operation = configure_print_operation(&plan, "range").unwrap();
+            let operation = configure_print_operation(&plan, Rc::new((0..plan.row_count()).collect()), "range").unwrap();
             let path = std::env::temp_dir().join(format!("akhsia-range-{}.pdf", std::process::id()));
             operation.set_export_filename(&path);
             operation.set_print_settings(Some(settings));
