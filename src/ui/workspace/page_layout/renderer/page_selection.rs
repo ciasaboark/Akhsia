@@ -174,7 +174,7 @@ impl PageSelectionPicker {
                 continue;
             }
             match Self::pages_of(row) {
-                Ok(pages) if !row.entry.text().trim().is_empty() => {
+                Ok(pages) if self.rows.len() > 1 && !row.entry.text().trim().is_empty() => {
                     row.message.add_css_class("dim-label");
                     row.message.set_text(&format!(
                         "{} {} selected.",
@@ -215,6 +215,10 @@ impl PageSelectionPicker {
                 } else {
                     format!("{} {} selected.", rows.len(), if rows.len() == 1 { "page" } else { "pages" })
                 });
+            }
+            // A problem inside one page set is already shown under that set.
+            Err(_) if self.rows.iter().any(|row| row.check.is_active() && Self::pages_of(row).is_err()) => {
+                self.summary.set_text("");
             }
             Err(message) => {
                 self.summary.add_css_class("error");

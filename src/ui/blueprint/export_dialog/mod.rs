@@ -295,7 +295,7 @@ impl AkhExportDialogContent {
             ExportFormat::Pdf => {
                 self.info_title_label().set_text("About PDF Export");
                 self.info_description_label().set_text(
-                    "PDF writes the report's page layout as printable pages. Choose all pages or a selection such as 1, 3, 5-10.",
+                    "PDF writes the report's page layout as printable pages. Choose which page sets to include and, for each, all pages or a selection such as 1, 3, 5-10.",
                 );
             }
             ExportFormat::Xlsx => {

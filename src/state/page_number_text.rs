@@ -32,6 +32,11 @@ impl<'a> Part<'a> {
         Self { text, keep: Some(text.chars().count()) }
     }
 
+    /// Returns how many characters the part currently takes, dots included.
+    fn shown_len(&self) -> usize {
+        self.render().chars().count()
+    }
+
     fn is_shown(&self) -> bool {
         self.keep.is_some() && !self.text.is_empty()
     }
@@ -83,9 +88,9 @@ impl PageNumberText {
 
     /// Returns the text shortened with `...` until `measure` says it fits `max_width`.
     ///
-    /// The number matters most. Text before and after it come next and lose characters at
-    /// the same rate. The page set name is shortened first, and goes entirely before
-    /// anything else is touched.
+    /// The number matters most. Text before and after it come next, and the longer of the two
+    /// is shortened first. The page set name is shortened first of all, and goes entirely
+    /// before anything else is touched.
     pub(crate) fn fit(&self, max_width: f64, measure: &dyn Fn(&str) -> f64) -> String {
         let mut set_name = Part::new(&self.set_name);
         let mut prefix = Part::new(&self.prefix);
@@ -99,9 +104,13 @@ impl PageNumberText {
             if set_name.is_shown() {
                 set_name.shorten(None);
             } else if prefix.is_shown() || suffix.is_shown() {
-                // Prefix and suffix share a priority, so they shrink together.
-                prefix.shorten(None);
-                suffix.shorten(None);
+                // Prefix and suffix share a priority, so whichever is longer right now gives up
+                // a character first; neither disappears while the other is still long.
+                if prefix.shown_len() > suffix.shown_len() {
+                    prefix.shorten(None);
+                } else {
+                    suffix.shorten(None);
+                }
             } else if number.keep.is_some_and(|keep| keep > 1) {
                 // The number never disappears completely.
                 number.shorten(Some(1));
@@ -155,12 +164,24 @@ mod tests {
     }
 
     #[test]
-    fn the_prefix_and_suffix_shrink_together() {
-        let fitted = text().fit(15.0, &width);
-        assert!(fitted.contains("9999AA"), "{fitted}");
-        let prefix_dots = fitted.find("...").expect("prefix shortened");
-        assert!(prefix_dots < fitted.find("9999AA").unwrap(), "{fitted}");
-        assert!(fitted.rfind("...").unwrap() > fitted.find("9999AA").unwrap(), "{fitted}");
+    fn the_longer_of_the_prefix_and_suffix_shrinks_first() {
+        // The suffix is longer, so it gives way while the prefix stays whole.
+        assert_eq!(text().fit(15.0, &width), "Page 9999AA ...");
+        let both_long = PageNumberText {
+            set_name: String::new(),
+            prefix: "Chapter seven, ".to_string(),
+            number: "12".to_string(),
+            suffix: " of chapter seven".to_string(),
+        };
+        let fitted = both_long.fit(24.0, &width);
+        assert!(fitted.contains("12"), "{fitted}");
+        assert!(fitted.starts_with("Chapter") || fitted.starts_with("Chap") || fitted.starts_with("Cha"), "{fitted}");
+        assert!(fitted.ends_with("..."), "{fitted}");
+    }
+
+    #[test]
+    fn a_part_cut_to_nothing_leaves_only_dots_or_goes() {
+        assert_eq!(text().fit(11.0, &width), "...9999AA");
     }
 
     #[test]

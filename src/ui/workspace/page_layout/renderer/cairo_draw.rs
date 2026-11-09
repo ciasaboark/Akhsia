@@ -219,7 +219,11 @@ fn text_width_points(context: &pango::Context, text: &str, style: &TextStyleV1) 
             ellipsize: pango::EllipsizeMode::None,
         },
     );
-    let (_, logical) = layout.extents();
+    // The first line's extents ignore the layout width and alignment, so they are the text's own width.
+    let Some(line) = layout.line_readonly(0) else {
+        return 0.0;
+    };
+    let (_, logical) = line.extents();
     f64::from(logical.width()) / f64::from(pango::SCALE)
 }
 
@@ -1005,6 +1009,46 @@ pub(crate) fn pdf_page_count(bytes: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Confirms text width is measured in points and grows with the text.
+    #[test]
+    fn text_width_grows_with_the_text() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 10, 10).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        let context = text_context(&cr);
+        let style = TextStyleV1::default();
+        let short = text_width_points(&context, "Page 1", &style);
+        let long = text_width_points(&context, &"Page 1 ".repeat(20), &style);
+        eprintln!("short {short} long {long}");
+        assert!(short > 5.0 && short < 100.0, "{short}");
+        assert!(long > short * 10.0, "{long}");
+    }
+
+    /// Confirms a long page number text is shortened to the frame width.
+    #[test]
+    fn long_page_number_text_is_shortened_to_the_frame() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 10, 10).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        let context = text_context(&cr);
+        let frame = TextFrameObjectV1::page_number(
+            "Page ",
+            " of the whole quarterly report, including every continuation page, appendix and supporting schedule that follows it onward",
+            crate::state::PageNumberFormatV1::Decimal,
+        )
+        .with_page_set_name(true);
+        let render_context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 9999,
+            page_label: Some("A".to_string()),
+            page_set_name: Some("US Letter, portrait".to_string()),
+        };
+        let parts = frame.page_number_text(&render_context).unwrap();
+        let fitted = parts.fit(540.0, &|text| text_width_points(&context, text, &frame.style));
+        eprintln!("full {} -> {fitted} ({})", text_width_points(&context, &parts.full(), &frame.style), text_width_points(&context, &fitted, &frame.style));
+        assert!(text_width_points(&context, &fitted, &frame.style) <= 540.0);
+        assert!(fitted.contains("9999A"));
+    }
 
     /// Confirms an empty page selection is reported instead of producing an empty PDF.
     #[test]
