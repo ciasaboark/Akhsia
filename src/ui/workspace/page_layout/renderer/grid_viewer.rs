@@ -17,7 +17,7 @@ use relm4::gtk::prelude::*;
 use crate::state::PageLayoutV1;
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::{
-    PageBitmapV1, render_page_bitmap,
+    PageBitmapV1, render_page_bitmap, render_page_rect,
 };
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns;
@@ -29,9 +29,13 @@ const GRID_MARGIN_PX: f64 = 72.0;
 const PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.1;
 const MAX_ZOOM: f64 = 4.0;
-/// Tallest or widest the page canvas may get. Cairo positions drawing in fixed-point numbers that
-/// stop at 2^23 pixels, and a canvas past that draws nothing at all.
-const MAX_CANVAS_PX: f64 = 8_000_000.0;
+/// A page whose bitmap would have more pixels than this is not rendered whole. Only the part in
+/// view is rendered, with a small whole-page bitmap shown in its place until that part is ready.
+const BIG_PAGE_PX: f64 = 6_000_000.0;
+/// Width of the small whole-page bitmap shown while the detail of a big page is rendered.
+const STANDIN_WIDTH_PX: u32 = 1400;
+/// Rendered detail areas snap to multiples of this many pixels, so small scrolls reuse them.
+const DETAIL_ALIGN_PX: i32 = 64;
 const ZOOM_STEP: f64 = 1.2;
 /// Width of the minimap pane.
 const MINIMAP_WIDTH_PX: f64 = 150.0;
@@ -99,6 +103,23 @@ struct ActivePageSet {
     page_height: f64,
 }
 
+/// A rendered part of one big page, in pixels of the page drawn `width_px` wide.
+struct Detail {
+    width_px: u32,
+    rect: (i32, i32, i32, i32),
+    surface: cairo::ImageSurface,
+    /// Drawn while an image was still being processed.
+    incomplete: bool,
+}
+
+/// A queued render of part of a big page.
+#[derive(Clone, PartialEq)]
+struct DetailJob {
+    page_index: usize,
+    width_px: u32,
+    rect: (i32, i32, i32, i32),
+}
+
 /// Mutable viewer state shared by the widgets.
 struct ViewerState {
     active_index: usize,
@@ -111,6 +132,9 @@ struct ViewerState {
     /// The finished-image job count the cache was last checked against.
     seen_jobs: u64,
     pending: Vec<(usize, u32)>,
+    /// Rendered parts of big pages, one per page.
+    detail: HashMap<usize, Detail>,
+    pending_detail: Vec<DetailJob>,
     render_scheduled: bool,
     generation: u64,
     animation: Option<glib::SourceId>,
@@ -210,7 +234,10 @@ struct Viewer {
     state: RefCell<ViewerState>,
     config: GridViewerConfig,
     scroller: gtk::ScrolledWindow,
+    /// Spacer inside the scroller that gives it the size of the whole page grid; nothing is drawn on it.
     canvas: gtk::DrawingArea,
+    /// The pages, drawn at the size of the viewport underneath the scroller.
+    paint: gtk::DrawingArea,
     minimap: gtk::DrawingArea,
     minimap_scroller: gtk::ScrolledWindow,
     minimap_pane: gtk::Box,
@@ -289,7 +316,7 @@ impl Viewer {
             self.minimap
                 .set_content_height((geometry.total_h + MINIMAP_PAD_PX * 2.0).ceil() as i32);
         }
-        self.canvas.queue_draw();
+        self.paint.queue_draw();
         self.minimap.queue_draw();
         self.zoom_label
             .set_text(&format!("{:.0}%", self.state.borrow().zoom * 100.0));
@@ -346,8 +373,66 @@ impl Viewer {
         glib::idle_add_local_once(move || viewer.render_next());
     }
 
+    /// Queues the render of part of a big page, replacing any earlier request for that page.
+    fn request_detail(self: &Rc<Self>, job: DetailJob) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.pending_detail.contains(&job) {
+                return;
+            }
+            state.pending_detail.retain(|queued| queued.page_index != job.page_index);
+            state.pending_detail.insert(0, job);
+            if state.render_scheduled {
+                return;
+            }
+            state.render_scheduled = true;
+        }
+        let viewer = self.clone();
+        glib::idle_add_local_once(move || viewer.render_next());
+    }
+
+    /// Renders one queued part of a big page; returns true when one was handled.
+    fn render_next_detail(self: &Rc<Self>) -> bool {
+        let (job, plan, generation) = {
+            let mut state = self.state.borrow_mut();
+            if state.pending_detail.is_empty() {
+                return false;
+            }
+            let job = state.pending_detail.remove(0);
+            let plan = state.active.as_ref().map(|active| active.plan.clone());
+            (job, plan, state.generation)
+        };
+        let Some(plan) = plan else { return true };
+        let (page_width, _) = plan
+            .pages
+            .get(job.page_index)
+            .map(|page| page_size_points(&page.page_setup))
+            .unwrap_or((612.0, 792.0));
+        let scale = f64::from(job.width_px) / page_width;
+        if let Ok(bitmap) = render_page_rect(&plan, job.page_index, scale, job.rect) {
+            let incomplete = bitmap.incomplete;
+            if let Some(surface) = bitmap_surface(bitmap) {
+                let mut state = self.state.borrow_mut();
+                if state.generation == generation {
+                    state.detail.insert(
+                        job.page_index,
+                        Detail { width_px: job.width_px, rect: job.rect, surface, incomplete },
+                    );
+                }
+            }
+        }
+        self.paint.queue_draw();
+        true
+    }
+
     /// Renders one queued page, then schedules the next one.
     fn render_next(self: &Rc<Self>) {
+        // Parts of big pages are in view, so they come before whole pages.
+        if self.render_next_detail() {
+            let viewer = self.clone();
+            glib::idle_add_local_once(move || viewer.render_next());
+            return;
+        }
         let job = {
             let mut state = self.state.borrow_mut();
             if state.pending.is_empty() {
@@ -383,7 +468,7 @@ impl Viewer {
                 }
             }
         }
-        self.canvas.queue_draw();
+        self.paint.queue_draw();
         self.minimap.queue_draw();
         let viewer = self.clone();
         glib::idle_add_local_once(move || viewer.render_next());
@@ -461,28 +546,14 @@ impl Viewer {
         if self.state.borrow().focused != focused {
             self.state.borrow_mut().focused = focused;
             self.update_status();
-            self.canvas.queue_draw();
+            self.paint.queue_draw();
         }
         self.minimap.queue_draw();
     }
 
-    /// Returns the largest zoom at which the whole page canvas still fits the drawing limit.
-    fn max_zoom(&self) -> f64 {
-        let state = self.state.borrow();
-        let Some(active) = &state.active else { return MAX_ZOOM };
-        // The margins around the pages are at most a viewport on each side.
-        let room = |pages: usize, page: f64, viewport: f64| {
-            let gaps = (pages.max(1) - 1) as f64 * PAGE_GAP_PX;
-            (MAX_CANVAS_PX - gaps - 2.0 * viewport) / (pages.max(1) as f64 * page)
-        };
-        let by_height = room(active.rows, active.page_height, f64::from(self.scroller.height()));
-        let by_width = room(active.cols, active.page_width, f64::from(self.scroller.width()));
-        by_height.min(by_width).clamp(MIN_ZOOM, MAX_ZOOM)
-    }
-
     /// Changes zoom while keeping the viewport center fixed.
     fn set_zoom(self: &Rc<Self>, zoom: f64) {
-        let zoom = zoom.clamp(MIN_ZOOM, self.max_zoom());
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let h = self.scroller.hadjustment();
         let v = self.scroller.vadjustment();
         let old_zoom = self.state.borrow().zoom;
@@ -515,8 +586,8 @@ impl Viewer {
         let state = self.state.borrow();
         let Some(active) = &state.active else { return 1.0 };
         if state.single {
-            let width = f64::from(self.canvas.width()).max(200.0) - 24.0;
-            let height = f64::from(self.canvas.height()).max(200.0) - 24.0;
+            let width = f64::from(self.paint.width()).max(200.0) - 24.0;
+            let height = f64::from(self.paint.height()).max(200.0) - 24.0;
             return (width / active.page_width)
                 .min(height / active.page_height)
                 .clamp(MIN_ZOOM, 4.0);
@@ -538,14 +609,14 @@ impl Viewer {
             self.update_canvas_size();
             return;
         }
-        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, self.max_zoom());
+        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
         self.state.borrow_mut().zoom = zoom;
         self.update_canvas_size();
         let focused = self.state.borrow().focused;
         let viewer = self.clone();
         glib::idle_add_local_once(move || {
             viewer.scroll_to_cell(focused.0, focused.1, false);
-            viewer.canvas.queue_draw();
+            viewer.paint.queue_draw();
         });
     }
 
@@ -566,7 +637,7 @@ impl Viewer {
                 viewer.scroll_to_cell(focused.0, focused.1, false);
             }
             sync_minimap_scroll(&viewer);
-            viewer.canvas.queue_draw();
+            viewer.paint.queue_draw();
         });
     }
 
@@ -590,6 +661,9 @@ impl Viewer {
             state.active = active;
             state.cache.clear();
             state.pending.clear();
+            state.detail.clear();
+            state.pending_detail.clear();
+            state.incomplete.clear();
             state.generation += 1;
             state.focused = (0, 0);
             state.fitted = false;
@@ -658,14 +732,29 @@ fn bitmap_surface(bitmap: PageBitmapV1) -> Option<cairo::ImageSurface> {
 }
 
 /// Paints one page from the cache, falling back to any cached size, then to a blank sheet.
-fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width_px: u32, rect: (f64, f64, f64, f64), front: bool) {
+///
+/// A page too big to render whole is drawn from a small whole-page bitmap, with the rendered part
+/// that is in view painted over it. `view` is the visible area in the same coordinates as `rect`.
+fn paint_page(
+    viewer: &Rc<Viewer>,
+    cr: &cairo::Context,
+    page_index: usize,
+    width_px: u32,
+    rect: (f64, f64, f64, f64),
+    front: bool,
+    view: (f64, f64, f64, f64),
+    scale: f64,
+) {
     let (x, y, pw, ph) = rect;
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
     cr.rectangle(x + 3.0, y + 3.0, pw, ph);
     let _ = cr.fill();
+    let big = f64::from(width_px) * f64::from(width_px) * (ph / pw.max(1.0)) > BIG_PAGE_PX;
+    // The size of bitmap that stands for the whole page.
+    let whole_width = if big { width_px.min(STANDIN_WIDTH_PX) } else { width_px };
     let surface = {
         let state = viewer.state.borrow();
-        state.cache.get(&(page_index, width_px)).cloned().or_else(|| {
+        state.cache.get(&(page_index, whole_width)).cloned().or_else(|| {
             state
                 .cache
                 .iter()
@@ -674,7 +763,7 @@ fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width
                 .map(|(_, surface)| surface.clone())
         })
     };
-    let exact = viewer.state.borrow().cache.contains_key(&(page_index, width_px));
+    let exact = viewer.state.borrow().cache.contains_key(&(page_index, whole_width));
     match surface {
         Some(surface) => {
             let _ = cr.save();
@@ -694,7 +783,68 @@ fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width
         }
     }
     if !exact {
-        viewer.request_render(page_index, width_px, front);
+        viewer.request_render(page_index, whole_width, front);
+    }
+    if big {
+        paint_detail(viewer, cr, page_index, width_px, rect, view, scale);
+    }
+}
+
+/// Paints the rendered part of a big page, and asks for a new one when the view has left it.
+fn paint_detail(
+    viewer: &Rc<Viewer>,
+    cr: &cairo::Context,
+    page_index: usize,
+    width_px: u32,
+    (x, y, pw, ph): (f64, f64, f64, f64),
+    (view_x1, view_y1, view_x2, view_y2): (f64, f64, f64, f64),
+    scale: f64,
+) {
+    // The page in its own pixels: `width_px` wide, `height_px` tall.
+    let height_px = (f64::from(width_px) * ph / pw.max(1.0)).round() as i32;
+    let width_px_i = width_px as i32;
+    let to_page = |value: f64, origin: f64| ((value - origin) * scale).round() as i32;
+    let visible = (
+        to_page(view_x1, x).clamp(0, width_px_i),
+        to_page(view_y1, y).clamp(0, height_px),
+        to_page(view_x2, x).clamp(0, width_px_i),
+        to_page(view_y2, y).clamp(0, height_px),
+    );
+    if visible.2 <= visible.0 || visible.3 <= visible.1 {
+        return;
+    }
+    // Render more than is visible, half a screen on every side, so scrolling a little reuses it.
+    let margin_x = ((visible.2 - visible.0) / 2).max(DETAIL_ALIGN_PX * 2);
+    let margin_y = ((visible.3 - visible.1) / 2).max(DETAIL_ALIGN_PX * 2);
+    let down = |value: i32| value.div_euclid(DETAIL_ALIGN_PX) * DETAIL_ALIGN_PX;
+    let up = |value: i32| (value + DETAIL_ALIGN_PX - 1).div_euclid(DETAIL_ALIGN_PX) * DETAIL_ALIGN_PX;
+    let left = down((visible.0 - margin_x).max(0));
+    let top = down((visible.1 - margin_y).max(0));
+    let right = up((visible.2 + margin_x).min(width_px_i)).min(width_px_i);
+    let bottom = up((visible.3 + margin_y).min(height_px)).min(height_px);
+    let wanted = (left, top, right - left, bottom - top);
+
+    let covers = |detail: &Detail| {
+        let (dx, dy, dw, dh) = detail.rect;
+        detail.width_px == width_px && dx <= visible.0 && dy <= visible.1 && dx + dw >= visible.2 && dy + dh >= visible.3
+    };
+    let (shown, fresh) = {
+        let state = viewer.state.borrow();
+        match state.detail.get(&page_index) {
+            Some(detail) if detail.width_px == width_px => (Some((detail.surface.clone(), detail.rect)), covers(detail)),
+            _ => (None, false),
+        }
+    };
+    if let Some((surface, (dx, dy, _, _))) = shown {
+        let _ = cr.save();
+        cr.translate(x + f64::from(dx) / scale, y + f64::from(dy) / scale);
+        cr.scale(1.0 / scale, 1.0 / scale);
+        let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    }
+    if !fresh {
+        viewer.request_detail(DetailJob { page_index, width_px, rect: wanted });
     }
 }
 
@@ -710,6 +860,7 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
             for key in stale {
                 state.cache.remove(&key);
             }
+            state.detail.retain(|_, detail| !detail.incomplete);
         }
     }
     // The area around the pages follows the theme; the pages themselves stay white paper.
@@ -719,7 +870,7 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         cr.set_source_rgb(0.90, 0.90, 0.92);
     }
     let _ = cr.paint();
-    let scale = f64::from(viewer.canvas.scale_factor().max(1));
+    let scale = f64::from(viewer.paint.scale_factor().max(1));
     let single = viewer.state.borrow().single;
     if single {
         let zoom = viewer.fit_zoom();
@@ -734,8 +885,8 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         };
         let _ = focused;
         let (pw, ph) = (page_width * zoom, page_height * zoom);
-        let x = ((f64::from(viewer.canvas.width()) - pw) / 2.0).floor();
-        let y = ((f64::from(viewer.canvas.height()) - ph) / 2.0).floor();
+        let x = ((f64::from(viewer.paint.width()) - pw) / 2.0).floor();
+        let y = ((f64::from(viewer.paint.height()) - ph) / 2.0).floor();
         let width_px = (((pw * scale) / 8.0).ceil() * 8.0).max(8.0) as u32;
         {
             let mut state = viewer.state.borrow_mut();
@@ -745,7 +896,8 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         viewer
             .zoom_label
             .set_text(&format!("{:.0}%", zoom * 100.0));
-        paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true);
+        let view = (0.0, 0.0, f64::from(viewer.paint.width()), f64::from(viewer.paint.height()));
+        paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true, view, scale);
         cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
         cr.set_line_width(1.5);
         cr.rectangle(x, y, pw, ph);
@@ -757,6 +909,9 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     let v = viewer.scroller.vadjustment();
     let (view_x1, view_y1) = (h.value(), v.value());
     let (view_x2, view_y2) = (h.value() + h.page_size(), v.value() + v.page_size());
+    // Drawing is done at the pages' places in the whole grid, shifted so the viewport's corner is the origin.
+    cr.translate(-view_x1, -view_y1);
+    let view = (view_x1, view_y1, view_x2, view_y2);
     let (mx, my) = viewer.margin();
     let (zoom, focused, rows, cols, count, page_width, page_height) = {
         let state = viewer.state.borrow();
@@ -783,7 +938,11 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     let (col_first, col_last) = span(0.0, mx, pw, view_x1, view_x2, cols);
     let (row_first, row_last) = span(0.0, my, ph, view_y1, view_y2, rows);
     // Drop stale canvas jobs; the pages still needed are requested again below.
-    viewer.state.borrow_mut().pending.retain(|(_, w)| *w != width_px);
+    {
+        let mut state = viewer.state.borrow_mut();
+        state.pending.retain(|(_, w)| *w != width_px);
+        state.pending_detail.retain(|job| job.width_px == width_px);
+    }
     let mut visible = HashSet::new();
     for row in row_first..=row_last {
         for col in col_first..=col_last {
@@ -796,7 +955,7 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
                 continue;
             }
             visible.insert(page_index);
-            paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true);
+            paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true, view, scale);
             if (row, col) == focused {
                 cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
                 cr.set_line_width(2.0);
@@ -818,7 +977,11 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
             }
         }
     }
-    viewer.state.borrow_mut().visible = visible;
+    {
+        let mut state = viewer.state.borrow_mut();
+        state.detail.retain(|page, _| visible.contains(page));
+        state.visible = visible;
+    }
 }
 
 /// Size of the minimap grid; everything is the main view's grid scaled by `scale`.
@@ -1008,14 +1171,14 @@ fn move_focus(viewer: &Rc<Viewer>, d_row: isize, d_col: isize) {
     viewer.state.borrow_mut().focused = target;
     if viewer.state.borrow().single {
         viewer.update_status();
-        viewer.canvas.queue_draw();
+        viewer.paint.queue_draw();
         sync_minimap_scroll(viewer);
         viewer.minimap.queue_draw();
         return;
     }
     viewer.suppress_scroll_sync.set(true);
     viewer.update_status();
-    viewer.canvas.queue_draw();
+    viewer.paint.queue_draw();
     viewer.scroll_to_cell(target.0, target.1, true);
     let release = viewer.clone();
     glib::timeout_add_local_once(Duration::from_millis(320), move || {
@@ -1081,6 +1244,13 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     canvas.set_focusable(true);
     canvas.set_hexpand(true);
     canvas.set_vexpand(true);
+    // The pages are drawn here, at the size of the viewport. The scroller sits on top of it and
+    // only provides the scroll range and the input, so the grid can be far larger than anything
+    // that can be drawn on one surface.
+    let paint = gtk::DrawingArea::new();
+    paint.set_hexpand(true);
+    paint.set_vexpand(true);
+    paint.set_can_target(false);
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
@@ -1100,7 +1270,12 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     minimap_pane.append(&minimap_scroller);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.set_vexpand(true);
-    body.append(&scroller);
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
+    overlay.set_child(Some(&paint));
+    overlay.add_overlay(&scroller);
+    body.append(&overlay);
     body.append(&minimap_pane);
     root.append(&body);
 
@@ -1133,6 +1308,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             incomplete: HashSet::new(),
             seen_jobs: 0,
             pending: Vec::new(),
+            detail: HashMap::new(),
+            pending_detail: Vec::new(),
             render_scheduled: false,
             generation: 0,
             animation: None,
@@ -1145,6 +1322,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         config,
         scroller: scroller.clone(),
         canvas: canvas.clone(),
+        paint: paint.clone(),
         minimap: minimap.clone(),
         minimap_scroller: minimap_scroller.clone(),
         minimap_pane: minimap_pane.clone(),
@@ -1160,7 +1338,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
 
     {
         let viewer = viewer.clone();
-        canvas.set_draw_func(move |_, cr, _, _| draw_canvas(&viewer, cr));
+        paint.set_draw_func(move |_, cr, _, _| draw_canvas(&viewer, cr));
     }
     {
         let viewer = viewer.clone();

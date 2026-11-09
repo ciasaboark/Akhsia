@@ -873,7 +873,17 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
 
     let mut widgets: Vec<&PageRenderWidgetV1> = page.widgets.iter().collect();
     widgets.sort_by_key(|widget| widget.z_index);
+    // When only part of the page is being drawn, widgets entirely outside it are skipped.
+    let clip = cr.clip_extents().ok();
     for widget in widgets {
+        if let Some((left, top, right, bottom)) = clip
+            && widget.kind != PageRenderWidgetKindV1::Line
+        {
+            let bounds = rect_points(&widget.bounds);
+            if bounds.x > right || bounds.x + bounds.width < left || bounds.y > bottom || bounds.y + bounds.height < top {
+                continue;
+            }
+        }
         let _ = cr.save();
         match (&widget.kind, &widget.source) {
             (PageRenderWidgetKindV1::TextFrame, PageObjectKindV1::TextFrame(frame)) => {
@@ -987,16 +997,36 @@ pub(crate) fn render_page_bitmap(
         .pages
         .get(page_index)
         .ok_or_else(|| format!("page index {page_index} is out of range"))?;
-    let _mode = super::image_processing::enter_mode(super::image_processing::bitmap_mode());
-    let _ = super::image_processing::take_deferred_flag();
     let (page_width, page_height) = page_size_points(&page.page_setup);
     let scale = width_px / page_width;
     let width = width_px.round().max(1.0) as i32;
     let height = (page_height * scale).round().max(1.0) as i32;
+    render_page_rect(plan, page_index, scale, (0, 0, width, height))
+}
+
+/// Rasterizes one rectangle of a page, given in pixels of the page drawn at `scale` pixels per
+/// point. The page is positioned so the rectangle's top-left corner lands at the bitmap's origin.
+///
+/// Only the part inside the rectangle is drawn, so a small piece of a huge, zoomed-in page costs
+/// little time and memory.
+pub(crate) fn render_page_rect(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    scale: f64,
+    (x, y, width, height): (i32, i32, i32, i32),
+) -> Result<PageBitmapV1, String> {
+    let page = plan
+        .pages
+        .get(page_index)
+        .ok_or_else(|| format!("page index {page_index} is out of range"))?;
+    let _mode = super::image_processing::enter_mode(super::image_processing::bitmap_mode());
+    let _ = super::image_processing::take_deferred_flag();
+    let (width, height) = (width.max(1), height.max(1));
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
         .map_err(|error| error.to_string())?;
     {
         let cr = cairo::Context::new(&surface).map_err(|error| error.to_string())?;
+        cr.translate(-f64::from(x), -f64::from(y));
         cr.scale(scale, scale);
         draw_page(&cr, plan, page);
     }
