@@ -28,6 +28,61 @@ thread_local! {
     static PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
+/// Processed bitmaps kept for every thread together, so a page's thumbnail, the viewer and a
+/// PDF export all reuse one result instead of each making their own.
+static SHARED: std::sync::Mutex<Vec<(String, std::sync::Arc<Raster>)>> = std::sync::Mutex::new(Vec::new());
+/// One lock per image being processed, so two threads asking for it wait instead of both working.
+static KEY_LOCKS: std::sync::Mutex<Vec<(String, std::sync::Arc<std::sync::Mutex<()>>)>> =
+    std::sync::Mutex::new(Vec::new());
+/// Memory the shared bitmaps may use together.
+const SHARED_BYTE_LIMIT: usize = 300 * 1024 * 1024;
+/// Resolutions on screen previews are rounded up to, so zooming reuses earlier results.
+const PREVIEW_DPI_STEPS: [f64; 6] = [96.0, 150.0, 200.0, 300.0, 450.0, 600.0];
+
+fn shared_get(key: &str) -> Option<std::sync::Arc<Raster>> {
+    let shared = SHARED.lock().ok()?;
+    shared.iter().find(|(candidate, _)| candidate == key).map(|(_, raster)| raster.clone())
+}
+
+fn shared_put(key: &str, raster: std::sync::Arc<Raster>) {
+    let Ok(mut shared) = SHARED.lock() else { return };
+    shared.retain(|(candidate, _)| candidate != key);
+    shared.push((key.to_string(), raster));
+    while shared.len() > 1 && shared.iter().map(|(_, raster)| raster.rgba.len()).sum::<usize>() > SHARED_BYTE_LIMIT {
+        shared.remove(0);
+    }
+}
+
+/// Processes a bitmap once per key, however many threads ask for it at the same time.
+fn render_shared(key: &str, base: Raster, method: &ImageRenderMethodV1, dpi: f64) -> std::sync::Arc<Raster> {
+    if let Some(hit) = shared_get(key) {
+        return hit;
+    }
+    let lock = {
+        let Ok(mut locks) = KEY_LOCKS.lock() else {
+            return std::sync::Arc::new(render(base, method, dpi));
+        };
+        match locks.iter().find(|(candidate, _)| candidate == key) {
+            Some((_, lock)) => lock.clone(),
+            None => {
+                let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+                locks.push((key.to_string(), lock.clone()));
+                if locks.len() > 64 {
+                    locks.remove(0);
+                }
+                lock
+            }
+        }
+    };
+    let _guard = lock.lock();
+    if let Some(hit) = shared_get(key) {
+        return hit;
+    }
+    let done = std::sync::Arc::new(render(base, method, dpi));
+    shared_put(key, done.clone());
+    done
+}
+
 /// Number of processed or resized images kept in memory.
 const CACHE_LIMIT: usize = 6;
 /// Largest processed image, in pixels, before the resolution is lowered.
@@ -189,7 +244,10 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
     let chosen_dpi = f64::from(frame.render.dpi.clamp(72, 1200));
     let mut dpi = match mode {
         ImageRenderMode::Print => chosen_dpi,
-        _ => (72.0 * request.device_scale).clamp(96.0, chosen_dpi),
+        _ => {
+            let wanted = (72.0 * request.device_scale).clamp(96.0, chosen_dpi);
+            PREVIEW_DPI_STEPS.iter().copied().find(|step| *step >= wanted).unwrap_or(wanted).min(chosen_dpi)
+        }
     };
     let pixels = |dpi: f64| ((request.width / 72.0 * dpi).ceil().max(1.0), (request.height / 72.0 * dpi).ceil().max(1.0));
     let (mut width_px, mut height_px) = pixels(dpi);
@@ -204,10 +262,17 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
     if let Some(hit) = recall(&PROCESSED, &key) {
         return Some(hit);
     }
+    // Another thread, or an earlier page, may already have made it.
+    if let Some(done) = shared_get(&key) {
+        let surface = raster_to_surface(&done)?;
+        remember(&PROCESSED, key, surface.clone());
+        return Some(surface);
+    }
     let base = rasterize_for_processing(request, width_px as i32, height_px as i32)?;
     let method = frame.render.method.clone();
     if mode != ImageRenderMode::Interactive {
-        let surface = raster_to_surface(&render(base, &method, dpi))?;
+        let done = render_shared(&key, base, &method, dpi);
+        let surface = raster_to_surface(&done)?;
         remember(&PROCESSED, key, surface.clone());
         return Some(surface);
     }
@@ -216,7 +281,8 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
     }
     // Processing a large image takes long enough to notice, so it runs off the main thread and
     // the image is drawn plainly until it is ready.
-    let handle = gio::spawn_blocking(move || render(base, &method, dpi));
+    let worker_key = key.clone();
+    let handle = gio::spawn_blocking(move || render_shared(&worker_key, base, &method, dpi));
     glib::spawn_future_local(async move {
         if let Ok(done) = handle.await {
             if let Some(surface) = raster_to_surface(&done) {
@@ -413,5 +479,19 @@ mod tests {
         let surface = processed_surface(&request).expect("print mode finishes the image");
         // Two inches by one inch at 300 dpi.
         assert_eq!((surface.width(), surface.height()), (600, 300));
+    }
+
+    #[test]
+    fn a_processed_image_is_made_once_for_every_thread_that_asks() {
+        let make = || Raster { width: 4, height: 4, rgba: vec![128; 64] };
+        let method = ImageRenderMethodV1::Halftone(HalftoneParamsV1::default());
+        let first = render_shared("shared-test-key", make(), &method, 300.0);
+        let from_another_thread = std::thread::spawn(move || {
+            let method = ImageRenderMethodV1::Halftone(HalftoneParamsV1::default());
+            render_shared("shared-test-key", Raster { width: 4, height: 4, rgba: vec![0; 64] }, &method, 300.0)
+        })
+        .join()
+        .expect("worker thread should finish");
+        assert!(std::sync::Arc::ptr_eq(&first, &from_another_thread));
     }
 }

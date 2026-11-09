@@ -85,17 +85,40 @@ pub(crate) fn build_image_frame_inspector(
         },
     );
 
-    let file_row = inspector_setting_row("File");
-    let file_label = gtk::Label::new(Some(&image_frame_display_name(
+    root.append(&field_label("File"));
+    let file_text = gtk::Label::new(None);
+    file_text.set_xalign(0.0);
+    file_text.set_hexpand(true);
+    file_text.set_margin_top(6);
+    file_text.set_margin_bottom(6);
+    file_text.set_margin_start(8);
+    file_text.set_margin_end(8);
+    file_text.set_ellipsize(relm4::gtk::pango::EllipsizeMode::Middle);
+    let file_frame = gtk::Frame::new(None);
+    file_frame.set_child(Some(&file_text));
+    root.append(&file_frame);
+
+    // Shown to the right of the buttons when a linked image's file is gone.
+    install_broken_link_css();
+    let broken_link = gtk::Button::with_label("Broken link");
+    broken_link.add_css_class("link");
+    broken_link.add_css_class("akhsia-broken-link");
+    broken_link.set_visible(false);
+    let check_link = link_checker(
+        objects.clone(),
+        object_id.clone(),
+        report_file_path.map(PathBuf::from),
+        broken_link.clone(),
+    );
+    let file_label = FileDisplay { label: file_text, recheck: check_link.clone() };
+    file_label.set_label(&image_frame_display_name(
         &image_frame,
         &assets.borrow(),
         &attachments.borrow(),
         report_file_path,
-    )));
-    file_label.set_hexpand(true);
-    file_label.set_xalign(0.0);
-    file_label.set_ellipsize(relm4::gtk::pango::EllipsizeMode::End);
+    ));
     let clear_button = gtk::Button::with_label("Clear");
+    let browse: Rc<RefCell<Option<Rc<dyn Fn(Option<gtk::Window>)>>>> = Rc::new(RefCell::new(None));
     let browse_button = gtk::Button::with_label("Browse");
     {
         let objects = objects.clone();
@@ -124,7 +147,7 @@ pub(crate) fn build_image_frame_inspector(
             );
             let legacy_asset_id = image_asset_id_for_object(&object_id);
             assets.borrow_mut().images.remove(&legacy_asset_id);
-            file_label.set_label("No file selected");
+            file_label.set_label("");
             assets_changed();
             attachments_changed();
             canvas.queue_draw();
@@ -143,10 +166,7 @@ pub(crate) fn build_image_frame_inspector(
         let canvas = canvas.clone();
         let report_file_path = report_file_path.map(PathBuf::from);
         let current_source = image_frame.source.clone();
-        browse_button.connect_clicked(move |button| {
-            let transient_parent = button
-                .root()
-                .and_then(|root| root.downcast::<gtk::Window>().ok());
+        browse.replace(Some(Rc::new(move |transient_parent: Option<gtk::Window>| {
             let dialog = if let Some(parent) = transient_parent.as_ref() {
                 gtk::FileChooserDialog::builder()
                     .title("Select Image")
@@ -282,9 +302,47 @@ pub(crate) fn build_image_frame_inspector(
                 dialog.close();
             });
             dialog.present();
+        })));
+    }
+    let open_browser: Rc<dyn Fn(Option<gtk::Window>)> = {
+        let browse = browse.clone();
+        Rc::new(move |parent| {
+            let action = browse.borrow().clone();
+            if let Some(action) = action {
+                action(parent);
+            }
+        })
+    };
+    {
+        let open_browser = open_browser.clone();
+        browse_button.connect_clicked(move |button| {
+            open_browser(button.root().and_then(|root| root.downcast::<gtk::Window>().ok()));
         });
     }
-    file_row.append(&file_label);
+    {
+        let objects = objects.clone();
+        let object_id = object_id.clone();
+        let clear_button = clear_button.clone();
+        let open_browser = open_browser.clone();
+        broken_link.connect_clicked(move |button| {
+            let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+            let missing = linked_path_text(&objects, &object_id);
+            let clear_button = clear_button.clone();
+            let open_browser = open_browser.clone();
+            let picker_parent = parent.clone();
+            super::image_broken_link_dialog::show_broken_link_dialog(
+                parent.as_ref(),
+                &missing,
+                Rc::new(move || clear_button.emit_clicked()),
+                Rc::new(move || open_browser(picker_parent.clone())),
+            );
+        });
+    }
+    let file_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    file_row.append(&broken_link);
+    file_row.append(&spacer);
     file_row.append(&clear_button);
     file_row.append(&browse_button);
     root.append(&file_row);
@@ -331,10 +389,18 @@ pub(crate) fn build_image_frame_inspector(
     }
     root.append(&fit_mode);
 
-    root.append(&field_label("Opacity"));
+    let opacity_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let opacity_title = gtk::Label::new(Some("Opacity"));
+    opacity_title.set_xalign(0.0);
+    opacity_row.append(&opacity_title);
     let opacity = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
-    opacity.set_draw_value(true);
+    opacity.set_draw_value(false);
+    opacity.set_hexpand(true);
+    let opacity_value = gtk::Label::new(None);
+    opacity_value.set_width_chars(4);
+    opacity_value.set_xalign(1.0);
     opacity.set_value(f64::from(image_frame.opacity_percent.min(100)));
+    opacity_value.set_text(&format!("{}%", image_frame.opacity_percent.min(100)));
     {
         let objects = objects.clone();
         let history = history.clone();
@@ -342,7 +408,9 @@ pub(crate) fn build_image_frame_inspector(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
+        let opacity_value = opacity_value.clone();
         opacity.connect_value_changed(move |scale| {
+            opacity_value.set_text(&format!("{}%", scale.value().round() as i64));
             update_image_frame(
                 &objects,
                 &history,
@@ -356,7 +424,9 @@ pub(crate) fn build_image_frame_inspector(
             canvas.queue_draw();
         });
     }
-    root.append(&opacity);
+    opacity_row.append(&opacity);
+    opacity_row.append(&opacity_value);
+    root.append(&opacity_row);
 
     root.append(&field_label("Rendering Method"));
     let render_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -641,4 +711,104 @@ fn preview_source(
         frame_height: height,
         fit: frame.fit_mode,
     })
+}
+
+/// The file name box of the image panel; setting its text also checks a linked file again.
+#[derive(Clone)]
+struct FileDisplay {
+    label: gtk::Label,
+    recheck: Rc<dyn Fn()>,
+}
+
+impl FileDisplay {
+    fn set_label(&self, text: &str) {
+        let empty = text.trim().is_empty() || text == "No file selected";
+        self.label.set_text(if empty { "No Image Selected" } else { text });
+        self.label.set_tooltip_text(if empty { None } else { Some(text) });
+        if empty {
+            self.label.add_css_class("dim-label");
+        } else {
+            self.label.remove_css_class("dim-label");
+        }
+        (self.recheck)();
+    }
+}
+
+/// Installs the red look of the broken link text.
+fn install_broken_link_css() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let Some(display) = gtk::gdk::Display::default() else { return };
+        let provider = gtk::CssProvider::new();
+        provider.load_from_data("button.akhsia-broken-link, button.akhsia-broken-link label { color: #e5484d; }");
+        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    });
+}
+
+/// Returns the path a linked image points at, resolved against the report's folder.
+fn resolve_linked_path(path: &str, report_file_path: Option<&Path>) -> PathBuf {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        return candidate.to_path_buf();
+    }
+    match report_file_path.and_then(Path::parent) {
+        Some(folder) => folder.join(path),
+        None => candidate.to_path_buf(),
+    }
+}
+
+/// Builds the check that shows the broken link text when a linked image's file is missing.
+///
+/// Only the file's existence is tested, on a worker thread, so nothing is loaded.
+fn link_checker(
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: String,
+    report_file_path: Option<PathBuf>,
+    broken_link: gtk::Button,
+) -> Rc<dyn Fn()> {
+    let generation = Rc::new(std::cell::Cell::new(0u64));
+    Rc::new(move || {
+        broken_link.set_visible(false);
+        let source = objects
+            .borrow()
+            .iter()
+            .find(|object| object.id == object_id)
+            .and_then(|object| match &object.kind {
+                PageObjectKindV1::ImageFrame(frame) => Some(frame.source.clone()),
+                _ => None,
+            });
+        let Some(ImageSourceV1::Linked { path, .. }) = source else { return };
+        if path.trim().is_empty() {
+            return;
+        }
+        let resolved = resolve_linked_path(&path, report_file_path.as_deref());
+        generation.set(generation.get() + 1);
+        let current = generation.get();
+        let generation = generation.clone();
+        let broken_link = broken_link.clone();
+        let handle = gtk::gio::spawn_blocking(move || resolved.exists());
+        gtk::glib::spawn_future_local(async move {
+            if let Ok(exists) = handle.await {
+                if generation.get() == current {
+                    broken_link.set_visible(!exists);
+                }
+            }
+        });
+    })
+}
+
+/// Returns the path text of the linked image of one frame, for the broken link message.
+fn linked_path_text(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str) -> String {
+    objects
+        .borrow()
+        .iter()
+        .find(|object| object.id == object_id)
+        .and_then(|object| match &object.kind {
+            PageObjectKindV1::ImageFrame(frame) => match &frame.source {
+                ImageSourceV1::Linked { path, .. } => Some(path.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_default()
 }
