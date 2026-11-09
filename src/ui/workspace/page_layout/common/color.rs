@@ -22,6 +22,13 @@ pub(crate) fn rgba_from_hex(value: &str) -> gtk::gdk::RGBA {
     gtk::gdk::RGBA::parse(value).unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
 }
 
+/// Converts one GDK color into `#rrggbb`, or `#rrggbbaa` when it is not fully opaque.
+pub(crate) fn hex_alpha_from_rgba(value: &gtk::gdk::RGBA) -> String {
+    let base = hex_from_rgba(value);
+    let alpha = (value.alpha().clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha == 255 { base } else { format!("{base}{alpha:02x}") }
+}
+
 /// Converts one GDK color into the six-digit hex format stored in page layout objects.
 pub(crate) fn hex_from_rgba(value: &gtk::gdk::RGBA) -> String {
     format!(

@@ -398,6 +398,8 @@ pub(crate) struct EditorViewportState {
     pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
     /// Header cells or body columns currently selected in a table.
     pub(crate) selected_cells: Option<column_drag::SelectedCells>,
+    /// Result of the previous Ctrl+A in a table, so repeated presses keep cycling.
+    pub(crate) last_select_all: Option<(column_drag::CellGroups, bool)>,
     /// Query result used to measure content for auto-sizing.
     pub(crate) query_result: Option<Rc<QueryResult>>,
 }
@@ -602,6 +604,7 @@ impl EditorViewportState {
             drag_snap_point: None,
             column_drop: None,
             selected_cells: None,
+            last_select_all: None,
             query_result: None,
         }
     }
@@ -709,13 +712,21 @@ fn refresh_editor_sidebars(
         .map(ToString::to_string);
     // Remember which header cells or columns are selected so the canvas can draw their handles.
     let selected_cells = state.borrow().selected_object_id.clone().and_then(|object_id| {
-        widgets::query_table::child::query_table_child_selection(&selection_state.borrow(), &object_id).map(
-            |selection| column_drag::SelectedCells {
-                object_id,
-                header: matches!(selection.kind, widgets::query_table::child::QueryTableChildKindV1::HeaderCell),
-                columns: selection.column_indices,
-            },
-        )
+        let mut cells = column_drag::SelectedCells { object_id: object_id.clone(), headers: Vec::new(), bodies: Vec::new() };
+        for target in selection_state.borrow().selected_targets() {
+            let SelectionTargetV1::SubComponent { widget_id, component_id } = target else {
+                continue;
+            };
+            if *widget_id != object_id {
+                continue;
+            }
+            match component_id.split_once(':') {
+                Some(("header", index)) => cells.headers.extend(index.parse::<usize>().ok()),
+                Some(("column", index)) => cells.bodies.extend(index.parse::<usize>().ok()),
+                _ => {}
+            }
+        }
+        (!cells.headers.is_empty() || !cells.bodies.is_empty()).then_some(cells)
     });
     state.borrow_mut().selected_cells = selected_cells;
     canvas.queue_draw();

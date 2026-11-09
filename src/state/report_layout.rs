@@ -253,6 +253,7 @@ pub(crate) enum ImageLinkPathKindV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "source_type", rename_all = "snake_case")]
 pub(crate) enum ImageSourceV1 {
+    // See `is_unset` for the "no image chosen yet" state.
     /// Image data is embedded in the report as an attachment.
     Embedded {
         /// Content hash of the attached data.
@@ -265,6 +266,16 @@ pub(crate) enum ImageSourceV1 {
         /// How to interpret the path.
         path_kind: ImageLinkPathKindV1,
     },
+}
+
+impl ImageSourceV1 {
+    /// Returns true when no image has been chosen for the widget yet.
+    pub(crate) fn is_unset(&self) -> bool {
+        match self {
+            Self::Embedded { attachment_hash } => attachment_hash.is_empty(),
+            Self::Linked { path, .. } => path.is_empty(),
+        }
+    }
 }
 
 impl ImageSourceV1 {

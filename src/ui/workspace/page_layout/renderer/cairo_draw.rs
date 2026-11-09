@@ -266,12 +266,17 @@ fn draw_image(
 ) {
     let rect = rect_points(bounds);
     fill_rect(cr, rect, frame.background_color.as_deref());
+    // No image chosen yet: only the background shows, so the widget is otherwise transparent.
+    if frame.source.is_unset() {
+        return;
+    }
     let Ok(cached) = crate::image_support::cached_image(
         &frame.source,
         &plan.attachments,
         plan.report_file_path.as_deref(),
     ) else {
-        draw_placeholder(cr, context, rect, "Image unavailable");
+        // Placeholder until a broken-link icon exists.
+        draw_placeholder(cr, context, rect, "broken link");
         return;
     };
     let placement = fit_image_to_frame(

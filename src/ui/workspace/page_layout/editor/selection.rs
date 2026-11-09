@@ -125,6 +125,17 @@ impl SelectionState {
         self.selected_targets = vec![target];
     }
 
+    /// Replaces the selection with several targets, anchored on the first.
+    pub(crate) fn replace_many(&mut self, targets: Vec<SelectionTargetV1>) {
+        let Some(first) = targets.first().cloned() else {
+            self.clear();
+            return;
+        };
+        self.scope = Some(first.scope());
+        self.anchor = Some(first);
+        self.selected_targets = targets;
+    }
+
     /// Toggles one target in the selection set.
     pub(crate) fn toggle(&mut self, target: SelectionTargetV1) {
         let scope = target.scope();

@@ -81,6 +81,16 @@ pub(crate) fn show_export_options_dialog(
         dialog.content().csv_format_button().set_active(true);
     }
     dialog.show_modal(parent);
+    // Put the focus ring on the format that is actually selected, not the first button.
+    let content = dialog.content();
+    let active_button = if dialog.is_pdf_format_active() {
+        content.pdf_format_button()
+    } else if dialog.is_xlsx_format_active() {
+        content.xlsx_format_button()
+    } else {
+        content.csv_format_button()
+    };
+    active_button.grab_focus();
     dialog.refresh_filename_suffix();
     dialog.install_validation_handlers();
     let _ = dialog.refresh_export_validation_state();

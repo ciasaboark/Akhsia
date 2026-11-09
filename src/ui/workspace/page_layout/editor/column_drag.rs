@@ -89,10 +89,17 @@ pub(crate) fn in_header_band(object_top: f64, page_y: f64, header_height: f64) -
 pub(crate) struct SelectedCells {
     /// The table object that owns the cells.
     pub(crate) object_id: String,
-    /// True when header cells are selected, false when body columns are.
-    pub(crate) header: bool,
-    /// Indexes into the table's column list.
-    pub(crate) columns: Vec<usize>,
+    /// Columns whose header cells are selected (indexes into the table's column list).
+    pub(crate) headers: Vec<usize>,
+    /// Columns whose data cells are selected.
+    pub(crate) bodies: Vec<usize>,
+}
+
+impl SelectedCells {
+    /// The two groups with their header flag, in drawing order.
+    pub(crate) fn groups(&self) -> [(bool, &Vec<usize>); 2] {
+        [(true, &self.headers), (false, &self.bodies)]
+    }
 }
 
 /// A resize handle on a selected cell.
@@ -151,13 +158,15 @@ pub(crate) fn cell_handle_at(
     let height = length_to_points_f(object.top_left_rect().height);
     let spans = column_spans(x, width, table, page_index);
     let reach = 7.0 / zoom;
-    for (position, span) in spans.iter().enumerate() {
-        if !cells.columns.contains(&span.column_index) {
-            continue;
-        }
-        for (kind, hx, hy) in handle_centers(span, position == 0, cells.header, y, table.table.header_height, height) {
-            if (page_x - hx).abs() <= reach && (page_y - hy).abs() <= reach.max(10.0 / zoom) {
-                return Some(CellHandleHit { column_index: span.column_index, kind });
+    for (is_header, columns) in cells.groups() {
+        for (position, span) in spans.iter().enumerate() {
+            if !columns.contains(&span.column_index) {
+                continue;
+            }
+            for (kind, hx, hy) in handle_centers(span, position == 0, is_header, y, table.table.header_height, height) {
+                if (page_x - hx).abs() <= reach && (page_y - hy).abs() <= reach.max(10.0 / zoom) {
+                    return Some(CellHandleHit { column_index: span.column_index, kind });
+                }
             }
         }
     }
@@ -183,28 +192,31 @@ pub(crate) fn draw_cell_selection(
     let height = length_to_points_f(object.top_left_rect().height);
     let header_height = table.table.header_height;
     let handle = 8.0 / zoom;
-    for (position, span) in column_spans(x, width, table, page_index).iter().enumerate() {
-        if !cells.columns.contains(&span.column_index) {
-            continue;
-        }
-        let (cell_top, cell_height) = if cells.header {
-            (y, header_height)
-        } else {
-            (y + header_height, (height - header_height).max(1.0))
-        };
-        context.set_source_rgba(0.10, 0.65, 1.0, 0.16);
-        context.rectangle(span.left, cell_top, span.right - span.left, cell_height);
-        let _ = context.fill_preserve();
-        context.set_source_rgb(0.10, 0.65, 1.0);
-        context.set_line_width(2.0 / zoom);
-        let _ = context.stroke();
-        for (_, hx, hy) in handle_centers(span, position == 0, cells.header, y, header_height, height) {
-            context.set_source_rgb(1.0, 1.0, 1.0);
-            context.rectangle(hx - handle / 2.0, hy - handle / 2.0, handle, handle);
+    let spans = column_spans(x, width, table, page_index);
+    for (is_header, columns) in cells.groups() {
+        for (position, span) in spans.iter().enumerate() {
+            if !columns.contains(&span.column_index) {
+                continue;
+            }
+            let (cell_top, cell_height) = if is_header {
+                (y, header_height)
+            } else {
+                (y + header_height, (height - header_height).max(1.0))
+            };
+            context.set_source_rgba(0.10, 0.65, 1.0, 0.16);
+            context.rectangle(span.left, cell_top, span.right - span.left, cell_height);
             let _ = context.fill_preserve();
             context.set_source_rgb(0.10, 0.65, 1.0);
-            context.set_line_width(1.5 / zoom);
+            context.set_line_width(2.0 / zoom);
             let _ = context.stroke();
+            for (_, hx, hy) in handle_centers(span, position == 0, is_header, y, header_height, height) {
+                context.set_source_rgb(1.0, 1.0, 1.0);
+                context.rectangle(hx - handle / 2.0, hy - handle / 2.0, handle, handle);
+                let _ = context.fill_preserve();
+                context.set_source_rgb(0.10, 0.65, 1.0);
+                context.set_line_width(1.5 / zoom);
+                let _ = context.stroke();
+            }
         }
     }
 }
@@ -234,6 +246,45 @@ pub(crate) fn move_column_to(
         insert_at += 1;
     }
     columns.insert(insert_at.min(columns.len()), column);
+}
+
+/// Which cell groups a select-all covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellGroups {
+    Headers,
+    Columns,
+    Both,
+}
+
+/// Decides what Ctrl+A selects next in a table.
+///
+/// `exact` is the group set the current selection already equals (if any), `last` is the result
+/// of the previous Ctrl+A (group set and direction), and `fresh` tells which groups are selected
+/// otherwise: (headers selected, columns selected). Presses cycle Headers -> Columns -> Both, or
+/// Headers -> Both -> Columns when the sequence started from a header cell.
+pub(crate) fn next_select_all(
+    exact: Option<CellGroups>,
+    last: Option<(CellGroups, bool)>,
+    fresh: (bool, bool),
+) -> (CellGroups, bool) {
+    if let (Some(exact), Some((last_mode, reverse))) = (exact, last)
+        && exact == last_mode
+    {
+        let next = match (last_mode, reverse) {
+            (CellGroups::Headers, false) => CellGroups::Columns,
+            (CellGroups::Columns, false) => CellGroups::Both,
+            (CellGroups::Both, false) => CellGroups::Headers,
+            (CellGroups::Headers, true) => CellGroups::Both,
+            (CellGroups::Both, true) => CellGroups::Columns,
+            (CellGroups::Columns, true) => CellGroups::Headers,
+        };
+        return (next, reverse);
+    }
+    match fresh {
+        (false, true) => (CellGroups::Columns, false),
+        (true, false) => (CellGroups::Headers, true),
+        _ => (CellGroups::Headers, false),
+    }
 }
 
 /// What a resize drag changes.
@@ -337,7 +388,35 @@ impl ResizeState {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResizeKind, compute_resize};
+    use super::{CellGroups, ResizeKind, compute_resize, next_select_all};
+
+    #[test]
+    fn select_all_cycles_from_the_table_a_column_or_a_header() {
+        use CellGroups::{Both, Columns, Headers};
+        // Whole table selected: headers, columns, both, headers.
+        let mut state = next_select_all(None, None, (false, false));
+        assert_eq!(state, (Headers, false));
+        state = next_select_all(Some(Headers), Some(state), (true, false));
+        assert_eq!(state.0, Columns);
+        state = next_select_all(Some(Columns), Some(state), (false, true));
+        assert_eq!(state.0, Both);
+        state = next_select_all(Some(Both), Some(state), (true, true));
+        assert_eq!(state.0, Headers);
+        // A column selected: columns, both, headers.
+        let mut state = next_select_all(None, None, (false, true));
+        assert_eq!(state, (Columns, false));
+        state = next_select_all(Some(Columns), Some(state), (false, true));
+        assert_eq!(state.0, Both);
+        state = next_select_all(Some(Both), Some(state), (true, true));
+        assert_eq!(state.0, Headers);
+        // A header selected: headers, both, columns.
+        let mut state = next_select_all(None, None, (true, false));
+        assert_eq!(state, (Headers, true));
+        state = next_select_all(Some(Headers), Some(state), (true, false));
+        assert_eq!(state.0, Both);
+        state = next_select_all(Some(Both), Some(state), (true, true));
+        assert_eq!(state.0, Columns);
+    }
 
     #[test]
     fn right_edge_clamps_to_minimum_and_table_width() {

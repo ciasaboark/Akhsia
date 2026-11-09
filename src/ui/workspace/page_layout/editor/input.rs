@@ -187,6 +187,8 @@ fn install_primary_selection(
             }
             drop(selection);
             refresh_views();
+            // Rebuilding the inspector can move focus; keep it on the canvas so shortcuts work.
+            area_for_click.grab_focus();
             area_for_click.queue_draw();
             return;
         }
@@ -211,6 +213,62 @@ fn install_primary_selection(
         area_for_click.queue_draw();
     });
     area.add_controller(click);
+}
+
+/// Ctrl+A inside a selected table: cycles headers, columns and both. Returns false otherwise.
+fn select_all_table_cells(
+    state: &Rc<RefCell<EditorViewportState>>,
+    objects: &[PageObjectV1],
+    selection_state: &Rc<RefCell<SelectionState>>,
+) -> bool {
+    use super::column_drag::{CellGroups, next_select_all};
+    let Some(object_id) = state.borrow().selected_object_id.clone() else {
+        return false;
+    };
+    let Some(table) = objects.iter().find(|object| object.id == object_id).and_then(|object| match &object.kind {
+        crate::state::PageObjectKindV1::QueryTable(table) => Some(table),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let visible: Vec<usize> = table
+        .table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.visible)
+        .map(|(index, _)| index)
+        .collect();
+    if visible.is_empty() {
+        return false;
+    }
+    let (headers, bodies) = {
+        let cells = state.borrow().selected_cells.clone();
+        cells.map_or((Vec::new(), Vec::new()), |cells| (cells.headers, cells.bodies))
+    };
+    let covers = |selected: &Vec<usize>| visible.iter().all(|index| selected.contains(index));
+    let exact = match (covers(&headers), covers(&bodies), headers.is_empty(), bodies.is_empty()) {
+        (true, false, _, true) => Some(CellGroups::Headers),
+        (false, true, true, _) => Some(CellGroups::Columns),
+        (true, true, _, _) => Some(CellGroups::Both),
+        _ => None,
+    };
+    let last = state.borrow().last_select_all;
+    let (mode, reverse) = next_select_all(exact, last, (!headers.is_empty(), !bodies.is_empty()));
+    state.borrow_mut().last_select_all = Some((mode, reverse));
+    let target = |group: &str, index: usize| SelectionTargetV1::SubComponent {
+        widget_id: object_id.clone(),
+        component_id: format!("{group}:{index}"),
+    };
+    let mut targets = Vec::new();
+    if matches!(mode, CellGroups::Headers | CellGroups::Both) {
+        targets.extend(visible.iter().map(|index| target("header", *index)));
+    }
+    if matches!(mode, CellGroups::Columns | CellGroups::Both) {
+        targets.extend(visible.iter().map(|index| target("column", *index)));
+    }
+    selection_state.borrow_mut().replace_many(targets);
+    true
 }
 
 /// Returns true when a screen point is on a resize handle of the selected cells.
@@ -471,10 +529,10 @@ fn install_primary_object_drag(
                     return;
                 }
                 // Dragging a selected header cell moves its column.
-                if cells.header
+                if !cells.headers.is_empty()
                     && in_header_band(table_y, local_y, table.table.header_height)
                     && let Some(hit) = column_at(table_x, table_width, table, page_index, local_x)
-                    && cells.columns.contains(&hit.column_index)
+                    && cells.headers.contains(&hit.column_index)
                 {
                     begin(None, hit.column_index);
                     return;
@@ -681,7 +739,42 @@ fn install_hover_cursor(
             let (page_x, page_y) = viewport.screen_to_page(x, y);
             let zoom = viewport.zoom;
             let selected_object_id = viewport.selected_object_id.clone();
+            // Resize handles on selected header cells and columns get resize cursors.
+            let handle_cursor = viewport.selected_cells.as_ref().and_then(|cells| {
+                let (page_index, local_x, local_y) = viewport.screen_to_page_index(x, y);
+                objects
+                    .borrow()
+                    .iter()
+                    .find(|object| object.id == cells.object_id)
+                    .and_then(|object| cell_handle_at(object, cells, page_index, local_x, local_y, zoom))
+            });
+            let cells_selected = viewport.selected_cells.is_some();
             drop(viewport);
+            if let Some(hit) = handle_cursor {
+                let names: &[&str] = match hit.kind {
+                    CellHandleKind::Bottom => &["ns-resize", "row-resize", "n-resize"],
+                    CellHandleKind::Right | CellHandleKind::Left => &["ew-resize", "col-resize", "e-resize"],
+                };
+                set_cursor_from_names(&widget, Some(names));
+                return;
+            }
+            if cells_selected {
+                // The widget's own corner handles are hidden, so the interior just moves the widget.
+                let inside = selected_object_id.as_deref().is_some_and(|id| {
+                    objects
+                        .borrow()
+                        .iter()
+                        .find(|object| object.id == id)
+                        .is_some_and(|object| {
+                            rect_contains_point(&rect_to_points(&object.top_left_rect()), page_x, page_y)
+                        })
+                });
+                set_cursor_from_names(
+                    &widget,
+                    inside.then(|| cursor_names_for_drag_mode(ObjectDragMode::Move)),
+                );
+                return;
+            }
             let cursor = selected_object_id
                 .as_deref()
                 .and_then(|id| {
@@ -741,12 +834,68 @@ fn install_keyboard_navigation(
     objects_changed: Rc<dyn Fn()>,
     refresh_views: Rc<dyn Fn()>,
 ) {
+    // Ctrl+A is also caught at the window, because focus often sits in an inspector field after
+    // a selection change. Text fields keep their own select-all.
+    {
+        let state = state.clone();
+        let objects = objects.clone();
+        let selection_state = selection_state.clone();
+        let refresh_views = refresh_views.clone();
+        let area_for_map = area.clone();
+        let installed = Rc::new(Cell::new(false));
+        area.connect_map(move |area| {
+            if installed.replace(true) {
+                return;
+            }
+            let Some(root) = area.root() else { return };
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let (state, objects, selection_state, refresh_views, area) = (
+                state.clone(),
+                objects.clone(),
+                selection_state.clone(),
+                refresh_views.clone(),
+                area_for_map.clone(),
+            );
+            let root_for_focus = root.clone();
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                let plain_ctrl = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                    && !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                if !plain_ctrl || !matches!(key, gtk::gdk::Key::a | gtk::gdk::Key::A) || !area.is_mapped() {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                let typing = root_for_focus
+                    .focus()
+                    .is_some_and(|focus| focus.is::<gtk::TextView>() || focus.is::<gtk::Text>() || focus.is::<gtk::Editable>());
+                if typing {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                if select_all_table_cells(&state, &objects.borrow(), &selection_state) {
+                    refresh_views();
+                    area.queue_draw();
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            if let Some(widget) = root.dynamic_cast_ref::<gtk::Widget>() {
+                widget.add_controller(keys);
+            }
+        });
+    }
+
     let key_controller = gtk::EventControllerKey::new();
     let area_for_key = area.clone();
     let report_file_path_for_key = report_file_path.clone();
     key_controller.connect_key_pressed(move |_, key, _, modifiers| {
         let control_pressed = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         let shift_pressed = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+        if control_pressed && !shift_pressed && matches!(key, gtk::gdk::Key::a | gtk::gdk::Key::A) {
+            if select_all_table_cells(&state, &objects.borrow(), &selection_state) {
+                refresh_views();
+                area_for_key.queue_draw();
+                return gtk::glib::Propagation::Stop;
+            }
+        }
         if control_pressed && key == gtk::gdk::Key::z && !shift_pressed {
             let inspector_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if super::undo_last_page_edit(

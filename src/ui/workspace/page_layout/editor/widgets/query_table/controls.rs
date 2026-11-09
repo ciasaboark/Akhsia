@@ -9,7 +9,7 @@ use crate::state::{EditHistory, PageObjectV1};
 use crate::ui::font_style_widget::{
     TextStyleWidgetCapabilities, apply_text_style_patch_with_capabilities, build_text_style_widget,
 };
-use crate::ui::workspace::page_layout::common::color::parse_hex_color;
+use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, rgba_from_hex};
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
 use crate::ui::workspace::page_layout::editor::selection::SelectionPropertyStateV1;
@@ -97,27 +97,27 @@ fn text_style_config_from_table_style(style: &TableTextStylePreference) -> TextS
     style.style.clone()
 }
 
-/// Builds one color entry for a nested query-table child property.
+/// Builds a color picker with an alpha channel for a nested query-table child property.
 fn build_query_table_color_entry(
     state: SelectionPropertyStateV1<String>,
     mixed_placeholder: &'static str,
     on_changed: impl Fn(String) + Clone + 'static,
-) -> gtk::Entry {
-    let entry = gtk::Entry::new();
+) -> gtk::ColorButton {
+    let button = gtk::ColorButton::new();
+    button.set_use_alpha(true);
+    button.set_halign(gtk::Align::Start);
     match state {
-        SelectionPropertyStateV1::Exact(value) => entry.set_text(&value),
-        SelectionPropertyStateV1::Mixed => entry.set_placeholder_text(Some(mixed_placeholder)),
+        SelectionPropertyStateV1::Exact(value) => button.set_rgba(&rgba_from_hex(&value)),
+        SelectionPropertyStateV1::Mixed => {
+            button.set_tooltip_text(Some(mixed_placeholder));
+        }
         SelectionPropertyStateV1::Unsupported => {
-            entry.set_placeholder_text(Some("unsupported"));
-            entry.set_sensitive(false);
+            button.set_tooltip_text(Some("unsupported"));
+            button.set_sensitive(false);
         }
     }
-    entry.connect_changed(move |entry| {
-        let value = entry.text().to_string();
-        if parse_hex_color(&value).is_none() {
-            return;
-        }
-        on_changed(value);
+    button.connect_rgba_notify(move |button| {
+        on_changed(hex_alpha_from_rgba(&button.rgba()));
     });
-    entry
+    button
 }

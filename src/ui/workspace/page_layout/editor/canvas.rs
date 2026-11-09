@@ -542,8 +542,16 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
+    if image_frame.source.is_unset() {
+        return;
+    }
     let Ok(cached) = crate::image_support::cached_image(&image_frame.source, attachments, report_file_path)
     else {
+        // The reference cannot be loaded; show a stand-in until a broken-link icon exists.
+        context.set_source_rgb(0.35, 0.35, 0.35);
+        context.set_font_size(10.0);
+        context.move_to(length_to_points(rect.x) + 4.0, length_to_points(rect.y) + 14.0);
+        let _ = context.show_text("broken link");
         return;
     };
     let surface = &cached.surface;
