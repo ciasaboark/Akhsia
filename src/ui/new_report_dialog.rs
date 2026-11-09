@@ -793,7 +793,10 @@ fn show_report_query_dialog(
     install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&action_bar);
+    // The action sits in the window's title bar, with Safe Mode to its left.
+    let header = gtk::HeaderBar::new();
+    header.pack_end(&action_bar);
+    dialog.set_titlebar(Some(&header));
 
     dialog.set_child(Some(&root));
 
@@ -2979,14 +2982,12 @@ fn build_action_bar(
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.set_hexpand(true);
 
-    let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(submit_label);
     create_button.add_css_class("suggested-action");
     submit_button_holder.replace(Some(create_button.clone()));
 
-    cancel_button.connect_clicked(move |_| {
-        request_dialog_close();
-    });
+    // The window's own close button cancels, so there is no separate Cancel button.
+    let _ = &request_dialog_close;
 
     update_create_button_sensitivity(
         &create_button,
@@ -3178,12 +3179,9 @@ fn build_action_bar(
         dialog_for_ok.close();
     });
 
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-
+    bar.set_hexpand(false);
+    bar.set_valign(gtk::Align::Center);
     bar.append(safe_mode_check);
-    bar.append(&spacer);
-    bar.append(&cancel_button);
     bar.append(&create_button);
     bar
 }
