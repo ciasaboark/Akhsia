@@ -1128,6 +1128,27 @@ fn sync_minimap_scroll(viewer: &Viewer) {
     mini.set_value(value.clamp(0.0, range));
 }
 
+/// Returns the shaded rectangle on the minimap that shows what the main view displays.
+fn minimap_view_rect(viewer: &Viewer) -> Option<(f64, f64, f64, f64)> {
+    let (geometry, single) = {
+        let state = viewer.state.borrow();
+        let active = state.active.as_ref()?;
+        (minimap_geometry(active, state.zoom), state.single)
+    };
+    if single {
+        return None;
+    }
+    let (mx, my) = viewer.margin();
+    let h = viewer.scroller.hadjustment();
+    let v = viewer.scroller.vadjustment();
+    Some((
+        MINIMAP_PAD_PX + (h.value() - mx) * geometry.scale,
+        MINIMAP_PAD_PX + (v.value() - my) * geometry.scale,
+        h.page_size() * geometry.scale,
+        v.page_size() * geometry.scale,
+    ))
+}
+
 /// Moves the main view to the grid position under a minimap point.
 fn jump_from_minimap(viewer: &Rc<Viewer>, x: f64, y: f64) {
     let (geometry, rows, cols, single) = {
@@ -1375,6 +1396,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     for adjustment in [scroller.hadjustment(), scroller.vadjustment()] {
         let viewer = viewer.clone();
         adjustment.connect_value_changed(move |_| {
+            // The pages are drawn outside the scroller, so scrolling has to redraw them itself.
+            viewer.paint.queue_draw();
             viewer.sync_focus_from_scroll();
             sync_minimap_scroll(&viewer);
         });
@@ -1506,23 +1529,49 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     scroller.add_controller(wheel);
 
-    // Minimap click and drag jump around the grid.
+    // Minimap: pressing outside the shaded view jumps there once and then does nothing more;
+    // pressing inside it drags the view around. Releasing never moves anything.
     let drag = gtk::GestureDrag::new();
-    let drag_origin = Rc::new(Cell::new((0.0, 0.0)));
+    // Set while the view is being dragged: the scroll position when the press began.
+    let panning: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
     {
         let viewer = viewer.clone();
-        let drag_origin = drag_origin.clone();
+        let panning = panning.clone();
         drag.connect_drag_begin(move |_, x, y| {
-            drag_origin.set((x, y));
-            jump_from_minimap(&viewer, x, y);
+            panning.set(None);
+            let inside = minimap_view_rect(&viewer)
+                .is_some_and(|(left, top, width, height)| x >= left && x <= left + width && y >= top && y <= top + height);
+            if inside {
+                let h = viewer.scroller.hadjustment();
+                let v = viewer.scroller.vadjustment();
+                panning.set(Some((h.value(), v.value())));
+            } else {
+                jump_from_minimap(&viewer, x, y);
+            }
         });
     }
     {
         let viewer = viewer.clone();
+        let panning = panning.clone();
         drag.connect_drag_update(move |_, dx, dy| {
-            let (x, y) = drag_origin.get();
-            jump_from_minimap(&viewer, x + dx, y + dy);
+            let Some((start_h, start_v)) = panning.get() else { return };
+            let scale = {
+                let state = viewer.state.borrow();
+                let Some(active) = &state.active else { return };
+                minimap_geometry(active, state.zoom).scale
+            };
+            if scale <= 0.0 {
+                return;
+            }
+            let h = viewer.scroller.hadjustment();
+            let v = viewer.scroller.vadjustment();
+            h.set_value((start_h + dx / scale).clamp(0.0, (h.upper() - h.page_size()).max(0.0)));
+            v.set_value((start_v + dy / scale).clamp(0.0, (v.upper() - v.page_size()).max(0.0)));
         });
+    }
+    {
+        let panning = panning.clone();
+        drag.connect_drag_end(move |_, _, _| panning.set(None));
     }
     minimap.add_controller(drag);
 
