@@ -638,7 +638,12 @@ fn paint_page(viewer: &Rc<Viewer>, cr: &cairo::Context, page_index: usize, width
 
 /// Draws the page grid for the visible region.
 fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
-    cr.set_source_rgb(0.90, 0.90, 0.92);
+    // The area around the pages follows the theme; the pages themselves stay white paper.
+    if relm4::adw::StyleManager::default().is_dark() {
+        cr.set_source_rgb(0.14, 0.14, 0.15);
+    } else {
+        cr.set_source_rgb(0.90, 0.90, 0.92);
+    }
     let _ = cr.paint();
     let scale = f64::from(viewer.canvas.scale_factor().max(1));
     let single = viewer.state.borrow().single;
@@ -777,7 +782,11 @@ fn minimap_geometry(active: &ActivePageSet, zoom: f64) -> MinimapGeometry {
 
 /// Draws the visible part of the minimap with the main view's area outlined.
 fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: i32) {
-    cr.set_source_rgb(0.96, 0.96, 0.97);
+    if relm4::adw::StyleManager::default().is_dark() {
+        cr.set_source_rgb(0.18, 0.18, 0.19);
+    } else {
+        cr.set_source_rgb(0.96, 0.96, 0.97);
+    }
     let _ = cr.paint();
     let (geometry, focused, rows, cols, count, single, zoom) = {
         let state = viewer.state.borrow();

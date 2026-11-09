@@ -1326,6 +1326,20 @@ fn build_connection_selector(connection_profiles: &[ConnectionProfile]) -> gtk::
     selector
 }
 
+/// Picks the light or dark source style scheme matching the current theme.
+fn apply_editor_style_scheme(buffer: &sourceview5::Buffer) {
+    let dark = relm4::adw::StyleManager::default().is_dark();
+    let manager = sourceview5::StyleSchemeManager::default();
+    let candidates: &[&str] = if dark {
+        &["Adwaita-dark", "oblivion", "classic-dark"]
+    } else {
+        &["Adwaita", "classic"]
+    };
+    if let Some(scheme) = candidates.iter().find_map(|id| manager.scheme(id)) {
+        buffer.set_style_scheme(Some(&scheme));
+    }
+}
+
 /// Builds the SQL editor overlay using GtkSourceView for syntax highlighting.
 fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) {
     let buffer = sourceview5::Buffer::new(None);
@@ -1342,6 +1356,16 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     buffer.set_highlight_syntax(true);
     buffer.set_highlight_matching_brackets(true);
     buffer.set_enable_undo(true);
+    // Follow the app's light or dark style so the editor and its syntax colours match the theme.
+    apply_editor_style_scheme(&buffer);
+    {
+        let weak = buffer.downgrade();
+        relm4::adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(buffer) = weak.upgrade() {
+                apply_editor_style_scheme(&buffer);
+            }
+        });
+    }
     ensure_error_tag(&buffer);
     ensure_find_highlight_tag(&buffer);
     ensure_prompt_token_tag(&buffer);

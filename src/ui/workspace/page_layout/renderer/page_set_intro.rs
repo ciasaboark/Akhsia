@@ -1,6 +1,6 @@
 //! The new page set view (templates, then a blank page's size), shown inline or in a window.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk;
@@ -70,7 +70,7 @@ fn page_silhouette(setup: &PageSetupV1, with_content: bool) -> gtk::DrawingArea 
 }
 
 /// Builds the card the user clicks to start from a template.
-fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1)>) -> gtk::Button {
+fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &gtk::Button)>) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.set_margin_top(12);
     content.set_margin_bottom(12);
@@ -89,7 +89,7 @@ fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1)>) 
     let button = gtk::Button::new();
     button.set_child(Some(&content));
     button.set_width_request(200);
-    button.connect_clicked(move |_| on_pick(template));
+    button.connect_clicked(move |button| on_pick(template, button));
     button
 }
 
@@ -139,6 +139,14 @@ pub(crate) fn blank_page_setup(
 }
 
 /// What the new page set view needs from its host.
+/// What is currently chosen in the new page set view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Selection {
+    None,
+    Template(PageTemplateV1),
+    Blank,
+}
+
 pub(crate) struct NewPageSetViewConfig {
     /// Suggested name for a blank page set.
     pub(crate) default_name: String,
@@ -152,8 +160,14 @@ pub(crate) struct NewPageSetViewConfig {
 ///
 /// Page one offers the templates and a button to start from a blank page set. Page two chooses
 /// the blank page's size (with a Custom option), units and orientation, with a way back.
-pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widget {
+/// Returns the view and its "Add Page Set" button, which the caller places (window bar or inline).
+pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Widget, gtk::Button) {
     let NewPageSetViewConfig { default_name, ask_for_name, on_create } = config;
+    let selection = Rc::new(RefCell::new(Selection::None));
+    let previous_template = Rc::new(RefCell::new(Selection::None));
+    let add_button = gtk::Button::with_label("Add Page Set");
+    add_button.add_css_class("suggested-action");
+    add_button.set_sensitive(false);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.set_width_request(560);
     let name_entry = gtk::Entry::new();
@@ -196,20 +210,30 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widg
     templates_page.append(&subtitle);
     let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     cards.set_halign(gtk::Align::Center);
+    let card_buttons: Rc<RefCell<Vec<gtk::Button>>> = Rc::new(RefCell::new(Vec::new()));
+    // Validity of the current choice decides whether Add Page Set is enabled.
+    let update_add: Rc<dyn Fn()> = Rc::new(|| {});
+    let update_cell: Rc<RefCell<Rc<dyn Fn()>>> = Rc::new(RefCell::new(update_add));
     for template in PageTemplateV1::ALL {
-        let on_create = on_create.clone();
-        let chosen_name = chosen_name.clone();
-        cards.append(&template_card(
+        let selection = selection.clone();
+        let previous_template = previous_template.clone();
+        let card_buttons_for_pick = card_buttons.clone();
+        let update_cell = update_cell.clone();
+        let card = template_card(
             template,
-            Rc::new(move |template| {
-                on_create(NewPageSetChoice {
-                    name: chosen_name(template.label()),
-                    setup: template.setup(),
-                    with_template_content: true,
-                    query_index: 0,
-                });
+            Rc::new(move |template, picked| {
+                *selection.borrow_mut() = Selection::Template(template);
+                *previous_template.borrow_mut() = Selection::Template(template);
+                for button in card_buttons_for_pick.borrow().iter() {
+                    button.remove_css_class("suggested-action");
+                }
+                picked.add_css_class("suggested-action");
+                let update = update_cell.borrow().clone();
+                update();
             }),
-        ));
+        );
+        card_buttons.borrow_mut().push(card.clone());
+        cards.append(&card);
     }
     templates_page.append(&cards);
     let blank = gtk::Button::with_label("Start with a blank page set...");
@@ -244,9 +268,9 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widg
     orientation.append(&landscape);
     blank_page.append(&orientation);
 
-    let width_spin = gtk::SpinButton::with_range(0.5, 2000.0, 0.25);
+    let width_spin = gtk::SpinButton::with_range(0.0, 2000.0, 0.25);
     width_spin.set_digits(2);
-    let height_spin = gtk::SpinButton::with_range(0.5, 2000.0, 0.25);
+    let height_spin = gtk::SpinButton::with_range(0.0, 2000.0, 0.25);
     height_spin.set_digits(2);
     let unit_label_w = gtk::Label::new(Some("in"));
     let unit_label_h = gtk::Label::new(Some("in"));
@@ -263,10 +287,6 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widg
     custom_row.set_visible(false);
     blank_page.append(&custom_row);
 
-    let create = gtk::Button::with_label("Create Page Set");
-    create.add_css_class("suggested-action");
-    create.set_halign(gtk::Align::End);
-    blank_page.append(&create);
     stack.add_named(&blank_page, Some("blank"));
 
     // Keep the size list, the custom row and its unit labels in step with the units.
@@ -312,15 +332,69 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widg
     }
     refresh(true);
 
+    let valid: Rc<dyn Fn() -> bool> = {
+        let (size_drop, units_drop, width_spin, height_spin) =
+            (size_drop.clone(), units_drop.clone(), width_spin.clone(), height_spin.clone());
+        let selection = selection.clone();
+        Rc::new(move || match *selection.borrow() {
+            Selection::None => false,
+            Selection::Template(_) => true,
+            Selection::Blank => {
+                let sizes = if units_drop.selected() == 1 { &METRIC_SIZES } else { &US_SIZES };
+                let custom = sizes.get(size_drop.selected() as usize).is_some_and(|(_, paper)| paper.is_none());
+                // A custom size needs a real width and height; blank or zero is not allowed.
+                let positive = |spin: &gtk::SpinButton| spin.text().trim().parse::<f64>().is_ok_and(|value| value > 0.0);
+                !custom || (positive(&width_spin) && positive(&height_spin))
+            }
+        })
+    };
     {
-        let stack = stack.clone();
-        blank.connect_clicked(move |_| stack.set_visible_child_name("blank"));
+        let (valid, add_button) = (valid.clone(), add_button.clone());
+        *update_cell.borrow_mut() = Rc::new(move || add_button.set_sensitive(valid()));
+    }
+    for spin in [&width_spin, &height_spin] {
+        let update_cell = update_cell.clone();
+        spin.connect_changed(move |_| {
+            let update = update_cell.borrow().clone();
+            update();
+        });
+    }
+    for drop in [&size_drop, &units_drop] {
+        let update_cell = update_cell.clone();
+        drop.connect_selected_notify(move |_| {
+            let update = update_cell.borrow().clone();
+            update();
+        });
     }
     {
-        let stack = stack.clone();
-        back.connect_clicked(move |_| stack.set_visible_child_name("templates"));
+        let (stack, selection, update_cell) = (stack.clone(), selection.clone(), update_cell.clone());
+        blank.connect_clicked(move |_| {
+            *selection.borrow_mut() = Selection::Blank;
+            stack.set_visible_child_name("blank");
+            let update = update_cell.borrow().clone();
+            update();
+        });
     }
-    create.connect_clicked(move |_| {
+    {
+        let (stack, selection, previous_template, update_cell) =
+            (stack.clone(), selection.clone(), previous_template.clone(), update_cell.clone());
+        back.connect_clicked(move |_| {
+            *selection.borrow_mut() = *previous_template.borrow();
+            stack.set_visible_child_name("templates");
+            let update = update_cell.borrow().clone();
+            update();
+        });
+    }
+    add_button.connect_clicked(move |_| {
+        if let Selection::Template(template) = *selection.borrow() {
+            on_create(NewPageSetChoice {
+                name: chosen_name(template.label()),
+                setup: template.setup(),
+                with_template_content: true,
+                query_index: 0,
+            });
+            return;
+        }
         let metric = units_drop.selected() == 1;
         let sizes = if metric { &METRIC_SIZES } else { &US_SIZES };
         let paper = sizes
@@ -340,7 +414,7 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> gtk::Widg
             query_index: 0,
         });
     });
-    root.upcast()
+    (root.upcast(), add_button)
 }
 
 /// Builds the inline view shown while a report has no page sets.
@@ -354,11 +428,14 @@ pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::
     inner.set_margin_bottom(24);
     inner.set_margin_start(28);
     inner.set_margin_end(28);
-    inner.append(&build_new_page_set_view(NewPageSetViewConfig {
+    let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name: "Page Set 1".to_string(),
         ask_for_name: false,
         on_create,
-    }));
+    });
+    inner.append(&view);
+    add_button.set_halign(gtk::Align::End);
+    inner.append(&add_button);
     card.append(&inner);
     card.upcast()
 }
@@ -386,18 +463,16 @@ pub(crate) fn show_new_page_set_dialog(
             on_create(choice);
         })
     };
-    content.append(&build_new_page_set_view(NewPageSetViewConfig {
+    let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name,
         ask_for_name: true,
         on_create: create_and_close,
-    }));
-    let cancel = gtk::Button::with_label("Cancel");
-    cancel.set_halign(gtk::Align::End);
-    {
-        let window = window.clone();
-        cancel.connect_clicked(move |_| window.close());
-    }
-    content.append(&cancel);
+    });
+    content.append(&view);
+    // The action lives in the window controls, like the export window.
+    let header = gtk::HeaderBar::new();
+    header.pack_end(&add_button);
+    window.set_titlebar(Some(&header));
     window.set_child(Some(&content));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
