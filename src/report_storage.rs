@@ -142,7 +142,13 @@ pub(crate) fn save_report(
     let json = serde_json::to_string_pretty(&stored_report)
         .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
     write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
-        .map_err(|error| format!("Unable to write report file {}: {error:?}", path.display()))
+        .map_err(|error| match error {
+            crate::akh_wrapper::WrapperError::Io => format!(
+                "The file could not be written. Check that the folder and file are writable and the disk has free space ({}).",
+                path.display()
+            ),
+            other => format!("Unable to write report file {}: {other:?}", path.display()),
+        })
 }
 
 /// Returns the v5 layout payload to persist for the supplied report definition.

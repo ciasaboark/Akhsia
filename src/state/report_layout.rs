@@ -205,6 +205,17 @@ impl ReportAttachmentsV1 {
     pub(crate) fn is_empty(&self) -> bool {
         self.attachments.is_empty()
     }
+
+    /// Adds the attachments of `other` without dropping any already held.
+    ///
+    /// Each page set editor only knows the attachments it has seen, so replacing the report's
+    /// attachments with one editor's copy would lose images used by other page sets.
+    /// Attachments nothing references any more are dropped when the report is saved.
+    pub(crate) fn merge_from(&mut self, other: ReportAttachmentsV1) {
+        for (hash, attachment) in other.attachments {
+            self.attachments.entry(hash).or_insert(attachment);
+        }
+    }
 }
 
 /// Represents a single attachment stored in the report.
@@ -1843,6 +1854,25 @@ impl QueryTableColumnV1 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merging_attachments_keeps_those_other_editors_added() {
+        let attachment = |hash: &str| super::ReportAttachmentV1 {
+            source_hash: hash.to_string(),
+            kind: super::ReportAttachmentKindV1::Image,
+            mime_type: "image/png".to_string(),
+            width: None,
+            height: None,
+            data_base64: String::new(),
+            original_filename: None,
+        };
+        let mut report = super::ReportAttachmentsV1::default();
+        report.attachments.insert("one".into(), attachment("one"));
+        let mut other = super::ReportAttachmentsV1::default();
+        other.attachments.insert("two".into(), attachment("two"));
+        report.merge_from(other);
+        assert!(report.attachments.contains_key("one") && report.attachments.contains_key("two"));
+    }
+
     #[test]
     fn decimal_page_numbers_use_locale_digits_and_roman_ones_do_not() {
         let digits = |text: String| text.chars().filter(char::is_ascii_digit).collect::<String>();

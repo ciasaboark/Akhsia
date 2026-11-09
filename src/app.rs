@@ -796,6 +796,14 @@ mod tests {
 
     /// Checks that saving preserves embedded attachments from the open report state.
     #[test]
+    fn save_failure_message_names_the_report_path_and_error() {
+        assert_eq!(
+            super::save_failed_message("Sales", std::path::Path::new("/tmp/sales.akh"), "disk full"),
+            "Unable to save report Sales as /tmp/sales.akh.\n\nError: disk full"
+        );
+    }
+
+    #[test]
     fn report_definition_for_save_preserves_attachments() {
         /*
          * Embedded images are now stored in attachments, not just the legacy
@@ -1545,7 +1553,8 @@ impl SimpleComponent for AppModel {
                         .iter_mut()
                         .find(|report| report.id == report_id)
                     {
-                        report.report.attachments = attachments;
+                        // Each page set editor reports only what it has seen, so add to the report's set.
+                        report.report.attachments.merge_from(attachments);
                         self.sync_shell_state();
                     }
                 }
@@ -2119,6 +2128,12 @@ impl AppModel {
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
                     if let Err(error) = save_report(&file_path, &report_definition, preview) {
                         eprintln!("{error}");
+                        show_save_failed_dialog(
+                            &self.shell_root_window(),
+                            &report_definition.title,
+                            &file_path,
+                            &error,
+                        );
                         return;
                     }
 
@@ -2997,9 +3012,18 @@ impl AppModel {
     /// Persists a report to the chosen Save As path and updates its in-memory path.
     fn save_report_as(&mut self, report_id: u64, path: PathBuf, sender: &ComponentSender<Self>) {
         let path = normalize_report_path(&path);
+        let report_title = self
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+            .map(|report| report.title().to_string())
+            .unwrap_or_default();
         if self
-            .persist_report_to_path(report_id, path)
-            .map_err(|error| show_error_dialog(&self.shell_root_window(), "Save Report", &error))
+            .persist_report_to_path(report_id, path.clone())
+            .map_err(|error| {
+                show_save_failed_dialog(&self.shell_root_window(), &report_title, &path, &error)
+            })
             .is_err()
         {
             self.pending_save_flow = None;
@@ -3192,9 +3216,14 @@ impl AppModel {
             }
 
             if let Some(existing_path) = report.file_path().map(|path| path.to_path_buf()) {
-                if let Err(error) = self.persist_report_to_path(report_id, existing_path) {
+                if let Err(error) = self.persist_report_to_path(report_id, existing_path.clone()) {
                     self.pending_save_flow = None;
-                    show_error_dialog(&self.shell_root_window(), "Save Report", &error);
+                    show_save_failed_dialog(
+                        &self.shell_root_window(),
+                        report.title(),
+                        &existing_path,
+                        &error,
+                    );
                     return;
                 }
                 continue;
@@ -5060,6 +5089,28 @@ fn unsafe_statement_text_or_examples(unsafe_statements: &[String]) -> String {
 }
 
 /// Shows a simple error dialog for report-open failures.
+/// Tells the user a save failed, naming the report, the path it was saved to, and why it failed.
+fn show_save_failed_dialog(
+    parent: &gtk::ApplicationWindow,
+    report_title: &str,
+    path: &Path,
+    error: &str,
+) {
+    show_error_dialog(
+        parent,
+        "Save Report",
+        &save_failed_message(report_title, path, error),
+    );
+}
+
+/// Builds the text of the save failure alert.
+fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
+    format!(
+        "Unable to save report {report_title} as {}.\n\nError: {error}",
+        path.display()
+    )
+}
+
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
     AkhErrorDialog::new(message)
         .with_title(title)

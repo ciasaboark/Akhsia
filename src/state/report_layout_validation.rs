@@ -418,6 +418,32 @@ mod tests {
     }
 
     #[test]
+    fn validate_image_attachment_references_accepts_an_image_widget_without_a_file() {
+        let mut layout = PageLayoutV1::default();
+        layout.objects.push(PageObjectV1::new(
+            "image-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(1.0),
+                LengthV1::points(2.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: String::new(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+            }),
+        ));
+        let errors = validate_image_attachment_references(&layout.objects, &ReportAttachmentsV1::default());
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
     fn validate_image_attachment_references_accepts_referenced_attachment() {
         let mut layout = PageLayoutV1::default();
         layout.page_definitions.push(PageDefinitionV1::new_default(
@@ -641,6 +667,10 @@ pub(crate) fn validate_image_attachment_references(
     let mut seen_hashes = HashSet::new();
 
     for hash in referenced_hashes {
+        // An image widget with no file chosen yet has an empty reference and nothing to embed.
+        if hash.is_empty() {
+            continue;
+        }
         if !seen_hashes.insert(hash.clone()) {
             // Already reported, skip duplicate validation
             continue;
