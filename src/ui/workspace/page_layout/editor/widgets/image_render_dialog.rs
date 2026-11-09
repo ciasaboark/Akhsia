@@ -11,6 +11,7 @@ use crate::state::{
     ImageRenderMethodV1, ImageRenderV1, NewsprintParamsV1,
 };
 use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, new_color_button, rgba_from_hex};
+use crate::ui::workspace::page_layout::renderer::image_processing::PreviewSource;
 
 const METHOD_NAMES: [&str; 5] = ["Normal", "Grayscale", "Dithering", "Halftone", "Newsprint"];
 
@@ -68,20 +69,71 @@ impl Choices {
     }
 }
 
-type Shared = Rc<RefCell<Choices>>;
+/// The choices plus a callback that runs after each change, so the preview can follow them.
+struct Store {
+    inner: RefCell<Choices>,
+    on_change: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+type Shared = Rc<Store>;
+
+impl Store {
+    fn new(choices: Choices) -> Self {
+        Self { inner: RefCell::new(choices), on_change: RefCell::new(None) }
+    }
+
+    fn borrow(&self) -> std::cell::Ref<'_, Choices> {
+        self.inner.borrow()
+    }
+
+    /// Edits the choices; the change callback runs when the returned guard is dropped.
+    fn borrow_mut(&self) -> ChoicesMut<'_> {
+        ChoicesMut { guard: Some(self.inner.borrow_mut()), store: self }
+    }
+}
+
+struct ChoicesMut<'a> {
+    guard: Option<std::cell::RefMut<'a, Choices>>,
+    store: &'a Store,
+}
+
+impl std::ops::Deref for ChoicesMut<'_> {
+    type Target = Choices;
+    fn deref(&self) -> &Choices {
+        self.guard.as_ref().expect("guard is held until drop")
+    }
+}
+
+impl std::ops::DerefMut for ChoicesMut<'_> {
+    fn deref_mut(&mut self) -> &mut Choices {
+        self.guard.as_mut().expect("guard is held until drop")
+    }
+}
+
+impl Drop for ChoicesMut<'_> {
+    fn drop(&mut self) {
+        // Let go of the borrow first, so the callback may read the choices.
+        self.guard.take();
+        let callback = self.store.on_change.borrow().clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
 
 /// Opens the rendering method window; `on_apply` receives the chosen method when Apply is pressed.
 pub(crate) fn show_image_render_dialog(
     parent: Option<&gtk::Window>,
     current: &ImageRenderV1,
+    preview: Option<PreviewSource>,
     on_apply: Rc<dyn Fn(ImageRenderV1)>,
 ) {
-    let choices: Shared = Rc::new(RefCell::new(Choices::from_render(current)));
+    let choices: Shared = Rc::new(Store::new(Choices::from_render(current)));
     let window = gtk::Window::new();
     window.set_title(Some("Rendering Method"));
     window.set_modal(true);
     window.set_transient_for(parent);
-    window.set_default_size(440, -1);
+    window.set_default_size(500, -1);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_top(18);
@@ -102,7 +154,14 @@ pub(crate) fn show_image_render_dialog(
     stack.add_named(&halftone_page(&choices), Some("3"));
     stack.add_named(&newsprint_page(&choices), Some("4"));
     stack.set_visible_child_name(&choices.borrow().method.to_string());
-    content.append(&stack);
+    // The options of a method can be long; they scroll so the preview below stays on screen.
+    let options = gtk::ScrolledWindow::new();
+    options.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    // A fixed height, so switching methods does not resize the window.
+    options.set_min_content_height(215);
+    options.set_max_content_height(215);
+    options.set_child(Some(&stack));
+    content.append(&options);
 
     let dpi_row = spin_row("Resolution (dpi)", 72.0, 1200.0, 10.0, f64::from(choices.borrow().dpi), {
         let choices = choices.clone();
@@ -121,6 +180,14 @@ pub(crate) fn show_image_render_dialog(
             stack.set_visible_child_name(&selected.to_string());
             dpi_row.set_visible(selected != 0);
         });
+    }
+
+    if let Some(source) = preview {
+        content.append(&caption("Preview"));
+        let (comparer, refresh) = build_comparer(source, choices.clone());
+        content.append(&comparer);
+        *choices.on_change.borrow_mut() = Some(refresh.clone());
+        refresh();
     }
 
     let apply = gtk::Button::with_label("Apply");
@@ -332,4 +399,194 @@ fn newsprint_page(choices: &Shared) -> gtk::Box {
         });
     }
     page
+}
+
+const PREVIEW_WIDTH: i32 = 460;
+const PREVIEW_HEIGHT: i32 = 210;
+
+/// What the comparer shows: the original and the rendered bitmap, and where the wiper is.
+struct Comparer {
+    original: RefCell<Option<gtk::cairo::ImageSurface>>,
+    rendered: RefCell<Option<gtk::cairo::ImageSurface>>,
+    /// Share of the width, from the left, that shows the original.
+    split: std::cell::Cell<f64>,
+    /// Show the image at its printed size instead of fitted to the preview.
+    actual_size: std::cell::Cell<bool>,
+    /// Counts changes, so only the newest request is shown.
+    generation: std::cell::Cell<u64>,
+    area: gtk::DrawingArea,
+}
+
+/// Builds the before and after view with a wiper; the second value redraws it after a change.
+fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn Fn()>) {
+    use std::cell::Cell;
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(PREVIEW_WIDTH);
+    area.set_content_height(PREVIEW_HEIGHT);
+    area.set_halign(gtk::Align::Center);
+    area.set_cursor_from_name(Some("col-resize"));
+    let comparer = Rc::new(Comparer {
+        original: RefCell::new(None),
+        rendered: RefCell::new(None),
+        split: Cell::new(0.5),
+        actual_size: Cell::new(false),
+        generation: Cell::new(0),
+        area: area.clone(),
+    });
+
+    {
+        let comparer = comparer.clone();
+        area.set_draw_func(move |_, cr, width, height| draw_comparer(&comparer, cr, f64::from(width), f64::from(height)));
+    }
+    let drag = gtk::GestureDrag::new();
+    {
+        let comparer = comparer.clone();
+        drag.connect_drag_begin(move |_, x, _| {
+            comparer.split.set((x / f64::from(PREVIEW_WIDTH)).clamp(0.0, 1.0));
+            comparer.area.queue_draw();
+        });
+    }
+    {
+        let comparer = comparer.clone();
+        drag.connect_drag_update(move |gesture, offset_x, _| {
+            if let Some((start_x, _)) = gesture.start_point() {
+                comparer.split.set(((start_x + offset_x) / f64::from(PREVIEW_WIDTH)).clamp(0.0, 1.0));
+                comparer.area.queue_draw();
+            }
+        });
+    }
+    area.add_controller(drag);
+
+    let refresh: Rc<dyn Fn()> = {
+        let comparer = comparer.clone();
+        Rc::new(move || schedule_preview(&comparer, &source, &choices))
+    };
+
+    let fit = gtk::ToggleButton::with_label("Fit");
+    let actual = gtk::ToggleButton::with_label("Actual size");
+    actual.set_group(Some(&fit));
+    fit.set_active(true);
+    {
+        let comparer = comparer.clone();
+        let refresh = refresh.clone();
+        actual.connect_toggled(move |button| {
+            comparer.actual_size.set(button.is_active());
+            refresh();
+        });
+    }
+    let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    modes.add_css_class("linked");
+    modes.set_halign(gtk::Align::Center);
+    modes.append(&fit);
+    modes.append(&actual);
+    let hint = gtk::Label::new(Some("Fit shows the whole image. Actual size shows the printed dots."));
+    hint.add_css_class("dim-label");
+
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    column.append(&area);
+    column.append(&modes);
+    column.append(&hint);
+    (column, refresh)
+}
+
+/// Prepares the before and after bitmaps shortly after the last change.
+fn schedule_preview(comparer: &Rc<Comparer>, source: &PreviewSource, choices: &Shared) {
+    use crate::ui::workspace::page_layout::renderer::image_processing::{preview_base, raster_to_surface};
+    let generation = comparer.generation.get() + 1;
+    comparer.generation.set(generation);
+    let comparer = comparer.clone();
+    let source = source.clone();
+    let choices = choices.clone();
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+        if comparer.generation.get() != generation {
+            return;
+        }
+        let render = choices.borrow().to_render();
+        let (scale, dpi) = if comparer.actual_size.get() {
+            (f64::from(render.dpi) / 72.0, f64::from(render.dpi))
+        } else {
+            let fit = (f64::from(PREVIEW_WIDTH) / source.frame_width).min(f64::from(PREVIEW_HEIGHT) / source.frame_height);
+            (fit, fit * 72.0)
+        };
+        let Some(base) = preview_base(&source, PREVIEW_WIDTH, PREVIEW_HEIGHT, scale) else { return };
+        *comparer.original.borrow_mut() = raster_to_surface(&base);
+        if render.method == ImageRenderMethodV1::Normal {
+            *comparer.rendered.borrow_mut() = comparer.original.borrow().clone();
+            comparer.area.queue_draw();
+            return;
+        }
+        // The right side waits for the new rendering and shows the original until then.
+        *comparer.rendered.borrow_mut() = None;
+        comparer.area.queue_draw();
+        let method = render.method.clone();
+        let handle = gtk::gio::spawn_blocking(move || crate::image_render::render(base, &method, dpi));
+        gtk::glib::spawn_future_local(async move {
+            let Ok(done) = handle.await else { return };
+            if comparer.generation.get() != generation {
+                return;
+            }
+            *comparer.rendered.borrow_mut() = raster_to_surface(&done);
+            comparer.area.queue_draw();
+        });
+    });
+}
+
+fn draw_comparer(comparer: &Comparer, cr: &gtk::cairo::Context, width: f64, height: f64) {
+    cr.set_source_rgb(0.16, 0.16, 0.16);
+    let _ = cr.paint();
+    let original = comparer.original.borrow();
+    let rendered = comparer.rendered.borrow();
+    if let Some(original) = original.as_ref() {
+        let _ = cr.set_source_surface(original, 0.0, 0.0);
+        let _ = cr.paint();
+    }
+    let divider = (comparer.split.get() * width).round();
+    let _ = cr.save();
+    cr.rectangle(divider, 0.0, width - divider, height);
+    cr.clip();
+    if let Some(surface) = rendered.as_ref().or(original.as_ref()) {
+        let _ = cr.set_source_surface(surface, 0.0, 0.0);
+        let _ = cr.paint();
+    }
+    let _ = cr.restore();
+
+    // The wiper: a line with a round grip showing both directions, outlined to stand out on
+    // light and dark images alike.
+    for (width_px, shade) in [(4.0, 0.1), (2.0, 1.0)] {
+        cr.set_source_rgb(shade, shade, shade);
+        cr.set_line_width(width_px);
+        cr.move_to(divider, 0.0);
+        cr.line_to(divider, height);
+        let _ = cr.stroke();
+    }
+    cr.arc(divider, height / 2.0, 14.0, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgb(0.1, 0.1, 0.1);
+    cr.set_line_width(2.0);
+    let _ = cr.stroke();
+    for direction in [-1.0, 1.0] {
+        cr.move_to(divider + direction * 3.0, height / 2.0 - 5.0);
+        cr.line_to(divider + direction * 8.0, height / 2.0);
+        cr.line_to(divider + direction * 3.0, height / 2.0 + 5.0);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+    draw_tag(cr, "Original", 8.0, 8.0, false, width);
+    draw_tag(cr, if rendered.is_some() { "Rendered" } else { "Rendering..." }, width - 8.0, 8.0, true, width);
+}
+
+/// Draws a small label on a dark backing, left- or right-aligned at `x`.
+fn draw_tag(cr: &gtk::cairo::Context, text: &str, x: f64, y: f64, align_right: bool, _width: f64) {
+    cr.select_font_face("Sans", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+    cr.set_font_size(11.0);
+    let Ok(extents) = cr.text_extents(text) else { return };
+    let box_width = extents.width() + 12.0;
+    let left = if align_right { x - box_width } else { x };
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.6);
+    cr.rectangle(left, y, box_width, 20.0);
+    let _ = cr.fill();
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.move_to(left + 6.0, y + 14.0);
+    let _ = cr.show_text(text);
 }

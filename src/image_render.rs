@@ -296,7 +296,7 @@ fn parse_rgb(hex: &str, fallback: [f32; 3]) -> [f32; 3] {
 
 /// Prints the image as one ink on white paper, using dots whose size follows the tone.
 fn halftone(mut raster: Raster, params: &HalftoneParamsV1, dpi: f64) -> Raster {
-    let cell = (dpi / params.lpi.clamp(10.0, 300.0)) as f32;
+    let cell = ((dpi / params.lpi.clamp(10.0, 300.0)) as f32).max(1.5);
     let angle = angle_cos_sin(params.angle_degrees);
     let ink = parse_rgb(&params.ink_color, [0.0; 3]);
     let width = raster.width as usize;
@@ -325,7 +325,7 @@ fn noise(x: usize, y: usize) -> f32 {
 
 /// Prints the image like a newspaper: a coarse screen, ink that spreads and sits slightly off.
 fn newsprint(mut raster: Raster, params: &NewsprintParamsV1, dpi: f64) -> Raster {
-    let cell = (dpi / params.lpi.clamp(20.0, 200.0)) as f32;
+    let cell = ((dpi / params.lpi.clamp(20.0, 200.0)) as f32).max(1.5);
     let paper = parse_rgb(&params.paper_tone, [0.95, 0.94, 0.90]);
     let gain = (params.dot_gain_percent / 100.0).clamp(0.0, 0.6) as f32;
     let offset = (params.misregistration_percent / 100.0).clamp(0.0, 1.0) as f32 * cell;

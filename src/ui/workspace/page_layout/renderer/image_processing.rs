@@ -8,7 +8,7 @@ use relm4::gtk::{self, cairo, gio, glib};
 
 use crate::image_render::{Raster, render};
 use crate::image_support::{CachedImage, ImagePlacementV1};
-use crate::state::{ImageFrameObjectV1, ImageRenderMethodV1};
+use crate::state::{ImageFitModeV1, ImageFrameObjectV1, ImageRenderMethodV1};
 
 /// How much effort drawing may spend on image processing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +242,46 @@ fn rasterize_for_processing(request: &ProcessedImageRequest, width_px: i32, heig
             request.placement.height / f64::from(source.height()),
         );
         let pattern = cairo::SurfacePattern::create(source);
+        pattern.set_filter(cairo::Filter::Good);
+        cr.set_source(&pattern).ok()?;
+        cr.paint().ok()?;
+    }
+    surface_to_raster(&mut surface)
+}
+
+/// An image frame's image and the size it is placed at, for the dialog's before and after view.
+#[derive(Clone)]
+pub(crate) struct PreviewSource {
+    pub(crate) cached: std::rc::Rc<CachedImage>,
+    /// Frame size in points.
+    pub(crate) frame_width: f64,
+    pub(crate) frame_height: f64,
+    pub(crate) fit: ImageFitModeV1,
+}
+
+/// Draws the frame's image into a bitmap with the frame centered in it, `scale` pixels per point.
+pub(crate) fn preview_base(source: &PreviewSource, width_px: i32, height_px: i32, scale: f64) -> Option<Raster> {
+    let placement = crate::image_support::fit_image_to_frame(
+        source.fit,
+        source.frame_width,
+        source.frame_height,
+        source.cached.width,
+        source.cached.height,
+    );
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_px, height_px).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        cr.translate(
+            f64::from(width_px) / 2.0 - source.frame_width * scale / 2.0,
+            f64::from(height_px) / 2.0 - source.frame_height * scale / 2.0,
+        );
+        cr.scale(scale, scale);
+        cr.rectangle(0.0, 0.0, source.frame_width, source.frame_height);
+        cr.clip();
+        cr.translate(placement.x, placement.y);
+        let image = &source.cached.surface;
+        cr.scale(placement.width / f64::from(image.width()), placement.height / f64::from(image.height()));
+        let pattern = cairo::SurfacePattern::create(image);
         pattern.set_filter(cairo::Filter::Good);
         cr.set_source(&pattern).ok()?;
         cr.paint().ok()?;

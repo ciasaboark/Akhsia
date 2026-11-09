@@ -14,6 +14,7 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
 use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
+use crate::state::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, pinned_footer, field_label,
@@ -366,6 +367,8 @@ pub(crate) fn build_image_frame_inspector(
     render_gear.set_tooltip_text(Some("Rendering method options"));
     {
         let render = Rc::new(RefCell::new(image_frame.render.clone()));
+        let attachments = attachments.clone();
+        let report_file_path = report_file_path.map(Path::to_path_buf);
         let objects = objects.clone();
         let history = history.clone();
         let history_changed = history_changed.clone();
@@ -383,9 +386,11 @@ pub(crate) fn build_image_frame_inspector(
             let canvas = canvas.clone();
             let render_label = render_label.clone();
             let remembered = render.clone();
+            let preview = preview_source(&objects, &object_id, &attachments, report_file_path.as_deref());
             super::image_render_dialog::show_image_render_dialog(
                 parent.as_ref(),
                 &render.borrow(),
+                preview,
                 Rc::new(move |chosen| {
                     render_label.set_text(chosen.method.label());
                     *remembered.borrow_mut() = chosen.clone();
@@ -607,4 +612,33 @@ pub(crate) fn set_image_frame_snapshot(
             object.kind = PageObjectKindV1::ImageFrame(image_frame);
         }
     }
+}
+
+/// Finds the image of a frame and its size, for the before and after view of the rendering dialog.
+fn preview_source(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    attachments: &Rc<RefCell<ReportAttachmentsV1>>,
+    report_file_path: Option<&Path>,
+) -> Option<crate::ui::workspace::page_layout::renderer::image_processing::PreviewSource> {
+    let (frame, width, height) = {
+        let objects = objects.borrow();
+        let object = objects.iter().find(|object| object.id == object_id)?;
+        let PageObjectKindV1::ImageFrame(frame) = &object.kind else { return None };
+        (
+            frame.clone(),
+            length_to_points(object.frame.width),
+            length_to_points(object.frame.height),
+        )
+    };
+    if frame.source.is_unset() {
+        return None;
+    }
+    let cached = crate::image_support::cached_image(&frame.source, &attachments.borrow(), report_file_path).ok()?;
+    Some(crate::ui::workspace::page_layout::renderer::image_processing::PreviewSource {
+        cached,
+        frame_width: width,
+        frame_height: height,
+        fit: frame.fit_mode,
+    })
 }

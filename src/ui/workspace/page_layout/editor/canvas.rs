@@ -569,9 +569,6 @@ fn draw_image_frame(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
 ) {
-    let _mode = crate::ui::workspace::page_layout::renderer::image_processing::enter_mode(
-        crate::ui::workspace::page_layout::renderer::image_processing::ImageRenderMode::Interactive,
-    );
     if let Some(color) = &image_frame.background_color
         && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
     {
@@ -610,16 +607,6 @@ fn draw_image_frame(
     }
 
     let opacity = f64::from(image_frame.opacity_percent.min(100)) / 100.0;
-    let source_key = crate::image_support::image_cache_key(&image_frame.source, report_file_path);
-    let frame_rect = (
-        length_to_points(rect.x),
-        length_to_points(rect.y),
-        length_to_points(rect.width),
-        length_to_points(rect.height),
-    );
-    let processed = crate::ui::workspace::page_layout::renderer::image_processing::paint_processed(
-        context, image_frame, &cached, &source_key, frame_rect, &placement, opacity,
-    );
     let _ = context.save();
     context.rectangle(
         length_to_points(rect.x),
@@ -636,10 +623,8 @@ fn draw_image_frame(
         placement.width / f64::from(surface.width().max(1)),
         placement.height / f64::from(surface.height().max(1)),
     );
-    if !processed {
-        let _ = context.set_source_surface(surface, 0.0, 0.0);
-        let _ = context.paint_with_alpha(opacity);
-    }
+    let _ = context.set_source_surface(surface, 0.0, 0.0);
+    let _ = context.paint_with_alpha(opacity);
     let _ = context.restore();
 
     context.set_source_rgba(0.45, 0.45, 0.45, 0.8);

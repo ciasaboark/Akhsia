@@ -815,7 +815,6 @@ pub(crate) fn draw_simple_object_for_editor(
     page_set_name: &str,
     report_title: &str,
 ) -> bool {
-    let _mode = super::image_processing::enter_mode(super::image_processing::ImageRenderMode::Interactive);
     let context = text_context(cr);
     let bounds = object.top_left_rect();
     let _ = cr.save();
