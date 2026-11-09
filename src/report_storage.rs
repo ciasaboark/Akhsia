@@ -337,7 +337,7 @@ impl From<ReportBodyV6> for ReportBodyV5 {
             layout: v6.layout,
             prompts: v6.prompts,
             assets: v6.assets,
-            attachments: ReportAttachmentsV1::default(),
+            attachments: v6.attachments,
         }
     }
 }
@@ -2440,6 +2440,36 @@ mod tests {
             1,
             "Only one attachment should remain after cleanup"
         );
+    }
+
+    /// Reopening a version 6 file keeps its embedded attachments, so saving it again still validates.
+    #[test]
+    fn version_six_import_keeps_embedded_attachments() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "logo-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "logo-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "logo-data".to_string(),
+                original_filename: None,
+            },
+        );
+        let mut body = serde_json::json!({
+            "title": "Version Six",
+            "safe_mode": true,
+            "queries": [],
+            "layout": serde_json::to_value(ReportLayoutV5::default()).expect("layout should serialize"),
+        });
+        body["attachments"] = serde_json::to_value(&attachments).expect("attachments should serialize");
+        let body_v6: super::ReportBodyV6 = serde_json::from_value(body).expect("v6 body should decode");
+
+        let converted = super::ReportBodyV5::from(body_v6);
+
+        assert!(converted.attachments.attachments.contains_key("logo-hash"));
     }
 
     #[test]
