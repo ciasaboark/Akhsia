@@ -14,6 +14,9 @@ use crate::ui::workspace::page_layout::editor::page_sets::conversion_dialog::{
     show_page_size_conversion_warning, show_unit_system_conversion_warning,
 };
 
+/// How long typing in the name field must pause before the name is saved.
+const NAME_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Shows the editable page-set properties in the right sidebar.
 #[derive(Clone)]
 pub(crate) struct PageSetDetailsPanel {
@@ -22,6 +25,8 @@ pub(crate) struct PageSetDetailsPanel {
     selected_page_set: Rc<RefCell<Option<PageSetSummary>>>,
     syncing: Rc<Cell<bool>>,
     on_change: Rc<dyn Fn(PageSetSummary)>,
+    /// Pending save of a typed name; saving rebuilds the page set cards, so it waits for a pause.
+    pending_name_save: Rc<RefCell<Option<gtk::glib::SourceId>>>,
     name_entry: gtk::Entry,
     page_size_combo: gtk::ComboBoxText,
     portrait_button: gtk::CheckButton,
@@ -166,6 +171,7 @@ impl PageSetDetailsPanel {
             selected_page_set,
             syncing,
             on_change,
+            pending_name_save: Rc::new(RefCell::new(None)),
             name_entry,
             page_size_combo,
             portrait_button,
@@ -207,6 +213,8 @@ impl PageSetDetailsPanel {
 
     /// Replaces the displayed values with the selected page set's editable properties.
     pub(crate) fn set_page_set(&self, page_set: Option<&PageSetSummary>) {
+        // A name still waiting to be saved belongs to the page set being left.
+        self.save_pending_name();
         self.syncing.set(true);
         match page_set {
             Some(page_set) => {
@@ -267,6 +275,29 @@ impl PageSetDetailsPanel {
         self.syncing.set(false);
     }
 
+    /// Saves the typed name now if its save is still waiting.
+    fn save_pending_name(&self) {
+        let pending = self.pending_name_save.borrow_mut().take();
+        if let Some(pending) = pending {
+            pending.remove();
+            self.save_name();
+        }
+    }
+
+    /// Stores the name in the entry on the selected page set.
+    fn save_name(&self) {
+        let name = self.name_entry.text().to_string();
+        update_selected_page_set(
+            &self.selected_page_set,
+            "page set name change",
+            &self.on_change,
+            |page_set| {
+                page_set.name = name;
+                page_set.page.name = page_set.name.clone();
+            },
+        );
+    }
+
     /// Installs the widget signal handlers used to keep the selected page set in sync.
     fn install_handlers(&self) {
         for (side, spin) in self.margin_spins.iter().enumerate() {
@@ -291,23 +322,22 @@ impl PageSetDetailsPanel {
             });
         }
 
+        // Saving rebuilds every page set card, so typing only schedules the save.
         self.name_entry.connect_changed({
-            let selected_page_set = self.selected_page_set.clone();
-            let on_change = self.on_change.clone();
-            let syncing = self.syncing.clone();
-            move |entry| {
-                if syncing.get() {
+            let panel = self.clone();
+            move |_| {
+                if panel.syncing.get() {
                     return;
                 }
-                update_selected_page_set(
-                    &selected_page_set,
-                    "page set name change",
-                    &on_change,
-                    |page_set| {
-                        page_set.name = entry.text().to_string();
-                        page_set.page.name = page_set.name.clone();
-                    },
-                );
+                if let Some(pending) = panel.pending_name_save.borrow_mut().take() {
+                    pending.remove();
+                }
+                let saver = panel.clone();
+                let id = gtk::glib::timeout_add_local_once(NAME_SAVE_DELAY, move || {
+                    saver.pending_name_save.borrow_mut().take();
+                    saver.save_name();
+                });
+                *panel.pending_name_save.borrow_mut() = Some(id);
             }
         });
 

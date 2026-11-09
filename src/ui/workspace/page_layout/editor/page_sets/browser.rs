@@ -107,7 +107,10 @@ pub(crate) fn build(
                         &existing.setup,
                     );
                 }
-                recompute_page_count_for_page_set(existing);
+                // Renaming or reselecting changes nothing that moves pages; skip the pagination pass.
+                if old_setup != existing.setup {
+                    recompute_page_count_for_page_set(existing);
+                }
             }
             let details_for_refresh = details_holder.borrow().as_ref().cloned();
             rebuild_cards(
