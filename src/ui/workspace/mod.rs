@@ -1533,7 +1533,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         }
 
         /* The theme's card colour is translucent in dark mode; overlays sit over content. */
-        frame#akh-overlay-card {
+        frame.akh-overlay-card {
             background-color: @popover_bg_color;
             background-image: none;
         }
