@@ -355,12 +355,14 @@ pub(crate) fn append_query_binding_controls(
         return;
     }
     root.append(&field_label("Query"));
-    let names: Vec<&str> = queries.iter().map(|query| query.name.as_str()).collect();
+    // The first entry stands for a table that is not bound to any query yet.
+    let mut names: Vec<&str> = vec!["(choose a query)"];
+    names.extend(queries.iter().map(|query| query.name.as_str()));
     let drop = gtk::DropDown::from_strings(&names);
     let current_index = queries
         .iter()
         .position(|query| query.name == current_query_name)
-        .unwrap_or(0);
+        .map_or(0, |position| position + 1);
     drop.set_selected(current_index as u32);
     drop.set_tooltip_text(Some("The report query this table shows"));
     let reverting = Rc::new(std::cell::Cell::new(false));
@@ -378,7 +380,7 @@ pub(crate) fn append_query_binding_controls(
             if new_index == previous {
                 return;
             }
-            let Some(query) = queries.get(new_index).cloned() else {
+            let Some(query) = new_index.checked_sub(1).and_then(|index| queries.get(index)).cloned() else {
                 return;
             };
             let (table_width, table_height) = context
@@ -410,6 +412,11 @@ pub(crate) fn append_query_binding_controls(
                     crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
                 }
             };
+            // An unbound table has no styling to lose, so it binds without asking.
+            if previous == 0 {
+                apply();
+                return;
+            }
             AkhAlertDialog::new()
                 .with_title("Change Query")
                 .with_message(
