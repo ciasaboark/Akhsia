@@ -81,3 +81,8 @@ so M1 replaces both with a Cairo renderer. See the temp notes for details.
 - `/tmp/claude-feature-2026-page-layout-workflow/UAT-8`: 54 pass, 4 blocked (print dialog), 49 not rerun.
 - Added this round: column resize by dragging a header edge (with undo), Escape cancels column drags and resizes, widget delete and undo.
 - Remaining unverified: print dialog on every platform, Image widget, dashed border visual check, multiple open reports, long sessions.
+
+## Status after the editor and flow rework
+
+- Added: cell selection with resize handles and auto-fit, Ctrl+A cell cycling, Page Number widget, query binding with a reset warning, two-page new page set view with custom sizes, query binding by order for templates, grid and margin marks, resize cursors, colour pickers with alpha, transparent empty image widgets.
+- UAT-8 predates all of these; a new round is needed.
