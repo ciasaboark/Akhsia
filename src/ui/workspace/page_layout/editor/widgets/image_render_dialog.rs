@@ -410,8 +410,6 @@ struct Comparer {
     rendered: RefCell<Option<gtk::cairo::ImageSurface>>,
     /// Share of the width, from the left, that shows the original.
     split: std::cell::Cell<f64>,
-    /// Show the image at its printed size instead of fitted to the preview.
-    actual_size: std::cell::Cell<bool>,
     /// Counts changes, so only the newest request is shown.
     generation: std::cell::Cell<u64>,
     area: gtk::DrawingArea,
@@ -429,7 +427,6 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
         original: RefCell::new(None),
         rendered: RefCell::new(None),
         split: Cell::new(0.5),
-        actual_size: Cell::new(false),
         generation: Cell::new(0),
         area: area.clone(),
     });
@@ -462,30 +459,8 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
         Rc::new(move || schedule_preview(&comparer, &source, &choices))
     };
 
-    let fit = gtk::ToggleButton::with_label("Fit");
-    let actual = gtk::ToggleButton::with_label("Actual size");
-    actual.set_group(Some(&fit));
-    fit.set_active(true);
-    {
-        let comparer = comparer.clone();
-        let refresh = refresh.clone();
-        actual.connect_toggled(move |button| {
-            comparer.actual_size.set(button.is_active());
-            refresh();
-        });
-    }
-    let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    modes.add_css_class("linked");
-    modes.set_halign(gtk::Align::Center);
-    modes.append(&fit);
-    modes.append(&actual);
-    let hint = gtk::Label::new(Some("Fit shows the whole image. Actual size shows the printed dots."));
-    hint.add_css_class("dim-label");
-
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
     column.append(&area);
-    column.append(&modes);
-    column.append(&hint);
     (column, refresh)
 }
 
@@ -502,12 +477,9 @@ fn schedule_preview(comparer: &Rc<Comparer>, source: &PreviewSource, choices: &S
             return;
         }
         let render = choices.borrow().to_render();
-        let (scale, dpi) = if comparer.actual_size.get() {
-            (f64::from(render.dpi) / 72.0, f64::from(render.dpi))
-        } else {
-            let fit = (f64::from(PREVIEW_WIDTH) / source.frame_width).min(f64::from(PREVIEW_HEIGHT) / source.frame_height);
-            (fit, fit * 72.0)
-        };
+        // The whole image is fitted to the preview, so the screen is sized to match.
+        let fit = (f64::from(PREVIEW_WIDTH) / source.frame_width).min(f64::from(PREVIEW_HEIGHT) / source.frame_height);
+        let (scale, dpi) = (fit, fit * 72.0);
         let Some(base) = preview_base(&source, PREVIEW_WIDTH, PREVIEW_HEIGHT, scale) else { return };
         *comparer.original.borrow_mut() = raster_to_surface(&base);
         if render.method == ImageRenderMethodV1::Normal {
