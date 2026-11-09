@@ -52,6 +52,7 @@ pub(crate) fn draw_page(
     selected_object_id: Option<&str>,
     selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
+    page_set_name: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
@@ -66,6 +67,7 @@ pub(crate) fn draw_page(
         selected_object_id,
         selected_cells,
         report_title,
+        page_set_name,
         query_result,
         zoom,
         page_index,
@@ -93,6 +95,32 @@ pub(crate) fn draw_page_shell(context: &gtk::cairo::Context, page_width: f64, pa
     let _ = context.stroke();
 }
 
+/// Returns the long page number a page number widget previews in the editor, so its fit is visible.
+fn sample_page_number(object: &PageObjectV1) -> usize {
+    match &object.kind {
+        PageObjectKindV1::TextFrame(frame) => frame
+            .runs
+            .iter()
+            .find_map(|run| match run {
+                crate::state::TextRunV1::PageNumber { format, .. } => Some(format.sample_number()),
+                _ => None,
+            })
+            .unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// Returns column letters as wide as the farthest page of a table that spans `page_count` pages.
+fn sample_page_letters(page_count: usize) -> String {
+    if page_count <= 1 {
+        return String::new();
+    }
+    let width = crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_count - 1)
+        .chars()
+        .count();
+    "A".repeat(width)
+}
+
 /// Draws visible page objects and their editor selection outline.
 pub(crate) fn draw_page_objects(
     context: &gtk::cairo::Context,
@@ -102,6 +130,7 @@ pub(crate) fn draw_page_objects(
     selected_object_id: Option<&str>,
     selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
+    page_set_name: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
@@ -114,13 +143,10 @@ pub(crate) fn draw_page_objects(
         if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
             context,
             object,
-            1,
-            // The editor shows one row; continuation pages of a wide table add column letters A, B, ...
-            Some(&if page_count > 1 {
-                crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_index)
-            } else {
-                String::new()
-            }),
+            sample_page_number(object),
+            // The editor shows the widest label a page can have: one letter per digit of the last column.
+            Some(&sample_page_letters(page_count)),
+            page_set_name,
             report_title,
         ) {
             // Drawn by the shared renderer, so it matches the preview and PDF.
@@ -223,6 +249,7 @@ pub(crate) fn draw_editor_view(
     let selected_cells = state.selected_cells.clone();
     let drag_snap_point = state.drag_snap_point;
     let column_drop = state.column_drop;
+    let page_set_name = state.page_set_name.clone();
     let selected_origin_point =
         selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
@@ -252,6 +279,7 @@ pub(crate) fn draw_editor_view(
             selected_object_id.as_deref(),
             selected_cells.as_ref(),
             report_title,
+            &page_set_name,
             query_result,
             zoom,
             page_index,
@@ -309,7 +337,8 @@ fn text_frame_layout<'a>(
     pango_context: &gtk::pango::Context,
 ) -> gtk::pango::Layout {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
-page_label:  None,
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
@@ -912,7 +941,8 @@ fn text_frame_layout_spec(
     report_title: &str,
 ) -> PangoTextLayoutSpec {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
-page_label:  None,
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,

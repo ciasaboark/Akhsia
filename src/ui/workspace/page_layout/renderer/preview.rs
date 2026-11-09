@@ -660,7 +660,8 @@ fn draw_text_frame(
     pango_context: &gtk::pango::Context,
 ) {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
-page_label:  None,
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,

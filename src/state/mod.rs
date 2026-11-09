@@ -7,6 +7,7 @@ pub(crate) mod default_page_report;
 mod edit_history;
 mod execution_state;
 mod open_report_state;
+pub(crate) mod page_number_text;
 mod query_result;
 pub(crate) mod query_table_column_matching;
 mod report_definition;

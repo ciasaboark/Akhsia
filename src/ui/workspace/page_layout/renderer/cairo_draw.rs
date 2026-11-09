@@ -202,6 +202,27 @@ fn draw_text_in_rect(
     let _ = cr.restore();
 }
 
+/// Returns the width in points that `text` takes in the given text style.
+fn text_width_points(context: &pango::Context, text: &str, style: &TextStyleV1) -> f64 {
+    let layout = build_pango_text_layout(
+        context,
+        &PangoTextLayoutSpec {
+            text: text.to_string(),
+            width_points: 1.0e6,
+            font_family: Some(style.font_family.clone()),
+            font_size_pt: length_to_points(style.font_size).max(1.0),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            alignment: TextAlignmentV1::Left,
+            wrap: false,
+            ellipsize: pango::EllipsizeMode::None,
+        },
+    );
+    let (_, logical) = layout.extents();
+    f64::from(logical.width()) / f64::from(pango::SCALE)
+}
+
 /// Draws a text frame widget.
 fn draw_text_frame(
     cr: &cairo::Context,
@@ -210,16 +231,23 @@ fn draw_text_frame(
     bounds: &RectV1,
     page_number: usize,
     page_label: Option<&str>,
+    page_set_name: &str,
     report_title: &str,
 ) {
     let rect = rect_points(bounds);
     fill_rect(cr, rect, frame.background_color.as_deref());
-    let text = frame.render_plain_text(&TextRenderContextV1 {
-page_label: page_label.map(str::to_string),
+    let render_context = TextRenderContextV1 {
+        page_label: page_label.map(str::to_string),
+        page_set_name: Some(page_set_name.to_string()),
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number,
-    });
+    };
+    // The page set name shortens first, then the text around the number, then the number.
+    let text = match frame.page_number_text(&render_context) {
+        Some(parts) => parts.fit(rect.width, &|text| text_width_points(context, text, &frame.style)),
+        None => frame.render_plain_text(&render_context),
+    };
     draw_text_in_rect(cr, context, &text, &frame.style, rect);
     if let Some(border) = &frame.border {
         stroke_rect(cr, rect, border);
@@ -770,6 +798,7 @@ pub(crate) fn draw_simple_object_for_editor(
     object: &crate::state::PageObjectV1,
     page_number: usize,
     page_label: Option<&str>,
+    page_set_name: &str,
     report_title: &str,
 ) -> bool {
     let context = text_context(cr);
@@ -777,7 +806,7 @@ pub(crate) fn draw_simple_object_for_editor(
     let _ = cr.save();
     let drawn = match &object.kind {
         PageObjectKindV1::TextFrame(frame) => {
-            draw_text_frame(cr, &context, frame, &bounds, page_number, page_label, report_title);
+            draw_text_frame(cr, &context, frame, &bounds, page_number, page_label, page_set_name, report_title);
             true
         }
         PageObjectKindV1::CurrentDate(date) => {
@@ -839,6 +868,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     &widget.bounds,
                     page_number,
                     page_label,
+                    &page.page_set_name,
                     &plan.report_title,
                 );
             }

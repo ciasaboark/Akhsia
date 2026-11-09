@@ -210,6 +210,7 @@ fn build_editor_page(
         page_height,
     )));
     state.borrow_mut().query_result = query_result.clone().map(Rc::new);
+    state.borrow_mut().page_set_name = page_set.name.clone();
     let objects = Rc::new(RefCell::new(page_set.objects));
     let selection_state = Rc::new(RefCell::new(SelectionState::new()));
     let assets_changed: Rc<dyn Fn()> = {
@@ -404,6 +405,8 @@ pub(crate) struct EditorViewportState {
     pub(crate) last_select_all: Option<(column_drag::CellGroups, bool)>,
     /// Query result used to measure content for auto-sizing.
     pub(crate) query_result: Option<Rc<QueryResult>>,
+    /// Name of the page set being edited, shown by page number widgets that ask for it.
+    pub(crate) page_set_name: String,
 }
 
 /// Stores page-set editor behavior toggles that control snapping and guides.
@@ -612,6 +615,7 @@ impl EditorViewportState {
             last_select_all: None,
             last_viewport: None,
             query_result: None,
+            page_set_name: String::new(),
         }
     }
 

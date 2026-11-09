@@ -1070,6 +1070,9 @@ pub(crate) enum TextRunV1 {
         /// How the number is written.
         #[serde(default)]
         format: PageNumberFormatV1,
+        /// Whether the page set's name is shown in front of the number.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_set_name: bool,
     },
 }
 
@@ -1096,6 +1099,15 @@ impl PageNumberFormatV1 {
             Self::Decimal => "Numbers (1, 2, 3)",
             Self::RomanLower => "Roman, lowercase (i, ii, iii)",
             Self::RomanUpper => "Roman, uppercase (I, II, III)",
+        }
+    }
+
+    /// Returns a long number in this format, used where the editor previews the widest page number.
+    pub(crate) fn sample_number(self) -> usize {
+        match self {
+            Self::Decimal => 9999,
+            // The longest numeral below 4000.
+            Self::RomanLower | Self::RomanUpper => 3888,
         }
     }
 
@@ -1140,6 +1152,8 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) page_number: usize,
     /// Column letters such as `B`, appended to the number when a row has several pages.
     pub(crate) page_label: Option<String>,
+    /// Name of the page set the page belongs to, shown by page number widgets that ask for it.
+    pub(crate) page_set_name: Option<String>,
 }
 
 impl TextRunV1 {
@@ -1149,7 +1163,7 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber { format } => format!(
+            Self::PageNumber { format, .. } => format!(
                 "{}{}",
                 format.format(context.page_number),
                 context.page_label.as_deref().unwrap_or("")
@@ -1184,7 +1198,7 @@ impl TextFrameObjectV1 {
         if !prefix.is_empty() {
             runs.push(TextRunV1::Literal { value: prefix.to_string() });
         }
-        runs.push(TextRunV1::PageNumber { format });
+        runs.push(TextRunV1::PageNumber { format, include_set_name: false });
         if !suffix.is_empty() {
             runs.push(TextRunV1::Literal { value: suffix.to_string() });
         }
@@ -1203,7 +1217,7 @@ impl TextFrameObjectV1 {
             .runs
             .iter()
             .position(|run| matches!(run, TextRunV1::PageNumber { .. }))?;
-        let TextRunV1::PageNumber { format } = self.runs[position] else {
+        let TextRunV1::PageNumber { format, .. } = self.runs[position] else {
             return None;
         };
         let literal = |runs: &[TextRunV1]| {
@@ -1215,6 +1229,48 @@ impl TextFrameObjectV1 {
                 .collect::<String>()
         };
         Some((literal(&self.runs[..position]), format, literal(&self.runs[position + 1..])))
+    }
+
+    /// Returns this page number frame with the page set name switched on or off.
+    pub(crate) fn with_page_set_name(mut self, include: bool) -> Self {
+        self.set_page_set_name(include);
+        self
+    }
+
+    /// Switches the page set name of a page number frame on or off.
+    pub(crate) fn set_page_set_name(&mut self, include: bool) {
+        for run in &mut self.runs {
+            if let TextRunV1::PageNumber { include_set_name, .. } = run {
+                *include_set_name = include;
+            }
+        }
+    }
+
+    /// Returns whether this is a page number frame that shows the page set name.
+    pub(crate) fn page_number_includes_set_name(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| matches!(run, TextRunV1::PageNumber { include_set_name: true, .. }))
+    }
+
+    /// Splits a page number frame that shows the page set name into its parts.
+    ///
+    /// Returns `None` for other frames, and when the page has no set name to show.
+    pub(crate) fn page_number_text(
+        &self,
+        context: &TextRenderContextV1,
+    ) -> Option<super::page_number_text::PageNumberText> {
+        let set_name = context.page_set_name.as_deref().filter(|name| !name.trim().is_empty())?;
+        let position = self.runs.iter().position(|run| {
+            matches!(run, TextRunV1::PageNumber { include_set_name: true, .. })
+        })?;
+        let render = |runs: &[TextRunV1]| runs.iter().map(|run| run.render_plain_text(context)).collect();
+        Some(super::page_number_text::PageNumberText {
+            set_name: set_name.to_string(),
+            prefix: render(&self.runs[..position]),
+            number: self.runs[position].render_plain_text(context),
+            suffix: render(&self.runs[position + 1..]),
+        })
     }
 
     /// Creates a text frame containing one literal text run.
@@ -1786,6 +1842,39 @@ impl QueryTableColumnV1 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_number_set_name_flag_is_omitted_when_off_and_round_trips_when_on() {
+        let off = TextFrameObjectV1::page_number("Page ", "", super::PageNumberFormatV1::Decimal);
+        assert!(!serde_json::to_string(&off).unwrap().contains("include_set_name"));
+        assert!(!off.page_number_includes_set_name());
+
+        let on = off.clone().with_page_set_name(true);
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("include_set_name"));
+        let back: TextFrameObjectV1 = serde_json::from_str(&json).unwrap();
+        assert!(back.page_number_includes_set_name());
+        assert_eq!(back.page_number_parts(), on.page_number_parts());
+    }
+
+    #[test]
+    fn page_number_text_splits_around_the_number_only_when_asked() {
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 7,
+            page_label: Some("B".to_string()),
+            page_set_name: Some("Orders".to_string()),
+        };
+        let frame = TextFrameObjectV1::page_number("Page ", " end", super::PageNumberFormatV1::Decimal);
+        assert!(frame.page_number_text(&context).is_none());
+        let parts = frame.with_page_set_name(true).page_number_text(&context).unwrap();
+        assert_eq!(parts.full(), "Orders \u{b7} Page 7B end");
+
+        let unnamed = TextRenderContextV1 { page_set_name: Some("  ".to_string()), ..context };
+        let frame = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::Decimal).with_page_set_name(true);
+        assert!(frame.page_number_text(&unnamed).is_none());
+    }
+
     use super::{
         ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
         ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
@@ -1819,6 +1908,7 @@ mod tests {
             generated_date: String::new(),
             page_number: 3,
             page_label: Some("B".to_string()),
+            page_set_name: None,
         };
         let text: String = frame.runs.iter().map(|run| run.render_plain_text(&context)).collect();
         assert_eq!(text, "Page iiiB of N");
@@ -1830,7 +1920,7 @@ mod tests {
     #[test]
     fn page_number_runs_without_a_format_load_as_decimal() {
         let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number"}"#).unwrap();
-        assert_eq!(run, TextRunV1::PageNumber { format: Default::default() });
+        assert_eq!(run, TextRunV1::PageNumber { format: Default::default(), include_set_name: false });
     }
 
     /// Files saved before formats, borders and per-page-set setup existed still load with defaults.
@@ -2317,6 +2407,7 @@ mod tests {
     fn text_run_render_plain_text_uses_context_values() {
         let context = TextRenderContextV1 {
 page_label: None,
+page_set_name: None,
             report_title: "Quarterly Report".to_string(),
             generated_date: "2026-05-30".to_string(),
             page_number: 7,
@@ -2337,7 +2428,7 @@ page_label: None,
             (TextRunV1::GeneratedDate { format: None }).render_plain_text(&context),
             "2026-05-30"
         );
-        assert_eq!(TextRunV1::PageNumber { format: Default::default() }.render_plain_text(&context), "7");
+        assert_eq!(TextRunV1::PageNumber { format: Default::default(), include_set_name: false }.render_plain_text(&context), "7");
     }
 
     /// Confirms a text frame concatenates literal and generated runs without separators.
@@ -2345,6 +2436,7 @@ page_label: None,
     fn text_frame_render_plain_text_concatenates_runs_in_order() {
         let context = TextRenderContextV1 {
 page_label: None,
+page_set_name: None,
             report_title: "Sales".to_string(),
             generated_date: "2026-05-30".to_string(),
             page_number: 3,
@@ -2354,7 +2446,7 @@ page_label: None,
                 TextRunV1::Literal {
                     value: "Page ".to_string(),
                 },
-                TextRunV1::PageNumber { format: Default::default() },
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false },
                 TextRunV1::Literal {
                     value: " of report ".to_string(),
                 },
