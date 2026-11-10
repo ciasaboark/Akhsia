@@ -459,6 +459,8 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
                 "widget-page-number-symbolic"
             } else if crate::ui::workspace::page_layout::editor::widgets::text::generated_date_format(text_frame).is_some() {
                 "widget-date-time-symbolic"
+            } else if text_frame.runs.iter().any(|run| matches!(run, crate::state::TextRunV1::ReportTitle)) {
+                "widget-report-title-symbolic"
             } else {
                 "widget-text-symbolic"
             }

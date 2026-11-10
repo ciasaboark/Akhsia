@@ -55,12 +55,14 @@ impl ZoomBar {
         steps.append(&zoom_out);
         steps.append(&zoom_in);
 
-        let actual = gtk::ToggleButton::with_label("100%");
+        let actual = gtk::ToggleButton::new();
+        actual.set_icon_name("zoom-100-symbolic");
         actual.set_tooltip_text(Some("Zoom to the original size"));
         let fit = gtk::ToggleButton::new();
-        fit.set_icon_name("zoom-fit-best-symbolic");
+        fit.set_icon_name("zoom-fit-symbolic");
         fit.set_tooltip_text(Some("Zoom to fit the available width"));
-        let custom = gtk::ToggleButton::with_label("Custom…");
+        let custom = gtk::ToggleButton::new();
+        custom.set_icon_name("zoom-custom-symbolic");
         custom.set_tooltip_text(Some("Enter a zoom level"));
         let levels = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         levels.add_css_class("linked");
