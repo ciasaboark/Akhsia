@@ -166,7 +166,15 @@ pub(super) fn build(
     paint.set_hexpand(true);
     paint.set_vexpand(true);
     paint.set_can_target(false);
-    let spacer = gtk::DrawingArea::new();
+    // Assistive tools see one grid with its size; the selection is announced as it changes.
+    let spacer: gtk::DrawingArea = glib::Object::builder()
+        .property("accessible-role", gtk::AccessibleRole::Grid)
+        .build();
+    let size = format!("{} rows, {} columns", query_result.rows.len(), query_result.columns.len());
+    spacer.update_property(&[
+        gtk::accessible::Property::Label("Query result table"),
+        gtk::accessible::Property::Description(&size),
+    ]);
     spacer.set_focusable(true);
     spacer.set_hexpand(true);
     spacer.set_vexpand(true);
@@ -563,7 +571,25 @@ impl TableCanvas {
         state.selection = next.clone();
         drop(state);
         self.paint.queue_draw();
+        self.announce_selection(&next);
         self.input_sender.emit(WorkspaceInput::SelectReportElements(next));
+    }
+
+    /// Tells assistive tools what is selected now.
+    fn announce_selection(&self, selection: &[ReportSelection]) {
+        let name = |column: usize| self.result.columns.get(column).map_or_else(String::new, |c| c.name.clone());
+        let text = match selection.last() {
+            None => "Selection cleared".to_string(),
+            Some(ReportSelection::All) => "Selected all data".to_string(),
+            Some(ReportSelection::AllWithHeaders) => "Selected the whole table".to_string(),
+            Some(ReportSelection::HeaderCell { column, .. }) => format!("Selected header {}", name(*column)),
+            Some(ReportSelection::Column { column }) => format!("Selected column {}", name(*column)),
+            Some(ReportSelection::Row { row }) => format!("Selected row {}", row + 1),
+            Some(ReportSelection::DataCell { row, column }) => {
+                format!("Selected row {}, column {}", row + 1, name(*column))
+            }
+        };
+        self.spacer.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
     }
 
     fn apply(&self, state: &mut CanvasState, target: ReportSelection, mode: TableSelectionMode) -> Vec<ReportSelection> {
