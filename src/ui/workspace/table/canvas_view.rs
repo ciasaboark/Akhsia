@@ -18,7 +18,7 @@ use super::grid::{BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, Grid
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
-    next_select_all_target, selection_to_clipboard_text,
+    ClipboardCopyJob, next_select_all_target,
 };
 
 /// How much one Ctrl + wheel notch changes the zoom.
@@ -70,6 +70,15 @@ pub(crate) fn set_freeze_header(enabled: bool) {
         view.state.borrow_mut().freeze_header = enabled;
         view.paint.queue_draw();
     }
+}
+
+/// Copies the selection of the table that is showing; returns whether there was one to copy.
+pub(crate) fn copy_selection() -> bool {
+    showing_view().is_some_and(|view| view.copy_selection())
+}
+
+fn copy_progress_text(done: usize, total: usize) -> String {
+    format!("Copied {done} of {total} rows")
 }
 
 pub(crate) fn freeze_header() -> bool {
@@ -212,6 +221,19 @@ struct TableCanvas {
     paint: gtk::DrawingArea,
     input_sender: relm4::Sender<WorkspaceInput>,
     suppress_scroll_redraw: Cell<bool>,
+    /// The overlay the table and the copy popup sit in.
+    overlay: RefCell<Option<gtk::Overlay>>,
+    /// The copy under way, if any.
+    copying: RefCell<Option<Rc<CopyRun>>>,
+}
+
+/// A copy to the clipboard running a slice at a time between screen updates.
+struct CopyRun {
+    cancelled: Cell<bool>,
+    /// The popup and its progress label, once it is showing.
+    popup: RefCell<Option<(gtk::Box, gtk::Label)>>,
+    done: Cell<usize>,
+    total: usize,
 }
 
 /// Builds the table view for one query result.
@@ -327,6 +349,8 @@ pub(super) fn build(
         spacer: spacer.clone(),
         paint: paint.clone(),
         input_sender,
+        overlay: RefCell::new(None),
+        copying: RefCell::new(None),
         suppress_scroll_redraw: Cell::new(false),
     });
     VIEWS.with(|views| {
@@ -364,6 +388,7 @@ pub(super) fn build(
     overlay.set_child(Some(&paint));
     overlay.add_overlay(&scroller);
     canvas.install_pinch(&overlay);
+    *canvas.overlay.borrow_mut() = Some(overlay.clone());
     let panel = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel.set_hexpand(true);
     panel.set_vexpand(true);
@@ -537,9 +562,7 @@ impl TableCanvas {
             let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
             match key {
                 Key::c | Key::C if control => {
-                    let text = selection_to_clipboard_text(&canvas.result, &canvas.state.borrow().selection);
-                    if let Some(text) = text {
-                        canvas.spacer.display().clipboard().set_text(&text);
+                    if canvas.copy_selection() {
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
@@ -752,6 +775,96 @@ impl TableCanvas {
             state.anchor = Some(target);
         }
         next
+    }
+
+    // ---- copying ----
+
+    /// Starts copying the selection to the clipboard without blocking the window; returns
+    /// whether there was anything to copy. A popup with the progress and a Cancel button shows
+    /// if the copy takes longer than `COPY_PROGRESS_DELAY_MS`.
+    fn copy_selection(self: &Rc<Self>) -> bool {
+        if self.copying.borrow().is_some() {
+            return true;
+        }
+        let selection = self.state.borrow().selection.clone();
+        let Some(mut job) = ClipboardCopyJob::new(&self.result, &selection) else { return false };
+        let run = Rc::new(CopyRun {
+            cancelled: Cell::new(false),
+            popup: RefCell::new(None),
+            done: Cell::new(0),
+            total: job.total_rows(),
+        });
+        *self.copying.borrow_mut() = Some(run.clone());
+        {
+            let (canvas, run) = (self.clone(), run.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(super::COPY_PROGRESS_DELAY_MS), move || {
+                if canvas.copying.borrow().as_ref().is_some_and(|current| Rc::ptr_eq(current, &run)) {
+                    canvas.show_copy_popup(&run);
+                }
+            });
+        }
+        let canvas = self.clone();
+        glib::idle_add_local(move || {
+            if run.cancelled.get() {
+                canvas.end_copy(&run);
+                return glib::ControlFlow::Break;
+            }
+            let started = std::time::Instant::now();
+            let slice = std::time::Duration::from_millis(super::COPY_SLICE_MS);
+            let mut finished = false;
+            while started.elapsed() < slice && !finished {
+                finished = job.step(&canvas.result, 256);
+            }
+            run.done.set(job.done_rows());
+            if let Some((_, label)) = run.popup.borrow().as_ref() {
+                label.set_text(&copy_progress_text(run.done.get(), run.total));
+            }
+            if !finished {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(text) = job.take_text() {
+                canvas.spacer.display().clipboard().set_text(&text);
+            }
+            canvas.end_copy(&run);
+            glib::ControlFlow::Break
+        });
+        true
+    }
+
+    fn show_copy_popup(self: &Rc<Self>, run: &Rc<CopyRun>) {
+        let Some(overlay) = self.overlay.borrow().clone() else { return };
+        let popup = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        popup.add_css_class("osd");
+        popup.set_halign(gtk::Align::Center);
+        popup.set_valign(gtk::Align::End);
+        popup.set_margin_bottom(32);
+        let title = gtk::Label::new(Some("Copying data to clipboard"));
+        title.add_css_class("heading");
+        let progress = gtk::Label::new(Some(&copy_progress_text(run.done.get(), run.total)));
+        let cancel = gtk::Button::with_label("Cancel");
+        cancel.set_halign(gtk::Align::End);
+        {
+            let run = run.clone();
+            cancel.connect_clicked(move |_| run.cancelled.set(true));
+        }
+        for child in [title.upcast::<gtk::Widget>(), progress.clone().upcast(), cancel.upcast()] {
+            child.set_margin_start(16);
+            child.set_margin_end(16);
+            child.set_margin_top(6);
+            child.set_margin_bottom(6);
+            popup.append(&child);
+        }
+        overlay.add_overlay(&popup);
+        *run.popup.borrow_mut() = Some((popup, progress));
+    }
+
+    fn end_copy(&self, run: &Rc<CopyRun>) {
+        if let Some((popup, _)) = run.popup.borrow_mut().take()
+            && let Some(overlay) = self.overlay.borrow().as_ref()
+        {
+            overlay.remove_overlay(&popup);
+        }
+        *self.copying.borrow_mut() = None;
     }
 
     // ---- rubber band ----

@@ -2432,6 +2432,10 @@ impl AppModel {
 
     /// Copies the selected table-view cells for the active report to the clipboard.
     fn copy_active_report_selection_to_clipboard(&self) {
+        // The table view copies a slice at a time and shows its progress when it is slow.
+        if crate::ui::workspace::table::copy_selection() {
+            return;
+        }
         let Some(active_report) = self.state.active_report() else {
             return;
         };

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::QueryResult;
 
@@ -115,6 +115,120 @@ pub(crate) fn selection_to_clipboard_text(
     }
 
     Some(output)
+}
+
+/// Builds clipboard text a few rows at a time, so a big copy can show its progress and be
+/// cancelled. The text matches `selection_to_clipboard_text`.
+pub(crate) struct ClipboardCopyJob {
+    header_line: String,
+    cells: HashSet<(usize, usize)>,
+    /// Selections that cover whole rows or columns.
+    wide: Vec<ReportSelection>,
+    /// The rows to visit, in order.
+    rows: Vec<usize>,
+    next: usize,
+    column_count: usize,
+    body: String,
+    wrote_row: bool,
+}
+
+impl ClipboardCopyJob {
+    /// Returns a job for the selection, or `None` when nothing could be copied.
+    pub(crate) fn new(query_result: &QueryResult, selection: &[ReportSelection]) -> Option<Self> {
+        let column_count = query_result.columns.len();
+        let row_count = query_result.rows.len();
+        let everything = selection.iter().any(|item| matches!(item, ReportSelection::AllWithHeaders));
+        let header_line = if everything {
+            if column_count == 0 {
+                return None;
+            }
+            query_result.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join("\t")
+        } else {
+            selected_header_cells(query_result, selection).join("\t")
+        };
+        let mut cells = HashSet::new();
+        let mut wide = Vec::new();
+        for item in selection {
+            match item {
+                ReportSelection::All | ReportSelection::AllWithHeaders => wide.push(ReportSelection::All),
+                ReportSelection::Row { row } if *row < row_count => wide.push(item.clone()),
+                ReportSelection::Column { column } if *column < column_count => wide.push(item.clone()),
+                ReportSelection::DataCell { row, column } if *row < row_count && *column < column_count => {
+                    cells.insert((*row, *column));
+                }
+                _ => {}
+            }
+        }
+        let rows: Vec<usize> = if wide.is_empty() {
+            cells.iter().map(|(row, _)| *row).collect::<BTreeSet<_>>().into_iter().collect()
+        } else {
+            (0..row_count).collect()
+        };
+        Some(Self { header_line, cells, wide, rows, next: 0, column_count, body: String::new(), wrote_row: false })
+    }
+
+    /// Returns how many rows there are to visit.
+    pub(crate) fn total_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Returns how many rows have been visited.
+    pub(crate) fn done_rows(&self) -> usize {
+        self.next
+    }
+
+    /// Visits up to `max_rows` more rows; returns true once every row has been visited.
+    pub(crate) fn step(&mut self, query_result: &QueryResult, max_rows: usize) -> bool {
+        let end = self.next.saturating_add(max_rows).min(self.rows.len());
+        for index in self.next..end {
+            let row = self.rows[index];
+            let mut first = true;
+            for column in 0..self.column_count {
+                let selected = self.cells.contains(&(row, column))
+                    || self.wide.iter().any(|item| match item {
+                        ReportSelection::All => true,
+                        ReportSelection::Row { row: selected } => *selected == row,
+                        ReportSelection::Column { column: selected } => *selected == column,
+                        _ => false,
+                    });
+                if !selected {
+                    continue;
+                }
+                if first {
+                    if self.wrote_row {
+                        self.body.push('\n');
+                    }
+                    self.wrote_row = true;
+                    first = false;
+                } else {
+                    self.body.push('\t');
+                }
+                if let Some(value) = query_result.rows.get(row).and_then(|result_row| result_row.values.get(column)) {
+                    self.body.push_str(value.text_or_null());
+                }
+            }
+        }
+        self.next = end;
+        end >= self.rows.len()
+    }
+
+    /// Returns the finished text, or `None` when nothing was selected.
+    pub(crate) fn finish(mut self) -> Option<String> {
+        self.take_text()
+    }
+
+    /// Returns the finished text, leaving the job empty.
+    pub(crate) fn take_text(&mut self) -> Option<String> {
+        if self.header_line.is_empty() && self.body.is_empty() && !self.wrote_row {
+            return None;
+        }
+        let mut output = std::mem::take(&mut self.header_line);
+        if !output.is_empty() && !self.body.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&std::mem::take(&mut self.body));
+        Some(output)
+    }
 }
 
 /// Returns whether one data cell is selected by any selected row, column, or cell.
@@ -435,6 +549,29 @@ mod tests {
                 },
             ],
             row_count: 2,
+        }
+    }
+
+    #[test]
+    fn the_copy_job_produces_the_same_text_as_the_direct_copy() {
+        use super::ClipboardCopyJob;
+        let result = query_result();
+        let selections: Vec<Vec<ReportSelection>> = vec![
+            vec![ReportSelection::All],
+            vec![ReportSelection::AllWithHeaders],
+            vec![ReportSelection::Column { column: 1 }],
+            vec![ReportSelection::Row { row: 0 }, ReportSelection::DataCell { row: 1, column: 0 }],
+            vec![ReportSelection::HeaderCell { row: 0, column: 0 }, ReportSelection::DataCell { row: 1, column: 1 }],
+            vec![ReportSelection::DataCell { row: 1, column: 1 }, ReportSelection::DataCell { row: 0, column: 0 }],
+            vec![],
+        ];
+        for selection in selections {
+            let via_job = ClipboardCopyJob::new(&result, &selection).and_then(|mut job| {
+                // One row at a time, as the copy does between screen updates.
+                while !job.step(&result, 1) {}
+                job.finish()
+            });
+            assert_eq!(via_job, selection_to_clipboard_text(&result, &selection), "{selection:?}");
         }
     }
 

@@ -15,7 +15,7 @@ mod grid;
 mod minimap;
 mod query_tabs;
 
-pub(crate) use canvas_view::{apply_zoom_percent, freeze_header, set_freeze_header, set_zoom_reporter, zoom_with_wheel};
+pub(crate) use canvas_view::{apply_zoom_percent, copy_selection, freeze_header, set_freeze_header, set_zoom_reporter, zoom_with_wheel};
 pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
@@ -29,6 +29,10 @@ pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
 };
 
 /// Number of leading rows that should always be considered for column sizing.
+/// How long a copy may run before the progress popup appears, in milliseconds.
+pub(crate) const COPY_PROGRESS_DELAY_MS: u64 = 500;
+/// How long one slice of a copy may run before the screen gets a turn, in milliseconds.
+pub(crate) const COPY_SLICE_MS: u64 = 8;
 const COLUMN_WIDTH_LEADING_ROW_SAMPLE: usize = 250;
 /// Fraction of the remaining rows to sample for approximate column sizing.
 const COLUMN_WIDTH_REMAINING_ROW_SAMPLE_PERCENT: usize = 5;
