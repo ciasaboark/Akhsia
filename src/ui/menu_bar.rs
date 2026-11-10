@@ -767,8 +767,8 @@ fn build_view_menu(capabilities: ReportViewCapabilities, is_page_layout: bool) -
 /// Populates the View menu based on the active renderer capabilities.
 fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
     let layouts = gio::Menu::new();
-    append_menu_radio(&layouts, "_Table Layout", "menu.table-layout");
-    append_menu_radio(&layouts, "_Page Layout", "menu.page-layout");
+    append_menu_radio_with_accel(&layouts, "_Table Layout", "menu.table-layout", "<Alt>1");
+    append_menu_radio_with_accel(&layouts, "_Page Layout", "menu.page-layout", "<Alt>2");
     menu.append_section(None, &layouts);
     let options = gio::Menu::new();
     if capabilities.supports_zoom {
@@ -890,6 +890,14 @@ fn append_menu_action_with_accel(
 fn append_menu_toggle(menu: &gio::Menu, label: &str, detailed_action: &str) {
     let item = gio::MenuItem::new(Some(label), Some(detailed_action));
     item.set_attribute_value("toggle-type", Some(&glib::Variant::from("checkmark")));
+    menu.append_item(&item);
+}
+
+/// Appends a radio-style toggle item plus the visible accelerator label shown in GTK menus.
+fn append_menu_radio_with_accel(menu: &gio::Menu, label: &str, detailed_action: &str, accel: &str) {
+    let item = gio::MenuItem::new(Some(label), Some(detailed_action));
+    item.set_attribute_value("toggle-type", Some(&glib::Variant::from("radio")));
+    item.set_attribute_value("accel", Some(&glib::Variant::from(accel)));
     menu.append_item(&item);
 }
 

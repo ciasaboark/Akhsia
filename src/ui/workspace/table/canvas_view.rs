@@ -219,6 +219,9 @@ struct Band {
 const BAND_START_DISTANCE_PX: f64 = 4.0;
 
 struct CanvasState {
+    /// Set by a double click that fitted a column or row, so the drag that press also starts
+    /// cannot put the old size back.
+    ignore_drag: bool,
     /// The rubber band being dragged, if any.
     band: Option<Band>,
     layout: GridLayout,
@@ -366,6 +369,7 @@ pub(super) fn build(
             selection: selected_elements.to_vec(),
             anchor: selected_elements.last().cloned(),
             band: None,
+            ignore_drag: false,
             freeze_header: freeze_header(),
             pointer: (0.0, 0.0),
             resize: None,
@@ -675,10 +679,16 @@ impl TableCanvas {
             click.connect_pressed(move |gesture, presses, x, y| {
                 let _ = canvas.spacer.grab_focus();
                 let hit = canvas.hit(x, y);
+                canvas.state.borrow_mut().ignore_drag = false;
                 if matches!(hit, GridHit::ColumnEdge { .. } | GridHit::RowEdge { .. } | GridHit::HeaderEdge) {
-                    // A double click on an edge sizes the column or row back to its default.
+                    // A double click on an edge fits the column or row to its content.
                     if presses >= 2 {
                         canvas.reset_size(hit);
+                        // The drag this press began remembered the old size; drop it, so the
+                        // slightest movement cannot put that size back.
+                        let mut state = canvas.state.borrow_mut();
+                        state.resize = None;
+                        state.ignore_drag = true;
                     }
                     return;
                 }
@@ -692,6 +702,9 @@ impl TableCanvas {
         {
             let canvas = self.clone();
             drag.connect_drag_begin(move |gesture, x, y| {
+                if canvas.state.borrow().ignore_drag {
+                    return;
+                }
                 let hit = canvas.hit(x, y);
                 canvas.begin_resize(hit);
                 if canvas.state.borrow().resize.is_none() {
@@ -714,6 +727,7 @@ impl TableCanvas {
             drag.connect_drag_end(move |_, _, _| {
                 canvas.finish_resize();
                 canvas.finish_band();
+                canvas.state.borrow_mut().ignore_drag = false;
             });
         }
         self.spacer.add_controller(drag);

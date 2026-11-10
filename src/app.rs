@@ -396,6 +396,8 @@ struct AppAccelerators {
     refresh_data_action: gio::SimpleAction,
     about_action: gio::SimpleAction,
     cycle_next_report_action: gio::SimpleAction,
+    table_layout_action: gio::SimpleAction,
+    page_layout_action: gio::SimpleAction,
 }
 
 /// Describes the user choice made when closing one dirty report.
@@ -1951,6 +1953,8 @@ impl AppModel {
         self.accelerators
             .cycle_next_report_action
             .set_enabled(has_loaded_report);
+        self.accelerators.table_layout_action.set_enabled(has_loaded_report);
+        self.accelerators.page_layout_action.set_enabled(has_loaded_report);
     }
 
     /// Applies a shell or accelerator command to the running application state.
@@ -5543,6 +5547,8 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
+    application.set_accels_for_action("app.accel-table-layout", &["<Alt>1"]);
+    application.set_accels_for_action("app.accel-page-layout", &["<Alt>2"]);
 }
 
 /// Installs application-level accelerator actions which remain reachable even
@@ -5655,6 +5661,18 @@ fn install_accelerators(
             "accel-refresh-data",
             input_sender.clone(),
             ShellCommand::RefreshData,
+        ),
+        table_layout_action: install_accelerator_action(
+            &application,
+            "accel-table-layout",
+            input_sender.clone(),
+            ShellCommand::SetReportLayout(ReportLayout::Table),
+        ),
+        page_layout_action: install_accelerator_action(
+            &application,
+            "accel-page-layout",
+            input_sender.clone(),
+            ShellCommand::SetReportLayout(ReportLayout::Page),
         ),
         about_action: install_accelerator_action(
             &application,
