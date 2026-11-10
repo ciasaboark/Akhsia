@@ -1469,6 +1469,14 @@ impl SimpleComponent for AppModel {
         }
         install_main_window_keyboard_handler(&root, sender.input_sender().clone());
         install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
+        {
+            // A zoom done on the table itself (wheel, keys, pinch) is reported here so the
+            // toolbar shows it.
+            let input_sender = sender.input_sender().clone();
+            crate::ui::workspace::table::set_zoom_reporter(Rc::new(move |percent| {
+                input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(format!("{percent}%"))));
+            }));
+        }
 
         if should_offer_desktop_integration(&model.state.settings) {
             let prompt_parent = root.clone();
@@ -4755,6 +4763,9 @@ fn install_main_window_scroll_zoom_handler(
 
         // The page layout viewer zooms itself; only other views use the application's zoom.
         if crate::ui::workspace::page_layout::renderer::grid_viewer::zoom_with_wheel(delta_y) {
+            return glib::Propagation::Stop;
+        }
+        if crate::ui::workspace::table::zoom_with_wheel(delta_y) {
             return glib::Propagation::Stop;
         }
 

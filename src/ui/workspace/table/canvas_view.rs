@@ -1,0 +1,610 @@
+//! The table layout's view: the result drawn on a canvas, with selection, column and row
+//! resizing, and zoom from the wheel, the keyboard and pinch gestures.
+//!
+//! The grid is drawn on a viewport-sized area underneath a scroller that only provides the scroll
+//! range and the input, so the table can be any size at any zoom.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
+
+use relm4::gtk;
+use relm4::gtk::glib;
+use relm4::gtk::prelude::*;
+
+use super::WorkspaceInput;
+use super::grid::{GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
+use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
+use crate::state::{
+    QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
+    next_select_all_target, selection_to_clipboard_text,
+};
+
+/// How much one Ctrl + wheel notch changes the zoom.
+const WHEEL_ZOOM_STEP: f64 = 1.1;
+/// How much one key press changes the zoom.
+const KEY_ZOOM_STEP: f64 = 1.2;
+
+/// Column and row sizes the user set, kept while the view is rebuilt (a refresh, a tab switch).
+type SizeMemory = HashMap<u64, (Vec<f64>, BTreeMap<usize, f64>)>;
+
+thread_local! {
+    /// Every live table view, so zoom commands from outside can reach them.
+    static VIEWS: RefCell<Vec<Weak<TableCanvas>>> = const { RefCell::new(Vec::new()) };
+    /// Tells the application the zoom changed, so the toolbar shows it.
+    static ZOOM_REPORTER: RefCell<Option<Rc<dyn Fn(f64)>>> = const { RefCell::new(None) };
+    static SIZES: RefCell<SizeMemory> = RefCell::new(HashMap::new());
+}
+
+/// Registers the function that is told, in percent, whenever the user zooms a table.
+pub(crate) fn set_zoom_reporter(reporter: Rc<dyn Fn(f64)>) {
+    ZOOM_REPORTER.with(|slot| *slot.borrow_mut() = Some(reporter));
+}
+
+/// Zooms the table that is showing for one Ctrl + wheel turn; returns false when none is.
+pub(crate) fn zoom_with_wheel(delta_y: f64) -> bool {
+    let Some(view) = showing_view() else { return false };
+    let factor = if delta_y < 0.0 { WHEEL_ZOOM_STEP } else { 1.0 / WHEEL_ZOOM_STEP };
+    view.zoom_by(factor, view.pointer_anchor());
+    true
+}
+
+/// Sets the zoom of every table view, in percent. Views already at that zoom do nothing.
+pub(crate) fn apply_zoom_percent(percent: f64) {
+    let views: Vec<Rc<TableCanvas>> = VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect());
+    for view in views {
+        view.set_zoom(percent / 100.0, None, false);
+    }
+}
+
+fn showing_view() -> Option<Rc<TableCanvas>> {
+    VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).find(|view| view.paint.is_mapped()))
+}
+
+/// What is being dragged to resize a column or a row.
+#[derive(Clone, Copy)]
+enum ResizeKind {
+    Column { index: usize, left_side: bool },
+    Row { index: usize, top_side: bool },
+}
+
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    kind: ResizeKind,
+    /// The size at 100% zoom when the drag began.
+    start_size: f64,
+}
+
+struct CanvasState {
+    layout: GridLayout,
+    selection: Vec<ReportSelection>,
+    anchor: Option<ReportSelection>,
+    /// Keep the header band at the top of the view while rows scroll under it.
+    freeze_header: bool,
+    /// Where the pointer last was, in viewport pixels.
+    pointer: (f64, f64),
+    resize: Option<ResizeDrag>,
+    /// Column widths that fit their content, at 100% zoom; double-clicking an edge returns to them.
+    fit_widths: Vec<f64>,
+    /// Empty space after the last column, left for the minimap.
+    right_margin: f64,
+}
+
+struct TableCanvas {
+    state: RefCell<CanvasState>,
+    result: Rc<QueryResult>,
+    null_display: NullDisplayMode,
+    style: GridStyle,
+    size_key: u64,
+    scroller: gtk::ScrolledWindow,
+    /// Gives the scroller its scroll range; nothing is drawn on it, but it takes the input.
+    spacer: gtk::DrawingArea,
+    /// The grid, drawn at the size of the viewport underneath the scroller.
+    paint: gtk::DrawingArea,
+    input_sender: relm4::Sender<WorkspaceInput>,
+    suppress_scroll_redraw: Cell<bool>,
+}
+
+/// Builds the table view for one query result.
+pub(super) fn build(
+    query_result: &QueryResult,
+    zoom_percent: f64,
+    null_display: NullDisplayMode,
+    header_style: &TableTextStylePreference,
+    body_style: &TableTextStylePreference,
+    show_minimap: bool,
+    minimap_mode: TableMinimapMode,
+    minimap_show_diff: bool,
+    minimap_diff_sensitivity: f64,
+    selected_elements: &[ReportSelection],
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> gtk::Widget {
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_hexpand(true);
+    scroller.set_vexpand(true);
+    scroller.set_policy(gtk::PolicyType::Always, gtk::PolicyType::Always);
+    scroller.set_overlay_scrolling(false);
+
+    if query_result.columns.is_empty() {
+        scroller.set_child(Some(&super::build_placeholder_label(
+            "The query completed without returning a result set.",
+        )));
+        return scroller.upcast();
+    }
+
+    // Widths that fit the content, measured once at 100%. Zoom only multiplies them.
+    let fit_widths: Vec<f64> = super::measure_sampled_column_widths(&scroller, query_result, 100.0, null_display, body_style)
+        .into_iter()
+        .map(f64::from)
+        .collect();
+    let size_key = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for column in &query_result.columns {
+            column.name.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let mut layout = GridLayout::new(fit_widths.clone(), query_result.rows.len(), zoom_percent / 100.0);
+    if let Some((widths, rows)) = SIZES.with(|sizes| sizes.borrow().get(&size_key).cloned()) {
+        layout.restore_sizes(widths, rows);
+    }
+
+    let paint = gtk::DrawingArea::new();
+    paint.set_hexpand(true);
+    paint.set_vexpand(true);
+    paint.set_can_target(false);
+    let spacer = gtk::DrawingArea::new();
+    spacer.set_focusable(true);
+    spacer.set_hexpand(true);
+    spacer.set_vexpand(true);
+    scroller.set_child(Some(&spacer));
+
+    let right_margin = if show_minimap {
+        f64::from(super::minimap::MINIMAP_WIDTH_PX + super::minimap::MINIMAP_SCROLLBAR_MARGIN_PX)
+    } else {
+        0.0
+    };
+    let base_font = scroller
+        .pango_context()
+        .font_description()
+        .unwrap_or_else(gtk::pango::FontDescription::new);
+    let dark = relm4::adw::StyleManager::default().is_dark();
+    let foreground = {
+        let color = paint.color();
+        (f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()), f64::from(color.alpha()))
+    };
+    let style = GridStyle {
+        foreground,
+        background: if dark { (0.14, 0.14, 0.15, 1.0) } else { (1.0, 1.0, 1.0, 1.0) },
+        selected_background: parse_hex_color("#b8eee6").unwrap_or(foreground),
+        selected_foreground: parse_hex_color("#2b2f33").unwrap_or(foreground),
+        header_selected_background: parse_hex_color("#006c66").unwrap_or(foreground),
+        header_selected_foreground: (1.0, 1.0, 1.0, 1.0),
+        base_font,
+        header_style: style_override(header_style),
+        body_style: style_override(body_style),
+    };
+
+    let canvas = Rc::new(TableCanvas {
+        state: RefCell::new(CanvasState {
+            layout,
+            selection: selected_elements.to_vec(),
+            anchor: selected_elements.last().cloned(),
+            freeze_header: false,
+            pointer: (0.0, 0.0),
+            resize: None,
+            fit_widths,
+            right_margin,
+        }),
+        result: Rc::new(query_result.clone()),
+        null_display,
+        style,
+        size_key,
+        scroller: scroller.clone(),
+        spacer: spacer.clone(),
+        paint: paint.clone(),
+        input_sender,
+        suppress_scroll_redraw: Cell::new(false),
+    });
+    VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        views.retain(|view| view.strong_count() > 0);
+        views.push(Rc::downgrade(&canvas));
+    });
+    canvas.update_extent();
+
+    {
+        let canvas = canvas.clone();
+        paint.set_draw_func(move |_, cr, _, _| canvas.draw(cr));
+    }
+    for adjustment in [scroller.hadjustment(), scroller.vadjustment()] {
+        let paint = paint.clone();
+        adjustment.connect_value_changed({
+            let paint = paint.clone();
+            move |_| paint.queue_draw()
+        });
+        adjustment.connect_changed(move |_| paint.queue_draw());
+    }
+    canvas.install_pointer_input();
+    canvas.install_keyboard_input();
+
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
+    overlay.set_child(Some(&paint));
+    overlay.add_overlay(&scroller);
+    canvas.install_pinch(&overlay);
+    if show_minimap {
+        let tiles = Rc::new(super::minimap::table_tiles(
+            query_result,
+            &canvas.state.borrow().fit_widths.iter().map(|width| width.round() as i32).collect::<Vec<_>>(),
+            null_display,
+        ));
+        let minimap = super::minimap::build(
+            minimap_mode,
+            &scroller.hadjustment(),
+            &scroller.vadjustment(),
+            minimap_show_diff,
+            minimap_diff_sensitivity,
+            tiles,
+        );
+        overlay.add_overlay(&minimap);
+    }
+    // The canvas lives as long as the widget does.
+    unsafe {
+        overlay.set_data("table-canvas", canvas.clone());
+    }
+    overlay.upcast()
+}
+
+impl TableCanvas {
+    fn content_size(&self) -> (f64, f64) {
+        let state = self.state.borrow();
+        (state.layout.content_width() + state.right_margin, state.layout.content_height())
+    }
+
+    /// Gives the scroller the size of the whole grid and redraws.
+    fn update_extent(&self) {
+        let (width, height) = self.content_size();
+        self.spacer.set_content_width(width.ceil().min(f64::from(i32::MAX)) as i32);
+        self.spacer.set_content_height(height.ceil().min(f64::from(i32::MAX)) as i32);
+        self.paint.queue_draw();
+    }
+
+    fn view_rect(&self) -> (f64, f64, f64, f64) {
+        let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+        (h.value(), v.value(), h.value() + h.page_size(), v.value() + v.page_size())
+    }
+
+    fn draw(&self, cr: &gtk::cairo::Context) {
+        let state = self.state.borrow();
+        let background = self.style.background;
+        cr.set_source_rgba(background.0, background.1, background.2, background.3);
+        let _ = cr.paint();
+        // Gray smoothing keeps text free of color fringes at every zoom.
+        if let Ok(mut options) = gtk::cairo::FontOptions::new() {
+            options.set_antialias(gtk::cairo::Antialias::Gray);
+            cr.set_font_options(&options);
+        }
+        let view = self.view_rect();
+        cr.translate(-view.0, -view.1);
+        GridPainter {
+            layout: &state.layout,
+            result: &self.result,
+            null_display: self.null_display,
+            selection: &state.selection,
+            style: &self.style,
+            freeze_header: state.freeze_header,
+        }
+        .draw(cr, view);
+    }
+
+    // ---- zoom ----
+
+    /// Where zooming should stay put: the pointer, or the middle of the view.
+    fn pointer_anchor(&self) -> Option<(f64, f64)> {
+        let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+        let (x, y) = self.state.borrow().pointer;
+        let inside = x >= 0.0 && y >= 0.0 && x <= h.page_size() && y <= v.page_size();
+        inside.then_some((x, y))
+    }
+
+    fn zoom_by(self: &Rc<Self>, factor: f64, anchor: Option<(f64, f64)>) {
+        let zoom = self.state.borrow().layout.zoom() * factor;
+        self.set_zoom(zoom, anchor, true);
+    }
+
+    /// Sets the zoom, keeping the point under `anchor` (in viewport pixels) where it is.
+    fn set_zoom(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>, report: bool) {
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let old = self.state.borrow().layout.zoom();
+        if (zoom - old).abs() < 1e-9 {
+            return;
+        }
+        let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+        let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
+        let ratio = zoom / old;
+        // Every size scales with the zoom, so a point of the grid moves by exactly the ratio.
+        let target_x = ((h.value() + anchor_x) * ratio - anchor_x).max(0.0);
+        let target_y = ((v.value() + anchor_y) * ratio - anchor_y).max(0.0);
+        self.state.borrow_mut().layout.set_zoom(zoom);
+        self.update_extent();
+        let canvas = self.clone();
+        glib::idle_add_local_once(move || {
+            canvas.scroller.hadjustment().set_value(target_x);
+            canvas.scroller.vadjustment().set_value(target_y);
+            canvas.paint.queue_draw();
+        });
+        if report {
+            let reporter = ZOOM_REPORTER.with(|slot| slot.borrow().clone());
+            if let Some(reporter) = reporter {
+                reporter((zoom * 100.0 * 100.0).round() / 100.0);
+            }
+        }
+    }
+
+    fn install_pinch(self: &Rc<Self>, overlay: &gtk::Overlay) {
+        let pinch = gtk::GestureZoom::new();
+        pinch.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let start = Rc::new(Cell::new(1.0_f64));
+        {
+            let canvas = self.clone();
+            let start = start.clone();
+            pinch.connect_begin(move |_, _| start.set(canvas.state.borrow().layout.zoom()));
+        }
+        {
+            let canvas = self.clone();
+            pinch.connect_scale_changed(move |gesture, scale| {
+                let anchor = gesture.bounding_box_center();
+                canvas.set_zoom(start.get() * scale, anchor, true);
+            });
+        }
+        overlay.add_controller(pinch);
+    }
+
+    // ---- keyboard ----
+
+    fn install_keyboard_input(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let canvas = self.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            use gtk::gdk::Key;
+            let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            match key {
+                Key::c | Key::C if control => {
+                    let text = selection_to_clipboard_text(&canvas.result, &canvas.state.borrow().selection);
+                    if let Some(text) = text {
+                        canvas.spacer.display().clipboard().set_text(&text);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                }
+                Key::plus | Key::equal | Key::KP_Add => {
+                    canvas.zoom_by(KEY_ZOOM_STEP, canvas.pointer_anchor());
+                    glib::Propagation::Stop
+                }
+                Key::minus | Key::KP_Subtract | Key::underscore => {
+                    canvas.zoom_by(1.0 / KEY_ZOOM_STEP, canvas.pointer_anchor());
+                    glib::Propagation::Stop
+                }
+                Key::_0 | Key::KP_0 => {
+                    canvas.set_zoom(1.0, canvas.pointer_anchor(), true);
+                    glib::Propagation::Stop
+                }
+                Key::Escape => {
+                    // Escape cancels a resize that is under way.
+                    if canvas.cancel_resize() {
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.spacer.add_controller(keys);
+    }
+
+    // ---- pointer ----
+
+    fn install_pointer_input(self: &Rc<Self>) {
+        // Hovering: remember the pointer for zooming, and show what can be grabbed.
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let canvas = self.clone();
+            motion.connect_motion(move |_, x, y| canvas.on_motion(x, y));
+        }
+        self.spacer.add_controller(motion);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_PRIMARY);
+        {
+            let canvas = self.clone();
+            click.connect_pressed(move |gesture, presses, x, y| {
+                let _ = canvas.spacer.grab_focus();
+                let hit = canvas.hit(x, y);
+                if matches!(hit, GridHit::ColumnEdge { .. } | GridHit::RowEdge { .. }) {
+                    // A double click on an edge sizes the column or row back to its default.
+                    if presses >= 2 {
+                        canvas.reset_size(hit);
+                    }
+                    return;
+                }
+                canvas.on_press(hit, gesture.current_event_state());
+            });
+        }
+        self.spacer.add_controller(click);
+
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(gtk::gdk::BUTTON_PRIMARY);
+        {
+            let canvas = self.clone();
+            drag.connect_drag_begin(move |_, x, y| canvas.begin_resize(canvas.hit(x, y)));
+        }
+        {
+            let canvas = self.clone();
+            drag.connect_drag_update(move |_, dx, dy| canvas.update_resize(dx, dy));
+        }
+        {
+            let canvas = self.clone();
+            drag.connect_drag_end(move |_, _, _| canvas.finish_resize());
+        }
+        self.spacer.add_controller(drag);
+    }
+
+    fn hit(&self, x: f64, y: f64) -> GridHit {
+        let state = self.state.borrow();
+        state.layout.hit_test(x, y, &state.selection)
+    }
+
+    fn on_motion(&self, x: f64, y: f64) {
+        let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+        self.state.borrow_mut().pointer = (x - h.value(), y - v.value());
+        if self.state.borrow().resize.is_some() {
+            return;
+        }
+        let name = match self.hit(x, y) {
+            GridHit::ColumnEdge { .. } => Some("col-resize"),
+            GridHit::RowEdge { .. } => Some("row-resize"),
+            GridHit::Corner | GridHit::ColumnStrip(_) | GridHit::HeaderCell(_) | GridHit::RowSelector(_) => Some("pointer"),
+            _ => None,
+        };
+        self.spacer.set_cursor_from_name(name);
+    }
+
+    /// Applies a click on a part of the grid to the selection and tells the application.
+    fn on_press(&self, hit: GridHit, modifiers: gtk::gdk::ModifierType) {
+        let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+            TableSelectionMode::Extend
+        } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            TableSelectionMode::Toggle
+        } else {
+            TableSelectionMode::Replace
+        };
+        let mut state = self.state.borrow_mut();
+        let next = match hit {
+            GridHit::Corner => {
+                let next = next_select_all_target(&state.selection);
+                state.anchor = Some(if matches!(next, ReportSelection::AllWithHeaders) {
+                    ReportSelection::AllWithHeaders
+                } else {
+                    ReportSelection::All
+                });
+                vec![next]
+            }
+            GridHit::ColumnStrip(column) => {
+                let target = ReportSelection::Column { column };
+                if matches!(mode, TableSelectionMode::Replace) {
+                    state.anchor = Some(target);
+                    next_column_gutter_selection(&state.selection, column)
+                } else {
+                    self.apply(&mut state, target, mode)
+                }
+            }
+            GridHit::HeaderCell(column) => self.apply(&mut state, ReportSelection::HeaderCell { row: 0, column }, mode),
+            GridHit::RowSelector(row) => self.apply(&mut state, ReportSelection::Row { row }, mode),
+            GridHit::DataCell { row, column } => self.apply(&mut state, ReportSelection::DataCell { row, column }, mode),
+            _ => return,
+        };
+        state.selection = next.clone();
+        drop(state);
+        self.paint.queue_draw();
+        self.input_sender.emit(WorkspaceInput::SelectReportElements(next));
+    }
+
+    fn apply(&self, state: &mut CanvasState, target: ReportSelection, mode: TableSelectionMode) -> Vec<ReportSelection> {
+        let next = apply_table_selection(&state.selection, state.anchor.as_ref(), target.clone(), mode);
+        if !matches!(mode, TableSelectionMode::Extend) {
+            state.anchor = Some(target);
+        }
+        next
+    }
+
+    // ---- resizing ----
+
+    fn begin_resize(&self, hit: GridHit) {
+        let mut state = self.state.borrow_mut();
+        let drag = match hit {
+            GridHit::ColumnEdge { column, left_side } => ResizeDrag {
+                kind: ResizeKind::Column { index: column, left_side },
+                start_size: state.layout.base_column_width(column),
+            },
+            GridHit::RowEdge { row, top_side } => ResizeDrag {
+                kind: ResizeKind::Row { index: row, top_side },
+                start_size: state.layout.row_height(row) / state.layout.zoom(),
+            },
+            _ => {
+                state.resize = None;
+                return;
+            }
+        };
+        state.resize = Some(drag);
+    }
+
+    fn update_resize(&self, dx: f64, dy: f64) {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(drag) = state.resize else { return };
+            let zoom = state.layout.zoom();
+            match drag.kind {
+                ResizeKind::Column { index, left_side } => {
+                    let delta = if left_side { -dx } else { dx } / zoom;
+                    state.layout.set_base_column_width(index, drag.start_size + delta);
+                }
+                ResizeKind::Row { index, top_side } => {
+                    let delta = if top_side { -dy } else { dy } / zoom;
+                    state.layout.set_base_row_height(index, drag.start_size + delta);
+                }
+            }
+        }
+        self.update_extent();
+    }
+
+    fn finish_resize(&self) {
+        let finished = self.state.borrow_mut().resize.take().is_some();
+        if finished {
+            self.remember_sizes();
+        }
+    }
+
+    /// Puts back the size a resize started from; returns whether one was under way.
+    fn cancel_resize(&self) -> bool {
+        let Some(drag) = self.state.borrow_mut().resize.take() else { return false };
+        {
+            let mut state = self.state.borrow_mut();
+            match drag.kind {
+                ResizeKind::Column { index, .. } => state.layout.set_base_column_width(index, drag.start_size),
+                ResizeKind::Row { index, .. } => state.layout.set_base_row_height(index, drag.start_size),
+            }
+        }
+        self.update_extent();
+        true
+    }
+
+    /// Returns a column to the width that fits its content, or a row to the standard height.
+    fn reset_size(&self, hit: GridHit) {
+        {
+            let mut state = self.state.borrow_mut();
+            match hit {
+                GridHit::ColumnEdge { column, .. } => {
+                    let fit = state.fit_widths.get(column).copied().unwrap_or(0.0);
+                    state.layout.set_base_column_width(column, fit);
+                }
+                GridHit::RowEdge { row, .. } => state.layout.clear_row_height(row),
+                _ => return,
+            }
+        }
+        self.update_extent();
+        self.remember_sizes();
+    }
+
+    fn remember_sizes(&self) {
+        let state = self.state.borrow();
+        let sizes = (state.layout.base_column_widths().to_vec(), state.layout.row_height_overrides().clone());
+        drop(state);
+        SIZES.with(|memory| {
+            memory.borrow_mut().insert(self.size_key, sizes);
+        });
+    }
+}

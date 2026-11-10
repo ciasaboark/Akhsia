@@ -11,7 +11,7 @@ use relm4::prelude::*;
 mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
-mod table;
+pub(crate) mod table;
 
 use self::query_execution_card::build_query_execution_card;
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -557,6 +557,13 @@ impl WorkspaceHostComponent {
                 .remove_css_class("workspace-unsafe-report");
         }
 
+        // Zoom changes the table views in place, so it never needs a rebuild.
+        let zoom_percent = active_report.normalized_runtime_zoom_percent();
+        if self.rendered_report_id == Some(active_report.id) && self.rendered_zoom_percent != Some(zoom_percent) {
+            table::apply_zoom_percent(zoom_percent);
+            self.rendered_zoom_percent = Some(zoom_percent);
+        }
+
         if !self.should_rebuild_active_report_view(active_report) {
             self.update_rendered_active_query_tab(active_report.active_query_index);
             return;
@@ -624,10 +631,6 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_report_layout != Some(active_report.report.layout) {
-            return true;
-        }
-
-        if self.rendered_zoom_percent != Some(active_report.normalized_runtime_zoom_percent()) {
             return true;
         }
 

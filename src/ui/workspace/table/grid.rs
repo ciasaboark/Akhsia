@@ -158,6 +158,11 @@ impl GridLayout {
         }
     }
 
+    /// Returns a row to the standard height.
+    pub(super) fn clear_row_height(&mut self, row: usize) {
+        self.row_heights.remove(&row);
+    }
+
     /// Sets the height of a row, given at 100% zoom.
     pub(super) fn set_base_row_height(&mut self, row: usize, height: f64) {
         if row < self.row_count {

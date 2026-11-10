@@ -19,10 +19,12 @@ use crate::state::{
     selection_to_clipboard_text,
 };
 
+mod canvas_view;
 mod grid;
 mod minimap;
 mod query_tabs;
 
+pub(crate) use canvas_view::{apply_zoom_percent, set_zoom_reporter, zoom_with_wheel};
 pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
@@ -83,8 +85,35 @@ struct TableCellBinding {
     role: TableCellRole,
 }
 
-/// Builds the digital-first table renderer for one structured query result.
+/// Builds the table view for one structured query result.
 pub(super) fn build_result_widget(
+    query_result: &QueryResult,
+    zoom_percent: f64,
+    null_display: NullDisplayMode,
+    header_style: &TableTextStylePreference,
+    body_style: &TableTextStylePreference,
+    show_minimap: bool,
+    minimap_mode: TableMinimapMode,
+    minimap_show_diff: bool,
+    minimap_diff_sensitivity: f64,
+    selected_elements: &[ReportSelection],
+    input_sender: relm4::Sender<WorkspaceInput>,
+) -> gtk::Widget {
+    // The old widget based table stays reachable while the new view is being finished.
+    if std::env::var_os("AKHSIA_NATIVE_TABLE").is_some() {
+        return build_native_result_widget(
+            query_result, zoom_percent, null_display, header_style, body_style, show_minimap, minimap_mode,
+            minimap_show_diff, minimap_diff_sensitivity, selected_elements, input_sender,
+        );
+    }
+    canvas_view::build(
+        query_result, zoom_percent, null_display, header_style, body_style, show_minimap, minimap_mode,
+        minimap_show_diff, minimap_diff_sensitivity, selected_elements, input_sender,
+    )
+}
+
+/// Builds the widget based table renderer for one structured query result.
+fn build_native_result_widget(
     query_result: &QueryResult,
     zoom_percent: f64,
     null_display: NullDisplayMode,
