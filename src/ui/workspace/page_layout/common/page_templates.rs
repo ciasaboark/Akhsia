@@ -14,8 +14,10 @@ use crate::ui::workspace::page_layout::common::layout_adapter::{
     page_size_points, recompute_page_count_for_page_set,
 };
 
-/// Margin used by every template in points.
-const TEMPLATE_MARGIN_POINTS: f64 = 36.0;
+/// Margin of the US size templates: one inch.
+const US_TEMPLATE_MARGIN_POINTS: f64 = 72.0;
+/// Margin of the A4 template: 2.5 centimeters.
+const A4_TEMPLATE_MARGIN_POINTS: f64 = 2.5 / 2.54 * 72.0;
 
 /// A ready-made page layout the user can start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,14 @@ impl PageTemplateV1 {
         }
     }
 
+    /// Margin on every side of the page, in points.
+    pub(crate) fn margin_points(self) -> f64 {
+        match self {
+            Self::LetterPortrait | Self::TabloidLandscape => US_TEMPLATE_MARGIN_POINTS,
+            Self::A4Portrait => A4_TEMPLATE_MARGIN_POINTS,
+        }
+    }
+
     /// Page setup used by this template.
     pub(crate) fn setup(self) -> PageSetupV1 {
         let (paper_size, orientation, unit_system) = match self {
@@ -77,7 +87,7 @@ impl PageTemplateV1 {
             paper_size,
             unit_system,
             orientation,
-            margins: InsetsV1::all(LengthV1::points(TEMPLATE_MARGIN_POINTS)),
+            margins: InsetsV1::all(LengthV1::points(self.margin_points())),
             background_color: None,
         }
     }
@@ -155,38 +165,54 @@ pub(crate) fn build_new_page_set(
     page_set
 }
 
-/// Positions the default objects for the page size and adds a page-number footer.
+/// Positions the default objects inside the page margins and adds a page-number footer.
+///
+/// The title, date, divider and table are laid out from the top margin downward, and the page
+/// number footer sits on the bottom margin, so nothing reaches into the margins.
 fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_height: f64) {
-    let margin = TEMPLATE_MARGIN_POINTS;
-    let content_width = (page_width - margin * 2.0).max(72.0);
+    let margins = &page_set.setup.margins;
+    let (left, right, top, bottom) = (
+        crate::state::length_to_points(margins.left),
+        crate::state::length_to_points(margins.right),
+        crate::state::length_to_points(margins.top),
+        crate::state::length_to_points(margins.bottom),
+    );
+    let content_width = (page_width - left - right).max(72.0);
     let footer_height = 18.0;
-    let table_top = 84.0;
-    let table_height = (page_height - table_top - margin - footer_height - 6.0).max(72.0);
+    // Offsets below the top margin: the title, the rule under it, and the table under that.
+    let title_top = top;
+    let divider_top = top + 48.0;
+    let table_top = top + 60.0;
+    let footer_top = page_height - bottom - footer_height;
+    let table_height = (footer_top - 6.0 - table_top).max(72.0);
     let pt = LengthV1::points;
 
     let mut objects = Vec::new();
     for object in std::mem::take(&mut page_set.objects) {
         let rect = if object.id.starts_with("report-title") {
-            RectV1::new(pt(margin), pt(24.0), pt(content_width * 0.66), pt(36.0))
+            RectV1::new(pt(left), pt(title_top), pt(content_width * 0.66), pt(36.0))
         } else if object.id.starts_with("generated-date") {
             RectV1::new(
-                pt(margin + content_width * 0.66),
-                pt(24.0),
+                pt(left + content_width * 0.66),
+                pt(title_top),
                 pt(content_width * 0.34),
                 pt(24.0),
             )
         } else if object.id.starts_with("header-divider") {
-            RectV1::new(pt(margin), pt(72.0), pt(content_width), pt(1.0))
+            RectV1::new(pt(left), pt(divider_top), pt(content_width), pt(1.0))
         } else if object.id.starts_with("query-table") {
-            RectV1::new(pt(margin), pt(table_top), pt(content_width), pt(table_height))
+            RectV1::new(pt(left), pt(table_top), pt(content_width), pt(table_height))
         } else {
             objects.push(object);
             continue;
         };
         let mut kind = object.kind.clone();
         if let PageObjectKindV1::Line(line) = &mut kind {
-            line.start.x = pt(margin);
-            line.end.x = pt(margin + content_width);
+            line.start.x = pt(left);
+            line.end.x = pt(left + content_width);
+            // A divider is a horizontal rule, so both ends sit at the rule's height.
+            line.start.y = pt(divider_top);
+            line.end.y = pt(divider_top);
         }
         let mut moved = PageObjectV1::new(object.id.clone(), object.page_id.clone(), rect, kind);
         moved.z_index = object.z_index;
@@ -206,12 +232,7 @@ fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_
     let mut footer_object = PageObjectV1::new(
         format!("page-number-{}", page_set.page_id),
         page_set.page_id.clone(),
-        RectV1::new(
-            pt(margin),
-            pt(page_height - margin - footer_height),
-            pt(content_width),
-            pt(footer_height),
-        ),
+        RectV1::new(pt(left), pt(footer_top), pt(content_width), pt(footer_height)),
         PageObjectKindV1::TextFrame(footer),
     );
     footer_object.z_index = 5;
@@ -257,15 +278,28 @@ mod tests {
             assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::QueryTable(_))));
             assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::TextFrame(_))));
             let (width, height) = page_size_points(&page_set.setup, &page_set.page);
+            let margin = template.margin_points();
             for object in &page_set.objects {
                 let rect = object.top_left_rect();
                 let right = crate::state::length_to_points(rect.x)
                     + crate::state::length_to_points(rect.width);
                 let bottom = crate::state::length_to_points(rect.y)
                     + crate::state::length_to_points(rect.height);
-                assert!(right <= width + 0.5, "{} overflows width", object.id);
-                assert!(bottom <= height + 0.5, "{} overflows height", object.id);
+                assert!(right <= width - margin + 0.5, "{} reaches into the right margin", object.id);
+                assert!(bottom <= height - margin + 0.5, "{} reaches into the bottom margin", object.id);
+                assert!(crate::state::length_to_points(rect.x) >= margin - 0.5, "{} reaches into the left margin", object.id);
+                assert!(crate::state::length_to_points(rect.y) >= margin - 0.5, "{} reaches into the top margin", object.id);
             }
         }
+    }
+
+    /// Confirms the margins are one inch for the US templates and 2.5 centimeters for A4.
+    #[test]
+    fn template_margins_follow_the_paper_standard() {
+        assert_eq!(PageTemplateV1::LetterPortrait.margin_points(), 72.0);
+        assert_eq!(PageTemplateV1::TabloidLandscape.margin_points(), 72.0);
+        assert!((PageTemplateV1::A4Portrait.margin_points() - 70.866).abs() < 0.01);
+        let margins = PageTemplateV1::A4Portrait.setup().margins;
+        assert!((crate::state::length_to_points(margins.left) - 70.866).abs() < 0.01);
     }
 }
