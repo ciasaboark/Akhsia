@@ -252,11 +252,8 @@ pub(super) fn build(
     spacer.set_vexpand(true);
     scroller.set_child(Some(&spacer));
 
-    let right_margin = if show_minimap {
-        f64::from(super::minimap::MINIMAP_WIDTH_PX + super::minimap::MINIMAP_SCROLLBAR_MARGIN_PX)
-    } else {
-        0.0
-    };
+    // The minimap has a panel of its own beside the table, so the table needs no room for it.
+    let right_margin = 0.0;
     let base_font = scroller
         .pango_context()
         .font_description()
@@ -342,6 +339,10 @@ pub(super) fn build(
     overlay.set_child(Some(&paint));
     overlay.add_overlay(&scroller);
     canvas.install_pinch(&overlay);
+    let panel = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    panel.set_hexpand(true);
+    panel.set_vexpand(true);
+    panel.append(&overlay);
     if show_minimap {
         let tiles = Rc::new(super::minimap::table_tiles(
             query_result,
@@ -356,13 +357,15 @@ pub(super) fn build(
             minimap_diff_sensitivity,
             tiles,
         );
-        overlay.add_overlay(&minimap);
+        // Clear of the table's scrollbar already, because it sits beside the table's panel.
+        minimap.set_margin_end(0);
+        panel.append(&minimap);
     }
     // The canvas lives as long as the widget does.
     unsafe {
-        overlay.set_data("table-canvas", canvas.clone());
+        panel.set_data("table-canvas", canvas.clone());
     }
-    overlay.upcast()
+    panel.upcast()
 }
 
 impl TableCanvas {
