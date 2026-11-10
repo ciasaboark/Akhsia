@@ -190,6 +190,14 @@ pub(super) fn build(
         .font_description()
         .unwrap_or_else(gtk::pango::FontDescription::new);
     let dark = relm4::adw::StyleManager::default().is_dark();
+    {
+        let paint = paint.downgrade();
+        relm4::adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(paint) = paint.upgrade() {
+                paint.queue_draw();
+            }
+        });
+    }
     let foreground = {
         let color = paint.color();
         (f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()), f64::from(color.alpha()))
@@ -306,7 +314,16 @@ impl TableCanvas {
 
     fn draw(&self, cr: &gtk::cairo::Context) {
         let state = self.state.borrow();
-        let background = self.style.background;
+        // Colors follow the theme at every paint, so a theme switch shows without a rebuild.
+        let mut style = self.style.clone();
+        if relm4::adw::StyleManager::default().is_dark() {
+            style.foreground = (0.93, 0.93, 0.94, 1.0);
+            style.background = (0.14, 0.14, 0.15, 1.0);
+        } else {
+            style.foreground = (0.12, 0.13, 0.14, 1.0);
+            style.background = (1.0, 1.0, 1.0, 1.0);
+        }
+        let background = style.background;
         cr.set_source_rgba(background.0, background.1, background.2, background.3);
         let _ = cr.paint();
         // Gray smoothing keeps text free of color fringes at every zoom.
@@ -324,7 +341,7 @@ impl TableCanvas {
             result: &self.result,
             null_display: self.null_display,
             selection: &state.selection,
-            style: &self.style,
+            style: &style,
             freeze_header: state.freeze_header,
         }
         .draw(cr, view);

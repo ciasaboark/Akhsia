@@ -340,6 +340,7 @@ fn row_has_selection(selection: &[ReportSelection], row: usize) -> bool {
 }
 
 /// Colors and fonts the grid is drawn with.
+#[derive(Clone)]
 pub(super) struct GridStyle {
     pub(super) foreground: (f64, f64, f64, f64),
     pub(super) background: (f64, f64, f64, f64),
