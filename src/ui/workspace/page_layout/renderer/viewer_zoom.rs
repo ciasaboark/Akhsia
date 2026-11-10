@@ -157,7 +157,7 @@ mod tests {
             objects: Vec::new(),
             report_file_path: None,
             query_result_column_names: Vec::new(),
-            query_result_column_names_by_query_name: std::collections::HashMap::new(),
+            query_result_column_names_by_query_id: std::collections::HashMap::new(),
             query_result: None,
             assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
             attachments: Rc::new(RefCell::new(crate::state::ReportAttachmentsV1::default())),

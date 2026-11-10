@@ -2714,7 +2714,9 @@ impl AppModel {
                         new_queries.iter().map(|q| q.name.clone()).collect();
                     let query_uuids: Vec<uuid::Uuid> =
                         new_queries.iter().map(|query| query.query_uuid).collect();
-                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
+                    let query_ids: Vec<String> =
+                        query_uuids.iter().map(|uuid| layout_adapter::query_key(*uuid)).collect();
+                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_ids, &[]);
                     layout_adapter::page_sets_from_layout(
                         layout,
                         &query_names,
@@ -2732,8 +2734,6 @@ impl AppModel {
         // Reconcile page sets with the query diff
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            old_queries,
-            new_queries,
             diff,
             assets,
             attachments,

@@ -242,7 +242,7 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -290,7 +290,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,

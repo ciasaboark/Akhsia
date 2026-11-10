@@ -21,7 +21,7 @@ pub(crate) struct PageRenderPlanV1 {
     /// Report file path used to resolve relative linked images.
     pub(crate) report_file_path: Option<PathBuf>,
     /// Live query results keyed by query name for query-table body rendering.
-    pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    pub(crate) query_results_by_query_id: HashMap<String, QueryResult>,
     /// Derived pages in the same order the report should render or print.
     pub(crate) pages: Vec<PageRenderPageV1>,
 }
@@ -226,7 +226,7 @@ pub(crate) fn derive_page_render_plan(
     } else {
         query_names.to_vec()
     };
-    let query_results_by_query_name = query_names
+    let query_results_by_query_id = query_names
         .iter()
         .enumerate()
         .filter_map(|(index, query_name)| {
@@ -249,7 +249,7 @@ pub(crate) fn derive_page_render_plan(
                 .objects
                 .iter()
                 .filter(|object| object.page_id == page.id && object.visible)
-                .map(|object| render_widget_from_object(object, &query_results_by_query_name))
+                .map(|object| render_widget_from_object(object, &query_results_by_query_id))
                 .collect::<Vec<_>>();
             let page_count = widgets
                 .iter()
@@ -346,7 +346,7 @@ pub(crate) fn derive_page_render_plan(
         assets: assets.clone(),
         attachments: attachments.clone(),
         report_file_path: report_file_path.map(PathBuf::from),
-        query_results_by_query_name,
+        query_results_by_query_id,
         pages,
     })
 }
@@ -516,16 +516,15 @@ pub fn page_render_widget_slice_context_for_widget(
     // For query-table widgets, resolve column and row slice indexes
     // Find the query result for this widget
     let query_name = match &widget.source {
-        PageObjectKindV1::QueryTable(qt) => qt.query_name.clone(),
+        PageObjectKindV1::QueryTable(qt) => qt.query_key(),
         _ => return Err(PageRenderError::new("Widget is not a query table")),
     };
 
-    let query_result = plan
-        .query_results_by_query_name
-        .get(&query_name)
-        .ok_or_else(|| {
-            PageRenderError::new(format!("Query result not found for '{}'", query_name))
-        })?;
+    // A table with no query, or whose query is gone, has no data and shows only its frame.
+    let Some(query_result) = plan.query_results_by_query_id.get(&query_name) else {
+        let target = PageRenderTargetV1::new(page.page_id.clone(), page.page_index, 0);
+        return Ok(PageRenderWidgetSliceContextV1::new(target, widget.object_id.clone(), 0, 1, 0, 1));
+    };
 
     // Get the table columns from the widget's source
     let table_columns = match &widget.source {
@@ -610,13 +609,13 @@ fn fallback_page_label(report_title: &str, page_index: usize) -> String {
 /// Builds one derived widget record from one saved page object.
 fn render_widget_from_object(
     object: &PageObjectV1,
-    query_results_by_query_name: &HashMap<String, QueryResult>,
+    query_results_by_query_id: &HashMap<String, QueryResult>,
 ) -> PageRenderWidgetV1 {
     let page_count = match &object.kind {
         PageObjectKindV1::QueryTable(table) => crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count_fit(
             &table.table.columns,
-            query_results_by_query_name
-                .get(&table.query_name)
+            query_results_by_query_id
+                .get(&table.query_key())
                 .map(|result| result.rows.as_slice())
                 .unwrap_or_default(),
             length_to_points(object.top_left_rect().width),
@@ -893,7 +892,7 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -922,7 +921,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
 number_label:  String::new(),
@@ -963,7 +962,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1005,7 +1004,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1037,7 +1036,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1110,8 +1109,7 @@ page_set_name: String::new(),
                 LengthV1::points(100.0),
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         ));
@@ -1138,7 +1136,7 @@ page_set_name: String::new(),
                 .collect(),
             row_count: 4,
         };
-        let query_names = vec![String::from("Query 1")];
+        let query_names = vec![String::from("2d0040ad-214e-54bf-88ef-80c9f0c84ebd")];
         let query_results = [Some(&query_result)];
         let attachments = crate::state::ReportAttachmentsV1::default();
         let plan = derive_page_render_plan(
@@ -1172,7 +1170,10 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: std::collections::HashMap::from([(
+                "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
+                crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: 0 },
+            )]),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1194,8 +1195,7 @@ page_set_name: String::new(),
                     ),
                     editable: true,
                     source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                        query_name: "Query 1".to_string(),
-                        query_uuid: None,
+                        query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                         table: crate::state::QueryTableObjectV1::new(),
                     }),
                     page_count: 2,
@@ -1218,7 +1218,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1267,7 +1267,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1299,7 +1299,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1344,7 +1344,7 @@ page_set_name: String::new(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1394,7 +1394,7 @@ mod row_numbering_tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: rows
                 .iter()
                 .enumerate()
@@ -1444,8 +1444,7 @@ mod row_numbering_tests {
                 LengthV1::points(100.0),
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         ));
@@ -1464,7 +1463,7 @@ mod row_numbering_tests {
         };
         let plan = derive_page_render_plan(
             "Wide",
-            &["Query 1".to_string()],
+            &["2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string()],
             &layout,
             &Default::default(),
             &Default::default(),

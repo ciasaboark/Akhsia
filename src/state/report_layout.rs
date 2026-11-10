@@ -794,9 +794,12 @@ pub(crate) struct PageDefinitionV1 {
     /// Page setup for this page set; older files fall back to the layout-wide setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) setup: Option<PageSetupV1>,
-    /// Name of the report query this page set renders; older files bind by position.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) query_name: Option<String>,
+    /// UUID of the report query this page set renders, stored under the historical `query_name` key.
+    ///
+    /// The value is only ever looked up as a UUID; a value that is not the UUID of a current query
+    /// (such as a query name written by an older version) leaves the page set unbound.
+    #[serde(default, rename = "query_name", skip_serializing_if = "Option::is_none")]
+    pub(crate) query_id: Option<String>,
     /// Stable ID for references to this page definition.
     pub(crate) id: String,
     /// User-visible page definition name.
@@ -811,7 +814,7 @@ impl Default for PageDefinitionV1 {
     fn default() -> Self {
         Self {
             setup: None,
-            query_name: None,
+            query_id: None,
             id: String::new(),
             name: String::new(),
             width: 612.0,
@@ -827,7 +830,7 @@ impl PageDefinitionV1 {
     pub(crate) fn new_default(id: String, name: String) -> Self {
         Self {
             setup: None,
-            query_name: None,
+            query_id: None,
             id,
             name,
             width: 612.0,
@@ -1700,14 +1703,41 @@ impl LineObjectV1 {
     }
 }
 
-/// Payload for a query table frame that binds it to a report query name.
+/// Reads a stored query reference as a UUID; anything that is not one refers to no query.
+pub(crate) fn parse_query_id(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value.trim()).ok()
+}
+
+impl PageDefinitionV1 {
+    /// Returns the UUID of the query this page set renders, if the stored value is one.
+    pub(crate) fn query_uuid(&self) -> Option<Uuid> {
+        self.query_id.as_deref().and_then(parse_query_id)
+    }
+}
+
+impl QueryTableFrameObjectV1 {
+    /// Returns the UUID of the query this table renders, if the stored value is one.
+    pub(crate) fn query_uuid(&self) -> Option<Uuid> {
+        parse_query_id(&self.query_id)
+    }
+
+    /// Returns the key this table's data is stored under in render plans: the UUID as text.
+    ///
+    /// Empty when the stored value is not a UUID, which no query data is stored under.
+    pub(crate) fn query_key(&self) -> String {
+        self.query_uuid().map(|uuid| uuid.to_string()).unwrap_or_default()
+    }
+}
+
+/// Payload for a query table frame that binds it to a report query by UUID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableFrameObjectV1 {
-    /// Name of the report query to render.
-    pub(crate) query_name: String,
-    /// Stable UUID for the report query when one is available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) query_uuid: Option<Uuid>,
+    /// UUID of the report query to render, stored under the historical `query_name` key.
+    ///
+    /// The value is only ever looked up as a UUID; a value that is not the UUID of a current query
+    /// (such as a query name written by an older version) leaves the table without data.
+    #[serde(rename = "query_name")]
+    pub(crate) query_id: String,
     /// Table layout and column definitions.
     pub(crate) table: QueryTableObjectV1,
 }

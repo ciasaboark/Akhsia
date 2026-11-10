@@ -544,8 +544,13 @@ fn draw_query_table(
     widget: &PageRenderWidgetV1,
     table: &QueryTableFrameObjectV1,
     query_result: Option<&QueryResult>,
+    unassigned: Option<Option<&str>>,
 ) {
     let rect = rect_points(&widget.bounds);
+    if let Some(placeholder) = unassigned {
+        draw_unassigned_query_table(cr, context, rect, table, placeholder);
+        return;
+    }
     let columns = &table.table.columns;
     let fit = crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table);
     let usable_width = (rect.width - fit.fixed).max(1.0);
@@ -795,6 +800,43 @@ pub(crate) fn max_header_height(table_height: f64) -> f64 {
         .max(MIN_HEADER_HEIGHT_POINTS)
 }
 
+/// Draws a query table that has no query: its background and outer border, and in the editor a
+/// centred note.
+fn draw_unassigned_query_table(
+    cr: &cairo::Context,
+    context: &pango::Context,
+    rect: PointRect,
+    table: &QueryTableFrameObjectV1,
+    placeholder: Option<&str>,
+) {
+    let _ = cr.save();
+    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    cr.clip();
+    fill_rect(cr, rect, table.table.background_color.as_deref());
+    if let Some(stroke) = &table.table.borders.outer {
+        let _ = cr.save();
+        if apply_stroke(cr, stroke) {
+            cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+            let _ = cr.stroke();
+        }
+        let _ = cr.restore();
+    }
+    if let Some(text) = placeholder {
+        draw_text_in_rect(
+            cr,
+            context,
+            text,
+            &TextStyleV1 {
+                alignment: TextAlignmentV1::Center,
+                color: "#888888".to_string(),
+                ..TextStyleV1::default()
+            },
+            PointRect { y: rect.y + (rect.height / 2.0 - 8.0).max(0.0), height: 16.0_f64.min(rect.height), ..rect },
+        );
+    }
+    let _ = cr.restore();
+}
+
 /// Draws one horizontal slice of a query table for the page editor canvas.
 ///
 /// The editor uses the same drawing code as the preview, PDF, and print output
@@ -804,6 +846,7 @@ pub(crate) fn draw_query_table_for_editor(
     object: &crate::state::PageObjectV1,
     table: &QueryTableFrameObjectV1,
     query_result: Option<&QueryResult>,
+    unassigned: bool,
     page_index: usize,
     page_count: usize,
 ) {
@@ -818,7 +861,14 @@ pub(crate) fn draw_query_table_for_editor(
         page_index,
     };
     let context = text_context(cr);
-    draw_query_table(cr, &context, &widget, table, query_result);
+    draw_query_table(
+        cr,
+        &context,
+        &widget,
+        table,
+        query_result,
+        unassigned.then_some(Some("No query assigned")),
+    );
 }
 
 /// Draws a horizontal rule between two x positions.
@@ -951,7 +1001,8 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     &context,
                     widget,
                     table,
-                    plan.query_results_by_query_name.get(&table.query_name),
+                    plan.query_results_by_query_id.get(&table.query_key()),
+                    table.query_uuid().is_none().then_some(None),
                 );
             }
             _ => draw_placeholder(cr, &context, rect_points(&widget.bounds), "Widget"),
@@ -1169,7 +1220,7 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: Vec::new(),
         };
 

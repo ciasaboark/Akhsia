@@ -110,7 +110,7 @@ pub(crate) fn build_widget_tree_sidebar(
     _report_title: &str,
     objects: &[PageObjectV1],
     query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
     selection_state: Rc<RefCell<SelectionState>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
@@ -140,7 +140,7 @@ pub(crate) fn build_widget_tree_sidebar(
     let nodes = build_widget_tree_nodes(
         objects,
         query_result_column_names,
-        query_result_column_names_by_query_name,
+        query_result_column_names_by_query_id,
         &expanded_widget_ids.borrow(),
     );
     let flattened_targets = flatten_tree_targets(&nodes);
@@ -282,7 +282,7 @@ fn build_widget_creation_popover(
 pub(crate) fn build_widget_tree_nodes(
     objects: &[PageObjectV1],
     query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
 ) -> Vec<SelectableNodeV1> {
     let mut widgets = objects.to_vec();
@@ -294,7 +294,7 @@ pub(crate) fn build_widget_tree_nodes(
             build_widget_tree_node(
                 object,
                 query_result_column_names,
-                query_result_column_names_by_query_name,
+                query_result_column_names_by_query_id,
                 expanded_widget_ids,
             )
         })
@@ -305,7 +305,7 @@ pub(crate) fn build_widget_tree_nodes(
 fn build_widget_tree_node(
     object: PageObjectV1,
     query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
 ) -> SelectableNodeV1 {
     let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_));
@@ -314,7 +314,7 @@ fn build_widget_tree_node(
         query_table_child_nodes(
             &object,
             query_result_column_names,
-            query_result_column_names_by_query_name,
+            query_result_column_names_by_query_id,
         )
     } else {
         Vec::new()
@@ -339,7 +339,7 @@ fn build_widget_tree_node(
 fn query_table_child_nodes(
     object: &PageObjectV1,
     query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
 ) -> Vec<SelectableNodeV1> {
     let Some(query_table_frame) = query_table_frame_object(object) else {
         return Vec::new();
@@ -348,7 +348,7 @@ fn query_table_child_nodes(
     let live_column_names = live_query_result_column_names(
         query_table_frame,
         query_result_column_names,
-        query_result_column_names_by_query_name,
+        query_result_column_names_by_query_id,
     );
 
     let mut rows = Vec::new();
@@ -418,13 +418,10 @@ fn query_table_frame_object(
 fn live_query_result_column_names(
     query_table_frame: &crate::state::QueryTableFrameObjectV1,
     query_result_column_names: &[String],
-    query_result_column_names_by_query_name: &HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
 ) -> Vec<String> {
-    let query_name = query_table_frame.query_name.trim();
-    if !query_name.is_empty() {
-        if let Some(names) = query_result_column_names_by_query_name.get(query_name) {
-            return names.clone();
-        }
+    if let Some(names) = query_result_column_names_by_query_id.get(&query_table_frame.query_key()) {
+        return names.clone();
     }
 
     query_result_column_names.to_vec()
@@ -446,10 +443,9 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
         }
         PageObjectKindV1::Line(_) => "Line".to_string(),
         PageObjectKindV1::QueryTable(table) => {
-            if table.query_name.trim().is_empty() {
-                "Query Table".to_string()
-            } else {
-                format!("Query Table <{}>", table.query_name)
+            match crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(table) {
+                Some(name) => format!("Query Table <{name}>"),
+                None => "Query Table".to_string(),
             }
         }
     }
@@ -815,8 +811,7 @@ mod tests {
             "query-table",
             1,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         )];
@@ -827,6 +822,13 @@ mod tests {
             "Query 1".to_string(),
             vec!["first_name".to_string(), "last_name".to_string()],
         )]);
+        crate::ui::workspace::page_layout::common::layout_adapter::set_available_queries(vec![
+            crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery {
+                name: "Query 1".to_string(),
+                uuid: uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap(),
+                result: None,
+            },
+        ]);
         let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
 
         assert_eq!(nodes.len(), 1);
@@ -878,15 +880,14 @@ mod tests {
             "query-table",
             1,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table: QueryTableObjectV1::new(),
             }),
         )];
         let mut expanded = BTreeSet::new();
         expanded.insert("query-table".to_string());
         let live_columns = vec!["alpha".to_string(), "beta".to_string()];
-        let query_results_by_name = HashMap::from([("Query 1".to_string(), live_columns.clone())]);
+        let query_results_by_name = HashMap::from([("2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(), live_columns.clone())]);
 
         let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
 

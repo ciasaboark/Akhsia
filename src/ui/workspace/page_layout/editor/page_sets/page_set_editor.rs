@@ -117,7 +117,9 @@ pub(crate) fn page_layout_from_page_sets(page_sets: &[PageSetSummary]) -> PageLa
         .map(|page_set| {
             let mut page = page_set.page.clone();
             page.setup = Some(page_set.setup.clone());
-            page.query_name = Some(page_set.query_name.clone());
+            if !page_set.query_uuid.is_nil() {
+                page.query_id = Some(page_set.query_uuid.to_string());
+            }
             page
         })
         .collect();

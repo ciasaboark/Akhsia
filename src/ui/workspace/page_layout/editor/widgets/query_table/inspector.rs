@@ -76,7 +76,7 @@ pub(crate) fn build_query_table_widget_inspector(
             object_id: object_id.clone(),
             canvas: canvas.clone(),
         },
-        &query_table.query_name,
+        &query_table.query_id,
     );
 
     root.append(&field_label("Hidden Columns"));

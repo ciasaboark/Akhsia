@@ -95,7 +95,7 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -130,7 +130,7 @@ page_set_name: String::new(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -184,7 +184,7 @@ page_set_name: String::new(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -245,7 +245,7 @@ page_set_name: String::new(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
@@ -301,7 +301,7 @@ page_set_name: String::new(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
@@ -427,8 +427,8 @@ format: Default::default(),
         };
 
         // Store query result in plan
-        plan.query_results_by_query_name
-            .insert("test-query".to_string(), query_result);
+        plan.query_results_by_query_id
+            .insert("f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(), query_result);
 
         // Create query table object
         let query_table_object = crate::state::QueryTableObjectV1 {
@@ -436,8 +436,7 @@ header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: cr
 
         // Create query table frame (no id or bounds - those are in PageObjectV1)
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
-            query_name: "test-query".to_string(),
-            query_uuid: None,
+            query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
             table: query_table_object,
         };
 
@@ -495,7 +494,7 @@ page_set_name: String::new(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
@@ -621,8 +620,8 @@ format: Default::default(),
         };
 
         // Store query result in plan
-        plan.query_results_by_query_name
-            .insert("test-query".to_string(), query_result);
+        plan.query_results_by_query_id
+            .insert("f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(), query_result);
 
         // Create query table object
         let query_table_object = crate::state::QueryTableObjectV1 {
@@ -630,8 +629,7 @@ header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: cr
 
         // Create query table frame
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
-            query_name: "test-query".to_string(),
-            query_uuid: None,
+            query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
             table: query_table_object,
         };
 
@@ -726,7 +724,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -829,7 +827,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -885,8 +883,7 @@ page_set_name: String::new(),
             editable: true,
             source: crate::state::PageObjectKindV1::QueryTable(
                 crate::state::QueryTableFrameObjectV1 {
-                    query_name: "test-query".to_string(),
-                    query_uuid: None,
+                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                     table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns: vec![], borders: Default::default(), background_color: None },
                 },
@@ -917,7 +914,7 @@ header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: cr
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -994,7 +991,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1104,7 +1101,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1225,7 +1222,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1313,7 +1310,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
 number_label:  String::new(),
@@ -1454,7 +1451,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1482,7 +1479,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1657,7 +1654,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1705,7 +1702,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
 number_label:  String::new(),
@@ -1787,7 +1784,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1906,7 +1903,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -2023,7 +2020,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -2048,8 +2045,7 @@ page_set_name: String::new(),
                             editable: true,
                             source: PageObjectKindV1::QueryTable(
                                 crate::state::QueryTableFrameObjectV1 {
-                                    query_name: "test-query".to_string(),
-                                    query_uuid: None,
+                                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                                     table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
@@ -2106,8 +2102,8 @@ format: Default::default(),
             };
 
             // Add query result for the QueryTable widget
-            plan.query_results_by_query_name.insert(
-                "test-query".to_string(),
+            plan.query_results_by_query_id.insert(
+                "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
@@ -2189,7 +2185,7 @@ format: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -2214,8 +2210,7 @@ page_set_name: String::new(),
                             editable: true,
                             source: PageObjectKindV1::QueryTable(
                                 crate::state::QueryTableFrameObjectV1 {
-                                    query_name: "test-query".to_string(),
-                                    query_uuid: None,
+                                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                                     table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
@@ -2296,8 +2291,8 @@ format: Default::default(),
             };
 
             // Add query result for the QueryTable widget
-            plan.query_results_by_query_name.insert(
-                "test-query".to_string(),
+            plan.query_results_by_query_id.insert(
+                "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
@@ -2393,7 +2388,7 @@ format: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
 number_label:  String::new(),

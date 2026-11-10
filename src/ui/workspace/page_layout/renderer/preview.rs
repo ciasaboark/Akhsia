@@ -121,7 +121,7 @@ pub(crate) fn render_page_thumbnail_result(
     let query_results = [request.query_result.as_ref()];
     let plan = derive_page_render_plan(
         request.report_title.as_str(),
-        std::slice::from_ref(&request.query_name),
+        &[crate::ui::workspace::page_layout::common::layout_adapter::query_key(request.query_uuid)],
         &request.page_layout,
         &request.assets,
         &request.attachments,
@@ -206,7 +206,7 @@ pub(crate) fn render_page_thumbnail_bitmap(
     let query_results = [request.query_result.as_ref()];
     let plan = derive_page_render_plan(
         request.report_title.as_str(),
-        std::slice::from_ref(&request.query_name),
+        &[crate::ui::workspace::page_layout::common::layout_adapter::query_key(request.query_uuid)],
         &request.page_layout,
         &request.assets,
         &request.attachments,
@@ -589,7 +589,10 @@ fn draw_page_object(
             context.set_line_width(1.0);
             let _ = context.stroke();
             context.move_to(rect.x + 4.0, rect.y + 12.0);
-            let _ = context.show_text(&query_table.query_name);
+            let _ = context.show_text(
+                &crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(query_table)
+                    .unwrap_or_default(),
+            );
         }
         PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
@@ -907,7 +910,7 @@ mod tests {
             attachments: Rc::new(RefCell::new(ReportAttachmentsV1::default())),
             report_file_path: None,
             query_result_column_names: Vec::new(),
-            query_result_column_names_by_query_name: Default::default(),
+            query_result_column_names_by_query_id: Default::default(),
             query_result: None,
             page_count: 1,
         }

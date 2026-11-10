@@ -345,8 +345,7 @@ pub(crate) fn rebind_table_to_query(
     use crate::ui::workspace::page_layout::renderer::cairo_draw::{
         measure_column_fit_width, measure_header_fit_height,
     };
-    table.query_name = query.name.clone();
-    table.query_uuid = Some(query.uuid).filter(|uuid| !uuid.is_nil());
+    table.query_id = query.uuid.to_string();
     let current = query
         .result
         .as_ref()
@@ -367,11 +366,13 @@ pub(crate) fn rebind_table_to_query(
 
 /// Appends the "Query" drop-down that binds the table to a report query.
 ///
-/// Changing the query asks first, because per-column styling is lost.
+/// Changing the query asks first, because per-column styling is lost. "No query assigned" is a
+/// choice of its own: it clears the reference, and the table then shows no data. A stored query
+/// that no longer exists is reported in red and the selector falls back to "No query assigned".
 pub(crate) fn append_query_binding_controls(
     root: &gtk::Box,
     context: &TableEditContext,
-    current_query_name: &str,
+    current_query_id: &str,
 ) {
     use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
     use crate::ui::workspace::page_layout::common::layout_adapter::available_queries;
@@ -380,13 +381,21 @@ pub(crate) fn append_query_binding_controls(
         return;
     }
     root.append(&field_label("Query"));
-    // The first entry stands for a table that is not bound to any query yet.
-    let mut names: Vec<&str> = vec!["(choose a query)"];
+    let current_query = crate::state::parse_query_id(current_query_id);
+    let exists = queries.iter().any(|query| Some(query.uuid) == current_query);
+    if !current_query_id.trim().is_empty() && !exists {
+        let warning = gtk::Label::new(Some("Assigned query no longer exists"));
+        warning.add_css_class("error");
+        warning.set_xalign(0.0);
+        root.append(&warning);
+    }
+    // The first entry stands for a table that has no query.
+    let mut names: Vec<&str> = vec!["No query assigned"];
     names.extend(queries.iter().map(|query| query.name.as_str()));
     let drop = gtk::DropDown::from_strings(&names);
     let current_index = queries
         .iter()
-        .position(|query| query.name == current_query_name)
+        .position(|query| Some(query.uuid) == current_query)
         .map_or(0, |position| position + 1);
     drop.set_selected(current_index as u32);
     drop.set_tooltip_text(Some("The report query this table shows"));
@@ -406,6 +415,10 @@ pub(crate) fn append_query_binding_controls(
                 return;
             }
             let Some(query) = new_index.checked_sub(1).and_then(|index| queries.get(index)).cloned() else {
+                // "No query assigned": clear the reference and redraw straight away.
+                selected.set(0);
+                context.update(|table| table.query_id = String::new());
+                crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
                 return;
             };
             let (table_width, table_height) = context
@@ -466,8 +479,7 @@ mod tests {
         use crate::state::{QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, ResultCell, ResultColumn, ResultRow};
         use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
         let mut table = QueryTableFrameObjectV1 {
-            query_name: "Old".to_string(),
-            query_uuid: None,
+            query_id: "ad4a2880-62d3-509e-a27f-80b890cda47a".to_string(),
             table: QueryTableObjectV1::new(),
         };
         let mut styled = QueryTableColumnV1::field("old".into(), "old".into(), "Custom label".into());
@@ -489,7 +501,7 @@ mod tests {
             result: Some(std::rc::Rc::new(result)),
         };
         rebind_table_to_query(&mut table, &query, 540.0, 360.0);
-        assert_eq!(table.query_name, "New");
+        assert_eq!(table.query_uuid(), Some(query.uuid));
         assert_eq!(table.table.columns.len(), 2);
         assert!(table.table.columns.iter().all(|column| !column.header_style.enabled && column.width < 400.0));
         assert!(table.table.columns[1].width > table.table.columns[0].width, "long header needs more room");

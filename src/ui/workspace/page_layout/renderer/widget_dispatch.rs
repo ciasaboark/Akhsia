@@ -378,10 +378,10 @@ fn render_legacy_query_table(
 ) -> Result<(), PageRenderError> {
     draw_legacy_widget_bounds(widget, draw_sink);
 
-    let Some(query_result) = context.query_result(&query_table.query_name) else {
+    let Some(query_result) = context.query_result(&query_table.query_key()) else {
         return Err(PageRenderError::new(format!(
             "Query result not found for query table '{}'",
-            query_table.query_name
+            query_table.query_id
         )));
     };
 
@@ -558,14 +558,14 @@ mod tests {
 
     /// Builds a shared render context and slice context for the legacy bridge tests.
     fn legacy_test_context(
-        query_results_by_query_name: HashMap<String, QueryResult>,
+        query_results_by_query_id: HashMap<String, QueryResult>,
     ) -> (PageRenderContextV1, PageRenderWidgetSliceContextV1) {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test Report".to_string(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name,
+            query_results_by_query_id,
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -625,7 +625,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -704,7 +704,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -802,8 +802,7 @@ page_set_name: String::new(),
         let widget = legacy_widget(
             PageRenderWidgetKindV1::QueryTable,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "missing-query".to_string(),
-                query_uuid: None,
+                query_id: "6246ebab-6896-5c38-a472-52baa6f9492c".to_string(),
                 table: QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
@@ -847,7 +846,7 @@ format: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -930,7 +929,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1012,7 +1011,7 @@ page_set_name: String::new(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
 row_number: 0,
@@ -1355,9 +1354,9 @@ page_set_name: None,
 
     #[test]
     fn widget_dispatch_legacy_fallback_renders_query_table_content() {
-        let mut query_results_by_query_name = HashMap::new();
-        query_results_by_query_name.insert(
-            "example-query".to_string(),
+        let mut query_results_by_query_id = HashMap::new();
+        query_results_by_query_id.insert(
+            "fa86d855-fc54-596f-8fff-b89821203a66".to_string(),
             QueryResult {
                 columns: vec![
                     ResultColumn {
@@ -1386,11 +1385,10 @@ page_set_name: None,
                 row_count: 2,
             },
         );
-        let (context, slice_context) = legacy_test_context(query_results_by_query_name);
+        let (context, slice_context) = legacy_test_context(query_results_by_query_id);
         let registry = PageRenderableWidgetRegistryV1::new();
         let query_table = QueryTableFrameObjectV1 {
-            query_name: "example-query".to_string(),
-            query_uuid: None,
+            query_id: "fa86d855-fc54-596f-8fff-b89821203a66".to_string(),
             table: QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,

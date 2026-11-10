@@ -304,7 +304,7 @@ pub(crate) fn append_new_page_set(page_sets: &Rc<RefCell<Vec<PageSetSummary>>>) 
         attachments: Rc::new(RefCell::new(ReportAttachmentsV1::default())),
         report_file_path: None,
         query_result_column_names: Vec::new(),
-        query_result_column_names_by_query_name: Default::default(),
+        query_result_column_names_by_query_id: Default::default(),
         query_result: None,
         query_uuid: uuid::Uuid::nil(),
         page_count: 1,

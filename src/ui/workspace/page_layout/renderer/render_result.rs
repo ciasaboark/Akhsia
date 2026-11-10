@@ -135,7 +135,7 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -180,7 +180,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -243,7 +243,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -292,7 +292,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),
@@ -343,7 +343,7 @@ page_set_name: String::new(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
 number_label:  String::new(),

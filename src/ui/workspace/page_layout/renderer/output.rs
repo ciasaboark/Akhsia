@@ -22,7 +22,7 @@ pub(crate) fn plan_for_report(report: &OpenReportState) -> Option<PageRenderPlan
         .report
         .queries
         .iter()
-        .map(|query| query.name.clone())
+        .map(|query| query.query_uuid.to_string())
         .collect();
     let results: Vec<Option<std::sync::Arc<crate::state::QueryResult>>> = (0..query_names.len())
         .map(|index| {

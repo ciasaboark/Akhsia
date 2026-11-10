@@ -331,8 +331,7 @@ mod tests {
     #[test]
     fn restore_hidden_query_table_column_to_far_right_appends_the_column() {
         let mut query_table = QueryTableFrameObjectV1 {
-            query_name: "Sales".to_string(),
-            query_uuid: None,
+            query_id: "4d5ebf59-a373-5f51-bd01-12b51c72eea6".to_string(),
             table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
@@ -381,8 +380,7 @@ borders: Default::default(), background_color: None,
     #[test]
     fn query_table_child_label_values_returns_selected_labels() {
         let query_table = QueryTableFrameObjectV1 {
-            query_name: "Sales".to_string(),
-            query_uuid: None,
+            query_id: "4d5ebf59-a373-5f51-bd01-12b51c72eea6".to_string(),
             table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
@@ -420,8 +418,7 @@ borders: Default::default(), background_color: None,
                 LengthV1::points(80.0),
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "Sales".to_string(),
-                query_uuid: None,
+                query_id: "4d5ebf59-a373-5f51-bd01-12b51c72eea6".to_string(),
                 table: crate::state::QueryTableObjectV1 {
 header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,

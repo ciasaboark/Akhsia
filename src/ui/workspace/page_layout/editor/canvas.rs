@@ -190,16 +190,23 @@ pub(crate) fn draw_page_objects(
         }
         if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
             // A table may be bound to any report query, not just the page set's own.
-            let table_result = queries
+            let bound = queries
                 .iter()
-                .find(|query| query.name == query_table.query_name)
-                .and_then(|query| query.result.as_deref())
-                .or(query_result);
+                .find(|query| Some(query.uuid) == query_table.query_uuid());
+            // With no matching query the table has no data; the page set's own result is not a
+            // substitute. Only when no queries are known at all does that result stand in.
+            let unassigned = bound.is_none() && !queries.is_empty();
+            let table_result = match bound {
+                Some(query) => query.result.as_deref(),
+                None if queries.is_empty() => query_result,
+                None => None,
+            };
             draw_query_table_widget(
                 context,
                 object,
                 query_table,
                 table_result,
+                unassigned,
                 page_index,
                 page_count,
                 pango_context,

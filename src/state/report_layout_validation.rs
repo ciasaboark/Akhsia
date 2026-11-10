@@ -75,7 +75,7 @@ pub(crate) fn validate_page_layout(layout: &PageLayoutV1) -> Vec<PageLayoutValid
 pub(crate) fn validate_page_layout_with_references(
     layout: &PageLayoutV1,
     assets: &ReportAssetsV1,
-    query_names: &[String],
+    query_uuids: &[uuid::Uuid],
 ) -> Vec<PageLayoutValidationError> {
     let mut errors = validate_page_layout(layout);
 
@@ -99,13 +99,15 @@ pub(crate) fn validate_page_layout_with_references(
                 });
             }
         } else if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
-            let query_name = query_table.query_name.trim();
-            if query_name.is_empty() {
+            if query_table.query_id.trim().is_empty() {
                 errors.push(PageLayoutValidationError {
                     field: "objects.query_table.query_name".to_string(),
-                    message: "query name is required".to_string(),
+                    message: "query is required".to_string(),
                 });
-            } else if !query_names.iter().any(|name| name == query_name) {
+            } else if !query_table
+                .query_uuid()
+                .is_some_and(|query_uuid| query_uuids.contains(&query_uuid))
+            {
                 errors.push(PageLayoutValidationError {
                     field: "objects.query_table.query_name".to_string(),
                     message: "missing query".to_string(),
@@ -323,15 +325,12 @@ mod tests {
                 LengthV1::points(50.0),
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "sales".to_string(),
-                query_uuid: None,
+                query_id: uuid::Uuid::new_v4().to_string(),
                 table: QueryTableObjectV1::new(),
             }),
         ));
         let assets = ReportAssetsV1::default();
-        let query_names: Vec<String> = Vec::new();
-
-        let errors = validate_page_layout_with_references(&layout, &assets, &query_names);
+        let errors = validate_page_layout_with_references(&layout, &assets, &[]);
 
         let error = errors
             .iter()

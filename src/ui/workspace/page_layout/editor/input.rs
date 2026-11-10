@@ -344,7 +344,7 @@ fn autosize_at_handle(
             CellHandleKind::RowBottom => {
                 let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
                     .iter()
-                    .find(|query| query.name == table.query_name)
+                    .find(|query| Some(query.uuid) == table.query_uuid())
                     .and_then(|query| query.result.clone());
                 table.table.row_height =
                     measure_row_fit_height(table, table_height, bound.as_deref().or(query_result.as_deref()));
@@ -353,7 +353,7 @@ fn autosize_at_handle(
                 // Measure against the query this table is bound to.
                 let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
                     .iter()
-                    .find(|query| query.name == table.query_name)
+                    .find(|query| Some(query.uuid) == table.query_uuid())
                     .and_then(|query| query.result.clone());
                 let width = measure_column_fit_width(
                     table,

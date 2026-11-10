@@ -86,8 +86,7 @@ pub(crate) fn build_default_page_layout_for_query_with_uuid(
             LengthV1::points(600.0),
         ),
         PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-            query_name,
-            query_uuid,
+            query_id: query_uuid.map(|uuid| uuid.to_string()).unwrap_or_default(),
             table: QueryTableObjectV1::new(),
         }),
     );
@@ -173,7 +172,7 @@ mod tests {
 
         match &query_table_object.kind {
             PageObjectKindV1::QueryTable(query_table) => {
-                assert_eq!(query_table.query_name, "sales");
+                assert!(query_table.query_id.is_empty(), "A layout built without a query UUID leaves the table unbound.");
             }
             _ => panic!("expected default page object to be a query table"),
         }

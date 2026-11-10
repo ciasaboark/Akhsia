@@ -74,7 +74,9 @@ pub(crate) fn build_page_layout_widget(
     );
     let page_sets = Rc::new(RefCell::new(match page_layout {
         Some(page_layout) => {
-            let runtime = PageLayoutQueryRuntime::from_query_results(query_names, query_results);
+            let query_ids: Vec<String> =
+                query_uuids.iter().map(|uuid| layout_adapter::query_key(*uuid)).collect();
+            let runtime = PageLayoutQueryRuntime::from_query_results(&query_ids, query_results);
             layout_adapter::page_sets_from_layout(
                 page_layout,
                 query_names,
@@ -228,15 +230,13 @@ impl PageLayoutHost {
         if queries.is_empty() {
             return;
         }
-        let mut used: std::collections::HashSet<String> = self
+        let mut used: std::collections::HashSet<uuid::Uuid> = self
             .page_sets
             .borrow()
             .iter()
             .flat_map(|existing| existing.objects.iter())
             .filter_map(|object| match &object.kind {
-                crate::state::PageObjectKindV1::QueryTable(table) if !table.query_name.is_empty() => {
-                    Some(table.query_name.clone())
-                }
+                crate::state::PageObjectKindV1::QueryTable(table) => table.query_uuid(),
                 _ => None,
             })
             .collect();
@@ -247,15 +247,14 @@ impl PageLayoutHost {
             let crate::state::PageObjectKindV1::QueryTable(table) = &mut object.kind else {
                 continue;
             };
-            match queries.iter().find(|query| !used.contains(&query.name)) {
+            match queries.iter().find(|query| !used.contains(&query.uuid)) {
                 Some(query) => {
-                    used.insert(query.name.clone());
+                    used.insert(query.uuid);
                     editor::widgets::query_table::table_controls::rebind_table_to_query(table, query, width, height);
                     first_bound.get_or_insert_with(|| query.clone());
                 }
                 None => {
-                    table.query_name = String::new();
-                    table.query_uuid = None;
+                    table.query_id = String::new();
                     table.table.columns.clear();
                 }
             }

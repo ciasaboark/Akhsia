@@ -1432,13 +1432,13 @@ mod tests {
             orientation: PageOrientationV1::Landscape,
             ..PageSetupV1::default()
         });
-        tabloid.query_name = Some("sales".to_string());
+        tabloid.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
         let mut a4 = PageDefinitionV1::new_default("page-2".to_string(), "A4".to_string());
         a4.setup = Some(PageSetupV1 {
             paper_size: PaperSizeV1::A4,
             ..PageSetupV1::default()
         });
-        a4.query_name = Some("sales".to_string());
+        a4.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
         let page_layout = PageLayoutV1 {
             page_definitions: vec![tabloid, a4],
             last_page_set_id: Some("page-2".to_string()),
@@ -1729,10 +1729,10 @@ mod tests {
                 matches!(
                     &object.kind,
                     PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
+                        if query_table.query_id == "sales"
                 )
             }),
-            "The fixture should include a query table bound to the sales query."
+            "The fixture keeps the stored query value as it was written."
         );
         assert!(
             page_layout.objects.iter().any(|object| {
@@ -2307,7 +2307,7 @@ mod tests {
                     },
                     page_definitions: vec![PageDefinitionV1 {
  setup: None,
- query_name: None,
+ query_id: None,
                         id: String::from("page-1"),
                         name: String::from("Page 1"),
                         width: 612.0,

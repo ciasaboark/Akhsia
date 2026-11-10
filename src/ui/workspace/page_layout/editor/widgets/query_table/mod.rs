@@ -122,6 +122,7 @@ pub(crate) fn draw_query_table_widget(
     object: &PageObjectV1,
     query_table: &QueryTableFrameObjectV1,
     query_result: Option<&QueryResult>,
+    unassigned: bool,
     page_index: usize,
     page_count: usize,
     _pango_context: &gtk::pango::Context,
@@ -146,6 +147,7 @@ pub(crate) fn draw_query_table_widget(
         object,
         query_table,
         query_result,
+        unassigned,
         page_index,
         page_count,
     );

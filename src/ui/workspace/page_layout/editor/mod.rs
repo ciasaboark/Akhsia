@@ -143,8 +143,8 @@ pub(crate) fn build(
     inspector_host.set_vexpand(true);
     inspector::show_empty_inspector(&inspector_host);
     let assets = page_set.assets.clone();
-    let query_result_column_names_by_query_name =
-        page_set.query_result_column_names_by_query_name.clone();
+    let query_result_column_names_by_query_id =
+        page_set.query_result_column_names_by_query_id.clone();
     let query_result = page_set.query_result.clone();
     let page = build_editor_page(
         page_set,
@@ -155,7 +155,7 @@ pub(crate) fn build(
         &widget_tree_host,
         &inspector_host,
         assets,
-        query_result_column_names_by_query_name,
+        query_result_column_names_by_query_id,
         query_result,
         input_sender,
         on_objects_changed,
@@ -236,7 +236,7 @@ fn build_editor_page(
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     assets: Rc<RefCell<ReportAssetsV1>>,
-    query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: HashMap<String, Vec<String>>,
     query_result: Option<QueryResult>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
@@ -244,7 +244,7 @@ fn build_editor_page(
     let attachments = page_set.attachments.clone();
     let report_file_path = page_set.report_file_path.clone();
     let query_result_column_names = page_set.query_result_column_names.clone();
-    let query_result_column_names_by_query_name = query_result_column_names_by_query_name.clone();
+    let query_result_column_names_by_query_id = query_result_column_names_by_query_id.clone();
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let state = Rc::new(RefCell::new(EditorViewportState::new(
         page_set.setup.clone(),
@@ -354,8 +354,8 @@ fn build_editor_page(
         let attachments_changed = attachments_changed.clone();
         let report_file_path = report_file_path.clone();
         let query_result_column_names = query_result_column_names.clone();
-        let query_result_column_names_by_query_name =
-            query_result_column_names_by_query_name.clone();
+        let query_result_column_names_by_query_id =
+            query_result_column_names_by_query_id.clone();
         let area = area.clone();
         let page_id = page_id.clone();
         let report_title = report_title.clone();
@@ -378,7 +378,7 @@ fn build_editor_page(
                 page_id.clone(),
                 report_file_path.clone(),
                 query_result_column_names.clone(),
-                query_result_column_names_by_query_name.clone(),
+                query_result_column_names_by_query_id.clone(),
                 &report_title,
             );
         })
@@ -787,7 +787,7 @@ fn refresh_editor_sidebars(
     page_id: String,
     report_file_path: Option<PathBuf>,
     query_result_column_names: Vec<String>,
-    query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: HashMap<String, Vec<String>>,
     report_title: &str,
 ) {
     let (page_width, page_height) = {
@@ -841,8 +841,8 @@ fn refresh_editor_sidebars(
         let report_title = report_title.to_string();
         let report_file_path = report_file_path.clone();
         let query_result_column_names_for_refresh = query_result_column_names_for_refresh.clone();
-        let query_result_column_names_by_query_name_for_refresh =
-            query_result_column_names_by_query_name.clone();
+        let query_result_column_names_by_query_id_for_refresh =
+            query_result_column_names_by_query_id.clone();
         Rc::new(move || {
             refresh_editor_sidebars(
                 &widget_tree_host,
@@ -862,7 +862,7 @@ fn refresh_editor_sidebars(
                 page_id.clone(),
                 report_file_path.clone(),
                 query_result_column_names_for_refresh.clone(),
-                query_result_column_names_by_query_name_for_refresh.clone(),
+                query_result_column_names_by_query_id_for_refresh.clone(),
                 &report_title,
             );
         })
@@ -880,7 +880,7 @@ fn refresh_editor_sidebars(
             report_title,
             &objects_snapshot,
             &query_result_column_names,
-            &query_result_column_names_by_query_name,
+            &query_result_column_names_by_query_id,
             selection_state.clone(),
             expanded_widget_ids.clone(),
             {
@@ -1383,8 +1383,7 @@ fn create_new_page_widget(
         }
         PageWidgetCreationKindV1::QueryTable => {
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: String::new(),
-                query_uuid: None,
+                query_id: String::new(),
                 table: QueryTableObjectV1::new(),
             })
         }

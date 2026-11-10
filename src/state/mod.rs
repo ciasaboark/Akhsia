@@ -44,7 +44,7 @@ pub(crate) use report_layout::{
     ImageLinkPathKindV1, ImageSourceV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1,
     PageDefinitionV1, PageFrameV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
     PageSetupV1, PageUnitSystemV1, PaperSizeV1, QueryColumnSourceV1,
-    QueryPageSetReconciliationResultV1, QueryTableColumnV1, QueryTableFrameObjectV1,
+    QueryPageSetReconciliationResultV1, QueryTableColumnV1, QueryTableFrameObjectV1, parse_query_id,
     QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentKindV1, ReportAttachmentV1,
     ReportAttachmentsV1, ReportLayout, DEFAULT_TABLE_HEADER_HEIGHT_POINTS, DEFAULT_TABLE_ROW_HEIGHT_POINTS, PageNumberFormatV1, ReportLayoutV5, StrokeDashV1, StrokeV1, TableBordersV1, TableLayoutV1, TextAlignmentV1,
     TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,

@@ -622,15 +622,14 @@ mod tests {
                 LengthV1::points(100.0),
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         ));
 
         let assets = ReportAssetsV1::default();
         let query_result = query_result();
-        let query_names = vec![String::from("Query 1")];
+        let query_names = vec![String::from("2d0040ad-214e-54bf-88ef-80c9f0c84ebd")];
         let query_results = [Some(&query_result)];
         let attachments = crate::state::ReportAttachmentsV1::default();
         let plan = derive_page_render_plan(
