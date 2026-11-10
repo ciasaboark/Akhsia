@@ -4753,6 +4753,11 @@ fn install_main_window_scroll_zoom_handler(
             return glib::Propagation::Proceed;
         }
 
+        // The page layout viewer zooms itself; only other views use the application's zoom.
+        if crate::ui::workspace::page_layout::renderer::grid_viewer::zoom_with_wheel(delta_y) {
+            return glib::Propagation::Stop;
+        }
+
         /*
          * GTK reports deltas in the effective scroll direction after platform
          * natural-scroll settings are applied. Positive vertical deltas are

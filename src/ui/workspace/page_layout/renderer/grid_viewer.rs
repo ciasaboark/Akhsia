@@ -54,8 +54,17 @@ pub(crate) struct ViewerOptions {
 }
 
 thread_local! {
+    /// Zooms the open viewer for one wheel notch; returns whether a viewer took the event.
+    static WHEEL_ZOOM: RefCell<Option<Rc<dyn Fn(f64) -> bool>>> = const { RefCell::new(None) };
     static OPTIONS: Cell<ViewerOptions> = const { Cell::new(ViewerOptions { single: false, minimap: true }) };
     static APPLY_OPTIONS: RefCell<Option<Rc<dyn Fn(ViewerOptions)>>> = const { RefCell::new(None) };
+}
+
+/// Zooms the open page viewer for a Ctrl + wheel turn; returns false when no viewer is showing,
+/// so the application can zoom something else instead.
+pub(crate) fn zoom_with_wheel(delta_y: f64) -> bool {
+    let zoom = WHEEL_ZOOM.with(|slot| slot.borrow().clone());
+    zoom.is_some_and(|zoom| zoom(delta_y))
 }
 
 /// Returns the current viewer options.
@@ -553,6 +562,12 @@ impl Viewer {
 
     /// Changes zoom while keeping the viewport center fixed.
     fn set_zoom(self: &Rc<Self>, zoom: f64) {
+        self.set_zoom_at(zoom, None);
+    }
+
+    /// Changes zoom while keeping the point under `anchor` (in viewport pixels) fixed; the
+    /// viewport center when there is none.
+    fn set_zoom_at(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>) {
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let h = self.scroller.hadjustment();
         let v = self.scroller.vadjustment();
@@ -562,20 +577,21 @@ impl Viewer {
         }
         self.state.borrow_mut().user_zoomed = true;
         let ratio = zoom / old_zoom;
+        let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
         let (old_mx, old_my) = self.margin();
-        let grid_x = (h.value() + h.page_size() / 2.0 - old_mx) * ratio;
-        let grid_y = (v.value() + v.page_size() / 2.0 - old_my) * ratio;
+        let grid_x = (h.value() + anchor_x - old_mx) * ratio;
+        let grid_y = (v.value() + anchor_y - old_my) * ratio;
         self.state.borrow_mut().zoom = zoom;
         let (new_mx, new_my) = self.margin();
-        let (center_x, center_y) = (grid_x + new_mx, grid_y + new_my);
+        let (target_x, target_y) = (grid_x + new_mx - anchor_x, grid_y + new_my - anchor_y);
         self.suppress_scroll_sync.set(true);
         self.update_canvas_size();
         let viewer = self.clone();
         glib::idle_add_local_once(move || {
             let h = viewer.scroller.hadjustment();
             let v = viewer.scroller.vadjustment();
-            h.set_value((center_x - h.page_size() / 2.0).max(0.0));
-            v.set_value((center_y - v.page_size() / 2.0).max(0.0));
+            h.set_value(target_x.max(0.0));
+            v.set_value(target_y.max(0.0));
             viewer.suppress_scroll_sync.set(false);
             viewer.sync_focus_from_scroll();
         });
@@ -1540,7 +1556,9 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     canvas.add_controller(keys);
 
     // Ctrl + wheel zooms; a plain wheel scrolls.
+    // These run on the container, before the scroller's own wheel handling can swallow the event.
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
         let viewer = viewer.clone();
         wheel.connect_scroll(move |controller, _, dy| {
@@ -1560,7 +1578,28 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             }
         });
     }
-    scroller.add_controller(wheel);
+    overlay.add_controller(wheel);
+
+    // Pinching on a touchpad or touchscreen zooms around the point between the fingers.
+    let pinch = gtk::GestureZoom::new();
+    pinch.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pinch_start_zoom = Rc::new(Cell::new(1.0_f64));
+    {
+        let viewer = viewer.clone();
+        let pinch_start_zoom = pinch_start_zoom.clone();
+        pinch.connect_begin(move |_, _| pinch_start_zoom.set(viewer.state.borrow().zoom));
+    }
+    {
+        let viewer = viewer.clone();
+        pinch.connect_scale_changed(move |gesture, scale| {
+            if viewer.state.borrow().single {
+                return;
+            }
+            let anchor = gesture.bounding_box_center();
+            viewer.set_zoom_at(pinch_start_zoom.get() * scale, anchor);
+        });
+    }
+    overlay.add_controller(pinch);
 
     // Minimap: pressing outside the shaded view jumps there once and then does nothing more;
     // pressing inside it drags the view around. Releasing never moves anything.
@@ -1608,6 +1647,23 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     minimap.add_controller(drag);
 
+    {
+        let viewer = Rc::downgrade(&viewer);
+        WHEEL_ZOOM.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(move |delta_y| {
+                let Some(viewer) = viewer.upgrade() else { return false };
+                // A viewer that is no longer on screen leaves the wheel to the application.
+                if !viewer.paint.is_mapped() {
+                    return false;
+                }
+                if !viewer.state.borrow().single {
+                    let zoom = viewer.state.borrow().zoom * if delta_y < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
+                    viewer.set_zoom(zoom);
+                }
+                true
+            }));
+        });
+    }
     viewer.show_page_set(initial_index);
     viewer.refresh_pills();
     // Keep the viewer alive as long as the root widget exists.
