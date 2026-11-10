@@ -47,7 +47,7 @@ const STANDIN_WIDTH_PX: u32 = 1400;
 const DETAIL_ALIGN_PX: i32 = 64;
 const ZOOM_STEP: f64 = 1.2;
 /// How long an animated scroll takes.
-const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
+pub(crate) const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
 /// Width of the minimap pane.
 const MINIMAP_WIDTH_PX: f64 = 150.0;
 /// Space around the minimap grid.
