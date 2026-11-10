@@ -420,11 +420,7 @@ impl GridPainter<'_> {
                 self.draw_selector_cell(cr, &pango_layout, row, row_top, row_height);
                 for column in first_col..=last_col {
                     let selected = data_cell_is_selected(self.selection, row, column) || column_is_selected(self.selection, column);
-                    let text = self.result.rows.get(row).and_then(|r| r.values.get(column)).map_or_else(String::new, |cell| match (&cell.text, self.null_display) {
-                        (Some(value), _) => value.clone(),
-                        (None, NullDisplayMode::LiteralNull) => String::from("NULL"),
-                        (None, NullDisplayMode::Blank) => String::new(),
-                    });
+                    let text = cell_text(self.result, self.null_display, row, column);
                     self.draw_cell(
                         cr,
                         &pango_layout,
@@ -451,6 +447,9 @@ impl GridPainter<'_> {
         let layout = self.layout;
         let header_height = layout.header_height();
         let style = self.style;
+        // An opaque base under the band's translucent tints, so rows scrolling under a frozen
+        // header never show through, whatever color the header is given.
+        self.fill(cr, (0.0, 0.0, layout.content_width(), header_height), (style.background.0, style.background.1, style.background.2, 1.0));
         // The corner cell selects everything.
         let all = self.selection.iter().any(|item| matches!(item, ReportSelection::All | ReportSelection::AllWithHeaders));
         let corner_selected = matches!(self.selection.first(), Some(ReportSelection::AllWithHeaders)) && all;
@@ -552,35 +551,8 @@ impl GridPainter<'_> {
         if text.is_empty() || width <= 1.0 {
             return;
         }
-        let zoom = self.layout.zoom();
-        let custom = if header { self.style.header_style.as_ref() } else { self.style.body_style.as_ref() };
-        let mut font = self.style.base_font.clone();
-        if let Some(custom) = custom {
-            if let Some(family) = &custom.font_family {
-                font.set_family(family);
-            }
-            if let Some(points) = custom.font_size_pt {
-                font.set_absolute_size(points * 96.0 / 72.0 * f64::from(pango::SCALE));
-            }
-            if custom.italic {
-                font.set_style(pango::Style::Italic);
-            }
-            if custom.bold {
-                font.set_weight(pango::Weight::Bold);
-            }
-        }
-        if header && custom.is_none_or(|custom| !custom.bold) {
-            font.set_weight(pango::Weight::Bold);
-        }
-        // Scale the font by the zoom, whether its size is given in points or in pixels.
-        let size = font.size() as f64;
-        if font.is_size_absolute() {
-            font.set_absolute_size(size * zoom);
-        } else {
-            font.set_size((size * zoom).round().max(1.0) as i32);
-        }
+        let (font, underline) = text_font(self.style, header, self.layout.zoom());
         text_layout.set_font_description(Some(&font));
-        let underline = custom.is_some_and(|custom| custom.underline);
         let attributes = pango::AttrList::new();
         if underline {
             attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
@@ -607,6 +579,92 @@ impl GridPainter<'_> {
         pangocairo::functions::show_layout(cr, text_layout);
         let _ = cr.restore();
     }
+}
+
+/// Builds the font text is drawn in at a zoom, and whether it is underlined.
+fn text_font(style: &GridStyle, header: bool, zoom: f64) -> (pango::FontDescription, bool) {
+    let custom = if header { style.header_style.as_ref() } else { style.body_style.as_ref() };
+    let mut font = style.base_font.clone();
+    if let Some(custom) = custom {
+        if let Some(family) = &custom.font_family {
+            font.set_family(family);
+        }
+        if let Some(points) = custom.font_size_pt {
+            font.set_absolute_size(points * 96.0 / 72.0 * f64::from(pango::SCALE));
+        }
+        if custom.italic {
+            font.set_style(pango::Style::Italic);
+        }
+        if custom.bold {
+            font.set_weight(pango::Weight::Bold);
+        }
+    }
+    if header && custom.is_none_or(|custom| !custom.bold) {
+        font.set_weight(pango::Weight::Bold);
+    }
+    // Scale the font by the zoom, whether its size is given in points or in pixels.
+    let size = font.size() as f64;
+    if font.is_size_absolute() {
+        font.set_absolute_size(size * zoom);
+    } else {
+        font.set_size((size * zoom).round().max(1.0) as i32);
+    }
+    (font, custom.is_some_and(|custom| custom.underline))
+}
+
+/// The text a data cell shows.
+fn cell_text(result: &QueryResult, null_display: NullDisplayMode, row: usize, column: usize) -> String {
+    result.rows.get(row).and_then(|r| r.values.get(column)).map_or_else(String::new, |cell| match (&cell.text, null_display) {
+        (Some(value), _) => value.clone(),
+        (None, NullDisplayMode::LiteralNull) => String::from("NULL"),
+        (None, NullDisplayMode::Blank) => String::new(),
+    })
+}
+
+/// The tallest a fitted row may be at 100% zoom.
+const MAX_FIT_ROW_HEIGHT: f64 = 600.0;
+
+/// Returns the height, at 100% zoom, a row needs to show its text in full at the columns'
+/// current widths: every header name for the header band, or the sampled data cells for the body
+/// rows. The same rows are sampled as when the column widths were first fitted.
+pub(super) fn fit_row_height(layout: &GridLayout, result: &QueryResult, null_display: NullDisplayMode, style: &GridStyle, header: bool) -> Option<f64> {
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
+    let cr = cairo::Context::new(&surface).ok()?;
+    let text_layout = pangocairo::functions::create_layout(&cr);
+    text_layout.set_single_paragraph_mode(true);
+    text_layout.set_wrap(pango::WrapMode::WordChar);
+    let (font, underline) = text_font(style, header, 1.0);
+    text_layout.set_font_description(Some(&font));
+    let attributes = pango::AttrList::new();
+    if underline {
+        attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+    }
+    text_layout.set_attributes(Some(&attributes));
+    let mut tallest = 0.0_f64;
+    let mut measure = |text: &str, column: usize| {
+        if text.is_empty() {
+            return;
+        }
+        let width = (layout.base_column_width(column) - 2.0 * BASE_CELL_PADDING).max(1.0);
+        text_layout.set_width((width * f64::from(pango::SCALE)) as i32);
+        text_layout.set_text(text);
+        tallest = tallest.max(f64::from(text_layout.pixel_extents().1.height()));
+    };
+    if header {
+        for (column, info) in result.columns.iter().enumerate() {
+            measure(&info.name, column);
+        }
+    } else {
+        for row in super::sampled_row_indices(result.rows.len()) {
+            for column in 0..result.columns.len() {
+                measure(&cell_text(result, null_display, row, column), column);
+            }
+        }
+    }
+    // The same breathing room the drawing leaves above and below the text.
+    let padding = 2.0 * BASE_CELL_PADDING / 3.0 + 2.0;
+    let strip = if header { BASE_GUTTER_HEIGHT } else { 0.0 };
+    Some((tallest + 2.0 * padding + strip).clamp(MIN_ROW_HEIGHT + strip, MAX_FIT_ROW_HEIGHT))
 }
 
 fn with_alpha(color: (f64, f64, f64, f64), alpha: f64) -> (f64, f64, f64, f64) {

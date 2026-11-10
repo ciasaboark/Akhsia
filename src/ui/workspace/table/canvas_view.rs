@@ -14,7 +14,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use super::WorkspaceInput;
-use super::grid::{BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
+use super::grid::{fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
@@ -831,17 +831,13 @@ impl TableCanvas {
             });
         }
         let canvas = self.clone();
-        glib::idle_add_local(move || {
+        // TEMPORARY: a timeout with a small slice instead of an idle callback, to slow big copies.
+        glib::timeout_add_local(std::time::Duration::from_millis(super::COPY_TEST_SLICE_PAUSE_MS), move || {
             if run.cancelled.get() {
                 canvas.end_copy(&run);
                 return glib::ControlFlow::Break;
             }
-            let started = std::time::Instant::now();
-            let slice = std::time::Duration::from_millis(super::COPY_SLICE_MS);
-            let mut finished = false;
-            while started.elapsed() < slice && !finished {
-                finished = job.step(&canvas.result, 256);
-            }
+            let finished = job.step(&canvas.result, super::COPY_TEST_ROWS_PER_SLICE);
             run.done.set(job.done_rows());
             if let Some((_, label)) = run.popup.borrow().as_ref() {
                 label.set_text(&copy_progress_text(run.done.get(), run.total));
@@ -1062,7 +1058,7 @@ impl TableCanvas {
         true
     }
 
-    /// Returns a column to the width that fits its content, or a row to the standard height.
+    /// Returns a column to the width that fits its content, or the rows to the height that fits their text.
     fn reset_size(&self, hit: GridHit) {
         {
             let mut state = self.state.borrow_mut();
@@ -1071,8 +1067,15 @@ impl TableCanvas {
                     let fit = state.fit_widths.get(column).copied().unwrap_or(0.0);
                     state.layout.set_base_column_width(column, fit);
                 }
-                GridHit::RowEdge { .. } => state.layout.set_base_body_row_height(BASE_ROW_HEIGHT),
-                GridHit::HeaderEdge => state.layout.set_base_header_height(BASE_HEADER_HEIGHT),
+                // A row edge fits the rows to their text at the columns' current widths.
+                GridHit::RowEdge { .. } => {
+                    let fit = fit_row_height(&state.layout, &self.result, self.null_display, &self.style, false);
+                    state.layout.set_base_body_row_height(fit.unwrap_or(BASE_ROW_HEIGHT));
+                }
+                GridHit::HeaderEdge => {
+                    let fit = fit_row_height(&state.layout, &self.result, self.null_display, &self.style, true);
+                    state.layout.set_base_header_height(fit.unwrap_or(BASE_HEADER_HEIGHT));
+                }
                 _ => return,
             }
         }

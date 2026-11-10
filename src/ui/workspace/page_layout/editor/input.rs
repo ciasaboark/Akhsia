@@ -301,7 +301,9 @@ fn autosize_at_handle(
     screen_x: f64,
     screen_y: f64,
 ) {
-    use crate::ui::workspace::page_layout::renderer::cairo_draw::{measure_column_fit_width, measure_header_fit_height};
+    use crate::ui::workspace::page_layout::renderer::cairo_draw::{
+        measure_column_fit_width, measure_header_fit_height, measure_row_fit_height,
+    };
     let (cells, hit, query_result) = {
         let viewport = state.borrow();
         let Some(cells) = viewport.selected_cells.clone() else {
@@ -340,7 +342,12 @@ fn autosize_at_handle(
                 table.table.header_height = measure_header_fit_height(table, table_height);
             }
             CellHandleKind::RowBottom => {
-                table.table.row_height = crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS;
+                let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
+                    .iter()
+                    .find(|query| query.name == table.query_name)
+                    .and_then(|query| query.result.clone());
+                table.table.row_height =
+                    measure_row_fit_height(table, table_height, bound.as_deref().or(query_result.as_deref()));
             }
             CellHandleKind::Right | CellHandleKind::Left => {
                 // Measure against the query this table is bound to.

@@ -752,6 +752,43 @@ pub(crate) fn measure_header_fit_height(table: &QueryTableFrameObjectV1, table_h
     tallest.clamp(MIN_HEADER_HEIGHT_POINTS, max_height)
 }
 
+/// Returns the height every body row needs to show its text in full at the columns' current
+/// widths, wrapping as the table draws it.
+///
+/// The rows measured are the ones sampled when column widths are fitted, so the same cells decide
+/// every time. The result stays between the minimum row height and what leaves room for the header
+/// and footer.
+pub(crate) fn measure_row_fit_height(
+    table: &QueryTableFrameObjectV1,
+    table_height: f64,
+    query_result: Option<&QueryResult>,
+) -> f64 {
+    let header_height = table.table.header_height.max(MIN_HEADER_HEIGHT_POINTS);
+    let max_height = (table_height - header_height - QUERY_TABLE_FOOTER_HEIGHT_POINTS).max(MIN_ROW_HEIGHT_POINTS);
+    let (Some(context), Some(result)) = (measuring_context(), query_result) else {
+        return crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS;
+    };
+    let visible_columns: Vec<&QueryTableColumnV1> = table.table.columns.iter().filter(|column| column.visible).collect();
+    let mut tallest = MIN_ROW_HEIGHT_POINTS;
+    for (visible_index, column) in visible_columns.iter().enumerate() {
+        let body = cell_appearance(&column.body_style, false, None);
+        let layout = make_cell_layout(&context, &body.style, true);
+        layout.set_height(-1000);
+        layout.set_ellipsize(pango::EllipsizeMode::None);
+        layout.set_width(
+            crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(
+                (column.width.max(MIN_COLUMN_WIDTH_POINTS) - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
+            ),
+        );
+        for index in crate::ui::workspace::table::sampled_row_indices(result.rows.len()) {
+            let Some(row) = result.rows.get(index) else { continue };
+            layout.set_text(&column.format.apply(body_cell_text(column, visible_index, row)));
+            tallest = tallest.max(layout_height_points(&layout) + 4.0);
+        }
+    }
+    tallest.clamp(MIN_ROW_HEIGHT_POINTS, max_height)
+}
+
 /// Returns the tallest a header may be while one data row still fits in the table.
 pub(crate) fn max_header_height(table_height: f64) -> f64 {
     (table_height - QUERY_TABLE_FOOTER_HEIGHT_POINTS - QUERY_TABLE_ROW_HEIGHT_POINTS)
