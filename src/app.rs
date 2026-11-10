@@ -60,7 +60,7 @@ use crate::ui::{
     blueprint::discard_dialog::AkhDiscardDialog, blueprint::error_dialog::AkhErrorDialog,
     show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
-    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
+    show_new_report_dialog, show_preferences_window,
     show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
@@ -315,11 +315,6 @@ pub(crate) enum AppInput {
     EditReportQuery {
         report_id: u64,
         draft: EditReportDraft,
-    },
-    /// Applies prompt edits made in the prompt manager window.
-    UpdateReportPrompts {
-        report_id: u64,
-        prompts: Vec<ReportPrompt>,
     },
     /// Opens the report file chosen from an Open dialog.
     OpenReport { path: PathBuf },
@@ -1611,26 +1606,6 @@ impl SimpleComponent for AppModel {
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
             }
-            AppInput::UpdateReportPrompts { report_id, prompts } => {
-                if let Some(report) = self
-                    .state
-                    .loaded_reports
-                    .iter_mut()
-                    .find(|report| report.id == report_id)
-                {
-                    let prompt_names = prompts
-                        .iter()
-                        .map(|prompt| prompt.variable_name.clone())
-                        .collect::<HashSet<_>>();
-                    report
-                        .prompt_values
-                        .retain(|name, _| prompt_names.contains(name));
-                    report.report.prompts = prompts;
-                    report.prompt_validation = validate_report_prompts(&report.report).prompts;
-                    report.mark_model_dirty();
-                    self.sync_shell_state();
-                }
-            }
             AppInput::OpenReport { path } => {
                 self.open_report(path, &sender);
             }
@@ -2089,21 +2064,8 @@ impl AppModel {
                 );
             }
             ShellCommand::ManagePrompts => {
-                let Some(active_report) = self.state.active_report() else {
-                    return;
-                };
-                let report_id = active_report.id;
-                let prompts = active_report.report.prompts.clone();
-                let validation = active_report.prompt_validation.clone();
-                let input_sender = sender.input_sender().clone();
-                show_manage_prompts_window(
-                    &self.shell_root_window(),
-                    prompts,
-                    validation,
-                    move |prompts| {
-                        input_sender.emit(AppInput::UpdateReportPrompts { report_id, prompts });
-                    },
-                );
+                // Prompts are managed on the Prompts tab of the report editor.
+                self.show_edit_report_dialog(sender, ReportDialogInitialTab::Prompts);
             }
             ShellCommand::ShowPrompt => {
                 if let Some(report_id) = self.state.active_report_id {

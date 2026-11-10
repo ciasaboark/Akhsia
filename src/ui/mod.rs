@@ -25,7 +25,6 @@ pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use error_dialog::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
-pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
 #[cfg(test)]
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;

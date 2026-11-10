@@ -2,8 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk;
-use relm4::gtk::gdk;
-use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::prompt_validation::{PromptValidationStatus, validate_prompt};
@@ -19,47 +17,6 @@ pub(crate) struct PromptManagerPanel {
     pub(crate) root: gtk::Box,
 }
 
-/// Opens the report prompt management window.
-pub(crate) fn show_manage_prompts_window(
-    parent: &gtk::ApplicationWindow,
-    prompts: Vec<ReportPrompt>,
-    prompt_validation: std::collections::HashMap<String, PromptValidationStatus>,
-    on_changed: impl Fn(Vec<ReportPrompt>) + 'static,
-) {
-    let application = relm4::main_application();
-    if let Some(display) = gtk::gdk::Display::default() {
-        install_manage_prompts_css(&display);
-    }
-    let window = gtk::Window::builder()
-        .application(&application)
-        .title("Manage Prompts")
-        .default_width(900)
-        .default_height(560)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let panel = build_prompt_manager_panel(&window, prompts, prompt_validation, on_changed);
-    root.append(&panel.root);
-    window.set_child(Some(&root));
-
-    let key_controller = gtk::EventControllerKey::new();
-    {
-        let window = window.clone();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                window.close();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    window.add_controller(key_controller);
-
-    window.present();
-}
-
 /// Builds the reusable prompt management split panel.
 pub(crate) fn build_prompt_manager_panel(
     parent: &gtk::Window,
@@ -67,6 +24,9 @@ pub(crate) fn build_prompt_manager_panel(
     prompt_validation: std::collections::HashMap<String, PromptValidationStatus>,
     on_changed: impl Fn(Vec<ReportPrompt>) + 'static,
 ) -> PromptManagerPanel {
+    if let Some(display) = gtk::gdk::Display::default() {
+        install_manage_prompts_css(&display);
+    }
     let prompts = Rc::new(RefCell::new(prompts));
     let prompt_validation = Rc::new(RefCell::new(prompt_validation));
     let selected_index = Rc::new(Cell::new(None::<usize>));
@@ -714,6 +674,13 @@ fn build_flat_icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
 
 /// Installs prompt manager styles for invalid prompt rows.
 fn install_manage_prompts_css(display: &gtk::gdk::Display) {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    // The panel is built every time the report dialog opens; the styles only need adding once.
+    if INSTALLED.with(|installed| installed.replace(true)) {
+        return;
+    }
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
