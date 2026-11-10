@@ -96,6 +96,17 @@ pub(crate) enum PageLayoutEdit {
         /// Query-table payload after the edit.
         after: QueryTableFrameObjectV1,
     },
+    /// Locked or unlocked one page object, which stops it being moved, changed or deleted.
+    SetLocked {
+        /// Page definition that owns the object.
+        page_id: String,
+        /// Stable ID of the page object.
+        object_id: String,
+        /// Whether the object was locked before the edit.
+        before: bool,
+        /// Whether the object is locked after the edit.
+        after: bool,
+    },
     /// Removed an object from the page layout.
     DeleteObject {
         /// Page definition that owned the deleted object.

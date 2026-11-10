@@ -84,6 +84,16 @@ pub(crate) fn show_selected_object_inspector(
     };
 
     let object_frame = object.frame.clone();
+    let lock_context = (
+        object.id.clone(),
+        object.page_id.clone(),
+        object.locked,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        canvas.clone(),
+    );
     match object.kind {
         PageObjectKindV1::QueryTable(query_table) => {
             build_query_table_inspector_for_selection(
@@ -188,6 +198,108 @@ pub(crate) fn show_selected_object_inspector(
             );
         }
     }
+    add_lock_header(host, lock_context);
+}
+
+/// What the lock header needs: the widget's ID, its page, whether it is locked, and the editor's
+/// shared state.
+type LockContext = (
+    String,
+    String,
+    bool,
+    Rc<RefCell<Vec<PageObjectV1>>>,
+    Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    Rc<dyn Fn(bool, bool, bool)>,
+    Rc<dyn Fn()>,
+    gtk::DrawingArea,
+);
+
+/// Returns the first label with the `heading` style inside a widget.
+fn find_heading_label(widget: &gtk::Widget) -> Option<gtk::Label> {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.has_css_class("heading")
+    {
+        return Some(label.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_heading_label(&current) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
+/// Puts the header above a widget's inspector: its type on the left and the lock on the right.
+///
+/// The header stays usable when the widget is locked; everything below it, the details and the
+/// buttons including Delete, is disabled.
+fn add_lock_header(host: &gtk::Box, context: LockContext) {
+    let (object_id, page_id, locked, objects, history, history_changed, objects_changed, canvas) = context;
+    let Some(content) = host.first_child() else { return };
+    // Each inspector starts with its own type heading; it moves up into the header.
+    let title = find_heading_label(&content).map(|label| {
+        label.set_visible(false);
+        label.text().to_string()
+    });
+    host.remove(&content);
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.set_margin_top(14);
+    header.set_margin_start(14);
+    header.set_margin_end(14);
+    let type_label = gtk::Label::new(Some(title.as_deref().unwrap_or("Widget")));
+    type_label.add_css_class("heading");
+    type_label.set_xalign(0.0);
+    type_label.set_hexpand(true);
+    type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    header.append(&type_label);
+    let lock = gtk::ToggleButton::new();
+    lock.add_css_class("flat");
+    lock.set_active(locked);
+    let show_state = |button: &gtk::ToggleButton, locked: bool| {
+        button.set_icon_name(if locked { "state-locked-symbolic" } else { "state-unlocked-symbolic" });
+        button.set_tooltip_text(Some(if locked {
+            "Locked: the widget cannot be moved, changed or deleted. Click to unlock."
+        } else {
+            "Unlocked. Click to lock the widget in place."
+        }));
+    };
+    show_state(&lock, locked);
+    content.set_sensitive(!locked);
+    {
+        let content = content.clone();
+        lock.connect_toggled(move |button| {
+            let after = button.is_active();
+            show_state(button, after);
+            content.set_sensitive(!after);
+            let before = objects
+                .borrow()
+                .iter()
+                .find(|object| object.id == object_id)
+                .map(|object| object.locked);
+            if before == Some(after) || before.is_none() {
+                return;
+            }
+            super::set_object_locked(&objects, &object_id, after);
+            record_page_editor_edit(
+                &history,
+                &history_changed,
+                PageEditorEdit::SetLocked {
+                    page_id: page_id.clone(),
+                    object_id: object_id.clone(),
+                    before: !after,
+                    after,
+                },
+            );
+            objects_changed();
+            canvas.queue_draw();
+        });
+    }
+    header.append(&lock);
+    host.append(&header);
+    host.append(&content);
 }
 
 /// Shows a selection-aware inspector for more than one selected top-level widget.
@@ -503,6 +615,9 @@ fn update_multi_widget_frames(
             else {
                 continue;
             };
+            if object.locked {
+                continue;
+            }
             let before = object.frame.clone();
             let after = update(&before);
             if before != after {

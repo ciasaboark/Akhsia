@@ -495,6 +495,11 @@ fn install_primary_object_drag(
                 return;
             };
             line_drag.replace(None);
+            // A locked widget cannot be moved, resized, or have its columns dragged.
+            if object.locked {
+                drag_state.replace(None);
+                return;
+            }
             // A line is dragged by its end handles only; there is no box to move or resize.
             if let PageObjectKindV1::Line(line) = &object.kind {
                 drag_state.replace(None);

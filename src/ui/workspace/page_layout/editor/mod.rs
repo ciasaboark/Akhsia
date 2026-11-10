@@ -1093,6 +1093,7 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateQueryTable {
             object_id, after, ..
         } => set_query_table_frame_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::SetLocked { object_id, after, .. } => set_object_locked(objects, object_id, *after),
         PageEditorEdit::DeleteObject { object, .. } => {
             remove_object_by_id(objects, &object.id);
             if state.borrow().selected_object_id.as_deref() == Some(object.id.as_str()) {
@@ -1138,6 +1139,7 @@ fn undo_page_editor_edit(
         PageEditorEdit::UpdateQueryTable {
             object_id, before, ..
         } => set_query_table_frame_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::SetLocked { object_id, before, .. } => set_object_locked(objects, object_id, *before),
         PageEditorEdit::DeleteObject { object, index, .. } => {
             insert_object_at(objects, object.clone(), *index);
             state.borrow_mut().selected_object_id = Some(object.id.clone());
@@ -1196,13 +1198,25 @@ fn refresh_selected_object_inspector(
 }
 
 /// Removes one page object by ID while preserving the data needed to undo deletion.
+///
+/// A locked object is never removed.
 fn remove_object_by_id(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
     object_id: &str,
 ) -> Option<(usize, PageObjectV1)> {
     let mut objects = objects.borrow_mut();
     let index = objects.iter().position(|object| object.id == object_id)?;
+    if objects[index].locked {
+        return None;
+    }
     Some((index, objects.remove(index)))
+}
+
+/// Locks or unlocks one page object.
+pub(crate) fn set_object_locked(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, locked: bool) {
+    if let Some(object) = objects.borrow_mut().iter_mut().find(|object| object.id == object_id) {
+        object.locked = locked;
+    }
 }
 
 /// Inserts an object at its original index, clamping when the object list has changed.
@@ -1265,6 +1279,10 @@ fn move_selected_widget_z_index(
     let Some(current_index) = objects.iter().position(|object| object.id == widget_id) else {
         return false;
     };
+    // Where a locked widget sits in the stack is one of the things that cannot change.
+    if objects[current_index].locked {
+        return false;
+    }
     let mut order = objects.clone();
     order.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
     let Some(position) = order.iter().position(|object| object.id == widget_id) else {
@@ -1497,6 +1515,33 @@ mod tests {
         );
         object.z_index = z_index;
         object
+    }
+
+    #[test]
+    fn a_locked_widget_cannot_be_deleted_or_restacked_until_it_is_unlocked() {
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 2, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        set_object_locked(&objects, "a", true);
+        assert!(remove_object_by_id(&objects, "a").is_none(), "a locked widget stays");
+        assert_eq!(objects.borrow().len(), 2);
+        assert!(remove_object_by_id(&objects, "b").is_some(), "other widgets are not affected");
+
+        // Locking is an edit that undoes and redoes like any other.
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![test_object("c", 1, point_rect(0.0, 0.0, 10.0, 10.0))]));
+        let edit = PageEditorEdit::SetLocked {
+            page_id: "page-1".to_string(),
+            object_id: "c".to_string(),
+            before: false,
+            after: true,
+        };
+        apply_page_editor_edit(&objects, &state, &edit);
+        assert!(objects.borrow()[0].locked);
+        undo_page_editor_edit(&objects, &state, &edit);
+        assert!(!objects.borrow()[0].locked);
+        assert!(remove_object_by_id(&objects, "c").is_some(), "an unlocked widget can be deleted again");
     }
 
     /// Creates a point-backed rectangle so tests can read like page coordinates.
