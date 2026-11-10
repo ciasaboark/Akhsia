@@ -1414,81 +1414,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: #fff0f3;
         }
 
-        grid.digital-first-grid {
-            background-color: transparent;
-        }
-
-        box.table-header-cell,
-        box.table-empty-cell {
-            background-image: none;
-            background-color: alpha(@theme_fg_color, 0.08);
-            border-bottom: 1px solid alpha(@theme_fg_color, 0.18);
-            border-right: 1px solid alpha(@theme_fg_color, 0.10);
-            min-height: 25px;
-        }
-
-        box.table-header-cell label {
-            background-image: none;
-            font-weight: 700;
-        }
-
-        box.table-result-cell {
-            padding: 0;
-            background-image: none;
-            background-color: transparent;
-            border-width: 0;
-            box-shadow: inset -0.5px -0.5px alpha(@theme_fg_color, 0.14);
-            min-height: 34px;
-        }
-
-        box.table-result-cell label {
-            padding-left: 6px;
-            padding-right: 6px;
-            background-image: none;
-            background-color: transparent;
-        }
-
-        columnview.digital-first-view header button {
-            font-weight: 700;
-        }
-
-        columnview.digital-first-view row:selected,
-        columnview.digital-first-view row:selected:hover {
-            background-image: none;
-            background-color: transparent;
-            color: @theme_fg_color;
-        }
-
-        columnview.digital-first-view row,
-        columnview.digital-first-view cell {
-            padding: 0;
-            margin: 0;
-            border-width: 0;
-            background-image: none;
-        }
-
-        box.table-column-selector-row {
-            background-color: alpha(@theme_fg_color, 0.04);
-        }
-
-        button.table-column-selector {
-            min-height: 14px;
-            padding: 0;
-            border-radius: 0;
-            border-width: 0 1px 1px 0;
-            border-color: alpha(@theme_fg_color, 0.12);
-            background-image: none;
-            background-color: alpha(@theme_fg_color, 0.04);
-        }
-
-        columnview.digital-first-view header button.table-header-clickable {
-            border-top: 6px solid alpha(@theme_fg_color, 0.14);
-        }
-
-        label.table-row-selector-cell {
-            color: alpha(@theme_fg_color, 0.55);
-        }
-
         drawingarea.table-minimap {
             background-image: none;
             background-color: @theme_bg_color;
@@ -1682,43 +1607,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         display,
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-
-    let selection_provider = gtk::CssProvider::new();
-    selection_provider.load_from_data(
-        "
-        box.table-result-cell.selected-report-cell,
-        box.table-result-cell.selected-report-cell label,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell label,
-        button.selected-report-cell {
-            background-image: none;
-            background-color: #b8eee6;
-            color: #2b2f33;
-        }
-
-        button.selected-report-header-cell,
-        button.selected-report-header-cell label,
-        columnview.digital-first-view header button.selected-report-header-cell,
-        columnview.digital-first-view header button.selected-report-header-cell label,
-        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell,
-        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell label {
-            background-image: none;
-            background-color: #006c66;
-            color: #ffffff;
-        }
-        ",
-    );
-    /*
-     * Runtime table preferences are installed at application priority after
-     * the base workspace CSS. Selection colors must sit above those generated
-     * custom font/background rules, so use GTK's user-priority provider instead
-     * of browser-style !important declarations.
-     */
-    gtk::style_context_add_provider_for_display(
-        display,
-        &selection_provider,
-        gtk::STYLE_PROVIDER_PRIORITY_USER,
     );
 }
 

@@ -58,6 +58,18 @@ pub(crate) fn apply_zoom_percent(percent: f64) {
     }
 }
 
+/// Pins the header band to the top of every table view while the rows scroll under it.
+///
+/// Supported by the view and the drawing code; nothing in the interface switches it on yet.
+#[allow(dead_code)]
+pub(crate) fn set_freeze_header(enabled: bool) {
+    let views: Vec<Rc<TableCanvas>> = VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect());
+    for view in views {
+        view.state.borrow_mut().freeze_header = enabled;
+        view.paint.queue_draw();
+    }
+}
+
 fn showing_view() -> Option<Rc<TableCanvas>> {
     VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).find(|view| view.paint.is_mapped()))
 }
@@ -403,6 +415,12 @@ impl TableCanvas {
                     canvas.set_zoom(1.0, canvas.pointer_anchor(), true);
                     glib::Propagation::Stop
                 }
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Page_Up | Key::Page_Down | Key::Home | Key::End
+                    if !control =>
+                {
+                    canvas.scroll_with_key(key);
+                    glib::Propagation::Stop
+                }
                 Key::Escape => {
                     // Escape cancels a resize that is under way.
                     if canvas.cancel_resize() {
@@ -414,6 +432,31 @@ impl TableCanvas {
             }
         });
         self.spacer.add_controller(keys);
+    }
+
+    /// Scrolls the table for an arrow, page, home or end key.
+    fn scroll_with_key(&self, key: gtk::gdk::Key) {
+        use gtk::gdk::Key;
+        let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+        let (row_step, column_step) = {
+            let state = self.state.borrow();
+            (state.layout.row_height(0).max(8.0), state.layout.base_column_width(0).max(8.0) * state.layout.zoom() * 0.5)
+        };
+        let move_by = |adjustment: &gtk::Adjustment, delta: f64| {
+            let top = (adjustment.upper() - adjustment.page_size()).max(0.0);
+            adjustment.set_value((adjustment.value() + delta).clamp(0.0, top));
+        };
+        match key {
+            Key::Up => move_by(&v, -row_step),
+            Key::Down => move_by(&v, row_step),
+            Key::Left => move_by(&h, -column_step),
+            Key::Right => move_by(&h, column_step),
+            Key::Page_Up => move_by(&v, -v.page_size() * 0.9),
+            Key::Page_Down => move_by(&v, v.page_size() * 0.9),
+            Key::Home => v.set_value(0.0),
+            Key::End => v.set_value((v.upper() - v.page_size()).max(0.0)),
+            _ => {}
+        }
     }
 
     // ---- pointer ----

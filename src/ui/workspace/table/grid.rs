@@ -720,4 +720,57 @@ mod tests {
         assert_eq!(parse_hex_color("#f00"), Some((1.0, 0.0, 0.0, 1.0)));
         assert_eq!(parse_hex_color("nonsense"), None);
     }
+
+    fn paint_header_test(freeze_header: bool) -> (u8, u8) {
+        use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
+        let result = QueryResult {
+            columns: vec![ResultColumn { name: "a".to_string(), source: None }],
+            rows: (0..100).map(|row| ResultRow { values: vec![ResultCell::value(row.to_string())] }).collect(),
+            row_count: 100,
+        };
+        let grid = GridLayout::new(vec![100.0], 100, 1.0);
+        let style = GridStyle {
+            foreground: (0.0, 0.0, 0.0, 1.0),
+            background: (1.0, 1.0, 1.0, 1.0),
+            selected_background: (1.0, 1.0, 0.0, 1.0),
+            selected_foreground: (0.0, 0.0, 0.0, 1.0),
+            header_selected_background: (0.0, 0.0, 1.0, 1.0),
+            header_selected_foreground: (1.0, 1.0, 1.0, 1.0),
+            base_font: pango::FontDescription::new(),
+            header_style: None,
+            body_style: None,
+        };
+        // Selecting the column paints its header blue, so the header is easy to find in the pixels.
+        let selection = [ReportSelection::Column { column: 0 }];
+        let painter = GridPainter {
+            layout: &grid,
+            result: &result,
+            null_display: NullDisplayMode::LiteralNull,
+            selection: &selection,
+            style: &style,
+            freeze_header,
+        };
+        // The view starts 500 pixels down the grid, so only a frozen header is in it.
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 100).expect("surface");
+        {
+            let cr = cairo::Context::new(&surface).expect("context");
+            cr.translate(0.0, -500.0);
+            painter.draw(&cr, (0.0, 500.0, 200.0, 600.0));
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().expect("pixels");
+        // A point inside the first column's header, below the selection strip.
+        let at = 20 * stride + 60 * 4;
+        // Premultiplied BGRA: blue and red channels.
+        (data[at], data[at + 2])
+    }
+
+    #[test]
+    fn a_frozen_header_stays_at_the_top_of_the_view_and_an_unfrozen_one_scrolls_away() {
+        let (frozen_blue, frozen_red) = paint_header_test(true);
+        assert!(frozen_blue > 200 && frozen_red < 50, "the frozen header is drawn at the top of the view");
+        let (loose_blue, loose_red) = paint_header_test(false);
+        assert!(!(loose_blue > 200 && loose_red < 50), "the scrolled header is not in view");
+    }
 }
