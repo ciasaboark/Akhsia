@@ -13,6 +13,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode, show_zoom_prompt};
 use super::WorkspaceInput;
 use super::grid::{fit_column_width, fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
@@ -29,19 +30,131 @@ const KEY_ZOOM_STEP: f64 = 1.2;
 /// Column and row sizes the user set, kept while the view is rebuilt (a refresh, a tab switch).
 type SizeMemory = HashMap<u64, (Vec<f64>, (f64, f64))>;
 
+/// How the table layout is zoomed: how that was chosen and, unless it fits the window, the level.
+#[derive(Clone, Copy)]
+struct TableZoom {
+    mode: ZoomMode,
+    factor: f64,
+}
+
+const DEFAULT_ZOOM: TableZoom = TableZoom { mode: ZoomMode::Actual, factor: 1.0 };
+
+/// Room kept to the right of a table that is zoomed to fit: the scrollbar, and a margin so the
+/// last column's right edge can still be grabbed to resize it.
+const FIT_RESERVE_PX: f64 = 40.0;
+
 thread_local! {
     /// Every live table view, so zoom commands from outside can reach them.
     static VIEWS: RefCell<Vec<Weak<TableCanvas>>> = const { RefCell::new(Vec::new()) };
-    /// Tells the application the zoom changed, so the toolbar shows it.
-    static ZOOM_REPORTER: RefCell<Option<Rc<dyn Fn(f64)>>> = const { RefCell::new(None) };
+    /// The zoom of each report's table layout. A report starts at 100% when it is loaded.
+    static ZOOMS: RefCell<HashMap<u64, TableZoom>> = RefCell::new(HashMap::new());
+    /// The report whose table layout is being built or shown.
+    static ACTIVE_REPORT: Cell<u64> = const { Cell::new(0) };
+    /// The zoom controls of the table layout on screen.
+    static ZOOM_BAR: RefCell<Option<Weak<ZoomBar>>> = const { RefCell::new(None) };
     /// Whether the header row stays at the top while rows scroll.
-    static FREEZE_HEADER: Cell<bool> = const { Cell::new(false) };
+    static FREEZE_HEADER: Cell<bool> = const { Cell::new(true) };
     static SIZES: RefCell<SizeMemory> = RefCell::new(HashMap::new());
 }
 
-/// Registers the function that is told, in percent, whenever the user zooms a table.
-pub(crate) fn set_zoom_reporter(reporter: Rc<dyn Fn(f64)>) {
-    ZOOM_REPORTER.with(|slot| *slot.borrow_mut() = Some(reporter));
+/// Says which report the table views built next belong to.
+pub(crate) fn begin_report(report_id: u64) {
+    ACTIVE_REPORT.with(|active| active.set(report_id));
+}
+
+fn zoom_state() -> TableZoom {
+    let report = ACTIVE_REPORT.with(Cell::get);
+    ZOOMS.with(|zooms| zooms.borrow().get(&report).copied().unwrap_or(DEFAULT_ZOOM))
+}
+
+/// Remembers how the table layout is zoomed and shows it on the zoom controls.
+fn store_zoom(mode: ZoomMode, factor: f64) {
+    let report = ACTIVE_REPORT.with(Cell::get);
+    ZOOMS.with(|zooms| zooms.borrow_mut().insert(report, TableZoom { mode, factor }));
+    show_zoom_mode(mode);
+}
+
+fn show_zoom_mode(mode: ZoomMode) {
+    if let Some(bar) = ZOOM_BAR.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade)) {
+        bar.set_mode(mode);
+    }
+}
+
+fn all_views() -> Vec<Rc<TableCanvas>> {
+    VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect())
+}
+
+/// Builds the toolbar above the table layout: the report title and the zoom controls.
+pub(crate) fn build_toolbar(report_title: &str) -> gtk::Box {
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    toolbar.set_margin_start(12);
+    toolbar.set_margin_end(12);
+    toolbar.set_margin_top(8);
+    toolbar.set_margin_bottom(8);
+    let title = gtk::Label::new(Some(report_title));
+    title.add_css_class("heading");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_xalign(0.0);
+    toolbar.append(&title);
+    toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+
+    let actions = ZoomActions {
+        zoom_in: Rc::new(|| {
+            if let Some(view) = showing_view() {
+                view.zoom_by(KEY_ZOOM_STEP, None);
+            }
+        }),
+        zoom_out: Rc::new(|| {
+            if let Some(view) = showing_view() {
+                view.zoom_by(1.0 / KEY_ZOOM_STEP, None);
+            }
+        }),
+        actual: Rc::new(choose_actual_zoom),
+        fit: Rc::new(|| {
+            store_zoom(ZoomMode::Fit, zoom_state().factor);
+            apply_zoom_everywhere();
+        }),
+        custom: Rc::new(choose_custom_zoom),
+    };
+    let bar = ZoomBar::new(actions, zoom_state().mode);
+    toolbar.append(bar.widget());
+    ZOOM_BAR.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&bar)));
+    // The controls live as long as the toolbar does.
+    unsafe {
+        toolbar.set_data("zoom-bar", bar);
+    }
+    toolbar
+}
+
+fn apply_zoom_everywhere() {
+    for view in all_views() {
+        view.apply_zoom_state();
+    }
+}
+
+fn choose_actual_zoom() {
+    store_zoom(ZoomMode::Actual, 1.0);
+    apply_zoom_everywhere();
+}
+
+/// Asks for a zoom level to use.
+fn choose_custom_zoom() {
+    let Some(view) = showing_view() else {
+        show_zoom_mode(zoom_state().mode);
+        return;
+    };
+    let Some(overlay) = view.overlay.borrow().clone() else { return };
+    let current = view.state.borrow().layout.zoom() * 100.0;
+    show_zoom_prompt(
+        &overlay,
+        current,
+        (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
+        |percent| {
+            store_zoom(ZoomMode::Custom, percent / 100.0);
+            apply_zoom_everywhere();
+        },
+        || show_zoom_mode(zoom_state().mode),
+    );
 }
 
 /// Zooms the table that is showing for one Ctrl + wheel turn; returns false when none is.
@@ -50,14 +163,6 @@ pub(crate) fn zoom_with_wheel(delta_y: f64) -> bool {
     let factor = if delta_y < 0.0 { WHEEL_ZOOM_STEP } else { 1.0 / WHEEL_ZOOM_STEP };
     view.zoom_by(factor, view.pointer_anchor());
     true
-}
-
-/// Sets the zoom of every table view, in percent. Views already at that zoom do nothing.
-pub(crate) fn apply_zoom_percent(percent: f64) {
-    let views: Vec<Rc<TableCanvas>> = VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect());
-    for view in views {
-        view.set_zoom(percent / 100.0, None, false);
-    }
 }
 
 /// Pins the header band to the top of every table view while the rows scroll under it.
@@ -273,7 +378,6 @@ struct CopyRun {
 /// Builds the table view for one query result.
 pub(super) fn build(
     query_result: &QueryResult,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
@@ -309,7 +413,10 @@ pub(super) fn build(
         }
         hasher.finish()
     };
-    let mut layout = GridLayout::new(fit_widths.clone(), query_result.rows.len(), zoom_percent / 100.0);
+    // A table that fits the window finds its zoom once it has a size.
+    let start = zoom_state();
+    let start_zoom = if start.mode == ZoomMode::Fit { 1.0 } else { start.factor };
+    let mut layout = GridLayout::new(fit_widths.clone(), query_result.rows.len(), start_zoom);
     if let Some((widths, rows)) = SIZES.with(|sizes| sizes.borrow().get(&size_key).cloned()) {
         layout.restore_sizes(widths, rows);
     }
@@ -425,6 +532,24 @@ pub(super) fn build(
     overlay.set_child(Some(&paint));
     overlay.add_overlay(&scroller);
     canvas.install_pinch(&overlay);
+    {
+        // Keep the zoom that fits the window right as the window changes size, and when this
+        // query's table is shown again.
+        let weak = Rc::downgrade(&canvas);
+        paint.connect_resize(move |_, _, _| {
+            if let Some(canvas) = weak.upgrade()
+                && zoom_state().mode == ZoomMode::Fit
+            {
+                canvas.apply_zoom_state();
+            }
+        });
+        let weak = Rc::downgrade(&canvas);
+        paint.connect_map(move |_| {
+            if let Some(canvas) = weak.upgrade() {
+                canvas.apply_zoom_state();
+            }
+        });
+    }
     *canvas.overlay.borrow_mut() = Some(overlay.clone());
     let panel = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel.set_hexpand(true);
@@ -529,13 +654,45 @@ impl TableCanvas {
         inside.then_some((x, y))
     }
 
+    /// Zooms by a factor on the user's say-so: the zoom controls then show no choice.
     fn zoom_by(self: &Rc<Self>, factor: f64, anchor: Option<(f64, f64)>) {
         let zoom = self.state.borrow().layout.zoom() * factor;
-        self.set_zoom(zoom, anchor, true);
+        self.user_zoom(zoom, anchor);
+    }
+
+    /// Zooms to a level the user chose by hand, here and in the table's other query tabs.
+    fn user_zoom(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>) {
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        store_zoom(ZoomMode::Manual, zoom);
+        self.set_zoom(zoom, anchor);
+        for view in all_views() {
+            if !Rc::ptr_eq(&view, self) {
+                view.apply_zoom_state();
+            }
+        }
+    }
+
+    /// Brings the zoom in line with what the table layout's zoom controls say.
+    fn apply_zoom_state(self: &Rc<Self>) {
+        let state = zoom_state();
+        let zoom = if state.mode == ZoomMode::Fit { self.fit_zoom() } else { state.factor };
+        self.set_zoom(zoom, None);
+    }
+
+    /// The zoom at which the whole width of the table fits the view, less room for the scrollbar
+    /// and for grabbing the last column's edge.
+    fn fit_zoom(&self) -> f64 {
+        let width = f64::from(self.paint.width());
+        let state = self.state.borrow();
+        let natural = state.layout.content_width() / state.layout.zoom();
+        if width <= FIT_RESERVE_PX + 1.0 || natural <= 0.0 {
+            return state.layout.zoom();
+        }
+        ((width - FIT_RESERVE_PX) / natural).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
     /// Sets the zoom, keeping the point under `anchor` (in viewport pixels) where it is.
-    fn set_zoom(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>, report: bool) {
+    fn set_zoom(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>) {
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let old = self.state.borrow().layout.zoom();
         if (zoom - old).abs() < 1e-9 {
@@ -562,12 +719,6 @@ impl TableCanvas {
                 canvas.paint.queue_draw();
             });
         }
-        if report {
-            let reporter = ZOOM_REPORTER.with(|slot| slot.borrow().clone());
-            if let Some(reporter) = reporter {
-                reporter((zoom * 100.0 * 100.0).round() / 100.0);
-            }
-        }
     }
 
     fn install_pinch(self: &Rc<Self>, overlay: &gtk::Overlay) {
@@ -583,7 +734,7 @@ impl TableCanvas {
             let canvas = self.clone();
             pinch.connect_scale_changed(move |gesture, scale| {
                 let anchor = pinch_anchor(gesture, canvas.pointer_anchor());
-                canvas.set_zoom(start.get() * scale, anchor, true);
+                canvas.user_zoom(start.get() * scale, anchor);
             });
         }
         overlay.add_controller(pinch);
@@ -614,7 +765,7 @@ impl TableCanvas {
                     glib::Propagation::Stop
                 }
                 Key::_0 | Key::KP_0 => {
-                    canvas.set_zoom(1.0, canvas.pointer_anchor(), true);
+                    choose_actual_zoom();
                     glib::Propagation::Stop
                 }
                 Key::Up | Key::Down | Key::Left | Key::Right | Key::Page_Up | Key::Page_Down | Key::Home | Key::End
@@ -1073,10 +1224,14 @@ impl TableCanvas {
         self.update_extent();
     }
 
-    fn finish_resize(&self) {
+    fn finish_resize(self: &Rc<Self>) {
         let finished = self.state.borrow_mut().resize.take().is_some();
         if finished {
             self.remember_sizes();
+            // A table that fits the window keeps fitting it after a column changed size.
+            if zoom_state().mode == ZoomMode::Fit {
+                self.apply_zoom_state();
+            }
         }
     }
 
@@ -1096,7 +1251,7 @@ impl TableCanvas {
     }
 
     /// Returns a column to the width that fits its content, or the rows to the height that fits their text.
-    fn reset_size(&self, hit: GridHit) {
+    fn reset_size(self: &Rc<Self>, hit: GridHit) {
         {
             let mut state = self.state.borrow_mut();
             match hit {
@@ -1122,6 +1277,9 @@ impl TableCanvas {
         }
         self.update_extent();
         self.remember_sizes();
+        if zoom_state().mode == ZoomMode::Fit {
+            self.apply_zoom_state();
+        }
     }
 
     fn remember_sizes(&self) {

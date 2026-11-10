@@ -15,7 +15,7 @@ mod grid;
 mod minimap;
 mod query_tabs;
 
-pub(crate) use canvas_view::{apply_zoom_percent, copy_selection, pinch_anchor, freeze_header, set_freeze_header, set_zoom_reporter, zoom_with_wheel};
+pub(crate) use canvas_view::{begin_report, build_toolbar, copy_selection, freeze_header, pinch_anchor, set_freeze_header, zoom_with_wheel};
 pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
@@ -51,7 +51,6 @@ const TABLE_STYLE_MAX_FONT_SIZE_PT: f64 = 256.0;
 /// Builds the table view for one structured query result.
 pub(super) fn build_result_widget(
     query_result: &QueryResult,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
@@ -63,7 +62,7 @@ pub(super) fn build_result_widget(
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> gtk::Widget {
     canvas_view::build(
-        query_result, zoom_percent, null_display, header_style, body_style, show_minimap, minimap_mode,
+        query_result, null_display, header_style, body_style, show_minimap, minimap_mode,
         minimap_show_diff, minimap_diff_sensitivity, selected_elements, input_sender,
     )
 }

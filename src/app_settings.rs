@@ -102,8 +102,8 @@ impl Default for ViewSettings {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct TableLayoutSettings {
-    /// Whether the report title should be rendered above table results.
-    pub(crate) show_report_title: bool,
+    /// Whether the header row stays at the top of the table while the rows scroll.
+    pub(crate) freeze_header: bool,
     /// Whether the table minimap rail should be shown beside table results.
     pub(crate) show_minimap: bool,
     /// Determines whether the minimap represents vertical scroll only or the full table surface.
@@ -125,7 +125,7 @@ pub(crate) struct TableLayoutSettings {
 impl Default for TableLayoutSettings {
     fn default() -> Self {
         Self {
-            show_report_title: false,
+            freeze_header: true,
             show_minimap: false,
             minimap_mode: TableMinimapMode::Simplified,
             minimap_show_diff: false,
@@ -542,8 +542,8 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.body.style" => Some(PreferenceValue::TextStyle(
             settings.view.table_layout.body.style.clone(),
         )),
-        "view.table_layout.show_report_title" => Some(PreferenceValue::Bool(
-            settings.view.table_layout.show_report_title,
+        "view.table_layout.freeze_header" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.freeze_header,
         )),
         "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_minimap,
@@ -610,8 +610,8 @@ fn apply_preference_value(
             settings.view.table_layout.body.style = value;
             Ok(())
         }
-        ("view.table_layout.show_report_title", PreferenceValue::Bool(value)) => {
-            settings.view.table_layout.show_report_title = value;
+        ("view.table_layout.freeze_header", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.freeze_header = value;
             Ok(())
         }
         ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
@@ -692,7 +692,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.header.style"
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
-            | "view.table_layout.show_report_title"
+            | "view.table_layout.freeze_header"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
             | "view.table_layout.minimap_show_diff"
@@ -853,8 +853,8 @@ mod tests {
             "Table cells should show NULL text until the user chooses blank null cells."
         );
         assert!(
-            !store.settings().view.table_layout.show_report_title,
-            "Table layout should omit the report title by default to keep the digital-first view compact."
+            store.settings().view.table_layout.freeze_header,
+            "Table headers should stay in view while scrolling unless the user turns that off."
         );
         assert!(
             !store.settings().view.table_layout.show_minimap,
@@ -944,10 +944,10 @@ mod tests {
             .expect("Null display should be a supported enum preference.");
         store
             .set(
-                "view.table_layout.show_report_title",
-                PreferenceValue::Bool(true),
+                "view.table_layout.freeze_header",
+                PreferenceValue::Bool(false),
             )
-            .expect("Report title visibility should be a supported boolean preference.");
+            .expect("Frozen headers should be a supported boolean preference.");
         store
             .set(
                 "view.table_layout.show_minimap",
@@ -1005,9 +1005,9 @@ mod tests {
             "Enum preferences should round-trip through preferences.json."
         );
         assert_eq!(
-            reloaded.get("view.table_layout.show_report_title"),
-            Some(PreferenceValue::Bool(true)),
-            "Table report-title visibility should round-trip through preferences.json."
+            reloaded.get("view.table_layout.freeze_header"),
+            Some(PreferenceValue::Bool(false)),
+            "The frozen header choice should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("view.table_layout.show_minimap"),

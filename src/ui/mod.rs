@@ -62,7 +62,6 @@ pub(crate) enum ShellCommand {
     Paste,
     Find,
     Preferences,
-    Zoom,
     EditQuery,
     EditQueryAtTab(ReportDialogInitialTab),
     RefreshData,
@@ -75,10 +74,11 @@ pub(crate) enum ShellCommand {
     ConnectionInfo,
     Manual,
     About,
-    ApplyZoomPercent(String),
     ActivateWindow(u64),
     SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
+    /// Saves whether table headers stay in view while rows scroll.
+    SetFreezeHeader(bool),
     CycleNextReport,
     CancelRefresh,
 }

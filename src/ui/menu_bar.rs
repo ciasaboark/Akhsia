@@ -94,7 +94,6 @@ pub(crate) struct MenuBarComponent {
     copy_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
-    zoom_action: gio::SimpleAction,
     table_layout_action: gio::SimpleAction,
     page_layout_action: gio::SimpleAction,
     edit_query_action: gio::SimpleAction,
@@ -268,12 +267,6 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::Preferences,
         );
-        let zoom_action = install_command_action(
-            &action_group,
-            "zoom",
-            sender.input_sender(),
-            ShellCommand::Zoom,
-        );
         let table_layout_input_sender = sender.input_sender().clone();
         let table_layout_action = gio::SimpleAction::new_stateful(
             "table-layout",
@@ -421,10 +414,13 @@ impl SimpleComponent for MenuBarComponent {
         );
         {
             let freeze = freeze_action.clone();
+            let input_sender = sender.input_sender().clone();
             freeze_action.connect_activate(move |_, _| {
                 let enabled = !crate::ui::workspace::table::freeze_header();
                 crate::ui::workspace::table::set_freeze_header(enabled);
                 freeze.set_state(&enabled.to_variant());
+                // The choice is a saved setting.
+                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetFreezeHeader(enabled)));
             });
         }
         action_group.add_action(&freeze_action);
@@ -462,7 +458,6 @@ impl SimpleComponent for MenuBarComponent {
             copy_action,
             paste_action,
             find_action,
-            zoom_action,
             table_layout_action,
             page_layout_action,
             edit_query_action,
@@ -572,9 +567,6 @@ impl MenuBarComponent {
             .set_enabled(self.state.active_view_actions.can_paste);
         self.find_action
             .set_enabled(self.state.active_view_actions.can_find);
-        self.zoom_action.set_enabled(
-            self.state.has_loaded_report && self.state.active_view_capabilities.supports_zoom,
-        );
         self.show_table_minimap_action
             .set_enabled(self.state.active_view_capabilities.supports_minimap);
         self.table_layout_action
@@ -771,9 +763,6 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is
     append_menu_radio_with_accel(&layouts, "_Page Layout", "menu.page-layout", "<Alt>2");
     menu.append_section(None, &layouts);
     let options = gio::Menu::new();
-    if capabilities.supports_zoom {
-        append_menu_action(&options, "_Zoom", "menu.zoom");
-    }
     if capabilities.supports_minimap {
         append_menu_toggle(&options, "Show _Minimap", "menu.show-table-minimap");
     }
@@ -781,8 +770,11 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is
         append_menu_toggle(&options, "Freeze _Headers", "menu.freeze-headers");
     }
     if is_page_layout {
-        append_menu_radio(&options, "_Continuous", "menu.page-continuous");
-        append_menu_radio(&options, "_Single Page", "menu.page-single");
+        // How the page set viewer lays its pages out.
+        let page_layout = gio::Menu::new();
+        append_menu_radio(&page_layout, "_Continuous", "menu.page-continuous");
+        append_menu_radio(&page_layout, "_Single Page", "menu.page-single");
+        options.append_submenu(Some("_Layout"), &page_layout);
         append_menu_toggle(&options, "Show Page _Minimap", "menu.page-minimap");
     }
     menu.append_section(None, &options);

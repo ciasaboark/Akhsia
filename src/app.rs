@@ -73,7 +73,6 @@ const EXECUTION_START_DELAY_MS: u64 = 250;
 /// Duration that database metadata remains fresh for SQL completion.
 const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
-const MOUSE_ZOOM_SCROLL_THRESHOLD: f64 = 1.0;
 
 /// Returns a stable path used when deciding whether a report file is already open.
 fn comparable_report_path(path: &Path) -> PathBuf {
@@ -278,7 +277,6 @@ pub(crate) struct AppModel {
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
-    mouse_zoom_scroll_accumulator: f64,
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
     inflight_query_indices: HashMap<(u64, u64), usize>,
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
@@ -361,7 +359,6 @@ pub(crate) enum AppInput {
     /// Selects every data cell in the active table-view report.
     SelectAllReportData,
     /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
-    MouseWheelZoom { delta_y: f64 },
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
     /// Installs the optional AppImage desktop integration.
@@ -1424,6 +1421,8 @@ impl SimpleComponent for AppModel {
             .max()
             .unwrap_or(0)
             + 1;
+        // The menu and the tables read the saved choice from here.
+        crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
         let shell = ShellComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
@@ -1441,7 +1440,6 @@ impl SimpleComponent for AppModel {
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
-            mouse_zoom_scroll_accumulator: 0.0,
             inflight_results: HashMap::new(),
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
@@ -1466,15 +1464,6 @@ impl SimpleComponent for AppModel {
         }
         install_main_window_keyboard_handler(&root, sender.input_sender().clone());
         install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
-        {
-            // A zoom done on the table itself (wheel, keys, pinch) is reported here so the
-            // toolbar shows it.
-            let input_sender = sender.input_sender().clone();
-            crate::ui::workspace::table::set_zoom_reporter(Rc::new(move |percent| {
-                input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(format!("{percent}%"))));
-            }));
-        }
-
         if should_offer_desktop_integration(&model.state.settings) {
             let prompt_parent = root.clone();
             let prompt_settings = model.state.settings.clone();
@@ -1683,9 +1672,6 @@ impl SimpleComponent for AppModel {
                     self.sync_shell_state();
                     self.sync_accelerators();
                 }
-            }
-            AppInput::MouseWheelZoom { delta_y } => {
-                self.apply_mouse_wheel_zoom(delta_y);
             }
             AppInput::PreferenceChanged { key, value } => {
                 if let Err(error) = self.preference_store.set(&key, value) {
@@ -1965,11 +1951,14 @@ impl AppModel {
                     self.cancel_report_execution(report_id);
                 }
             }
-            ShellCommand::ApplyZoomPercent(raw_value) => {
-                if let Some(zoom_percent) = parse_zoom_percent(&raw_value) {
-                    self.state.set_active_report_zoom_percent(zoom_percent);
+            ShellCommand::SetFreezeHeader(enabled) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set("view.table_layout.freeze_header", PreferenceValue::Bool(enabled))
+                {
+                    eprintln!("{error}");
                 }
-                self.sync_shell_state();
+                self.state.settings = self.preference_store.settings().clone();
             }
             ShellCommand::SetReportLayout(layout) => {
                 self.state.set_active_report_layout(layout);
@@ -1997,15 +1986,6 @@ impl AppModel {
             }
             ShellCommand::EditQueryAtTab(initial_tab) => {
                 self.show_edit_report_dialog(sender, initial_tab);
-            }
-            ShellCommand::Zoom => {
-                if self.state.has_active_report() {
-                    show_zoom_dialog(
-                        &self.shell_root_window(),
-                        self.state.active_zoom_percent(),
-                        sender.input_sender().clone(),
-                    );
-                }
             }
             ShellCommand::Open => {
                 let initial_dir = configured_dialog_dir(
@@ -2431,27 +2411,6 @@ impl AppModel {
     }
 
     /// Applies Ctrl-wheel zoom after accumulating smooth-scroll deltas.
-    fn apply_mouse_wheel_zoom(&mut self, delta_y: f64) {
-        if !self.state.has_active_report() || !delta_y.is_finite() {
-            return;
-        }
-
-        self.mouse_zoom_scroll_accumulator += delta_y;
-        if self.mouse_zoom_scroll_accumulator.abs() < MOUSE_ZOOM_SCROLL_THRESHOLD {
-            return;
-        }
-
-        let zoom_delta = if self.mouse_zoom_scroll_accumulator > 0.0 {
-            10.0
-        } else {
-            -10.0
-        };
-        self.mouse_zoom_scroll_accumulator = 0.0;
-        self.state
-            .set_active_report_zoom_percent(self.state.active_zoom_percent() + zoom_delta);
-        self.sync_shell_state();
-    }
-
     /// Forces the workspace to re-bind recycled table cells after external selection changes.
     fn force_active_report_view_rebind(&mut self) {
         let Some(active_report) = self.state.active_report_mut() else {
@@ -4740,14 +4699,7 @@ fn install_main_window_scroll_zoom_handler(
             return glib::Propagation::Stop;
         }
 
-        /*
-         * GTK reports deltas in the effective scroll direction after platform
-         * natural-scroll settings are applied. Positive vertical deltas are
-         * the direction that advances the viewport downward, moving content
-         * upward in the pane; that is the direction we map to zoom in.
-         */
-        input_sender.emit(AppInput::MouseWheelZoom { delta_y });
-        glib::Propagation::Stop
+        glib::Propagation::Proceed
     });
     window.add_controller(scroll_controller);
 }
@@ -5170,119 +5122,6 @@ fn spawn_export_worker(
     worker_receiver
 }
 
-/// Opens the preset/custom zoom dialog used by the View menu.
-fn show_zoom_dialog(
-    parent: &gtk::ApplicationWindow,
-    current_zoom_percent: f64,
-    input_sender: relm4::Sender<AppInput>,
-) {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(trc("zoom.dialog.title", "Zoom"))
-        .default_width(320)
-        .default_height(360)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let level_list = gtk::ListBox::new();
-    level_list.set_selection_mode(gtk::SelectionMode::Single);
-
-    let custom_row = gtk::ListBoxRow::new();
-    let custom_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let custom_label = gtk::Label::new(Some(&trc("zoom.dialog.custom", "Custom")));
-    custom_label.set_xalign(0.0);
-    custom_label.set_hexpand(true);
-    let custom_entry = gtk::Entry::new();
-    custom_entry.set_width_chars(7);
-    custom_entry.set_text(&format_zoom_percent(current_zoom_percent));
-    custom_box.append(&custom_label);
-    custom_box.append(&custom_entry);
-    custom_row.set_child(Some(&custom_box));
-
-    let preset_levels = [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 175.0, 200.0];
-    let mut selected_row_index = None;
-    for (index, preset_level) in preset_levels.iter().enumerate() {
-        let row = gtk::ListBoxRow::new();
-        let label = gtk::Label::new(Some(&format!("{preset_level:.0}%")));
-        label.set_xalign(0.0);
-        label.set_margin_top(6);
-        label.set_margin_bottom(6);
-        label.set_margin_start(6);
-        label.set_margin_end(6);
-        row.set_child(Some(&label));
-        level_list.append(&row);
-
-        if (current_zoom_percent - *preset_level).abs() < f64::EPSILON {
-            selected_row_index = Some(index as i32);
-        }
-    }
-    level_list.append(&custom_row);
-
-    if let Some(index) = selected_row_index {
-        if let Some(row) = level_list.row_at_index(index) {
-            level_list.select_row(Some(&row));
-        }
-    } else {
-        level_list.select_row(Some(&custom_row));
-    }
-
-    let button_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_bar.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label(&trc("zoom.dialog.cancel", "Cancel"));
-    let apply_button = gtk::Button::with_label(&trc("zoom.dialog.apply", "Apply"));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
-    }
-
-    {
-        let dialog = dialog.clone();
-        let level_list = level_list.clone();
-        let custom_entry = custom_entry.clone();
-        let input_sender = input_sender.clone();
-        apply_button.connect_clicked(move |_| {
-            let zoom_value = selected_zoom_value(&level_list, &custom_entry, &preset_levels);
-            input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(
-                zoom_value,
-            )));
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let level_list = level_list.clone();
-        custom_entry.connect_activate(move |entry| {
-            let zoom_value = selected_zoom_value(&level_list, entry, &preset_levels);
-            input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(
-                zoom_value,
-            )));
-            dialog.close();
-        });
-    }
-
-    button_bar.append(&cancel_button);
-    button_bar.append(&apply_button);
-
-    root.append(&gtk::Label::new(Some(&trc(
-        "zoom.dialog.select_zoom_level",
-        "Select a zoom level:",
-    ))));
-    root.append(&level_list);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&button_bar);
-    dialog.set_child(Some(&root));
-    dialog.present();
-}
-
 /// Opens the Save As dialog for the currently active report.
 fn show_save_as_dialog(
     parent: &gtk::ApplicationWindow,
@@ -5447,39 +5286,6 @@ fn report_file_filter() -> gtk::FileFilter {
     filter.set_name(Some("Akhsia Reports (*.akh)"));
     filter.add_pattern("*.akh");
     filter
-}
-
-/// Parses a user-entered zoom string and returns a numeric percentage.
-fn parse_zoom_percent(raw_value: &str) -> Option<f64> {
-    let normalized = raw_value.trim().trim_end_matches('%').trim();
-    normalized.parse::<f64>().ok()
-}
-
-/// Returns the raw zoom value selected in the zoom dialog.
-fn selected_zoom_value(
-    level_list: &gtk::ListBox,
-    custom_entry: &gtk::Entry,
-    preset_levels: &[f64],
-) -> String {
-    let Some(selected_row) = level_list.selected_row() else {
-        return custom_entry.text().to_string();
-    };
-
-    let selected_index = selected_row.index();
-    if selected_index >= 0 && (selected_index as usize) < preset_levels.len() {
-        format!("{:.0}%", preset_levels[selected_index as usize])
-    } else {
-        custom_entry.text().to_string()
-    }
-}
-
-/// Formats one zoom value for editable UI controls.
-fn format_zoom_percent(zoom_percent: f64) -> String {
-    if (zoom_percent.fract()).abs() < f64::EPSILON {
-        format!("{:.0}%", zoom_percent)
-    } else {
-        format!("{:.2}%", zoom_percent)
-    }
 }
 
 /// Registers cross-platform command accelerators against the main window action group.

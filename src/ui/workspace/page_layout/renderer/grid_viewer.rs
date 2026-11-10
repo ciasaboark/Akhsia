@@ -4,6 +4,7 @@
 //! scroll smoothly, jump page to page with the arrow keys, zoom, and click the
 //! minimap to move around the grid.
 
+use crate::ui::workspace::zoom_bar::{ZoomActions, ZoomBar, ZoomMode, show_zoom_prompt};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -337,9 +338,10 @@ struct Viewer {
     minimap: gtk::DrawingArea,
     minimap_scroller: gtk::ScrolledWindow,
     minimap_pane: gtk::Box,
-    zoom_in_button: gtk::Button,
-    zoom_out_button: gtk::Button,
-    fit_button: gtk::Button,
+    /// The zoom controls in the toolbar.
+    zoom_bar: Rc<ZoomBar>,
+    /// What the custom zoom prompt is shown over.
+    overlay: gtk::Overlay,
     status_label: gtk::Label,
     selector: gtk::DropDown,
     /// The drop-down's list, edited in place so GTK never has to swap the whole model.
@@ -686,15 +688,52 @@ impl Viewer {
         self.minimap.queue_draw();
     }
 
-    /// Changes zoom while keeping the viewport center fixed.
-    fn set_zoom(self: &Rc<Self>, zoom: f64) {
-        self.set_zoom_at(zoom, None);
+    /// Zooms by a step on the user's say-so, around the pointer when it is over the viewer and
+    /// otherwise around the center. The zoom controls then show no choice.
+    fn user_zoom_by(self: &Rc<Self>, factor: f64) {
+        if self.state.borrow().single {
+            return;
+        }
+        let (zoom, pointer) = {
+            let state = self.state.borrow();
+            (state.zoom * factor, state.pointer)
+        };
+        self.user_zoom_at(zoom, pointer);
     }
 
-    /// Zooms around the pointer when it is over the viewer, otherwise around the center.
-    fn set_zoom_at_pointer(self: &Rc<Self>, zoom: f64) {
-        let pointer = self.state.borrow().pointer;
-        self.set_zoom_at(zoom, pointer);
+    /// Zooms to a level the user picked by hand.
+    fn user_zoom_at(self: &Rc<Self>, zoom: f64, anchor: Option<(f64, f64)>) {
+        self.set_zoom_at(zoom, anchor);
+        self.zoom_bar.set_mode(ZoomMode::Manual);
+    }
+
+    /// Zooms to the original size.
+    fn choose_actual_zoom(self: &Rc<Self>) {
+        self.set_zoom_at(1.0, None);
+        self.zoom_bar.set_mode(ZoomMode::Actual);
+    }
+
+    /// Asks for a zoom level to use.
+    fn choose_custom_zoom(self: &Rc<Self>) {
+        let previous = self.zoom_bar.mode();
+        let current = self.state.borrow().zoom * 100.0;
+        let (apply, cancel) = (Rc::downgrade(self), Rc::downgrade(self));
+        show_zoom_prompt(
+            &self.overlay,
+            current,
+            (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
+            move |percent| {
+                if let Some(viewer) = apply.upgrade() {
+                    viewer.set_zoom_at(percent / 100.0, None);
+                    viewer.zoom_bar.set_mode(ZoomMode::Custom);
+                }
+            },
+            move || {
+                if let Some(viewer) = cancel.upgrade() {
+                    viewer.zoom_bar.set_mode(previous);
+                }
+            },
+        );
     }
 
     /// Changes zoom while keeping the point under `anchor` (in viewport pixels) fixed; the
@@ -761,26 +800,6 @@ impl Viewer {
             .clamp(MIN_ZOOM, 1.5)
     }
 
-    /// Scales the zoom by how much the fit zoom changed, keeping the focused page in view.
-    fn scale_zoom_with_viewport(self: &Rc<Self>) {
-        let new_fit = self.fit_zoom();
-        let old_fit = self.state.borrow().last_fit;
-        self.state.borrow_mut().last_fit = new_fit;
-        if old_fit <= 0.0 || (new_fit - old_fit).abs() < 1e-6 {
-            self.update_canvas_size();
-            return;
-        }
-        let zoom = (self.state.borrow().zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.state.borrow_mut().zoom = zoom;
-        self.update_canvas_size();
-        let focused = self.state.borrow().focused;
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || {
-            viewer.scroll_to_cell(focused.0, focused.1, false);
-            viewer.paint.queue_draw();
-        });
-    }
-
     /// Re-fits the focused page to the viewport and centers it.
     fn refit(self: &Rc<Self>) {
         let zoom = self.fit_zoom();
@@ -790,6 +809,7 @@ impl Viewer {
             state.last_fit = zoom;
             state.user_zoomed = false;
         }
+        self.zoom_bar.set_mode(ZoomMode::Fit);
         self.update_canvas_size();
         let focused = self.state.borrow().focused;
         let viewer = self.clone();
@@ -805,9 +825,7 @@ impl Viewer {
     /// Turns one-page-at-a-time mode on or off.
     fn set_single(self: &Rc<Self>, single: bool) {
         self.state.borrow_mut().single = single;
-        self.zoom_in_button.set_sensitive(!single);
-        self.zoom_out_button.set_sensitive(!single);
-        self.fit_button.set_sensitive(!single);
+        self.zoom_bar.widget().set_sensitive(!single);
         self.update_canvas_size();
         self.refit();
     }
@@ -1444,21 +1462,30 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     let selector_model = gtk::StringList::new(&[]);
     let selector = gtk::DropDown::new(Some(selector_model.clone()), gtk::Expression::NONE);
     selector.set_tooltip_text(Some("Choose the page set to view"));
-    let zoom_out = gtk::Button::from_icon_name("zoom-out-symbolic");
-    zoom_out.set_tooltip_text(Some("Zoom out"));
-    let zoom_in = gtk::Button::from_icon_name("zoom-in-symbolic");
-    zoom_in.set_tooltip_text(Some("Zoom in"));
-    let zoom_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    zoom_group.add_css_class("linked");
-    zoom_group.append(&zoom_out);
-    zoom_group.append(&zoom_in);
-    let fit_button = gtk::Button::from_icon_name("zoom-fit-best-symbolic");
-    fit_button.set_tooltip_text(Some("Fit one page in the window"));
+    // The zoom controls act on the viewer, which does not exist yet; they find it through this.
+    let target: Rc<RefCell<std::rc::Weak<Viewer>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
+    let act = |action: fn(&Rc<Viewer>)| -> Rc<dyn Fn()> {
+        let target = target.clone();
+        Rc::new(move || {
+            if let Some(viewer) = target.borrow().upgrade() {
+                action(&viewer);
+            }
+        })
+    };
+    let zoom_bar = ZoomBar::new(
+        ZoomActions {
+            zoom_in: act(|viewer| viewer.user_zoom_by(ZOOM_STEP)),
+            zoom_out: act(|viewer| viewer.user_zoom_by(1.0 / ZOOM_STEP)),
+            actual: act(Viewer::choose_actual_zoom),
+            fit: act(Viewer::refit),
+            custom: act(Viewer::choose_custom_zoom),
+        },
+        ZoomMode::Fit,
+    );
     toolbar.append(&back_button);
     toolbar.append(&selector);
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    toolbar.append(&zoom_group);
-    toolbar.append(&fit_button);
+    toolbar.append(zoom_bar.widget());
     root.append(&toolbar);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
@@ -1554,9 +1581,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         minimap: minimap.clone(),
         minimap_scroller: minimap_scroller.clone(),
         minimap_pane: minimap_pane.clone(),
-        zoom_in_button: zoom_in.clone(),
-        zoom_out_button: zoom_out.clone(),
-        fit_button: fit_button.clone(),
+        zoom_bar: zoom_bar.clone(),
+        overlay: overlay.clone(),
         status_label,
         selector: selector.clone(),
         selector_model,
@@ -1564,6 +1590,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         updating_selector: Cell::new(false),
     });
 
+    *target.borrow_mut() = Rc::downgrade(&viewer);
     {
         let viewer = viewer.clone();
         paint.set_draw_func(move |_, cr, _, _| draw_canvas(&viewer, cr));
@@ -1588,8 +1615,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 } else if refit {
                     viewer.refit();
                 } else {
-                    // The user zoomed: scale with the window so pages keep their relative size.
-                    viewer.scale_zoom_with_viewport();
+                    // A zoom the user chose stays as it is when the window changes size.
+                    viewer.update_canvas_size();
                 }
             }
         });
@@ -1642,27 +1669,6 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         APPLY_OPTIONS.with(|slot| *slot.borrow_mut() = Some(apply.clone()));
         apply(view_options());
     }
-    {
-        let viewer = viewer.clone();
-        zoom_in.connect_clicked(move |_| {
-            let zoom = viewer.state.borrow().zoom * ZOOM_STEP;
-            viewer.set_zoom(zoom);
-        });
-    }
-    {
-        let viewer = viewer.clone();
-        zoom_out.connect_clicked(move |_| {
-            let zoom = viewer.state.borrow().zoom / ZOOM_STEP;
-            viewer.set_zoom(zoom);
-        });
-    }
-    {
-        let viewer = viewer.clone();
-        fit_button.connect_clicked(move |_| {
-            viewer.refit();
-        });
-    }
-
     // Click focuses the canvas and the page under the pointer.
     let click = gtk::GestureClick::new();
     {
@@ -1673,7 +1679,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     canvas.add_controller(click);
 
-    // Keyboard: arrows jump between pages, +/- zoom, 0 fits.
+    // Keyboard: arrows jump between pages, +/- zoom, 0 returns to 100%.
     let keys = gtk::EventControllerKey::new();
     {
         let viewer = viewer.clone();
@@ -1690,15 +1696,9 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                     viewer.state.borrow_mut().focused = (0, 0);
                     move_focus(&viewer, 0, 0);
                 }
-                Key::plus | Key::equal | Key::KP_Add => {
-                    let zoom = viewer.state.borrow().zoom * ZOOM_STEP;
-                    viewer.set_zoom(zoom);
-                }
-                Key::minus | Key::KP_Subtract => {
-                    let zoom = viewer.state.borrow().zoom / ZOOM_STEP;
-                    viewer.set_zoom(zoom);
-                }
-                Key::_0 => viewer.refit(),
+                Key::plus | Key::equal | Key::KP_Add => viewer.user_zoom_by(ZOOM_STEP),
+                Key::minus | Key::KP_Subtract => viewer.user_zoom_by(1.0 / ZOOM_STEP),
+                Key::_0 => viewer.choose_actual_zoom(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -1721,8 +1721,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 .current_event_state()
                 .contains(gtk::gdk::ModifierType::CONTROL_MASK)
             {
-                let zoom = viewer.state.borrow().zoom * if dy < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
-                viewer.set_zoom_at_pointer(zoom);
+                viewer.user_zoom_by(if dy < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP });
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1747,7 +1746,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 return;
             }
             let anchor = crate::ui::workspace::table::pinch_anchor(gesture, viewer.state.borrow().pointer);
-            viewer.set_zoom_at(pinch_start_zoom.get() * scale, anchor);
+            viewer.user_zoom_at(pinch_start_zoom.get() * scale, anchor);
         });
     }
     overlay.add_controller(pinch);
@@ -1824,10 +1823,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 if !viewer.paint.is_mapped() {
                     return false;
                 }
-                if !viewer.state.borrow().single {
-                    let zoom = viewer.state.borrow().zoom * if delta_y < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
-                    viewer.set_zoom_at_pointer(zoom);
-                }
+                viewer.user_zoom_by(if delta_y < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP });
                 true
             }));
         });

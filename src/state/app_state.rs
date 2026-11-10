@@ -234,11 +234,6 @@ impl AppState {
         self.settings.view.table_layout.null_display
     }
 
-    /// Returns whether the table renderer should show the report title above the table.
-    pub(crate) fn view_table_show_report_title(&self) -> bool {
-        self.settings.view.table_layout.show_report_title
-    }
-
     /// Returns whether the table renderer should show the minimap rail.
     pub(crate) fn view_table_show_minimap(&self) -> bool {
         self.settings.view.table_layout.show_minimap

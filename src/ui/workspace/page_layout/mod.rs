@@ -55,7 +55,6 @@ pub(crate) fn build_page_layout_widget(
     query_names: &[String],
     query_uuids: &[uuid::Uuid],
     query_results: &[Option<&QueryResult>],
-    _zoom_percent: f64,
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
     layout_adapter::set_available_queries(

@@ -12,6 +12,7 @@ mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
 pub(crate) mod table;
+pub(crate) mod zoom_bar;
 
 use self::query_execution_card::build_query_execution_card;
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -110,7 +111,6 @@ pub(crate) struct WorkspaceHostComponent {
     input_sender: relm4::Sender<WorkspaceInput>,
     rendered_report_id: Option<u64>,
     rendered_report_layout: Option<ReportLayout>,
-    rendered_zoom_percent: Option<f64>,
     rendered_null_display: Option<NullDisplayMode>,
     rendered_show_table_minimap: Option<bool>,
     rendered_table_minimap_mode: Option<TableMinimapMode>,
@@ -123,7 +123,6 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_query_stack: Option<gtk::Stack>,
     rendered_query_tab_bar: Option<gtk::Box>,
     rendered_table_viewports: Vec<Option<TableViewportSnapshot>>,
-    title_label: gtk::Label,
     active_report_host: gtk::Box,
     empty_workspace_frame: gtk::Frame,
     overlay_box: gtk::Box,
@@ -254,14 +253,6 @@ impl SimpleComponent for WorkspaceHostComponent {
     ) -> ComponentParts<Self> {
         install_workspace_css(&root.display());
 
-        let title_label = gtk::Label::new(None);
-        title_label.set_xalign(0.0);
-        title_label.add_css_class("title-3");
-        title_label.set_margin_top(12);
-        title_label.set_margin_start(12);
-        title_label.set_margin_end(12);
-        root.append(&title_label);
-
         let overlay = gtk::Overlay::new();
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
@@ -300,7 +291,6 @@ impl SimpleComponent for WorkspaceHostComponent {
             input_sender: sender.input_sender().clone(),
             rendered_report_id: None,
             rendered_report_layout: None,
-            rendered_zoom_percent: None,
             rendered_null_display: None,
             rendered_show_table_minimap: None,
             rendered_table_minimap_mode: None,
@@ -313,7 +303,6 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_query_stack: None,
             rendered_query_tab_bar: None,
             rendered_table_viewports: Vec::new(),
-            title_label,
             active_report_host,
             empty_workspace_frame,
             overlay_box,
@@ -490,10 +479,6 @@ impl WorkspaceHostComponent {
         let active_report = self.state.active_report();
         let has_active_report = active_report.is_some();
 
-        self.title_label
-            .set_label(active_report.map(|report| report.title()).unwrap_or(""));
-        self.title_label
-            .set_visible(active_report_title_visible(&self.state));
         self.active_report_host.set_visible(has_active_report);
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
@@ -530,7 +515,6 @@ impl WorkspaceHostComponent {
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
             self.rendered_report_layout = None;
-            self.rendered_zoom_percent = None;
             self.rendered_null_display = None;
             self.rendered_show_table_minimap = None;
             self.rendered_table_minimap_mode = None;
@@ -557,13 +541,6 @@ impl WorkspaceHostComponent {
                 .remove_css_class("workspace-unsafe-report");
         }
 
-        // Zoom changes the table views in place, so it never needs a rebuild.
-        let zoom_percent = active_report.normalized_runtime_zoom_percent();
-        if self.rendered_report_id == Some(active_report.id) && self.rendered_zoom_percent != Some(zoom_percent) {
-            table::apply_zoom_percent(zoom_percent);
-            self.rendered_zoom_percent = Some(zoom_percent);
-        }
-
         if !self.should_rebuild_active_report_view(active_report) {
             self.update_rendered_active_query_tab(active_report.active_query_index);
             return;
@@ -580,7 +557,6 @@ impl WorkspaceHostComponent {
             query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
-            active_report.normalized_runtime_zoom_percent(),
             self.state.view_table_null_display(),
             self.state.view_table_show_minimap(),
             self.state.view_table_minimap_mode(),
@@ -603,7 +579,6 @@ impl WorkspaceHostComponent {
         self.active_report_host.append(&content.widget);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
-        self.rendered_zoom_percent = Some(active_report.normalized_runtime_zoom_percent());
         self.rendered_null_display = Some(self.state.view_table_null_display());
         self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
         self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
@@ -1002,18 +977,6 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns whether the report title label should be shown above the active renderer.
-fn active_report_title_visible(state: &AppState) -> bool {
-    let Some(active_report) = state.active_report() else {
-        return false;
-    };
-
-    match active_report.report.layout {
-        ReportLayout::Table => state.view_table_show_report_title(),
-        ReportLayout::Page => false,
-    }
-}
-
 /// Returns whether the active overlay should show the progress row.
 fn active_overlay_shows_progress(state: &AppState) -> bool {
     matches!(
@@ -1163,7 +1126,6 @@ fn scaled_preview_dimensions(
 /// Builds the widget shown for the active report body.
 fn build_active_report_widget(
     layout: ReportLayout,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     show_table_minimap: bool,
     table_minimap_mode: TableMinimapMode,
@@ -1185,10 +1147,11 @@ fn build_active_report_widget(
 ) -> BuiltActiveReportWidget {
     match layout {
         ReportLayout::Table => {
+            // Every table built next belongs to this report, whose zoom they follow.
+            table::begin_report(report_id);
             let query_stack = build_table_query_stack(
                 query_views,
                 active_query_index,
-                zoom_percent,
                 null_display,
                 header_style,
                 body_style,
@@ -1201,6 +1164,7 @@ fn build_active_report_widget(
             build_table_query_tab_widget(
                 query_stack.clone().upcast(),
                 Some(query_stack),
+                report_title,
                 report_id,
                 query_names,
                 active_query_index,
@@ -1225,7 +1189,6 @@ fn build_active_report_widget(
                     .iter()
                     .map(|query_view| query_view.result)
                     .collect::<Vec<_>>(),
-                zoom_percent,
                 input_sender,
             ),
             query_stack: None,
@@ -1238,7 +1201,6 @@ fn build_active_report_widget(
 fn build_table_query_stack(
     query_views: &[TableQueryView<'_>],
     active_query_index: usize,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
@@ -1272,7 +1234,6 @@ fn build_table_query_stack(
         let child = match query_view.result {
             Some(query_result) => table::build_result_widget(
                 query_result,
-                zoom_percent,
                 null_display,
                 header_style,
                 body_style,
@@ -1304,6 +1265,7 @@ fn table_query_stack_child_name(query_index: usize) -> String {
 fn build_table_query_tab_widget(
     content: gtk::Widget,
     query_stack: Option<gtk::Stack>,
+    report_title: &str,
     report_id: u64,
     query_names: &[String],
     active_query_index: usize,
@@ -1313,6 +1275,8 @@ fn build_table_query_tab_widget(
     root.set_hexpand(true);
     root.set_vexpand(true);
     content.set_vexpand(true);
+    root.append(&table::build_toolbar(report_title));
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&content);
 
     let tab_sender = input_sender.clone();

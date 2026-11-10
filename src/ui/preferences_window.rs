@@ -98,13 +98,6 @@ fn build_layouts_page(
 ) -> gtk::ScrolledWindow {
     let page = preferences_page();
     page.append(&section_header("Table Layout"));
-    page.append(&bool_preference_row(
-        "Show report title",
-        "view.table_layout.show_report_title",
-        settings.view.table_layout.show_report_title,
-        on_change.clone(),
-    ));
-
     page.append(&subsection_header("Header Style"));
     page.append(&text_style_preference_row(
         "Custom Header Font",
