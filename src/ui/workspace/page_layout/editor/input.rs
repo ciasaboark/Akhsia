@@ -339,6 +339,9 @@ fn autosize_at_handle(
             CellHandleKind::Bottom => {
                 table.table.header_height = measure_header_fit_height(table, table_height);
             }
+            CellHandleKind::RowBottom => {
+                table.table.row_height = crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS;
+            }
             CellHandleKind::Right | CellHandleKind::Left => {
                 // Measure against the query this table is bound to.
                 let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
@@ -538,6 +541,7 @@ fn install_primary_object_drag(
                             }
                         }
                         CellHandleKind::Bottom => (ResizeKind::HeaderHeight, table.table.header_height, 0.0),
+                        CellHandleKind::RowBottom => (ResizeKind::RowHeight, table.table.row_height, 0.0),
                     };
                     begin(
                         Some(ResizeState {
@@ -547,7 +551,12 @@ fn install_primary_object_drag(
                             neighbor_original,
                             zoom,
                             usable_width: usable,
-                            max_header: crate::ui::workspace::page_layout::renderer::cairo_draw::max_header_height(height),
+                            max_header: if matches!(kind, ResizeKind::RowHeight) {
+                                (height - table.table.header_height - crate::ui::workspace::page_layout::common::query_table::QUERY_TABLE_FOOTER_HEIGHT_POINTS)
+                                    .max(crate::ui::workspace::page_layout::common::query_table::MIN_ROW_HEIGHT_POINTS)
+                            } else {
+                                crate::ui::workspace::page_layout::renderer::cairo_draw::max_header_height(height)
+                            },
                             latest: original,
                             neighbor_latest: neighbor_original,
                         }),
@@ -906,7 +915,7 @@ fn install_hover_cursor(
             drop(viewport);
             if let Some(hit) = handle_cursor {
                 let names: &[&str] = match hit.kind {
-                    CellHandleKind::Bottom => &["ns-resize", "row-resize", "n-resize"],
+                    CellHandleKind::Bottom | CellHandleKind::RowBottom => &["ns-resize", "row-resize", "n-resize"],
                     CellHandleKind::Right | CellHandleKind::Left => &["ew-resize", "col-resize", "e-resize"],
                 };
                 set_cursor_from_names(&widget, Some(names));

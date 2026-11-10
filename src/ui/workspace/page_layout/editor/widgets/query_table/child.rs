@@ -334,7 +334,7 @@ mod tests {
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
                 columns: vec![
                     {
@@ -384,7 +384,7 @@ borders: Default::default(), background_color: None,
             query_name: "Sales".to_string(),
             query_uuid: None,
             table: crate::state::QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
                 columns: vec![
                     QueryTableColumnV1::field(
@@ -423,7 +423,7 @@ borders: Default::default(), background_color: None,
                 query_name: "Sales".to_string(),
                 query_uuid: None,
                 table: crate::state::QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
                     columns: vec![
                         QueryTableColumnV1::field(

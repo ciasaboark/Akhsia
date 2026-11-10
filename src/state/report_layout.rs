@@ -1870,9 +1870,25 @@ pub(crate) struct QueryTableObjectV1 {
     /// Height of the header row in points.
     #[serde(default = "default_table_header_height", skip_serializing_if = "is_default_table_header_height")]
     pub(crate) header_height: f64,
+    /// Height of every body row in points.
+    #[serde(default = "default_table_row_height", skip_serializing_if = "is_default_table_row_height")]
+    pub(crate) row_height: f64,
     /// Fill behind the whole table; transparent when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) background_color: Option<String>,
+}
+
+/// Default body row height in points.
+pub(crate) const DEFAULT_TABLE_ROW_HEIGHT_POINTS: f64 = 18.0;
+
+/// Serde default for the body row height.
+fn default_table_row_height() -> f64 {
+    DEFAULT_TABLE_ROW_HEIGHT_POINTS
+}
+
+/// Returns true when the body row height is the default, so it is not written.
+fn is_default_table_row_height(value: &f64) -> bool {
+    (*value - DEFAULT_TABLE_ROW_HEIGHT_POINTS).abs() < f64::EPSILON
 }
 
 /// Default header row height in points.
@@ -1935,6 +1951,7 @@ impl QueryTableObjectV1 {
             columns: Vec::new(),
             borders: TableBordersV1::default(),
             header_height: DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+            row_height: DEFAULT_TABLE_ROW_HEIGHT_POINTS,
             background_color: None,
         }
     }

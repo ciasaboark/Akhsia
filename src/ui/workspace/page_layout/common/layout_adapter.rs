@@ -168,7 +168,7 @@ pub(crate) fn build_default_page_set_for_query(
                 estimate_default_text_width,
             );
             let mut table = crate::state::QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, columns, borders: Default::default(), background_color: None };
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns, borders: Default::default(), background_color: None };
             crate::ui::workspace::page_layout::common::query_table::apply_query_table_column_widths(
                 &mut table, widths,
             );

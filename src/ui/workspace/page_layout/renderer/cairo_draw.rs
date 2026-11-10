@@ -18,7 +18,7 @@ use crate::state::{
     TextFrameObjectV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::query_table::{
-    MIN_COLUMN_WIDTH_POINTS, MIN_HEADER_HEIGHT_POINTS, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
+    MIN_COLUMN_WIDTH_POINTS, MIN_HEADER_HEIGHT_POINTS, MIN_ROW_HEIGHT_POINTS, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
     QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns,
     paginate_query_table_rows, query_table_rows_for_page_slice,
 };
@@ -575,7 +575,7 @@ fn draw_query_table(
     fill_rect(cr, rect, table.table.background_color.as_deref());
 
     let header_height = table.table.header_height.max(MIN_HEADER_HEIGHT_POINTS);
-    let row_height = QUERY_TABLE_ROW_HEIGHT_POINTS;
+    let row_height = table.table.row_height.max(MIN_ROW_HEIGHT_POINTS);
     let borders = &table.table.borders;
 
     let mut cursor_x = rect.x + fit.fixed / 2.0;
@@ -614,7 +614,7 @@ fn draw_query_table(
         .iter()
         .map(|column| {
             let appearance = cell_appearance(&column.body_style, false, None);
-            let layout = make_cell_layout(context, &appearance.style, false);
+            let layout = make_cell_layout(context, &appearance.style, true);
             let color = parse_color(&appearance.style.color).unwrap_or(Rgba(0.07, 0.07, 0.07, 1.0));
             let visible_index = visible_columns
                 .iter()
@@ -648,7 +648,7 @@ fn draw_query_table(
                     width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
                     ..cell
                 },
-                false,
+                true,
             );
             cell_x += width + fit.per_column;
         }

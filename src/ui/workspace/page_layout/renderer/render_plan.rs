@@ -536,12 +536,14 @@ pub fn page_render_widget_slice_context_for_widget(
     // Get the table dimensions from the widget
     let table_width = widget.bounds.width.value;
     let table_height = widget.bounds.height.value
-        - match &widget.source {
-            PageObjectKindV1::QueryTable(qt) => {
-                (qt.table.header_height - crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS).max(0.0)
-            }
-            _ => 0.0,
-        };
+        ;
+    let table_height = match &widget.source {
+        PageObjectKindV1::QueryTable(qt) => {
+            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&qt.table)
+                .rows_height(table_height)
+        }
+        _ => table_height,
+    };
 
     // Calculate total page count using the query table helper
     let total_pages =

@@ -7,6 +7,8 @@ pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
 pub(crate) const MIN_COLUMN_WIDTH_POINTS: f64 = 24.0;
 /// Shortest a header row can be.
 pub(crate) const MIN_HEADER_HEIGHT_POINTS: f64 = 14.0;
+/// Shortest a body row can be.
+pub(crate) const MIN_ROW_HEIGHT_POINTS: f64 = 10.0;
 /// Height reserved for the query-table footer label in page points.
 pub(crate) const QUERY_TABLE_FOOTER_HEIGHT_POINTS: f64 = 16.0;
 /// Height of one query-table body row in page points.
@@ -187,11 +189,13 @@ pub(crate) struct ColumnFit {
     pub(crate) fixed: f64,
     /// Extra header height beyond the default, which leaves less room for rows.
     pub(crate) header_extra: f64,
+    /// Height of a body row; zero means the default.
+    pub(crate) row_height: f64,
 }
 
 impl ColumnFit {
     /// No border space; used where borders are unknown.
-    pub(crate) const NONE: Self = Self { per_column: 0.0, fixed: 0.0, header_extra: 0.0 };
+    pub(crate) const NONE: Self = Self { per_column: 0.0, fixed: 0.0, header_extra: 0.0, row_height: 0.0 };
 
     /// Returns the space the enabled borders take.
     pub(crate) fn from_borders(borders: &crate::state::TableBordersV1) -> Self {
@@ -204,6 +208,7 @@ impl ColumnFit {
             per_column: width(&borders.between_columns),
             fixed: width(&borders.outer),
             header_extra: 0.0,
+            row_height: 0.0,
         }
     }
 
@@ -211,13 +216,24 @@ impl ColumnFit {
     pub(crate) fn from_table(table: &crate::state::QueryTableObjectV1) -> Self {
         Self {
             header_extra: (table.header_height - QUERY_TABLE_HEADER_HEIGHT_POINTS).max(0.0),
+            row_height: table.row_height,
             ..Self::from_borders(&table.borders)
         }
     }
 
-    /// Returns the height rows can use once a taller header is accounted for.
+    /// Returns the height to paginate rows with once a taller header and the row height are
+    /// accounted for.
+    ///
+    /// Pagination counts rows of the default height, so a different row height is turned into
+    /// the height that holds the same number of default rows.
     pub(crate) fn rows_height(&self, table_height_points: f64) -> f64 {
-        table_height_points - self.header_extra
+        let reserved = QUERY_TABLE_HEADER_HEIGHT_POINTS + QUERY_TABLE_FOOTER_HEIGHT_POINTS;
+        let height = table_height_points - self.header_extra;
+        if self.row_height <= 0.0 || (self.row_height - QUERY_TABLE_ROW_HEIGHT_POINTS).abs() < f64::EPSILON {
+            return height;
+        }
+        let scale = QUERY_TABLE_ROW_HEIGHT_POINTS / self.row_height.max(MIN_ROW_HEIGHT_POINTS);
+        reserved + (height - reserved) * scale
     }
 
     /// Returns the width a column occupies, including its trailing border.
@@ -451,6 +467,16 @@ pub fn query_table_slice_context_for_page_index<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn taller_rows_leave_room_for_fewer_rows_per_page() {
+        let rows: Vec<ResultRow> = (0..40).map(|_| ResultRow { values: Vec::new() }).collect();
+        let height = QUERY_TABLE_HEADER_HEIGHT_POINTS + QUERY_TABLE_FOOTER_HEIGHT_POINTS + 180.0;
+        let default_fit = ColumnFit { row_height: QUERY_TABLE_ROW_HEIGHT_POINTS, ..ColumnFit::NONE };
+        let tall_fit = ColumnFit { row_height: 36.0, ..ColumnFit::NONE };
+        assert_eq!(paginate_query_table_rows(&rows, default_fit.rows_height(height))[0].len(), 10);
+        assert_eq!(paginate_query_table_rows(&rows, tall_fit.rows_height(height))[0].len(), 5);
+    }
+
     use super::*;
 
     use crate::app_settings::TableTextStylePreference;
@@ -493,10 +519,10 @@ mod tests {
         // Two 100pt columns exactly fill 200pt without borders.
         assert_eq!(paginate_query_table_columns(&columns, 200.0).len(), 1);
         // A 1pt line after each column pushes the second one to the next page.
-        let fit = ColumnFit { per_column: 1.0, fixed: 0.0, header_extra: 0.0 };
+        let fit = ColumnFit { per_column: 1.0, fixed: 0.0, header_extra: 0.0, row_height: 0.0 };
         assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, fit).len(), 2);
         // The outer border takes space once.
-        let outer = ColumnFit { per_column: 0.0, fixed: 2.0, header_extra: 0.0 };
+        let outer = ColumnFit { per_column: 0.0, fixed: 2.0, header_extra: 0.0, row_height: 0.0 };
         assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, outer).len(), 2);
         assert_eq!(paginate_query_table_columns_fit(&columns, 202.0, outer).len(), 1);
     }
@@ -1015,7 +1041,7 @@ mod tests {
     #[test]
     fn apply_query_table_column_widths_updates_visible_columns_in_order() {
         let mut table = QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
             columns: vec![query_column("a", 10.0), query_column("b", 20.0)],
         };

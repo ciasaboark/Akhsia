@@ -805,7 +805,7 @@ page_set_name: String::new(),
                 query_name: "missing-query".to_string(),
                 query_uuid: None,
                 table: QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
                     columns: vec![QueryTableColumnV1 {
 format: Default::default(),
@@ -1392,7 +1392,7 @@ page_set_name: None,
             query_name: "example-query".to_string(),
             query_uuid: None,
             table: QueryTableObjectV1 {
-header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
 borders: Default::default(), background_color: None,
                 columns: vec![
                     QueryTableColumnV1 {

@@ -111,6 +111,8 @@ pub(crate) enum CellHandleKind {
     Left,
     /// Bottom edge of a header: changes the height of every header.
     Bottom,
+    /// Bottom edge of the first body row: changes the height of every body row.
+    RowBottom,
 }
 
 /// One handle hit: which column and which edge.
@@ -127,6 +129,7 @@ fn handle_centers(
     header: bool,
     top: f64,
     header_height: f64,
+    row_height: f64,
     object_height: f64,
 ) -> Vec<(CellHandleKind, f64, f64)> {
     let (cell_top, cell_height) = if header {
@@ -141,6 +144,8 @@ fn handle_centers(
     }
     if header {
         handles.push((CellHandleKind::Bottom, (span.left + span.right) / 2.0, cell_top + cell_height));
+    } else if row_height < cell_height {
+        handles.push((CellHandleKind::RowBottom, (span.left + span.right) / 2.0, cell_top + row_height));
     }
     handles
 }
@@ -163,7 +168,7 @@ pub(crate) fn cell_handle_at(
             if !columns.contains(&span.column_index) {
                 continue;
             }
-            for (kind, hx, hy) in handle_centers(span, position == 0, is_header, y, table.table.header_height, height) {
+            for (kind, hx, hy) in handle_centers(span, position == 0, is_header, y, table.table.header_height, table.table.row_height, height) {
                 if (page_x - hx).abs() <= reach && (page_y - hy).abs() <= reach.max(10.0 / zoom) {
                     return Some(CellHandleHit { column_index: span.column_index, kind });
                 }
@@ -209,7 +214,7 @@ pub(crate) fn draw_cell_selection(
             context.set_source_rgb(0.10, 0.65, 1.0);
             context.set_line_width(2.0 / zoom);
             let _ = context.stroke();
-            for (_, hx, hy) in handle_centers(span, position == 0, is_header, y, header_height, height) {
+            for (_, hx, hy) in handle_centers(span, position == 0, is_header, y, header_height, table.table.row_height, height) {
                 context.set_source_rgb(1.0, 1.0, 1.0);
                 context.rectangle(hx - handle / 2.0, hy - handle / 2.0, handle, handle);
                 let _ = context.fill_preserve();
@@ -296,6 +301,8 @@ pub(crate) enum ResizeKind {
     Left { neighbor: usize },
     /// The shared header height.
     HeaderHeight,
+    /// The shared height of every body row.
+    RowHeight,
 }
 
 /// Bookkeeping for one live resize drag.
@@ -338,6 +345,10 @@ pub(crate) fn compute_resize(
             (original - delta, neighbor_original + delta)
         }
         ResizeKind::HeaderHeight => ((original + delta).clamp(MIN_H, max_header.max(MIN_H)), neighbor_original),
+        ResizeKind::RowHeight => {
+            let min = crate::ui::workspace::page_layout::common::query_table::MIN_ROW_HEIGHT_POINTS;
+            ((original + delta).clamp(min, max_header.max(min)), neighbor_original)
+        }
     }
 }
 
@@ -345,7 +356,7 @@ impl ResizeState {
     /// Updates the latest values for a drag offset in screen pixels.
     pub(crate) fn drag_to(&mut self, offset_x: f64, offset_y: f64) {
         let delta = match self.kind {
-            ResizeKind::HeaderHeight => offset_y / self.zoom,
+            ResizeKind::HeaderHeight | ResizeKind::RowHeight => offset_y / self.zoom,
             _ => offset_x / self.zoom,
         };
         let (main, neighbor) = compute_resize(
@@ -369,6 +380,7 @@ impl ResizeState {
         };
         match self.kind {
             ResizeKind::HeaderHeight => table.table.header_height = main,
+            ResizeKind::RowHeight => table.table.row_height = main,
             ResizeKind::Right => {
                 if let Some(column) = table.table.columns.get_mut(self.column) {
                     column.width = main;
