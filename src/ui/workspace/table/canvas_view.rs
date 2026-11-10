@@ -763,7 +763,13 @@ impl TableCanvas {
             Some(ReportSelection::Column { column }) => format!("Selected column {}", name(*column)),
             Some(ReportSelection::Row { row }) => format!("Selected row {}", row + 1),
             Some(ReportSelection::DataCell { row, column }) => {
-                format!("Selected row {}, column {}", row + 1, name(*column))
+                let value = self
+                    .result
+                    .rows
+                    .get(*row)
+                    .and_then(|result_row| result_row.values.get(*column))
+                    .map_or("", |cell| cell.text.as_deref().unwrap_or("empty"));
+                format!("{}, row {}: {value}", name(*column), row + 1)
             }
         };
         self.spacer.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
