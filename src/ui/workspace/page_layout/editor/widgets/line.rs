@@ -486,6 +486,8 @@ pub(crate) fn set_line_end_live(
         let point = match end {
             LineEnd::Start => &mut line.start,
             LineEnd::End => &mut line.end,
+            // The middle handle moves the whole line, which is not one end.
+            LineEnd::Middle => return,
         };
         point.x = LengthV1::points(x);
         point.y = LengthV1::points(y);

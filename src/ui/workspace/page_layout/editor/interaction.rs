@@ -106,11 +106,23 @@ pub(crate) fn distance_to_segment(point: (f64, f64), start: (f64, f64), end: (f6
     (point.0 - (start.0 + t * dx)).hypot(point.1 - (start.1 + t * dy))
 }
 
-/// Which end of a line a drag handle belongs to.
+/// Which handle of a line is being used: either end, or the middle that moves the whole line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineEnd {
     Start,
     End,
+    Middle,
+}
+
+/// A line shorter than this on screen has no middle handle, so it cannot crowd the end handles.
+const MIN_MIDDLE_HANDLE_SCREEN_PX: f64 = 64.0;
+
+/// Returns the middle of a line when it is long enough on screen to carry a handle there.
+pub(crate) fn line_middle_handle(line: &crate::state::LineObjectV1, zoom: f64) -> Option<(f64, f64)> {
+    let (start_x, start_y) = (length_to_points(line.start.x), length_to_points(line.start.y));
+    let (end_x, end_y) = (length_to_points(line.end.x), length_to_points(line.end.y));
+    let long_enough = (end_x - start_x).hypot(end_y - start_y) * zoom >= MIN_MIDDLE_HANDLE_SCREEN_PX;
+    long_enough.then_some(((start_x + end_x) / 2.0, (start_y + end_y) / 2.0))
 }
 
 /// Returns the end of the line whose drag handle is under a page coordinate.
@@ -133,6 +145,10 @@ pub(crate) fn line_handle_at(
         Some(LineEnd::End)
     } else if near(line.start.x, line.start.y) {
         Some(LineEnd::Start)
+    } else if let Some((middle_x, middle_y)) = line_middle_handle(line, zoom)
+        && (page_x - middle_x).hypot(page_y - middle_y) <= reach
+    {
+        Some(LineEnd::Middle)
     } else {
         None
     }
@@ -872,5 +888,20 @@ mod line_tests {
         assert_eq!(line_handle_at(&objects, "line-1", 100.0, 10.0, 1.0), None);
         let stacked = vec![line_object(50.0, 50.0, 50.0, 50.0)];
         assert_eq!(line_handle_at(&stacked, "line-1", 50.0, 50.0, 1.0), Some(LineEnd::End));
+    }
+
+    #[test]
+    fn the_middle_handle_exists_only_on_lines_long_enough_on_screen() {
+        let long = match line_object(0.0, 0.0, 100.0, 0.0).kind {
+            PageObjectKindV1::Line(line) => line,
+            _ => unreachable!(),
+        };
+        // 100 points at 100% zoom is 100 pixels: long enough, and the handle is at the middle.
+        assert_eq!(line_middle_handle(&long, 1.0), Some((50.0, 0.0)));
+        // Zoomed out, the same line is too short on screen to have one.
+        assert_eq!(line_middle_handle(&long, 0.5), None);
+        let objects = vec![line_object(0.0, 0.0, 100.0, 0.0)];
+        assert_eq!(line_handle_at(&objects, "line-1", 50.0, 0.0, 1.0), Some(LineEnd::Middle));
+        assert_eq!(line_handle_at(&objects, "line-1", 50.0, 0.0, 0.5), None);
     }
 }

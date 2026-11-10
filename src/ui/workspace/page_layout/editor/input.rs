@@ -610,14 +610,53 @@ fn install_primary_object_drag(
                         can_x = false;
                     }
                 }
+                let original = &active.original;
+                let point = |x, y| (crate::state::length_to_points(x), crate::state::length_to_points(y));
+                let (start, end) = (point(original.start.x, original.start.y), point(original.end.x, original.end.y));
                 let origin = match active.end {
-                    LineEnd::Start => &active.original.start,
-                    LineEnd::End => &active.original.end,
+                    LineEnd::Start => start,
+                    LineEnd::End => end,
+                    LineEnd::Middle => ((start.0 + end.0) / 2.0, (start.1 + end.1) / 2.0),
                 };
-                let origin = (
-                    crate::state::length_to_points(origin.x),
-                    crate::state::length_to_points(origin.y),
-                );
+                if active.end == LineEnd::Middle {
+                    // The whole line moves. The axis locks tie the ends to each other, and moving
+                    // both together keeps them tied, so they do not hold the middle back.
+                    let (mut move_x, mut move_y) = (true, true);
+                    if gesture.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                        if offset_x.abs() >= offset_y.abs() {
+                            move_y = false;
+                        } else {
+                            move_x = false;
+                        }
+                    }
+                    let mut next = (
+                        origin.0 + if move_x { offset_x } else { 0.0 },
+                        origin.1 + if move_y { offset_y } else { 0.0 },
+                    );
+                    let snapped = snap_line_point(&objects.borrow(), &active.object_id, &page_setup, next, &behavior_state.borrow());
+                    if move_x {
+                        next.0 = snapped.0;
+                    }
+                    if move_y {
+                        next.1 = snapped.1;
+                    }
+                    let delta = (next.0 - origin.0, next.1 - origin.1);
+                    crate::ui::workspace::page_layout::editor::widgets::line::set_line_end_live(
+                        &objects,
+                        &active.object_id,
+                        LineEnd::Start,
+                        (start.0 + delta.0, start.1 + delta.1),
+                    );
+                    crate::ui::workspace::page_layout::editor::widgets::line::set_line_end_live(
+                        &objects,
+                        &active.object_id,
+                        LineEnd::End,
+                        (end.0 + delta.0, end.1 + delta.1),
+                    );
+                    state.borrow_mut().drag_snap_point = Some(next);
+                    area_for_drag.queue_draw();
+                    return;
+                }
                 let mut next = (
                     origin.0 + if can_x { offset_x } else { 0.0 },
                     origin.1 + if can_y { offset_y } else { 0.0 },
@@ -892,9 +931,14 @@ fn install_hover_cursor(
             }
             // The end handles of a selected line.
             if let Some(id) = selected_object_id.as_deref()
-                && line_handle_at(&objects.borrow(), id, page_x, page_y, zoom).is_some()
+                && let Some(handle) = line_handle_at(&objects.borrow(), id, page_x, page_y, zoom)
             {
-                set_cursor_from_names(&widget, Some(&["crosshair", "move"]));
+                let names: &[&str] = if handle == LineEnd::Middle {
+                    &["move", "all-scroll", "grab"]
+                } else {
+                    &["crosshair", "move"]
+                };
+                set_cursor_from_names(&widget, Some(names));
                 return;
             }
             let cursor = selected_object_id

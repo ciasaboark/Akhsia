@@ -329,7 +329,10 @@ fn draw_line_selection(context: &gtk::cairo::Context, line: &crate::state::LineO
     let _ = context.stroke();
     let _ = context.restore();
     let handle_size = handle_size_points(zoom);
-    for (x, y) in [(start_x, start_y), (end_x, end_y)] {
+    let mut handles = vec![(start_x, start_y), (end_x, end_y)];
+    // A long enough line also has a handle in the middle that moves all of it.
+    handles.extend(super::interaction::line_middle_handle(line, zoom));
+    for (x, y) in handles {
         context.set_source_rgb(1.0, 1.0, 1.0);
         context.rectangle(x - handle_size / 2.0, y - handle_size / 2.0, handle_size, handle_size);
         let _ = context.fill_preserve();
