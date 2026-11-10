@@ -144,6 +144,8 @@ pub(crate) fn draw_page_objects(
             context,
             object,
             sample_page_number(object),
+            // The widest total a page number can show is the widest number.
+            sample_page_number(object),
             // The editor shows the widest label a page can have: one letter per digit of the last column.
             Some(&sample_page_letters(page_count)),
             page_set_name,
@@ -380,6 +382,7 @@ page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
+        total_pages: 1,
     });
 
     let spec = PangoTextLayoutSpec {
@@ -983,7 +986,8 @@ page_label: None,
 page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
-        page_number: 1,
+        total_pages: 0,
+            page_number: 1,
     });
 
     PangoTextLayoutSpec {

@@ -240,6 +240,7 @@ fn draw_text_frame(
     frame: &TextFrameObjectV1,
     bounds: &RectV1,
     page_number: usize,
+    total_pages: usize,
     page_label: Option<&str>,
     page_set_name: &str,
     report_title: &str,
@@ -252,6 +253,7 @@ fn draw_text_frame(
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number,
+        total_pages,
     };
     // The page set name shortens first, then the text around the number, then the number.
     let text = match frame.page_number_text(&render_context) {
@@ -900,6 +902,7 @@ pub(crate) fn draw_simple_object_for_editor(
     cr: &cairo::Context,
     object: &crate::state::PageObjectV1,
     page_number: usize,
+    total_pages: usize,
     page_label: Option<&str>,
     page_set_name: &str,
     report_title: &str,
@@ -909,7 +912,7 @@ pub(crate) fn draw_simple_object_for_editor(
     let _ = cr.save();
     let drawn = match &object.kind {
         PageObjectKindV1::TextFrame(frame) => {
-            draw_text_frame(cr, &context, frame, &bounds, page_number, page_label, page_set_name, report_title);
+            draw_text_frame(cr, &context, frame, &bounds, page_number, total_pages, page_label, page_set_name, report_title);
             true
         }
         PageObjectKindV1::CurrentDate(date) => {
@@ -942,6 +945,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
         .unwrap_or(page.page_index)
         + 1;
     let page_number = if page.row_number > 0 { page.row_number } else { positional };
+    let total_pages = if plan.row_count() > 0 { plan.row_count() } else { plan.pages.len() };
     // Only the column letters (the `B` of `3B`) are appended to the formatted row number.
     let letters = page.number_label.trim_start_matches(|c: char| c.is_ascii_digit());
     let page_label = (!letters.is_empty()).then_some(letters);
@@ -980,6 +984,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     frame,
                     &widget.bounds,
                     page_number,
+                    total_pages,
                     page_label,
                     &page.page_set_name,
                     &plan.report_title,
@@ -1202,6 +1207,7 @@ mod tests {
             report_title: String::new(),
             generated_date: String::new(),
             page_number: 9999,
+            total_pages: 9999,
             page_label: Some("A".to_string()),
             page_set_name: Some("US Letter, portrait".to_string()),
         };

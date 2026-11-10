@@ -668,6 +668,7 @@ page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
+        total_pages: 1,
     });
     if text.is_empty() {
         return;

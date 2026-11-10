@@ -277,6 +277,7 @@ page_set_name: None,
         report_title: context.report_title.clone(),
         generated_date: legacy_generated_date_text(),
         page_number: context.page_index + 1,
+        total_pages: context.page_index + 1,
     });
     if text.is_empty() {
         return;
@@ -1150,7 +1151,7 @@ page_set_name: String::new(),
                 TextRunV1::Literal {
                     value: " page ".to_string(),
                 },
-                TextRunV1::PageNumber { format: Default::default(), include_set_name: false },
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
                 TextRunV1::Literal {
                     value: " on ".to_string(),
                 },
@@ -1170,6 +1171,7 @@ page_label: None,
 page_set_name: None,
             report_title: context.report_title.clone(),
             generated_date: legacy_generated_date_text(),
+            total_pages: 0,
             page_number: context.page_index + 1,
         });
 

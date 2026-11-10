@@ -1249,6 +1249,9 @@ pub(crate) enum TextRunV1 {
         /// Whether the page set's name is shown in front of the number.
         #[serde(default, skip_serializing_if = "is_false")]
         include_set_name: bool,
+        /// Whether " of <total pages>" follows the number, written in the same style.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_total: bool,
     },
 }
 
@@ -1327,6 +1330,8 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) generated_date: String,
     /// One-based page number available to page number runs.
     pub(crate) page_number: usize,
+    /// How many pages are numbered, available to page number runs that show the total.
+    pub(crate) total_pages: usize,
     /// Column letters such as `B`, appended to the number when a row has several pages.
     pub(crate) page_label: Option<String>,
     /// Name of the page set the page belongs to, shown by page number widgets that ask for it.
@@ -1340,10 +1345,15 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber { format, .. } => format!(
-                "{}{}",
+            Self::PageNumber { format, include_total, .. } => format!(
+                "{}{}{}",
                 format.format(context.page_number),
-                context.page_label.as_deref().unwrap_or("")
+                context.page_label.as_deref().unwrap_or(""),
+                if *include_total && context.total_pages > 0 {
+                    format!(" of {}", format.format(context.total_pages))
+                } else {
+                    String::new()
+                }
             ),
         }
     }
@@ -1375,7 +1385,7 @@ impl TextFrameObjectV1 {
         if !prefix.is_empty() {
             runs.push(TextRunV1::Literal { value: prefix.to_string() });
         }
-        runs.push(TextRunV1::PageNumber { format, include_set_name: false });
+        runs.push(TextRunV1::PageNumber { format, include_set_name: false, include_total: false });
         if !suffix.is_empty() {
             runs.push(TextRunV1::Literal { value: suffix.to_string() });
         }
@@ -1421,6 +1431,28 @@ impl TextFrameObjectV1 {
                 *include_set_name = include;
             }
         }
+    }
+
+    /// Switches " of <total pages>" on a page number frame on or off.
+    pub(crate) fn set_total_pages(&mut self, include: bool) {
+        for run in &mut self.runs {
+            if let TextRunV1::PageNumber { include_total, .. } = run {
+                *include_total = include;
+            }
+        }
+    }
+
+    /// Returns this page number frame with the total page count switched on or off.
+    pub(crate) fn with_total_pages(mut self, include: bool) -> Self {
+        self.set_total_pages(include);
+        self
+    }
+
+    /// Returns whether this is a page number frame that shows the total page count.
+    pub(crate) fn page_number_includes_total(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| matches!(run, TextRunV1::PageNumber { include_total: true, .. }))
     }
 
     /// Returns whether this is a page number frame that shows the page set name.
@@ -2113,6 +2145,7 @@ mod tests {
         let context = TextRenderContextV1 {
             report_title: String::new(),
             generated_date: String::new(),
+            total_pages: 0,
             page_number: 7,
             page_label: Some("B".to_string()),
             page_set_name: Some("Orders".to_string()),
@@ -2159,6 +2192,7 @@ mod tests {
         let context = TextRenderContextV1 {
             report_title: String::new(),
             generated_date: String::new(),
+            total_pages: 0,
             page_number: 3,
             page_label: Some("B".to_string()),
             page_set_name: None,
@@ -2169,11 +2203,32 @@ mod tests {
         assert!(TextFrameObjectV1::literal("hi".into()).page_number_parts().is_none());
     }
 
+    #[test]
+    fn a_page_number_can_show_the_total_in_the_same_style_before_the_suffix() {
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 3,
+            total_pages: 12,
+            page_label: None,
+            page_set_name: None,
+        };
+        let render = |frame: &TextFrameObjectV1| -> String { frame.runs.iter().map(|run| run.render_plain_text(&context)).collect() };
+        let off = TextFrameObjectV1::page_number("Page ", " end", super::PageNumberFormatV1::Decimal);
+        assert_eq!(render(&off), "Page 3 end", "the total is off by default");
+        assert!(!off.page_number_includes_total());
+        let decimal = off.clone().with_total_pages(true);
+        assert_eq!(render(&decimal), "Page 3 of 12 end");
+        assert!(decimal.page_number_includes_total());
+        let roman = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::RomanLower).with_total_pages(true);
+        assert_eq!(render(&roman), "iii of xii");
+    }
+
     /// Older files stored the page number run without a format.
     #[test]
     fn page_number_runs_without_a_format_load_as_decimal() {
         let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number"}"#).unwrap();
-        assert_eq!(run, TextRunV1::PageNumber { format: Default::default(), include_set_name: false });
+        assert_eq!(run, TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false });
     }
 
     /// Files saved before formats, borders and per-page-set setup existed still load with defaults.
@@ -2665,6 +2720,7 @@ page_label: None,
 page_set_name: None,
             report_title: "Quarterly Report".to_string(),
             generated_date: "2026-05-30".to_string(),
+            total_pages: 0,
             page_number: 7,
         };
 
@@ -2683,7 +2739,7 @@ page_set_name: None,
             (TextRunV1::GeneratedDate { format: None }).render_plain_text(&context),
             "2026-05-30"
         );
-        assert_eq!(TextRunV1::PageNumber { format: Default::default(), include_set_name: false }.render_plain_text(&context), "7");
+        assert_eq!(TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false }.render_plain_text(&context), "7");
     }
 
     /// Confirms a text frame concatenates literal and generated runs without separators.
@@ -2694,6 +2750,7 @@ page_label: None,
 page_set_name: None,
             report_title: "Sales".to_string(),
             generated_date: "2026-05-30".to_string(),
+            total_pages: 0,
             page_number: 3,
         };
         let frame = TextFrameObjectV1 {
@@ -2701,7 +2758,7 @@ page_set_name: None,
                 TextRunV1::Literal {
                     value: "Page ".to_string(),
                 },
-                TextRunV1::PageNumber { format: Default::default(), include_set_name: false },
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
                 TextRunV1::Literal {
                     value: " of report ".to_string(),
                 },

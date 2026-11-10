@@ -179,6 +179,7 @@ pub(crate) fn build_text_frame_inspector(
             number_format,
             suffix,
             text_frame.page_number_includes_set_name(),
+            text_frame.page_number_includes_total(),
             canvas.clone(),
         );
     } else if let Some(format) = generated_date_format(&text_frame) {
@@ -299,10 +300,13 @@ fn append_page_number_controls(
     number_format: crate::state::PageNumberFormatV1,
     suffix: String,
     include_set_name: bool,
+    include_total: bool,
     canvas: gtk::DrawingArea,
 ) {
     use crate::state::PageNumberFormatV1;
-    let current = Rc::new(RefCell::new((prefix.clone(), number_format, suffix.clone(), include_set_name)));
+    let current = Rc::new(RefCell::new((prefix.clone(), number_format, suffix.clone(), include_set_name, include_total)));
+    let total_check = gtk::CheckButton::with_label("Show total page count");
+    total_check.set_active(include_total);
     let set_name_check = gtk::CheckButton::with_label("Show the page set name before the number");
     set_name_check.set_active(include_set_name);
     let prefix_entry = gtk::Entry::new();
@@ -324,7 +328,7 @@ fn append_page_number_controls(
     let apply = Rc::new({
         let current = current.clone();
         move || {
-            let (prefix, format, suffix, include_set_name) = current.borrow().clone();
+            let (prefix, format, suffix, include_set_name, include_total) = current.borrow().clone();
             update_text_frame(
                 &objects,
                 &history,
@@ -334,6 +338,7 @@ fn append_page_number_controls(
                 |frame| {
                     frame.runs = TextFrameObjectV1::page_number(&prefix, &suffix, format)
                         .with_page_set_name(include_set_name)
+                        .with_total_pages(include_total)
                         .runs
                 },
             );
@@ -363,6 +368,13 @@ fn append_page_number_controls(
     }
     {
         let (current, apply) = (current.clone(), apply.clone());
+        total_check.connect_toggled(move |check| {
+            current.borrow_mut().4 = check.is_active();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
         format_drop.connect_selected_notify(move |drop| {
             if let Some(format) = PageNumberFormatV1::ALL.get(drop.selected() as usize) {
                 current.borrow_mut().1 = *format;
@@ -377,6 +389,7 @@ fn append_page_number_controls(
     root.append(&field_label("Text After"));
     root.append(&suffix_entry);
     root.append(&set_name_check);
+    root.append(&total_check);
 }
 
 /// Appends date format controls for generated date frames.
@@ -760,7 +773,7 @@ mod tests {
                 },
                 TextRunV1::ReportTitle,
                 TextRunV1::GeneratedDate { format: None },
-                TextRunV1::PageNumber { format: Default::default(), include_set_name: false },
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
             ],
             ..TextFrameObjectV1::literal(String::new())
         };
