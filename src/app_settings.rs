@@ -104,6 +104,8 @@ impl Default for ViewSettings {
 pub(crate) struct TableLayoutSettings {
     /// Whether the header row stays at the top of the table while the rows scroll.
     pub(crate) freeze_header: bool,
+    /// Whether the gutter of the table shows each row's number.
+    pub(crate) show_row_numbers: bool,
     /// Whether the table minimap rail should be shown beside table results.
     pub(crate) show_minimap: bool,
     /// Determines whether the minimap represents vertical scroll only or the full table surface.
@@ -126,6 +128,7 @@ impl Default for TableLayoutSettings {
     fn default() -> Self {
         Self {
             freeze_header: true,
+            show_row_numbers: false,
             show_minimap: false,
             minimap_mode: TableMinimapMode::Simplified,
             minimap_show_diff: false,
@@ -545,6 +548,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.freeze_header" => Some(PreferenceValue::Bool(
             settings.view.table_layout.freeze_header,
         )),
+        "view.table_layout.show_row_numbers" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.show_row_numbers,
+        )),
         "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_minimap,
         )),
@@ -612,6 +618,10 @@ fn apply_preference_value(
         }
         ("view.table_layout.freeze_header", PreferenceValue::Bool(value)) => {
             settings.view.table_layout.freeze_header = value;
+            Ok(())
+        }
+        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_row_numbers = value;
             Ok(())
         }
         ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
@@ -693,6 +703,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
             | "view.table_layout.freeze_header"
+            | "view.table_layout.show_row_numbers"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
             | "view.table_layout.minimap_show_diff"
@@ -857,6 +868,10 @@ mod tests {
             "Table headers should stay in view while scrolling unless the user turns that off."
         );
         assert!(
+            !store.settings().view.table_layout.show_row_numbers,
+            "Row numbers should stay hidden until the user turns them on."
+        );
+        assert!(
             !store.settings().view.table_layout.show_minimap,
             "The table minimap should start hidden so the default table view keeps all horizontal space for data."
         );
@@ -950,6 +965,12 @@ mod tests {
             .expect("Frozen headers should be a supported boolean preference.");
         store
             .set(
+                "view.table_layout.show_row_numbers",
+                PreferenceValue::Bool(true),
+            )
+            .expect("Row numbers should be a supported boolean preference.");
+        store
+            .set(
                 "view.table_layout.show_minimap",
                 PreferenceValue::Bool(true),
             )
@@ -1008,6 +1029,11 @@ mod tests {
             reloaded.get("view.table_layout.freeze_header"),
             Some(PreferenceValue::Bool(false)),
             "The frozen header choice should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.show_row_numbers"),
+            Some(PreferenceValue::Bool(true)),
+            "The row numbers choice should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("view.table_layout.show_minimap"),

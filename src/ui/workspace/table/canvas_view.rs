@@ -54,6 +54,7 @@ thread_local! {
     static ZOOM_BAR: RefCell<Option<Weak<ZoomBar>>> = const { RefCell::new(None) };
     /// Whether the header row stays at the top while rows scroll.
     static FREEZE_HEADER: Cell<bool> = const { Cell::new(true) };
+    static SHOW_ROW_NUMBERS: Cell<bool> = const { Cell::new(false) };
     static SIZES: RefCell<SizeMemory> = RefCell::new(HashMap::new());
 }
 
@@ -188,6 +189,20 @@ fn copy_progress_text(done: usize, total: usize) -> String {
 
 pub(crate) fn freeze_header() -> bool {
     FREEZE_HEADER.with(Cell::get)
+}
+
+/// Shows or hides the row numbers in the gutter of every table view.
+pub(crate) fn set_show_row_numbers(enabled: bool) {
+    SHOW_ROW_NUMBERS.with(|flag| flag.set(enabled));
+    let views: Vec<Rc<TableCanvas>> = VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect());
+    for view in views {
+        view.apply_row_numbers();
+    }
+}
+
+/// Whether the gutter shows row numbers.
+pub(crate) fn show_row_numbers() -> bool {
+    SHOW_ROW_NUMBERS.with(Cell::get)
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +349,8 @@ struct CanvasState {
     anchor: Option<ReportSelection>,
     /// Keep the header band at the top of the view while rows scroll under it.
     freeze_header: bool,
+    /// Show row numbers in the gutter.
+    show_row_numbers: bool,
     /// Where the pointer last was, in viewport pixels.
     pointer: (f64, f64),
     resize: Option<ResizeDrag>,
@@ -478,6 +495,7 @@ pub(super) fn build(
             band: None,
             ignore_drag: false,
             freeze_header: freeze_header(),
+            show_row_numbers: false,
             pointer: (0.0, 0.0),
             resize: None,
             fit_widths,
@@ -503,6 +521,9 @@ pub(super) fn build(
         views.push(Rc::downgrade(&canvas));
     });
     canvas.update_extent();
+    if show_row_numbers() {
+        canvas.apply_row_numbers();
+    }
 
     {
         let canvas = canvas.clone();
@@ -630,6 +651,7 @@ impl TableCanvas {
             selection: &state.selection,
             style: &style,
             freeze_header: state.freeze_header,
+            show_row_numbers: state.show_row_numbers,
         }
         .draw(cr, view);
         if let Some(band) = state.band.as_ref().filter(|band| band.moved) {
@@ -669,6 +691,27 @@ impl TableCanvas {
             if !Rc::ptr_eq(&view, self) {
                 view.apply_zoom_state();
             }
+        }
+    }
+
+    /// Brings the gutter in line with the row numbers setting: wide enough for the largest number
+    /// when they show, the plain selector width otherwise.
+    fn apply_row_numbers(self: &Rc<Self>) {
+        let enabled = show_row_numbers();
+        {
+            let mut state = self.state.borrow_mut();
+            let width = if enabled {
+                super::grid::row_number_gutter_width(&self.style, self.result.rows.len())
+            } else {
+                0.0
+            };
+            state.show_row_numbers = enabled;
+            state.layout.set_selector_base(width);
+        }
+        self.update_extent();
+        // A table sized to fit the window has a different natural width now.
+        if zoom_state().mode == ZoomMode::Fit {
+            self.apply_zoom_state();
         }
     }
 

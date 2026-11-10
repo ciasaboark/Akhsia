@@ -424,6 +424,23 @@ impl SimpleComponent for MenuBarComponent {
             });
         }
         action_group.add_action(&freeze_action);
+        let row_numbers_action = gio::SimpleAction::new_stateful(
+            "show-row-numbers",
+            None,
+            &crate::ui::workspace::table::show_row_numbers().to_variant(),
+        );
+        {
+            let row_numbers = row_numbers_action.clone();
+            let input_sender = sender.input_sender().clone();
+            row_numbers_action.connect_activate(move |_, _| {
+                let enabled = !crate::ui::workspace::table::show_row_numbers();
+                crate::ui::workspace::table::set_show_row_numbers(enabled);
+                row_numbers.set_state(&enabled.to_variant());
+                // The choice is a saved setting.
+                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetShowRowNumbers(enabled)));
+            });
+        }
+        action_group.add_action(&row_numbers_action);
         action_group.add_action(&continuous_action);
         action_group.add_action(&single_action);
         action_group.add_action(&minimap_action);
@@ -768,6 +785,7 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is
     }
     if !is_page_layout {
         append_menu_toggle(&options, "Freeze _Headers", "menu.freeze-headers");
+        append_menu_toggle(&options, "Show _Row Numbers", "menu.show-row-numbers");
     }
     if is_page_layout {
         // How the page set viewer lays its pages out.

@@ -1423,6 +1423,7 @@ impl SimpleComponent for AppModel {
             + 1;
         // The menu and the tables read the saved choice from here.
         crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
+        crate::ui::workspace::table::set_show_row_numbers(state.settings.view.table_layout.show_row_numbers);
         let shell = ShellComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
@@ -1955,6 +1956,15 @@ impl AppModel {
                 if let Err(error) = self
                     .preference_store
                     .set("view.table_layout.freeze_header", PreferenceValue::Bool(enabled))
+                {
+                    eprintln!("{error}");
+                }
+                self.state.settings = self.preference_store.settings().clone();
+            }
+            ShellCommand::SetShowRowNumbers(enabled) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set("view.table_layout.show_row_numbers", PreferenceValue::Bool(enabled))
                 {
                     eprintln!("{error}");
                 }

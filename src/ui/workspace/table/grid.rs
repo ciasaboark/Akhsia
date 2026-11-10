@@ -66,6 +66,8 @@ pub(super) struct GridLayout {
     header_row_height: f64,
     /// Left edge of each column at the current zoom, plus the right edge of the last one.
     column_edges: Vec<f64>,
+    /// Width of the row selector gutter at 100% zoom; wider when it shows row numbers.
+    selector_base: f64,
 }
 
 impl GridLayout {
@@ -77,6 +79,7 @@ impl GridLayout {
             body_row_height: BASE_ROW_HEIGHT,
             header_row_height: BASE_HEADER_HEIGHT,
             column_edges: Vec::new(),
+            selector_base: BASE_SELECTOR_WIDTH,
         };
         layout.recompute();
         layout
@@ -111,7 +114,13 @@ impl GridLayout {
     }
 
     pub(super) fn selector_width(&self) -> f64 {
-        BASE_SELECTOR_WIDTH * self.zoom
+        self.selector_base * self.zoom
+    }
+
+    /// Sets the gutter width at 100% zoom, never narrower than the plain selector.
+    pub(super) fn set_selector_base(&mut self, width: f64) {
+        self.selector_base = width.max(BASE_SELECTOR_WIDTH);
+        self.recompute();
     }
 
     pub(super) fn header_height(&self) -> f64 {
@@ -396,6 +405,8 @@ pub(super) struct GridPainter<'a> {
     pub(super) style: &'a GridStyle,
     /// Keep the header band at the top of the view while rows scroll under it.
     pub(super) freeze_header: bool,
+    /// Show each row's number in the gutter instead of the plain selector mark.
+    pub(super) show_row_numbers: bool,
 }
 
 impl GridPainter<'_> {
@@ -490,13 +501,18 @@ impl GridPainter<'_> {
         let layout = self.layout;
         let rect = (0.0, top, layout.selector_width(), height);
         self.fill(cr, rect, if selected { self.style.selected_background } else { with_alpha(self.style.foreground, 0.04) });
+        let (label, alignment) = if self.show_row_numbers {
+            (crate::locale_format::format_count(row + 1), TextAlignmentV1::Right)
+        } else {
+            ("›".to_string(), TextAlignmentV1::Center)
+        };
         self.draw_text(
             cr,
             text,
             rect,
-            "›",
+            &label,
             if selected { self.style.selected_foreground } else { with_alpha(self.style.foreground, 0.55) },
-            TextAlignmentV1::Center,
+            alignment,
             false,
             false,
         );
@@ -653,6 +669,24 @@ pub(super) fn fit_column_width(result: &QueryResult, null_display: NullDisplayMo
     }
     // The padding on both sides, and a little slack for rounding.
     Some((widest + 2.0 * BASE_CELL_PADDING + 2.0).clamp(MIN_COLUMN_WIDTH, MAX_FIT_COLUMN_WIDTH))
+}
+
+/// Returns the gutter width, at 100% zoom, that holds the largest row number as the user's locale
+/// writes it, such as `1,234,567` or `1.234.567`.
+pub(super) fn row_number_gutter_width(style: &GridStyle, row_count: usize) -> f64 {
+    let measured = (|| {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
+        let cr = cairo::Context::new(&surface).ok()?;
+        let text_layout = pangocairo::functions::create_layout(&cr);
+        text_layout.set_single_paragraph_mode(true);
+        text_layout.set_width(-1);
+        let (font, _) = text_font(style, false, 1.0);
+        text_layout.set_font_description(Some(&font));
+        text_layout.set_text(&crate::locale_format::format_count(row_count.max(1)));
+        Some(f64::from(text_layout.pixel_extents().1.width()))
+    })();
+    // The padding on both sides, and a little slack for rounding.
+    measured.map_or(BASE_SELECTOR_WIDTH, |width| width + 2.0 * BASE_CELL_PADDING + 2.0).max(BASE_SELECTOR_WIDTH)
 }
 
 /// The tallest a fitted row may be at 100% zoom.
@@ -851,6 +885,20 @@ mod tests {
         assert_eq!(parse_hex_color("nonsense"), None);
     }
 
+    #[test]
+    fn the_row_number_gutter_grows_with_the_largest_row_number() {
+        let (_, style) = fitting_fixture();
+        let small = row_number_gutter_width(&style, 9);
+        let large = row_number_gutter_width(&style, 90_000_000);
+        assert!(small >= BASE_SELECTOR_WIDTH, "The gutter is never narrower than the plain selector.");
+        assert!(large > small, "More digits need a wider gutter.");
+        let mut grid = GridLayout::new(vec![100.0], 90_000_000, 2.0);
+        let before = grid.column_left(0);
+        grid.set_selector_base(large);
+        assert!((grid.selector_width() - large * 2.0).abs() < 1e-9);
+        assert!(grid.column_left(0) > before, "The columns move right when the gutter widens.");
+    }
+
     fn paint_header_test(freeze_header: bool) -> (u8, u8) {
         use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
         let result = QueryResult {
@@ -879,6 +927,7 @@ mod tests {
             selection: &selection,
             style: &style,
             freeze_header,
+            show_row_numbers: false,
         };
         // The view starts 500 pixels down the grid, so only a frozen header is in it.
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 100).expect("surface");

@@ -79,6 +79,7 @@ pub(crate) enum ShellCommand {
     SetReportLayout(ReportLayout),
     /// Saves whether table headers stay in view while rows scroll.
     SetFreezeHeader(bool),
+    SetShowRowNumbers(bool),
     CycleNextReport,
     CancelRefresh,
 }
