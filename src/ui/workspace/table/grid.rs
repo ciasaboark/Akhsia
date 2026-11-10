@@ -621,6 +621,40 @@ fn cell_text(result: &QueryResult, null_display: NullDisplayMode, row: usize, co
     })
 }
 
+/// The widest a fitted column may be at 100% zoom.
+const MAX_FIT_COLUMN_WIDTH: f64 = 2000.0;
+
+/// Returns the width, at 100% zoom, a column needs to show its header and its sampled data cells
+/// on a single line. The same rows are sampled as for the row heights and the first column sizing.
+pub(super) fn fit_column_width(result: &QueryResult, null_display: NullDisplayMode, style: &GridStyle, column: usize) -> Option<f64> {
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
+    let cr = cairo::Context::new(&surface).ok()?;
+    let text_layout = pangocairo::functions::create_layout(&cr);
+    text_layout.set_single_paragraph_mode(true);
+    text_layout.set_width(-1);
+    let mut widest = 0.0_f64;
+    let mut measure = |text: &str, header: bool| {
+        if text.is_empty() {
+            return;
+        }
+        let (font, underline) = text_font(style, header, 1.0);
+        text_layout.set_font_description(Some(&font));
+        let attributes = pango::AttrList::new();
+        if underline {
+            attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+        }
+        text_layout.set_attributes(Some(&attributes));
+        text_layout.set_text(text);
+        widest = widest.max(f64::from(text_layout.pixel_extents().1.width()));
+    };
+    measure(&result.columns.get(column)?.name, true);
+    for row in super::sampled_row_indices(result.rows.len()) {
+        measure(&cell_text(result, null_display, row, column), false);
+    }
+    // The padding on both sides, and a little slack for rounding.
+    Some((widest + 2.0 * BASE_CELL_PADDING + 2.0).clamp(MIN_COLUMN_WIDTH, MAX_FIT_COLUMN_WIDTH))
+}
+
 /// The tallest a fitted row may be at 100% zoom.
 const MAX_FIT_ROW_HEIGHT: f64 = 600.0;
 
@@ -677,6 +711,39 @@ mod tests {
 
     fn layout(zoom: f64) -> GridLayout {
         GridLayout::new(vec![100.0, 50.0, 80.0], 1000, zoom)
+    }
+
+    fn fitting_fixture() -> (QueryResult, GridStyle) {
+        use crate::state::{ResultCell, ResultColumn, ResultRow};
+        let result = QueryResult {
+            columns: vec![ResultColumn { name: String::from("note"), source: None }],
+            rows: vec![ResultRow { values: vec![ResultCell::value(String::from("This is a longer value that takes up some space"))] }],
+            row_count: 1,
+        };
+        let style = GridStyle {
+            foreground: (0.0, 0.0, 0.0, 1.0),
+            background: (1.0, 1.0, 1.0, 1.0),
+            selected_background: (0.0, 0.0, 0.0, 1.0),
+            selected_foreground: (0.0, 0.0, 0.0, 1.0),
+            header_selected_background: (0.0, 0.0, 0.0, 1.0),
+            header_selected_foreground: (0.0, 0.0, 0.0, 1.0),
+            base_font: pango::FontDescription::from_string("Sans 10"),
+            header_style: None,
+            body_style: None,
+        };
+        (result, style)
+    }
+
+    #[test]
+    fn a_column_fits_its_content_on_one_line_and_rows_fit_the_wrapped_text() {
+        let (result, style) = fitting_fixture();
+        let width = fit_column_width(&result, NullDisplayMode::Blank, &style, 0).unwrap();
+        assert!(width > 150.0, "the long text needs a wide column, got {width}");
+        let wide = GridLayout::new(vec![width], 1, 1.0);
+        let narrow = GridLayout::new(vec![80.0], 1, 1.0);
+        let one_line = fit_row_height(&wide, &result, NullDisplayMode::Blank, &style, false).unwrap();
+        let wrapped = fit_row_height(&narrow, &result, NullDisplayMode::Blank, &style, false).unwrap();
+        assert!(wrapped > one_line * 1.5, "narrowing the column makes the rows taller: {one_line} vs {wrapped}");
     }
 
     #[test]

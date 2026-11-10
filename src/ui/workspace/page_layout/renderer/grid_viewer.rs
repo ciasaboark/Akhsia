@@ -180,6 +180,10 @@ struct ViewerState {
     thumbnail_clock: u64,
     /// Where the pointer last was over the viewer, in viewport pixels; zooming stays put there.
     pointer: Option<(f64, f64)>,
+    /// Where the scroll position is headed after a zoom, until the scroller catches up; a pinch
+    /// zooms many times before it does, and each step must start from where the last left off.
+    pending_scroll: Option<(f64, f64)>,
+    scroll_scheduled: bool,
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
@@ -711,22 +715,35 @@ impl Viewer {
         let ratio = zoom / old_zoom;
         let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
         let (old_mx, old_my) = self.margin();
-        let grid_x = (h.value() + anchor_x - old_mx) * ratio;
-        let grid_y = (v.value() + anchor_y - old_my) * ratio;
+        let (from_x, from_y) = self.state.borrow().pending_scroll.unwrap_or((h.value(), v.value()));
+        let grid_x = (from_x + anchor_x - old_mx) * ratio;
+        let grid_y = (from_y + anchor_y - old_my) * ratio;
         self.state.borrow_mut().zoom = zoom;
         let (new_mx, new_my) = self.margin();
         let (target_x, target_y) = (grid_x + new_mx - anchor_x, grid_y + new_my - anchor_y);
         self.suppress_scroll_sync.set(true);
         self.update_canvas_size();
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || {
-            let h = viewer.scroller.hadjustment();
-            let v = viewer.scroller.vadjustment();
-            h.set_value(target_x.max(0.0));
-            v.set_value(target_y.max(0.0));
-            viewer.suppress_scroll_sync.set(false);
-            viewer.sync_focus_from_scroll();
-        });
+        let scheduled = {
+            let mut state = self.state.borrow_mut();
+            state.pending_scroll = Some((target_x.max(0.0), target_y.max(0.0)));
+            std::mem::replace(&mut state.scroll_scheduled, true)
+        };
+        if !scheduled {
+            let viewer = self.clone();
+            glib::idle_add_local_once(move || {
+                let pending = {
+                    let mut state = viewer.state.borrow_mut();
+                    state.scroll_scheduled = false;
+                    state.pending_scroll.take()
+                };
+                if let Some((x, y)) = pending {
+                    viewer.scroller.hadjustment().set_value(x);
+                    viewer.scroller.vadjustment().set_value(y);
+                }
+                viewer.suppress_scroll_sync.set(false);
+                viewer.sync_focus_from_scroll();
+            });
+        }
     }
 
     /// Chooses the zoom at which one page fits with neighbor slivers showing.
@@ -1532,6 +1549,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             fitted: false,
             user_zoomed: false,
             pointer: None,
+            pending_scroll: None,
+            scroll_scheduled: false,
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),

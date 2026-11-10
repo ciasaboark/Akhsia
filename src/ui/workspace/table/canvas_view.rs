@@ -14,7 +14,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use super::WorkspaceInput;
-use super::grid::{fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
+use super::grid::{fit_column_width, fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
@@ -250,6 +250,10 @@ struct TableCanvas {
     suppress_scroll_redraw: Cell<bool>,
     /// The overlay the table and the copy popup sit in.
     overlay: RefCell<Option<gtk::Overlay>>,
+    /// Where the scroll position is headed after a zoom, until the scroller catches up. A pinch
+    /// zooms many times before it does, and each step must start from where the last one left off.
+    pending_scroll: Cell<Option<(f64, f64)>>,
+    scroll_scheduled: Cell<bool>,
     /// The copy under way, if any.
     copying: RefCell<Option<Rc<CopyRun>>>,
 }
@@ -258,7 +262,7 @@ struct TableCanvas {
 struct CopyRun {
     cancelled: Cell<bool>,
     /// The popup and its progress label, once it is showing.
-    popup: RefCell<Option<(gtk::Box, gtk::Label)>>,
+    popup: RefCell<Option<(gtk::Frame, gtk::Label)>>,
     done: Cell<usize>,
     total: usize,
 }
@@ -377,6 +381,8 @@ pub(super) fn build(
         paint: paint.clone(),
         input_sender,
         overlay: RefCell::new(None),
+        pending_scroll: Cell::new(None),
+        scroll_scheduled: Cell::new(false),
         copying: RefCell::new(None),
         suppress_scroll_redraw: Cell::new(false),
     });
@@ -535,16 +541,23 @@ impl TableCanvas {
         let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
         let ratio = zoom / old;
         // Every size scales with the zoom, so a point of the grid moves by exactly the ratio.
-        let target_x = ((h.value() + anchor_x) * ratio - anchor_x).max(0.0);
-        let target_y = ((v.value() + anchor_y) * ratio - anchor_y).max(0.0);
+        let (from_x, from_y) = self.pending_scroll.get().unwrap_or((h.value(), v.value()));
+        let target_x = ((from_x + anchor_x) * ratio - anchor_x).max(0.0);
+        let target_y = ((from_y + anchor_y) * ratio - anchor_y).max(0.0);
+        self.pending_scroll.set(Some((target_x, target_y)));
         self.state.borrow_mut().layout.set_zoom(zoom);
         self.update_extent();
-        let canvas = self.clone();
-        glib::idle_add_local_once(move || {
-            canvas.scroller.hadjustment().set_value(target_x);
-            canvas.scroller.vadjustment().set_value(target_y);
-            canvas.paint.queue_draw();
-        });
+        if !self.scroll_scheduled.replace(true) {
+            let canvas = self.clone();
+            glib::idle_add_local_once(move || {
+                canvas.scroll_scheduled.set(false);
+                if let Some((x, y)) = canvas.pending_scroll.take() {
+                    canvas.scroller.hadjustment().set_value(x);
+                    canvas.scroller.vadjustment().set_value(y);
+                }
+                canvas.paint.queue_draw();
+            });
+        }
         if report {
             let reporter = ZOOM_REPORTER.with(|slot| slot.borrow().clone());
             if let Some(reporter) = reporter {
@@ -856,29 +869,39 @@ impl TableCanvas {
 
     fn show_copy_popup(self: &Rc<Self>, run: &Rc<CopyRun>) {
         let Some(overlay) = self.overlay.borrow().clone() else { return };
-        let popup = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        popup.add_css_class("osd");
-        popup.set_halign(gtk::Align::Center);
-        popup.set_valign(gtk::Align::End);
-        popup.set_margin_bottom(32);
+        // The same card the other overlay dialogs use: rounded, with a title, a dimmed status line,
+        // a separator and the button at the end.
+        let card = gtk::Frame::new(None);
+        card.add_css_class("card");
+        card.add_css_class("akh-overlay-card");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        for set in [gtk::Widget::set_margin_top, gtk::Widget::set_margin_bottom, gtk::Widget::set_margin_start, gtk::Widget::set_margin_end] {
+            set(content.upcast_ref(), 20);
+        }
+        content.set_width_request(360);
         let title = gtk::Label::new(Some("Copying data to clipboard"));
-        title.add_css_class("heading");
+        title.add_css_class("title-2");
+        title.set_halign(gtk::Align::Start);
         let progress = gtk::Label::new(Some(&copy_progress_text(run.done.get(), run.total)));
+        progress.add_css_class("dimmed");
+        progress.set_halign(gtk::Align::Start);
+        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        separator.set_margin_top(4);
         let cancel = gtk::Button::with_label("Cancel");
         cancel.set_halign(gtk::Align::End);
         {
             let run = run.clone();
             cancel.connect_clicked(move |_| run.cancelled.set(true));
         }
-        for child in [title.upcast::<gtk::Widget>(), progress.clone().upcast(), cancel.upcast()] {
-            child.set_margin_start(16);
-            child.set_margin_end(16);
-            child.set_margin_top(6);
-            child.set_margin_bottom(6);
-            popup.append(&child);
-        }
-        overlay.add_overlay(&popup);
-        *run.popup.borrow_mut() = Some((popup, progress));
+        content.append(&title);
+        content.append(&progress);
+        content.append(&separator);
+        content.append(&cancel);
+        card.set_child(Some(&content));
+        overlay.add_overlay(&card);
+        *run.popup.borrow_mut() = Some((card, progress));
     }
 
     fn end_copy(&self, run: &Rc<CopyRun>) {
@@ -1063,9 +1086,13 @@ impl TableCanvas {
         {
             let mut state = self.state.borrow_mut();
             match hit {
+                // A column edge fits the column to its widest sampled content on one line.
                 GridHit::ColumnEdge { column, .. } => {
-                    let fit = state.fit_widths.get(column).copied().unwrap_or(0.0);
-                    state.layout.set_base_column_width(column, fit);
+                    let fit = fit_column_width(&self.result, self.null_display, &self.style, column)
+                        .or_else(|| state.fit_widths.get(column).copied());
+                    if let Some(fit) = fit {
+                        state.layout.set_base_column_width(column, fit);
+                    }
                 }
                 // A row edge fits the rows to their text at the columns' current widths.
                 GridHit::RowEdge { .. } => {

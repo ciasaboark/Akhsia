@@ -120,6 +120,8 @@ fn install_pointer_scroll(
         drag.connect_drag_begin(move |gesture, x, y| {
             drag_start_x.set(x);
             drag_start_y.set(y);
+            // A finished animation has already cleared its own entry, so this only ever removes one
+            // that is still running.
             if let Some(source) = animation.borrow_mut().take() {
                 source.remove();
             }
@@ -133,8 +135,8 @@ fn install_pointer_scroll(
                 || (target_y - vertical_adjustment.value()).abs() > vertical_adjustment.page_size() / 2.0;
             jumped.set(outside);
             if outside {
-                *animation.borrow_mut() =
-                    Some(animate_scroll(&horizontal_adjustment, &vertical_adjustment, target_x, target_y));
+                let source = animate_scroll(&horizontal_adjustment, &vertical_adjustment, &animation, target_x, target_y);
+                *animation.borrow_mut() = Some(source);
             } else {
                 set_adjustment_value(&horizontal_adjustment, target_x);
                 set_adjustment_value(&vertical_adjustment, target_y);
@@ -168,10 +170,12 @@ fn install_pointer_scroll(
 fn animate_scroll(
     horizontal_adjustment: &gtk::Adjustment,
     vertical_adjustment: &gtk::Adjustment,
+    slot: &Rc<RefCell<Option<glib::SourceId>>>,
     target_x: f64,
     target_y: f64,
 ) -> glib::SourceId {
     let (h, v) = (horizontal_adjustment.clone(), vertical_adjustment.clone());
+    let slot = slot.clone();
     let (start_x, start_y) = (h.value(), v.value());
     let started = std::time::Instant::now();
     glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
@@ -182,7 +186,14 @@ fn animate_scroll(
         let eased = 1.0 - (1.0 - t).powi(3);
         set_adjustment_value(&h, start_x + (target_x - start_x) * eased);
         set_adjustment_value(&v, start_y + (target_y - start_y) * eased);
-        if t >= 1.0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        if t >= 1.0 {
+            // The source ends itself by returning Break, so forget its id without removing it:
+            // removing a source that no longer exists is an error.
+            slot.borrow_mut().take();
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
     })
 }
 
