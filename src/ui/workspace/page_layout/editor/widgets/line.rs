@@ -101,10 +101,10 @@ impl AxisControls {
 
     fn show_lock_state(&self) {
         if self.locked.get() {
-            self.lock.set_icon_name("changes-prevent-symbolic");
+            self.lock.set_icon_name("state-locked-symbolic");
             self.lock.set_tooltip_text(Some("Start and end are tied together. Click to unlock."));
         } else {
-            self.lock.set_icon_name("changes-allow-symbolic");
+            self.lock.set_icon_name("state-unlocked-symbolic");
             self.lock.set_tooltip_text(Some("Click to tie the end to the start."));
         }
     }
