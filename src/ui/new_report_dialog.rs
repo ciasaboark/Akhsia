@@ -792,7 +792,6 @@ fn show_report_query_dialog(
     install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
     install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     // The action sits in the window's title bar, with Safe Mode to its left.
     let header = gtk::HeaderBar::new();
     header.pack_end(&action_bar);
