@@ -1604,21 +1604,28 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     // Minimap: pressing outside the shaded view jumps there once and then does nothing more;
     // pressing inside it drags the view around. Releasing never moves anything.
     let drag = gtk::GestureDrag::new();
+    // The gesture is on the panel, which does not scroll, so the pointer's position stays put
+    // while the strip scrolls under it. On the strip itself the position would change as the
+    // strip moves, and a held, still mouse would make the view jump back and forth.
     // Set while the view is being dragged: where the shaded view sat in the panel, and the
     // horizontal scroll position, when the press began.
-    let panning: Rc<Cell<Option<(f64, f64, f64)>>> = Rc::new(Cell::new(None));
+    let panning: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
     {
         let viewer = viewer.clone();
         let panning = panning.clone();
         drag.connect_drag_begin(move |_, x, y| {
             panning.set(None);
+            let strip_scroll = viewer.minimap_scroller.vadjustment().value();
+            // The same point on the strip, whose coordinates the shaded view is drawn in.
+            let (strip_x, strip_y) = (x + viewer.minimap_scroller.hadjustment().value(), y + strip_scroll);
             let rect = minimap_view_rect(&viewer);
-            let inside = rect.is_some_and(|(left, top, width, height)| x >= left && x <= left + width && y >= top && y <= top + height);
+            let inside = rect.is_some_and(|(left, top, width, height)| {
+                strip_x >= left && strip_x <= left + width && strip_y >= top && strip_y <= top + height
+            });
             if let (true, Some((_, top, _, _))) = (inside, rect) {
-                let strip_scroll = viewer.minimap_scroller.vadjustment().value();
-                panning.set(Some((top - strip_scroll, viewer.scroller.hadjustment().value(), strip_scroll)));
+                panning.set(Some((top - strip_scroll, viewer.scroller.hadjustment().value())));
             } else {
-                jump_from_minimap(&viewer, x, y);
+                jump_from_minimap(&viewer, strip_x, strip_y);
             }
         });
     }
@@ -1626,11 +1633,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         let viewer = viewer.clone();
         let panning = panning.clone();
         drag.connect_drag_update(move |_, dx, dy| {
-            let Some((start_top, start_h, start_strip_scroll)) = panning.get() else { return };
+            let Some((start_top, start_h)) = panning.get() else { return };
             let Some(track) = minimap_track(&viewer) else { return };
-            // The strip scrolls under the pointer while the view moves, and the gesture measures
-            // from where the press landed on the strip, so take that scrolling back out.
-            let dy = dy - (viewer.minimap_scroller.vadjustment().value() - start_strip_scroll);
             // The shaded view follows the mouse down the panel. Its place along the panel is how
             // far through the document the main view is, so the whole document can be crossed
             // in one drag however many pages it has.
@@ -1645,7 +1649,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         let panning = panning.clone();
         drag.connect_drag_end(move |_, _, _| panning.set(None));
     }
-    minimap.add_controller(drag);
+    minimap_scroller.add_controller(drag);
 
     {
         let viewer = Rc::downgrade(&viewer);
