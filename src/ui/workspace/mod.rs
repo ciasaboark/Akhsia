@@ -62,6 +62,9 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
      */
     ReportViewActionState {
         can_copy: capabilities.supports_copy && has_loaded_result && state.has_report_selection(),
+        can_copy_with_formatting: capabilities.supports_copy_with_formatting
+            && has_loaded_result
+            && state.has_report_selection(),
         can_cut: capabilities.supports_cut && state.has_report_selection(),
         can_paste: capabilities.supports_paste && state.has_active_report(),
         can_find: capabilities.supports_find && state.has_active_report(),

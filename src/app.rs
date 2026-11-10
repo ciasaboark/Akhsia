@@ -380,6 +380,7 @@ struct AppAccelerators {
     redo_action: gio::SimpleAction,
     cut_action: gio::SimpleAction,
     copy_action: gio::SimpleAction,
+    copy_with_formatting_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
     preferences_action: gio::SimpleAction,
@@ -1896,6 +1897,9 @@ impl AppModel {
             .copy_action
             .set_enabled(view_action_state.can_copy);
         self.accelerators
+            .copy_with_formatting_action
+            .set_enabled(view_action_state.can_copy_with_formatting);
+        self.accelerators
             .paste_action
             .set_enabled(view_action_state.can_paste);
         self.accelerators
@@ -2196,6 +2200,9 @@ impl AppModel {
             ShellCommand::Copy => {
                 self.copy_active_report_selection_to_clipboard();
             }
+            ShellCommand::CopyWithFormatting => {
+                crate::ui::workspace::table::copy_selection(true);
+            }
             ShellCommand::Undo => {
                 self.shell
                     .sender()
@@ -2389,7 +2396,7 @@ impl AppModel {
     /// Copies the selected table-view cells for the active report to the clipboard.
     fn copy_active_report_selection_to_clipboard(&self) {
         // The table view copies a slice at a time and shows its progress when it is slow.
-        if crate::ui::workspace::table::copy_selection() {
+        if crate::ui::workspace::table::copy_selection(false) {
             return;
         }
         let Some(active_report) = self.state.active_report() else {
@@ -5317,6 +5324,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-redo", &["<Primary><Shift>z"]);
     application.set_accels_for_action("app.accel-cut", &["<Primary>x"]);
     application.set_accels_for_action("app.accel-copy", &["<Primary>c"]);
+    application.set_accels_for_action("app.accel-copy-with-formatting", &["<Primary><Shift>c"]);
     application.set_accels_for_action("app.accel-paste", &["<Primary>v"]);
     application.set_accels_for_action("app.accel-find", &["<Primary>f"]);
     application.set_accels_for_action("app.accel-preferences", &["<Primary>comma"]);
@@ -5403,6 +5411,12 @@ fn install_accelerators(
             "accel-copy",
             input_sender.clone(),
             ShellCommand::Copy,
+        ),
+        copy_with_formatting_action: install_accelerator_action(
+            &application,
+            "accel-copy-with-formatting",
+            input_sender.clone(),
+            ShellCommand::CopyWithFormatting,
         ),
         paste_action: install_accelerator_action(
             &application,

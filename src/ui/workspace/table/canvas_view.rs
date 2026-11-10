@@ -166,8 +166,8 @@ pub(crate) fn set_freeze_header(enabled: bool) {
 }
 
 /// Copies the selection of the table that is showing; returns whether there was one to copy.
-pub(crate) fn copy_selection() -> bool {
-    showing_view().is_some_and(|view| view.copy_selection())
+pub(crate) fn copy_selection(formatted: bool) -> bool {
+    showing_view().is_some_and(|view| view.copy_selection(formatted))
 }
 
 fn copy_progress_text(done: usize, total: usize) -> String {
@@ -781,7 +781,8 @@ impl TableCanvas {
             let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
             match key {
                 Key::c | Key::C if control => {
-                    if canvas.copy_selection() {
+                    let formatted = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                    if canvas.copy_selection(formatted) {
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
@@ -1017,12 +1018,17 @@ impl TableCanvas {
     /// Starts copying the selection to the clipboard without blocking the window; returns
     /// whether there was anything to copy. A popup with the progress and a Cancel button shows
     /// if the copy takes longer than `COPY_PROGRESS_DELAY_MS`.
-    fn copy_selection(self: &Rc<Self>) -> bool {
+    fn copy_selection(self: &Rc<Self>, formatted: bool) -> bool {
         if self.copying.borrow().is_some() {
             return true;
         }
         let selection = self.state.borrow().selection.clone();
-        let Some(mut job) = ClipboardCopyJob::new(&self.result, &selection) else { return false };
+        let job = if formatted {
+            ClipboardCopyJob::new_with_formatting(&self.result, &selection)
+        } else {
+            ClipboardCopyJob::new(&self.result, &selection)
+        };
+        let Some(mut job) = job else { return false };
         let run = Rc::new(CopyRun {
             cancelled: Cell::new(false),
             popup: RefCell::new(None),

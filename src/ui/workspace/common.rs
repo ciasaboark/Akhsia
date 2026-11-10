@@ -3,6 +3,8 @@
 pub(crate) struct ReportViewCapabilities {
     /// Whether the view can copy selected content.
     pub(crate) supports_copy: bool,
+    /// Whether the view can copy selected content with the skipped columns left empty.
+    pub(crate) supports_copy_with_formatting: bool,
     /// Whether the view can cut selected content.
     pub(crate) supports_cut: bool,
     /// Whether the view can paste content.
@@ -27,6 +29,7 @@ impl ReportViewCapabilities {
     /// Capability set for a renderer that deliberately opts into no shell actions.
     pub(crate) const NONE: Self = Self {
         supports_copy: false,
+        supports_copy_with_formatting: false,
         supports_cut: false,
         supports_paste: false,
         supports_find: false,
@@ -44,6 +47,8 @@ impl ReportViewCapabilities {
 pub(crate) struct ReportViewActionState {
     /// Whether the view currently has copyable content selected.
     pub(crate) can_copy: bool,
+    /// Whether the view currently has cells selected that can be copied with formatting.
+    pub(crate) can_copy_with_formatting: bool,
     /// Whether the view can currently cut selected content.
     pub(crate) can_cut: bool,
     /// Whether the view can currently paste content.

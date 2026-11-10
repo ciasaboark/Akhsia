@@ -59,6 +59,7 @@ pub(crate) enum ShellCommand {
     Redo,
     Cut,
     Copy,
+    CopyWithFormatting,
     Paste,
     Find,
     Preferences,

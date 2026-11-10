@@ -92,6 +92,7 @@ pub(crate) struct MenuBarComponent {
     redo_action: gio::SimpleAction,
     cut_action: gio::SimpleAction,
     copy_action: gio::SimpleAction,
+    copy_with_formatting_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
     table_layout_action: gio::SimpleAction,
@@ -248,6 +249,12 @@ impl SimpleComponent for MenuBarComponent {
             "copy",
             sender.input_sender(),
             ShellCommand::Copy,
+        );
+        let copy_with_formatting_action = install_command_action(
+            &action_group,
+            "copy-with-formatting",
+            sender.input_sender(),
+            ShellCommand::CopyWithFormatting,
         );
         let paste_action = install_command_action(
             &action_group,
@@ -473,6 +480,7 @@ impl SimpleComponent for MenuBarComponent {
             redo_action,
             cut_action,
             copy_action,
+            copy_with_formatting_action,
             paste_action,
             find_action,
             table_layout_action,
@@ -580,6 +588,8 @@ impl MenuBarComponent {
             .set_enabled(self.state.active_view_actions.can_cut);
         self.copy_action
             .set_enabled(self.state.active_view_actions.can_copy);
+        self.copy_with_formatting_action
+            .set_enabled(self.state.active_view_actions.can_copy_with_formatting);
         self.paste_action
             .set_enabled(self.state.active_view_actions.can_paste);
         self.find_action
@@ -746,6 +756,9 @@ fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     }
     if capabilities.supports_copy {
         append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
+    }
+    if capabilities.supports_copy_with_formatting {
+        append_menu_action_with_accel(&menu, "Copy With _Formatting", "menu.copy-with-formatting", "<Primary><Shift>c");
     }
     if capabilities.supports_paste {
         append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");

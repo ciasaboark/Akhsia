@@ -21,6 +21,7 @@ pub(crate) use query_tabs::build_query_tab_bar;
 /// Capability declaration owned by the digital-first table layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
     supports_copy: true,
+    supports_copy_with_formatting: true,
     supports_zoom: true,
     supports_selection: true,
     supports_select_all: true,
