@@ -30,6 +30,8 @@ pub(crate) fn show_page_set_list(
 ) {
     clear_box_children(content_host);
     editor::clear_active_page_editor();
+    // Leaving the editor drops its undo history.
+    editor::discard_edit_history();
     input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
         report_id,
         can_undo: false,

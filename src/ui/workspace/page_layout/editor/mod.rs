@@ -77,6 +77,12 @@ struct KeptEditHistory {
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
 }
 
+/// Drops the undo history kept for a rebuilt editor; leaving the editor does not keep it.
+pub(crate) fn discard_edit_history() {
+    LAST_EDIT_HISTORY.with(|slot| slot.replace(None));
+    REUSE_EDIT_HISTORY.with(|flag| flag.set(false));
+}
+
 /// Makes the next editor opened for the same page set continue the previous editor's undo history.
 ///
 /// Used when the view is rebuilt behind the user's back, such as after a data refresh.
@@ -957,13 +963,32 @@ fn refresh_editor_sidebars(
 }
 
 /// Records one completed page edit and publishes the updated undo/redo state.
+///
+/// A run of similar edits to the same widget within a second of each other, such as clicking a
+/// number field's arrow repeatedly, shares one undo step.
 pub(crate) fn record_page_editor_edit(
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: &Rc<dyn Fn(bool, bool, bool)>,
     edit: PageEditorEdit,
 ) {
-    history.borrow_mut().record(edit);
+    history.borrow_mut().record_merging(
+        edit,
+        std::time::Instant::now(),
+        crate::state::EDIT_MERGE_WINDOW,
+        PageEditorEdit::merged_with,
+    );
     notify_history_changed(history, history_changed);
+}
+
+/// Records the edits one action made as a single undo step.
+pub(crate) fn record_page_editor_edits(
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    edits: Vec<PageEditorEdit>,
+) {
+    if let Some(edit) = PageEditorEdit::batch(edits) {
+        record_page_editor_edit(history, history_changed, edit);
+    }
 }
 
 /// Publishes the current local edit-history availability.
@@ -1093,6 +1118,11 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateQueryTable {
             object_id, after, ..
         } => set_query_table_frame_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::Batch(edits) => {
+            for edit in edits {
+                apply_page_editor_edit(objects, state, edit);
+            }
+        }
         PageEditorEdit::SetLocked { object_id, after, .. } => set_object_locked(objects, object_id, *after),
         PageEditorEdit::DeleteObject { object, .. } => {
             remove_object_by_id(objects, &object.id);
@@ -1139,6 +1169,12 @@ fn undo_page_editor_edit(
         PageEditorEdit::UpdateQueryTable {
             object_id, before, ..
         } => set_query_table_frame_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::Batch(edits) => {
+            // The last change is taken back first.
+            for edit in edits.iter().rev() {
+                undo_page_editor_edit(objects, state, edit);
+            }
+        }
         PageEditorEdit::SetLocked { object_id, before, .. } => set_object_locked(objects, object_id, *before),
         PageEditorEdit::DeleteObject { object, index, .. } => {
             insert_object_at(objects, object.clone(), *index);
@@ -1542,6 +1578,55 @@ mod tests {
         undo_page_editor_edit(&objects, &state, &edit);
         assert!(!objects.borrow()[0].locked);
         assert!(remove_object_by_id(&objects, "c").is_some(), "an unlocked widget can be deleted again");
+    }
+
+    #[test]
+    fn deleting_several_widgets_undoes_and_redoes_as_one_step() {
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 2, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("c", 3, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        let mut history = EditHistory::new(300);
+        let mut deletions = Vec::new();
+        for id in ["a", "b", "c"] {
+            let (index, object) = remove_object_by_id(&objects, id).unwrap();
+            deletions.push(PageEditorEdit::DeleteObject { page_id: object.page_id.clone(), object, index });
+        }
+        history.record(PageEditorEdit::batch(deletions).unwrap());
+        assert!(objects.borrow().is_empty());
+
+        assert!(history.undo_with(|edit| undo_page_editor_edit(&objects, &state, edit)));
+        let ids: Vec<String> = objects.borrow().iter().map(|object| object.id.clone()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"], "one undo brings all three back in their old order");
+        assert!(!history.can_undo());
+
+        assert!(history.redo_with(|edit| apply_page_editor_edit(&objects, &state, edit)));
+        assert!(objects.borrow().is_empty(), "one redo removes all three again");
+    }
+
+    #[test]
+    fn repeated_changes_to_one_widget_merge_but_changes_to_two_widgets_do_not() {
+        let frame = |x: f64| test_object("a", 1, point_rect(x, 0.0, 10.0, 10.0)).frame;
+        let update = |id: &str, from: f64, to: f64| PageEditorEdit::UpdateObjectFrame {
+            page_id: "page-1".to_string(),
+            object_id: id.to_string(),
+            before: frame(from),
+            after: frame(to),
+        };
+        let merged = update("a", 1.0, 2.0).merged_with(&update("a", 2.0, 3.0)).unwrap();
+        assert_eq!(merged, update("a", 1.0, 3.0), "it runs from the first before to the last after");
+        assert!(update("a", 1.0, 2.0).merged_with(&update("b", 2.0, 3.0)).is_none());
+        let delete = PageEditorEdit::DeleteObject {
+            page_id: "page-1".to_string(),
+            object: test_object("a", 1, point_rect(0.0, 0.0, 1.0, 1.0)),
+            index: 0,
+        };
+        assert!(delete.merged_with(&delete.clone()).is_none(), "deletions never merge");
+        // The same group nudged twice is still one step.
+        let group = |from, to| PageEditorEdit::batch(vec![update("a", from, to), update("b", from, to)]).unwrap();
+        assert_eq!(group(1.0, 2.0).merged_with(&group(2.0, 5.0)), Some(group(1.0, 5.0)));
     }
 
     /// Creates a point-backed rectangle so tests can read like page coordinates.

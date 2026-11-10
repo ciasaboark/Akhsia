@@ -26,7 +26,7 @@ pub(crate) use connection_profile::{
 };
 pub(crate) use connection_runtime_state::ConnectionRuntimeState;
 pub(crate) use edit_history::{
-    DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, PageLayoutEdit, ReportEdit,
+    DEFAULT_EDIT_HISTORY_LIMIT, EDIT_MERGE_WINDOW, EditHistory, PageLayoutEdit, ReportEdit,
 };
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
 pub(crate) use open_report_state::OpenReportState;

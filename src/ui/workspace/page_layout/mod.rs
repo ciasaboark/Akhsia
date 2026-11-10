@@ -302,6 +302,8 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
     remember_screen(host.report_id, RememberedScreen::Viewer);
     clear_box_children(&host.root);
     editor::clear_active_page_editor();
+    // Leaving the editor drops its undo history.
+    editor::discard_edit_history();
     host.input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
         report_id: host.report_id,
         can_undo: false,

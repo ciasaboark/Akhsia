@@ -17,7 +17,7 @@ use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_i
 use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
 
 use super::selection::{SelectionPropertyStateV1, SelectionState};
-use super::{EditorViewportState, PageEditorEdit, record_page_editor_edit, set_object_frame};
+use super::{EditorViewportState, PageEditorEdit, record_page_editor_edit, record_page_editor_edits, set_object_frame};
 
 /// Shows the empty editor sidebar when no editable object is selected.
 pub(crate) fn show_empty_inspector(host: &gtk::Box) {
@@ -485,7 +485,7 @@ fn add_multi_lock_header(
         lock.connect_clicked(move |_| {
             // Unlocked widgets are all locked; locked or mixed ones are all unlocked.
             let after = current.get() == LockState::Unlocked;
-            let mut changed = false;
+            let mut changes = Vec::new();
             for widget_id in &widget_ids {
                 let Some((page_id, before)) = objects
                     .borrow()
@@ -499,13 +499,10 @@ fn add_multi_lock_header(
                     continue;
                 }
                 super::set_object_locked(&objects, widget_id, after);
-                record_page_editor_edit(
-                    &history,
-                    &history_changed,
-                    PageEditorEdit::SetLocked { page_id, object_id: widget_id.clone(), before, after },
-                );
-                changed = true;
+                changes.push(PageEditorEdit::SetLocked { page_id, object_id: widget_id.clone(), before, after });
             }
+            let changed = !changes.is_empty();
+            record_page_editor_edits(&history, &history_changed, changes);
             let state = LockState::of(&objects.borrow(), &widget_ids);
             current.set(state);
             show(state);
@@ -848,19 +845,13 @@ fn update_multi_widget_frames(
         return;
     }
 
+    // One change to several widgets is one undo step.
+    let mut recorded = Vec::new();
     for (page_id, object_id, before, after) in edits {
         set_object_frame(objects, &object_id, after.clone());
-        record_page_editor_edit(
-            history,
-            history_changed,
-            PageEditorEdit::UpdateObjectFrame {
-                page_id,
-                object_id,
-                before,
-                after,
-            },
-        );
+        recorded.push(PageEditorEdit::UpdateObjectFrame { page_id, object_id, before, after });
     }
+    record_page_editor_edits(history, history_changed, recorded);
     objects_changed();
 }
 
@@ -929,22 +920,20 @@ pub(crate) fn build_delete_widgets_button(
     let button = gtk::Button::with_label("Delete Widgets");
     button.add_css_class("destructive-action");
     button.connect_clicked(move |_| {
-        let mut deleted = false;
+        // Deleting several widgets is one undo step that brings them all back.
+        let mut deletions = Vec::new();
         for widget_id in &widget_ids {
             let Some((index, object)) = super::remove_object_by_id(&objects, widget_id) else {
                 continue;
             };
-            deleted = true;
-            record_page_editor_edit(
-                &history,
-                &history_changed,
-                PageEditorEdit::DeleteObject {
-                    page_id: object.page_id.clone(),
-                    object,
-                    index,
-                },
-            );
+            deletions.push(PageEditorEdit::DeleteObject {
+                page_id: object.page_id.clone(),
+                object,
+                index,
+            });
         }
+        let deleted = !deletions.is_empty();
+        record_page_editor_edits(&history, &history_changed, deletions);
         if deleted {
             objects_changed();
             state.borrow_mut().selected_object_id = None;
