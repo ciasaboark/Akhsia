@@ -44,6 +44,19 @@ impl PageWidgetCreationKindV1 {
         }
     }
 
+    /// Returns the bundled icon shown beside the label in the add-widget list.
+    pub(crate) fn icon_name(self) -> &'static str {
+        match self {
+            Self::Text => "widget-text-symbolic",
+            Self::PageNumber => "widget-page-number-symbolic",
+            Self::CurrentDate => "widget-date-time-symbolic",
+            Self::Line => "widget-vertical-divider-symbolic",
+            Self::Image => "widget-image-symbolic",
+            Self::Watermark => "widget-watermark-symbolic",
+            Self::QueryTable => "widget-query-table-symbolic",
+        }
+    }
+
     /// Returns the popup choices in the order the UI should display them.
     pub(crate) fn all() -> [Self; 7] {
         [
@@ -229,23 +242,39 @@ fn build_widget_creation_popover(
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
 ) -> gtk::Popover {
     let popover = gtk::Popover::new();
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
-    content.set_margin_start(8);
-    content.set_margin_end(8);
+    // A list of rows, each an icon and a name, all starting at the left edge.
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("navigation-sidebar");
     for kind in PageWidgetCreationKindV1::all() {
-        let button = gtk::Button::with_label(kind.label());
-        button.set_halign(gtk::Align::Fill);
-        button.set_hexpand(true);
-        let kind_copy = kind;
-        let on_widget_added = on_widget_added.clone();
-        button.connect_clicked(move |_| {
-            on_widget_added(kind_copy);
-        });
-        content.append(&button);
+        let row = gtk::ListBoxRow::new();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.set_halign(gtk::Align::Start);
+        line.set_margin_top(2);
+        line.set_margin_bottom(2);
+        let icon = gtk::Image::from_icon_name(kind.icon_name());
+        icon.set_pixel_size(16);
+        line.append(&icon);
+        let name = gtk::Label::new(Some(kind.label()));
+        name.set_xalign(0.0);
+        line.append(&name);
+        row.set_child(Some(&line));
+        list.append(&row);
     }
-    popover.set_child(Some(&content));
+    {
+        let popover = popover.clone();
+        list.connect_row_activated(move |_, row| {
+            let Some(kind) = usize::try_from(row.index())
+                .ok()
+                .and_then(|index| PageWidgetCreationKindV1::all().get(index).copied())
+            else {
+                return;
+            };
+            popover.popdown();
+            on_widget_added(kind);
+        });
+    }
+    popover.set_child(Some(&list));
     popover
 }
 

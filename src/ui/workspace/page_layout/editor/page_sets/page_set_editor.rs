@@ -137,7 +137,14 @@ fn show_page_set_editor_breadcrumb(
 ) {
     clear_box_children(breadcrumb);
 
-    let editing_label = gtk::Label::new(Some(&format!("Editing {}", page_set_name)));
+    let close_button = gtk::Button::new();
+    close_button.set_tooltip_text(Some("Close the editor and return to the page set"));
+    close_button.set_child(Some(&gtk::Image::from_icon_name("window-close-symbolic")));
+    close_button.set_margin_end(8);
+    close_button.connect_clicked(move |_| on_close_editor());
+    breadcrumb.append(&close_button);
+
+    let editing_label = gtk::Label::new(Some(&format!("Editing '{}'", page_set_name)));
     editing_label.add_css_class("page-layout-breadcrumb-current");
     editing_label.set_xalign(0.0);
     breadcrumb.append(&editing_label);
@@ -207,12 +214,6 @@ fn show_page_set_editor_breadcrumb(
     breadcrumb.append(&view_group);
     breadcrumb.append(&snap_group);
 
-    let close_button = gtk::Button::new();
-    close_button.set_tooltip_text(Some("Close the editor and return to the page set"));
-    close_button.set_child(Some(&gtk::Image::from_icon_name("window-close-symbolic")));
-    close_button.set_margin_start(8);
-    close_button.connect_clicked(move |_| on_close_editor());
-    breadcrumb.append(&close_button);
 }
 
 /// Builds one toggle button used by the page-set editor toolbar.
