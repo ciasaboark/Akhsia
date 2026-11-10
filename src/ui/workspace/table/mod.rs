@@ -19,6 +19,7 @@ use crate::state::{
     selection_to_clipboard_text,
 };
 
+mod grid;
 mod minimap;
 mod query_tabs;
 
