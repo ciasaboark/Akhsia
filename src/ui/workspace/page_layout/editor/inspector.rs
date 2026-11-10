@@ -348,8 +348,180 @@ fn add_lock_header(host: &gtk::Box, context: LockContext) {
     host.append(&content);
 }
 
-/// Shows a selection-aware inspector for more than one selected top-level widget.
+/// Whether the selected widgets are locked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockState {
+    Unlocked,
+    Locked,
+    /// Some are locked and some are not.
+    Mixed,
+}
+
+impl LockState {
+    fn of(objects: &[PageObjectV1], widget_ids: &[String]) -> Self {
+        let locked: Vec<bool> = objects
+            .iter()
+            .filter(|object| widget_ids.contains(&object.id))
+            .map(|object| object.locked)
+            .collect();
+        if locked.iter().all(|locked| *locked) && !locked.is_empty() {
+            Self::Locked
+        } else if locked.iter().any(|locked| *locked) {
+            Self::Mixed
+        } else {
+            Self::Unlocked
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Unlocked => "state-unlocked-symbolic",
+            Self::Locked => "state-locked-symbolic",
+            Self::Mixed => "state-lock-mixed-symbolic",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Unlocked => "Unlocked. Click to lock every selected widget.",
+            Self::Locked => "Locked. Click to unlock every selected widget.",
+            Self::Mixed => "Some of the selected widgets are locked. Click to unlock all of them.",
+        }
+    }
+
+    /// The shared settings only work while no selected widget is locked.
+    fn allows_editing(self) -> bool {
+        self == Self::Unlocked
+    }
+}
+
+/// Shows a selection-aware inspector for more than one selected top-level widget, under a header
+/// with a lock that locks or unlocks all of them.
 fn show_multi_object_inspector(
+    host: &gtk::Box,
+    state: Rc<RefCell<EditorViewportState>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    selection_state: Rc<RefCell<SelectionState>>,
+    assets: Rc<RefCell<ReportAssetsV1>>,
+    assets_changed: Rc<dyn Fn()>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    widget_ids: Vec<String>,
+    canvas: gtk::DrawingArea,
+) {
+    let context = (
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        widget_ids.clone(),
+        canvas.clone(),
+    );
+    build_multi_object_inspector(
+        host,
+        state,
+        objects,
+        selection_state,
+        assets,
+        assets_changed,
+        history,
+        history_changed,
+        objects_changed,
+        widget_ids,
+        canvas,
+    );
+    add_multi_lock_header(host, context);
+}
+
+/// Puts the header above the multi-widget inspector. A locked or mixed selection disables
+/// the shared settings and Delete, and the lock in the header still works.
+fn add_multi_lock_header(
+    host: &gtk::Box,
+    context: (
+        Rc<RefCell<Vec<PageObjectV1>>>,
+        Rc<RefCell<EditHistory<PageEditorEdit>>>,
+        Rc<dyn Fn(bool, bool, bool)>,
+        Rc<dyn Fn()>,
+        Vec<String>,
+        gtk::DrawingArea,
+    ),
+) {
+    let (objects, history, history_changed, objects_changed, widget_ids, canvas) = context;
+    if !objects.borrow().iter().any(|object| widget_ids.contains(&object.id)) {
+        return;
+    }
+    let Some(content) = host.first_child() else { return };
+    let title = find_heading_label(&content).map(|label| {
+        label.set_visible(false);
+        label.text().to_string()
+    });
+    host.remove(&content);
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.set_margin_top(14);
+    header.set_margin_start(14);
+    header.set_margin_end(14);
+    let type_label = gtk::Label::new(Some(title.as_deref().unwrap_or("Multiple Widgets")));
+    type_label.add_css_class("heading");
+    type_label.set_xalign(0.0);
+    type_label.set_hexpand(true);
+    header.append(&type_label);
+
+    let current = Rc::new(std::cell::Cell::new(LockState::of(&objects.borrow(), &widget_ids)));
+    let lock = gtk::Button::new();
+    lock.add_css_class("flat");
+    let show = {
+        let (lock, content) = (lock.clone(), content.clone());
+        move |state: LockState| {
+            lock.set_icon_name(state.icon());
+            lock.set_tooltip_text(Some(state.tooltip()));
+            content.set_sensitive(state.allows_editing());
+        }
+    };
+    show(current.get());
+    {
+        let show = show.clone();
+        lock.connect_clicked(move |_| {
+            // Unlocked widgets are all locked; locked or mixed ones are all unlocked.
+            let after = current.get() == LockState::Unlocked;
+            let mut changed = false;
+            for widget_id in &widget_ids {
+                let Some((page_id, before)) = objects
+                    .borrow()
+                    .iter()
+                    .find(|object| object.id == *widget_id)
+                    .map(|object| (object.page_id.clone(), object.locked))
+                else {
+                    continue;
+                };
+                if before == after {
+                    continue;
+                }
+                super::set_object_locked(&objects, widget_id, after);
+                record_page_editor_edit(
+                    &history,
+                    &history_changed,
+                    PageEditorEdit::SetLocked { page_id, object_id: widget_id.clone(), before, after },
+                );
+                changed = true;
+            }
+            let state = LockState::of(&objects.borrow(), &widget_ids);
+            current.set(state);
+            show(state);
+            if changed {
+                objects_changed();
+                canvas.queue_draw();
+            }
+        });
+    }
+    header.append(&lock);
+    host.append(&header);
+    host.append(&content);
+}
+
+/// Builds the body of the inspector for more than one selected top-level widget.
+fn build_multi_object_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
@@ -834,5 +1006,34 @@ pub(crate) fn delete_selected_object(
 fn clear_box_children(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LockState;
+    use crate::state::{LengthV1, PageObjectKindV1, PageObjectV1, RectV1, TextFrameObjectV1};
+
+    fn object(id: &str, locked: bool) -> PageObjectV1 {
+        let mut object = PageObjectV1::new(
+            id.to_string(),
+            "page-1".to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(10.0), LengthV1::points(10.0)),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(id.to_string())),
+        );
+        object.locked = locked;
+        object
+    }
+
+    #[test]
+    fn a_selection_is_locked_unlocked_or_mixed_and_only_unlocked_ones_can_be_edited_together() {
+        let objects = vec![object("a", true), object("b", false), object("c", true), object("other", false)];
+        let ids = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert!(LockState::of(&objects, &ids(&["a", "c"])) == LockState::Locked);
+        assert!(LockState::of(&objects, &ids(&["b", "other"])) == LockState::Unlocked);
+        assert!(LockState::of(&objects, &ids(&["a", "b"])) == LockState::Mixed);
+        assert!(LockState::Unlocked.allows_editing());
+        assert!(!LockState::Locked.allows_editing());
+        assert!(!LockState::Mixed.allows_editing(), "a mixed selection is locked out too");
     }
 }
