@@ -37,6 +37,8 @@ const STANDIN_WIDTH_PX: u32 = 1400;
 /// Rendered detail areas snap to multiples of this many pixels, so small scrolls reuse them.
 const DETAIL_ALIGN_PX: i32 = 64;
 const ZOOM_STEP: f64 = 1.2;
+/// How long an animated scroll takes.
+const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
 /// Width of the minimap pane.
 const MINIMAP_WIDTH_PX: f64 = 150.0;
 /// Space around the minimap grid.
@@ -502,17 +504,15 @@ impl Viewer {
             return;
         }
         let (start_x, start_y) = (h.value(), v.value());
-        let steps = 14u32;
-        let step = Rc::new(Cell::new(0u32));
+        let started = std::time::Instant::now();
         let viewer = self.clone();
         let source = glib::timeout_add_local(Duration::from_millis(16), move || {
-            let n = step.get() + 1;
-            step.set(n);
-            let t = f64::from(n) / f64::from(steps);
+            // Progress follows the clock, so a slow frame does not stretch the animation.
+            let t = (started.elapsed().as_secs_f64() / SCROLL_ANIMATION_SECONDS).min(1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
             h.set_value(start_x + (target_x - start_x) * eased);
             v.set_value(start_y + (target_y - start_y) * eased);
-            if n >= steps {
+            if t >= 1.0 {
                 viewer.state.borrow_mut().animation = None;
                 glib::ControlFlow::Break
             } else {
@@ -1128,6 +1128,39 @@ fn sync_minimap_scroll(viewer: &Viewer) {
     mini.set_value(value.clamp(0.0, range));
 }
 
+/// How the shaded view moves down the minimap panel as the main view scrolls.
+struct MinimapTrack {
+    /// Where the shaded view's top sits in the panel when the main view is at the very top.
+    top_at_start: f64,
+    /// How far the top of the shaded view travels from the start to the end of the document.
+    length: f64,
+    /// Minimap pixels per main-view pixel.
+    scale: f64,
+}
+
+/// Works out the straight-line path the shaded view takes down the panel.
+///
+/// The minimap strip scrolls in step with the main view, so the shaded view's place in the panel
+/// is a straight line in how far through the document the view is.
+fn minimap_track(viewer: &Viewer) -> Option<MinimapTrack> {
+    let (geometry, single) = {
+        let state = viewer.state.borrow();
+        let active = state.active.as_ref()?;
+        (minimap_geometry(active, state.zoom), state.single)
+    };
+    if single {
+        return None;
+    }
+    let (_, my) = viewer.margin();
+    let v = viewer.scroller.vadjustment();
+    let panel_height = viewer.minimap_scroller.vadjustment().page_size();
+    let view_height = v.page_size() * geometry.scale;
+    let top_at_start = MINIMAP_PAD_PX - my * geometry.scale;
+    let length = 2.0 * my * geometry.scale - view_height - 2.0 * MINIMAP_PAD_PX + panel_height;
+    // A document that fits the panel has no track; the shaded view then cannot be dragged.
+    (length > 1.0).then_some(MinimapTrack { top_at_start, length, scale: geometry.scale })
+}
+
 /// Returns the shaded rectangle on the minimap that shows what the main view displays.
 fn minimap_view_rect(viewer: &Viewer) -> Option<(f64, f64, f64, f64)> {
     let (geometry, single) = {
@@ -1176,7 +1209,7 @@ fn jump_from_minimap(viewer: &Rc<Viewer>, x: f64, y: f64) {
     viewer.animate_to(
         (mx + grid_x - h.page_size() / 2.0).clamp(0.0, (h.upper() - h.page_size()).max(0.0)),
         (my + grid_y - v.page_size() / 2.0).clamp(0.0, (v.upper() - v.page_size()).max(0.0)),
-        false,
+        true,
     );
 }
 
@@ -1532,19 +1565,19 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     // Minimap: pressing outside the shaded view jumps there once and then does nothing more;
     // pressing inside it drags the view around. Releasing never moves anything.
     let drag = gtk::GestureDrag::new();
-    // Set while the view is being dragged: the scroll position when the press began.
-    let panning: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    // Set while the view is being dragged: where the shaded view sat in the panel, and the
+    // horizontal scroll position, when the press began.
+    let panning: Rc<Cell<Option<(f64, f64, f64)>>> = Rc::new(Cell::new(None));
     {
         let viewer = viewer.clone();
         let panning = panning.clone();
         drag.connect_drag_begin(move |_, x, y| {
             panning.set(None);
-            let inside = minimap_view_rect(&viewer)
-                .is_some_and(|(left, top, width, height)| x >= left && x <= left + width && y >= top && y <= top + height);
-            if inside {
-                let h = viewer.scroller.hadjustment();
-                let v = viewer.scroller.vadjustment();
-                panning.set(Some((h.value(), v.value())));
+            let rect = minimap_view_rect(&viewer);
+            let inside = rect.is_some_and(|(left, top, width, height)| x >= left && x <= left + width && y >= top && y <= top + height);
+            if let (true, Some((_, top, _, _))) = (inside, rect) {
+                let strip_scroll = viewer.minimap_scroller.vadjustment().value();
+                panning.set(Some((top - strip_scroll, viewer.scroller.hadjustment().value(), strip_scroll)));
             } else {
                 jump_from_minimap(&viewer, x, y);
             }
@@ -1554,19 +1587,19 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         let viewer = viewer.clone();
         let panning = panning.clone();
         drag.connect_drag_update(move |_, dx, dy| {
-            let Some((start_h, start_v)) = panning.get() else { return };
-            let scale = {
-                let state = viewer.state.borrow();
-                let Some(active) = &state.active else { return };
-                minimap_geometry(active, state.zoom).scale
-            };
-            if scale <= 0.0 {
-                return;
-            }
-            let h = viewer.scroller.hadjustment();
+            let Some((start_top, start_h, start_strip_scroll)) = panning.get() else { return };
+            let Some(track) = minimap_track(&viewer) else { return };
+            // The strip scrolls under the pointer while the view moves, and the gesture measures
+            // from where the press landed on the strip, so take that scrolling back out.
+            let dy = dy - (viewer.minimap_scroller.vadjustment().value() - start_strip_scroll);
+            // The shaded view follows the mouse down the panel. Its place along the panel is how
+            // far through the document the main view is, so the whole document can be crossed
+            // in one drag however many pages it has.
+            let fraction = ((start_top + dy - track.top_at_start) / track.length).clamp(0.0, 1.0);
             let v = viewer.scroller.vadjustment();
-            h.set_value((start_h + dx / scale).clamp(0.0, (h.upper() - h.page_size()).max(0.0)));
-            v.set_value((start_v + dy / scale).clamp(0.0, (v.upper() - v.page_size()).max(0.0)));
+            v.set_value(fraction * (v.upper() - v.page_size()).max(0.0));
+            let h = viewer.scroller.hadjustment();
+            h.set_value((start_h + dx / track.scale).clamp(0.0, (h.upper() - h.page_size()).max(0.0)));
         });
     }
     {
