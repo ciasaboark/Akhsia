@@ -885,7 +885,9 @@ mod line_tests {
         let objects = vec![line_object(10.0, 10.0, 200.0, 10.0)];
         assert_eq!(line_handle_at(&objects, "line-1", 10.5, 9.5, 1.0), Some(LineEnd::Start));
         assert_eq!(line_handle_at(&objects, "line-1", 200.0, 10.0, 1.0), Some(LineEnd::End));
-        assert_eq!(line_handle_at(&objects, "line-1", 100.0, 10.0, 1.0), None);
+        // The middle of this long line has a handle, and the spots between handles have none.
+        assert_eq!(line_handle_at(&objects, "line-1", 105.0, 10.0, 1.0), Some(LineEnd::Middle));
+        assert_eq!(line_handle_at(&objects, "line-1", 150.0, 10.0, 1.0), None);
         let stacked = vec![line_object(50.0, 50.0, 50.0, 50.0)];
         assert_eq!(line_handle_at(&stacked, "line-1", 50.0, 50.0, 1.0), Some(LineEnd::End));
     }
