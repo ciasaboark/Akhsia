@@ -34,13 +34,27 @@ pub(crate) struct ColumnGhost {
     pub(crate) left: f64,
 }
 
-/// How many body rows the copy of a dragged column shows below its header.
-const GHOST_BODY_ROWS: f64 = 4.0;
+/// Returns how tall the copy of a dragged column is: the header and every row the column has on
+/// its page, so the copy is as tall as the real column.
+pub(crate) fn ghost_height(table: &QueryTableFrameObjectV1, table_height: f64, rows_on_page: usize) -> f64 {
+    (table.table.header_height + rows_on_page as f64 * table.table.row_height).min(table_height)
+}
 
-/// Returns how tall the copy of a dragged column is: the header and a few rows, never more than
-/// the table.
-pub(crate) fn ghost_height(table: &QueryTableFrameObjectV1, table_height: f64) -> f64 {
-    (table.table.header_height + GHOST_BODY_ROWS * table.table.row_height).min(table_height)
+/// Returns how many body rows the table shows on editor page `page_index`.
+pub(crate) fn rows_on_page(
+    table: &QueryTableFrameObjectV1,
+    table_width: f64,
+    table_height: f64,
+    result: Option<&crate::state::QueryResult>,
+    page_index: usize,
+) -> usize {
+    use crate::ui::workspace::page_layout::common::query_table::{
+        ColumnFit, paginate_query_table_columns_fit, query_table_rows_for_page_slice,
+    };
+    let Some(result) = result else { return 0 };
+    let fit = ColumnFit::from_table(&table.table);
+    let column_pages = paginate_query_table_columns_fit(&table.table.columns, table_width, fit).len().max(1);
+    query_table_rows_for_page_slice(&result.rows, fit.rows_height(table_height), page_index / column_pages).len()
 }
 
 /// A column header located under a point on one editor page.
@@ -429,15 +443,16 @@ mod tests {
     use super::{CellGroups, ResizeKind, compute_resize, ghost_height, next_select_all};
 
     #[test]
-    fn a_dragged_column_shows_its_header_and_a_few_rows_but_never_more_than_the_table() {
+    fn a_dragged_column_is_as_tall_as_the_real_one_but_never_more_than_the_table() {
         let mut table = crate::state::QueryTableFrameObjectV1 {
             query_id: String::new(),
             table: crate::state::QueryTableObjectV1::new(),
         };
         table.table.header_height = 20.0;
         table.table.row_height = 10.0;
-        assert_eq!(ghost_height(&table, 500.0), 60.0);
-        assert_eq!(ghost_height(&table, 35.0), 35.0, "a short table is not overshot");
+        assert_eq!(ghost_height(&table, 500.0, 30), 320.0, "the header and every row on the page");
+        assert_eq!(ghost_height(&table, 500.0, 0), 20.0, "a table with no rows is just its header");
+        assert_eq!(ghost_height(&table, 35.0, 30), 35.0, "a short table is not overshot");
     }
 
     #[test]

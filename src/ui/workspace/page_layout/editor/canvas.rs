@@ -347,19 +347,10 @@ fn draw_column_ghost(
     let Some(object) = objects.iter().find(|object| object.id == ghost.object_id) else {
         return;
     };
-    let Some((_, table_y, _, table)) = super::column_drag::table_geometry(object) else {
+    let Some((_, table_y, table_width, table)) = super::column_drag::table_geometry(object) else {
         return;
     };
-    let height = super::column_drag::ghost_height(table, length_to_points(object.top_left_rect().height));
     let width = ghost.source_right - ghost.source_left;
-    if page_index == ghost.source_page {
-        context.set_source_rgba(1.0, 1.0, 1.0, 0.55);
-        context.rectangle(ghost.source_left, table_y, width, height);
-        let _ = context.fill();
-    }
-    if page_index != ghost.page_index {
-        return;
-    }
     let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
     let bound = queries.iter().find(|query| Some(query.uuid) == table.query_uuid());
     let unassigned = bound.is_none() && !queries.is_empty();
@@ -368,6 +359,21 @@ fn draw_column_ghost(
         None if queries.is_empty() => query_result,
         None => None,
     };
+    let table_height = length_to_points(object.top_left_rect().height);
+    // The copy is as tall as the real column: the header and every row it has on its page.
+    let height = super::column_drag::ghost_height(
+        table,
+        table_height,
+        super::column_drag::rows_on_page(table, table_width, table_height, table_result, ghost.source_page),
+    );
+    if page_index == ghost.source_page {
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.55);
+        context.rectangle(ghost.source_left, table_y, width, height);
+        let _ = context.fill();
+    }
+    if page_index != ghost.page_index {
+        return;
+    }
     let _ = context.save();
     context.push_group();
     context.translate(ghost.left - ghost.source_left, 0.0);
