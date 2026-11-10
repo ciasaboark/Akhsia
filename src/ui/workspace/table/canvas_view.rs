@@ -34,6 +34,8 @@ thread_local! {
     static VIEWS: RefCell<Vec<Weak<TableCanvas>>> = const { RefCell::new(Vec::new()) };
     /// Tells the application the zoom changed, so the toolbar shows it.
     static ZOOM_REPORTER: RefCell<Option<Rc<dyn Fn(f64)>>> = const { RefCell::new(None) };
+    /// Whether the header row stays at the top while rows scroll.
+    static FREEZE_HEADER: Cell<bool> = const { Cell::new(false) };
     static SIZES: RefCell<SizeMemory> = RefCell::new(HashMap::new());
 }
 
@@ -60,14 +62,18 @@ pub(crate) fn apply_zoom_percent(percent: f64) {
 
 /// Pins the header band to the top of every table view while the rows scroll under it.
 ///
-/// Supported by the view and the drawing code; nothing in the interface switches it on yet.
-#[allow(dead_code)]
+/// Off by default; View > Freeze Headers switches it for every table and for tables built later.
 pub(crate) fn set_freeze_header(enabled: bool) {
+    FREEZE_HEADER.with(|flag| flag.set(enabled));
     let views: Vec<Rc<TableCanvas>> = VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).collect());
     for view in views {
         view.state.borrow_mut().freeze_header = enabled;
         view.paint.queue_draw();
     }
+}
+
+pub(crate) fn freeze_header() -> bool {
+    FREEZE_HEADER.with(Cell::get)
 }
 
 fn showing_view() -> Option<Rc<TableCanvas>> {
@@ -219,7 +225,7 @@ pub(super) fn build(
             layout,
             selection: selected_elements.to_vec(),
             anchor: selected_elements.last().cloned(),
-            freeze_header: false,
+            freeze_header: freeze_header(),
             pointer: (0.0, 0.0),
             resize: None,
             fit_widths,

@@ -414,6 +414,20 @@ impl SimpleComponent for MenuBarComponent {
                 minimap.set_state(&show.to_variant());
             });
         }
+        let freeze_action = gio::SimpleAction::new_stateful(
+            "freeze-headers",
+            None,
+            &crate::ui::workspace::table::freeze_header().to_variant(),
+        );
+        {
+            let freeze = freeze_action.clone();
+            freeze_action.connect_activate(move |_, _| {
+                let enabled = !crate::ui::workspace::table::freeze_header();
+                crate::ui::workspace::table::set_freeze_header(enabled);
+                freeze.set_state(&enabled.to_variant());
+            });
+        }
+        action_group.add_action(&freeze_action);
         action_group.add_action(&continuous_action);
         action_group.add_action(&single_action);
         action_group.add_action(&minimap_action);
@@ -762,6 +776,9 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is
     }
     if capabilities.supports_minimap {
         append_menu_toggle(&options, "Show _Minimap", "menu.show-table-minimap");
+    }
+    if !is_page_layout {
+        append_menu_toggle(&options, "Freeze _Headers", "menu.freeze-headers");
     }
     if is_page_layout {
         append_menu_radio(&options, "_Continuous", "menu.page-continuous");
