@@ -1259,9 +1259,12 @@ pub(crate) enum TextRunV1 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PageNumberFormatV1 {
-    /// 1, 2, 3.
+    /// Sheet numbering: the grid row, plus a column letter when the row has several pages
+    /// (1, 1B, 2). Stored as `decimal`, which older files already use.
     #[default]
     Decimal,
+    /// Plain numbers in reading order, left to right and top to bottom (1, 2, 3).
+    PlainNumbers,
     /// i, ii, iii.
     RomanLower,
     /// I, II, III.
@@ -1270,12 +1273,19 @@ pub(crate) enum PageNumberFormatV1 {
 
 impl PageNumberFormatV1 {
     /// Every format, in the order the UI lists them.
-    pub(crate) const ALL: [Self; 3] = [Self::Decimal, Self::RomanLower, Self::RomanUpper];
+    pub(crate) const ALL: [Self; 4] = [Self::PlainNumbers, Self::RomanLower, Self::RomanUpper, Self::Decimal];
+
+    /// Whether pages are numbered one after another in reading order, with no column letters.
+    /// Sheet numbering is the only style that numbers by grid row.
+    pub(crate) fn is_sequential(self) -> bool {
+        self != Self::Decimal
+    }
 
     /// Returns the label shown in the format drop-down.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Decimal => "Numbers (1, 2, 3)",
+            Self::Decimal => "Sheet numbering (1A, 1B, 2A)",
+            Self::PlainNumbers => "Plain numbers (1, 2, 3)",
             Self::RomanLower => "Roman, lowercase (i, ii, iii)",
             Self::RomanUpper => "Roman, uppercase (I, II, III)",
         }
@@ -1284,7 +1294,7 @@ impl PageNumberFormatV1 {
     /// Returns a long number in this format, used where the editor previews the widest page number.
     pub(crate) fn sample_number(self) -> usize {
         match self {
-            Self::Decimal => 9999,
+            Self::Decimal | Self::PlainNumbers => 9999,
             // The longest numeral below 4000.
             Self::RomanLower | Self::RomanUpper => 3888,
         }
@@ -1294,7 +1304,7 @@ impl PageNumberFormatV1 {
     pub(crate) fn format(self, number: usize) -> String {
         match self {
             // Roman numerals are the same everywhere; digits follow the user's locale.
-            Self::Decimal => crate::locale_format::format_count(number),
+            Self::Decimal | Self::PlainNumbers => crate::locale_format::format_count(number),
             Self::RomanUpper => roman_numeral(number).unwrap_or_else(|| crate::locale_format::format_count(number)),
             Self::RomanLower => roman_numeral(number)
                 .map(|text| text.to_lowercase())
@@ -1330,8 +1340,12 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) generated_date: String,
     /// One-based page number available to page number runs.
     pub(crate) page_number: usize,
-    /// How many pages are numbered, available to page number runs that show the total.
+    /// How many grid rows are numbered, the total for sheet numbering.
     pub(crate) total_pages: usize,
+    /// One-based position of the page in reading order, for the styles that count pages one by one.
+    pub(crate) sequence_number: usize,
+    /// How many pages there are in all, the total for the styles that count pages one by one.
+    pub(crate) total_sequence: usize,
     /// Column letters such as `B`, appended to the number when a row has several pages.
     pub(crate) page_label: Option<String>,
     /// Name of the page set the page belongs to, shown by page number widgets that ask for it.
@@ -1345,16 +1359,20 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber { format, include_total, .. } => format!(
-                "{}{}{}",
-                format.format(context.page_number),
-                context.page_label.as_deref().unwrap_or(""),
-                if *include_total && context.total_pages > 0 {
-                    format!(" of {}", format.format(context.total_pages))
+            Self::PageNumber { format, include_total, .. } => {
+                // Sheet numbering counts grid rows and adds a column letter; the others count pages.
+                let (number, letters, total) = if format.is_sequential() {
+                    (context.sequence_number, "", context.total_sequence)
                 } else {
-                    String::new()
-                }
-            ),
+                    (context.page_number, context.page_label.as_deref().unwrap_or(""), context.total_pages)
+                };
+                format!(
+                    "{}{}{}",
+                    format.format(number),
+                    letters,
+                    if *include_total && total > 0 { format!(" of {}", format.format(total)) } else { String::new() }
+                )
+            }
         }
     }
 }
@@ -2145,6 +2163,8 @@ mod tests {
         let context = TextRenderContextV1 {
             report_title: String::new(),
             generated_date: String::new(),
+            sequence_number: 0,
+            total_sequence: 0,
             total_pages: 0,
             page_number: 7,
             page_label: Some("B".to_string()),
@@ -2192,13 +2212,16 @@ mod tests {
         let context = TextRenderContextV1 {
             report_title: String::new(),
             generated_date: String::new(),
+            sequence_number: 3,
+            total_sequence: 0,
             total_pages: 0,
-            page_number: 3,
+            page_number: 2,
             page_label: Some("B".to_string()),
             page_set_name: None,
         };
         let text: String = frame.runs.iter().map(|run| run.render_plain_text(&context)).collect();
-        assert_eq!(text, "Page iiiB of N");
+        // Roman numerals count pages one by one, so the column letter is not added.
+        assert_eq!(text, "Page iii of N");
         // Frames without a page number run are plain text.
         assert!(TextFrameObjectV1::literal("hi".into()).page_number_parts().is_none());
     }
@@ -2209,19 +2232,32 @@ mod tests {
             report_title: String::new(),
             generated_date: String::new(),
             page_number: 3,
+            sequence_number: 5,
+            total_sequence: 20,
             total_pages: 12,
-            page_label: None,
+            page_label: Some("B".to_string()),
             page_set_name: None,
         };
         let render = |frame: &TextFrameObjectV1| -> String { frame.runs.iter().map(|run| run.render_plain_text(&context)).collect() };
         let off = TextFrameObjectV1::page_number("Page ", " end", super::PageNumberFormatV1::Decimal);
-        assert_eq!(render(&off), "Page 3 end", "the total is off by default");
+        assert_eq!(render(&off), "Page 3B end", "the total is off by default");
         assert!(!off.page_number_includes_total());
         let decimal = off.clone().with_total_pages(true);
-        assert_eq!(render(&decimal), "Page 3 of 12 end");
+        assert_eq!(render(&decimal), "Page 3B of 12 end", "sheet numbering counts grid rows");
         assert!(decimal.page_number_includes_total());
         let roman = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::RomanLower).with_total_pages(true);
-        assert_eq!(render(&roman), "iii of xii");
+        assert_eq!(render(&roman), "v of xx", "roman numerals count pages one by one");
+        let plain = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::PlainNumbers).with_total_pages(true);
+        assert_eq!(render(&plain), "5 of 20");
+    }
+
+    /// The stored key of sheet numbering stays `decimal`, so older files keep their numbering.
+    #[test]
+    fn sheet_numbering_keeps_its_stored_key() {
+        let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number","format":"decimal"}"#).unwrap();
+        assert!(matches!(run, TextRunV1::PageNumber { format: super::PageNumberFormatV1::Decimal, .. }));
+        assert_eq!(serde_json::to_string(&super::PageNumberFormatV1::Decimal).unwrap(), "\"decimal\"");
+        assert_eq!(serde_json::to_string(&super::PageNumberFormatV1::PlainNumbers).unwrap(), "\"plain_numbers\"");
     }
 
     /// Older files stored the page number run without a format.
@@ -2720,6 +2756,8 @@ page_label: None,
 page_set_name: None,
             report_title: "Quarterly Report".to_string(),
             generated_date: "2026-05-30".to_string(),
+            sequence_number: 0,
+            total_sequence: 0,
             total_pages: 0,
             page_number: 7,
         };
@@ -2750,6 +2788,8 @@ page_label: None,
 page_set_name: None,
             report_title: "Sales".to_string(),
             generated_date: "2026-05-30".to_string(),
+            sequence_number: 0,
+            total_sequence: 0,
             total_pages: 0,
             page_number: 3,
         };

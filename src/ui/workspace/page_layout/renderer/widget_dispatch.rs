@@ -278,6 +278,8 @@ page_set_name: None,
         generated_date: legacy_generated_date_text(),
         page_number: context.page_index + 1,
         total_pages: context.page_index + 1,
+        sequence_number: context.page_index + 1,
+        total_sequence: context.page_index + 1,
     });
     if text.is_empty() {
         return;
@@ -1171,6 +1173,8 @@ page_label: None,
 page_set_name: None,
             report_title: context.report_title.clone(),
             generated_date: legacy_generated_date_text(),
+            sequence_number: 0,
+            total_sequence: 0,
             total_pages: 0,
             page_number: context.page_index + 1,
         });

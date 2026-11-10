@@ -233,14 +233,24 @@ fn text_width_points(context: &pango::Context, text: &str, style: &TextStyleV1) 
     f64::from(logical.width()) / f64::from(pango::SCALE)
 }
 
+/// What a page number widget needs to number a page in either numbering style.
+#[derive(Clone, Copy)]
+pub(crate) struct PageNumbering {
+    /// One-based grid row of the page, and how many rows there are: sheet numbering.
+    pub(crate) row: usize,
+    pub(crate) total_rows: usize,
+    /// One-based position of the page in reading order, and how many pages there are.
+    pub(crate) sequence: usize,
+    pub(crate) total_sequence: usize,
+}
+
 /// Draws a text frame widget.
 fn draw_text_frame(
     cr: &cairo::Context,
     context: &pango::Context,
     frame: &TextFrameObjectV1,
     bounds: &RectV1,
-    page_number: usize,
-    total_pages: usize,
+    numbering: PageNumbering,
     page_label: Option<&str>,
     page_set_name: &str,
     report_title: &str,
@@ -252,8 +262,10 @@ fn draw_text_frame(
         page_set_name: Some(page_set_name.to_string()),
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
-        page_number,
-        total_pages,
+        page_number: numbering.row,
+        total_pages: numbering.total_rows,
+        sequence_number: numbering.sequence,
+        total_sequence: numbering.total_sequence,
     };
     // The page set name shortens first, then the text around the number, then the number.
     let text = match frame.page_number_text(&render_context) {
@@ -901,8 +913,7 @@ fn draw_vertical_rule(cr: &cairo::Context, x: f64, y1: f64, y2: f64, stroke: &St
 pub(crate) fn draw_simple_object_for_editor(
     cr: &cairo::Context,
     object: &crate::state::PageObjectV1,
-    page_number: usize,
-    total_pages: usize,
+    numbering: PageNumbering,
     page_label: Option<&str>,
     page_set_name: &str,
     report_title: &str,
@@ -912,7 +923,7 @@ pub(crate) fn draw_simple_object_for_editor(
     let _ = cr.save();
     let drawn = match &object.kind {
         PageObjectKindV1::TextFrame(frame) => {
-            draw_text_frame(cr, &context, frame, &bounds, page_number, total_pages, page_label, page_set_name, report_title);
+            draw_text_frame(cr, &context, frame, &bounds, numbering, page_label, page_set_name, report_title);
             true
         }
         PageObjectKindV1::CurrentDate(date) => {
@@ -945,7 +956,12 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
         .unwrap_or(page.page_index)
         + 1;
     let page_number = if page.row_number > 0 { page.row_number } else { positional };
-    let total_pages = if plan.row_count() > 0 { plan.row_count() } else { plan.pages.len() };
+    let numbering = PageNumbering {
+        row: page_number,
+        total_rows: if plan.row_count() > 0 { plan.row_count() } else { plan.pages.len() },
+        sequence: positional,
+        total_sequence: plan.pages.len(),
+    };
     // Only the column letters (the `B` of `3B`) are appended to the formatted row number.
     let letters = page.number_label.trim_start_matches(|c: char| c.is_ascii_digit());
     let page_label = (!letters.is_empty()).then_some(letters);
@@ -983,8 +999,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                     &context,
                     frame,
                     &widget.bounds,
-                    page_number,
-                    total_pages,
+                    numbering,
                     page_label,
                     &page.page_set_name,
                     &plan.report_title,
@@ -1208,6 +1223,8 @@ mod tests {
             generated_date: String::new(),
             page_number: 9999,
             total_pages: 9999,
+            sequence_number: 9999,
+            total_sequence: 9999,
             page_label: Some("A".to_string()),
             page_set_name: Some("US Letter, portrait".to_string()),
         };

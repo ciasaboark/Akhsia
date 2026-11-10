@@ -669,6 +669,8 @@ page_set_name: None,
         generated_date: current_generated_date_text(),
         page_number: 1,
         total_pages: 1,
+        sequence_number: 1,
+        total_sequence: 1,
     });
     if text.is_empty() {
         return;

@@ -227,7 +227,7 @@ fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_
             alignment: TextAlignmentV1::Center,
             ..TextStyleV1::default()
         },
-        ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::Decimal)
+        ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::PlainNumbers)
     };
     let mut footer_object = PageObjectV1::new(
         format!("page-number-{}", page_set.page_id),

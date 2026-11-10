@@ -143,9 +143,13 @@ pub(crate) fn draw_page_objects(
         if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
             context,
             object,
-            sample_page_number(object),
-            // The widest total a page number can show is the widest number.
-            sample_page_number(object),
+            // The editor previews the widest number and the widest total a page can show.
+            crate::ui::workspace::page_layout::renderer::cairo_draw::PageNumbering {
+                row: sample_page_number(object),
+                total_rows: sample_page_number(object),
+                sequence: sample_page_number(object),
+                total_sequence: sample_page_number(object),
+            },
             // The editor shows the widest label a page can have: one letter per digit of the last column.
             Some(&sample_page_letters(page_count)),
             page_set_name,
@@ -383,6 +387,8 @@ page_set_name: None,
         generated_date: current_generated_date_text(),
         page_number: 1,
         total_pages: 1,
+        sequence_number: 1,
+        total_sequence: 1,
     });
 
     let spec = PangoTextLayoutSpec {
@@ -986,7 +992,9 @@ page_label: None,
 page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
-        total_pages: 0,
+        sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
             page_number: 1,
     });
 

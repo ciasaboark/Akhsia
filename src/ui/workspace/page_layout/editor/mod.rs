@@ -1357,7 +1357,7 @@ fn create_new_page_widget(
                 alignment: crate::state::TextAlignmentV1::Center,
                 ..crate::state::TextStyleV1::default()
             },
-            ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::Decimal)
+            ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::PlainNumbers)
         }),
         PageWidgetCreationKindV1::CurrentDate => PageObjectKindV1::CurrentDate(
             CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string())),
