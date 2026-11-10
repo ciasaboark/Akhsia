@@ -441,6 +441,8 @@ pub(crate) struct EditorViewportState {
     pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
     /// Header cells or body columns currently selected in a table.
     pub(crate) selected_cells: Option<column_drag::SelectedCells>,
+    /// Whether each axis of a line is locked (start and end equal), by object ID: (X, Y).
+    pub(crate) line_axis_locks: HashMap<String, (bool, bool)>,
     /// Result of the previous Ctrl+A in a table, so repeated presses keep cycling.
     /// Viewport size at the last draw, to scale the view when the window is resized.
     last_viewport: Option<(f64, f64)>,
@@ -655,6 +657,7 @@ impl EditorViewportState {
             drag_snap_point: None,
             column_drop: None,
             selected_cells: None,
+            line_axis_locks: HashMap::new(),
             last_select_all: None,
             last_viewport: None,
             query_result: None,

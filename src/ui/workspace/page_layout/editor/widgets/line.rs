@@ -136,7 +136,14 @@ fn coordinate_spin(value: f64) -> gtk::SpinButton {
 type SetPoints = Rc<dyn Fn(Axis, Option<f64>, Option<f64>)>;
 
 /// Connects an axis's fields and lock so a locked axis keeps its start and end equal.
-fn wire_axis(controls: &AxisControls, other: &AxisControls, units: Units, suppress: Rc<Cell<bool>>, set_points: SetPoints) {
+fn wire_axis(
+    controls: &AxisControls,
+    other: &AxisControls,
+    units: Units,
+    suppress: Rc<Cell<bool>>,
+    set_points: SetPoints,
+    store_locks: Rc<dyn Fn()>,
+) {
     let axis = controls.axis;
     {
         let controls = controls.clone();
@@ -183,6 +190,7 @@ fn wire_axis(controls: &AxisControls, other: &AxisControls, units: Units, suppre
             if controls.locked.get() {
                 controls.locked.set(false);
                 controls.show_lock_state();
+                store_locks();
                 return;
             }
             // Locking copies the start into the end, and frees the other axis so only one is tied.
@@ -190,6 +198,7 @@ fn wire_axis(controls: &AxisControls, other: &AxisControls, units: Units, suppre
             controls.show_lock_state();
             other.locked.set(false);
             other.show_lock_state();
+            store_locks();
             suppress.set(true);
             controls.end.set_value(controls.start.value());
             suppress.set(false);
@@ -231,11 +240,20 @@ pub(crate) fn build_line_inspector(
     title.set_xalign(0.0);
     root.append(&title);
 
-    // A horizontal line is the usual case, so the Y pair starts tied together.
-    let y_equal = Axis::Y.get(&line).0 == Axis::Y.get(&line).1;
-    let x_equal = Axis::X.get(&line).0 == Axis::X.get(&line).1;
-    let x_controls = AxisControls::new(Axis::X, &line, units, x_equal && !y_equal);
-    let y_controls = AxisControls::new(Axis::Y, &line, units, y_equal);
+    // A horizontal line is the usual case, so the Y pair starts tied together. The editor canvas
+    // reads the same lock state, so dragging the line's end handles follows the locks.
+    let (x_locked, y_locked) = axis_locks_for(&state.borrow(), &object_id, &line);
+    let x_controls = AxisControls::new(Axis::X, &line, units, x_locked);
+    let y_controls = AxisControls::new(Axis::Y, &line, units, y_locked);
+    let store_locks: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let object_id = object_id.clone();
+        let (x_lock, y_lock) = (x_controls.locked.clone(), y_controls.locked.clone());
+        Rc::new(move || {
+            state.borrow_mut().line_axis_locks.insert(object_id.clone(), (x_lock.get(), y_lock.get()));
+        })
+    };
+    store_locks();
 
     let set_points: SetPoints = {
         let objects = objects.clone();
@@ -257,8 +275,8 @@ pub(crate) fn build_line_inspector(
         })
     };
     let suppress = Rc::new(Cell::new(false));
-    wire_axis(&x_controls, &y_controls, units, suppress.clone(), set_points.clone());
-    wire_axis(&y_controls, &x_controls, units, suppress, set_points);
+    wire_axis(&x_controls, &y_controls, units, suppress.clone(), set_points.clone(), store_locks.clone());
+    wire_axis(&y_controls, &x_controls, units, suppress, set_points, store_locks);
 
     let heading = |text: &str| {
         let label = gtk::Label::new(Some(text));
@@ -438,5 +456,38 @@ pub(crate) fn set_line_snapshot(
     };
     if let PageObjectKindV1::Line(saved_line) = &mut object.kind {
         *saved_line = line;
+    }
+}
+
+/// Returns which axes of a line start out locked: the Y pair for a horizontal line, the X pair
+/// for a vertical one, and neither for a diagonal.
+pub(crate) fn default_axis_locks(line: &LineObjectV1) -> (bool, bool) {
+    let y_equal = Axis::Y.get(line).0 == Axis::Y.get(line).1;
+    let x_equal = Axis::X.get(line).0 == Axis::X.get(line).1;
+    (x_equal && !y_equal, y_equal)
+}
+
+/// Returns the locked axes of a line: what the panel last set, or what its shape suggests.
+pub(crate) fn axis_locks_for(state: &EditorViewportState, object_id: &str, line: &LineObjectV1) -> (bool, bool) {
+    state.line_axis_locks.get(object_id).copied().unwrap_or_else(|| default_axis_locks(line))
+}
+
+/// Moves one end of a line while it is being dragged, without recording an edit.
+pub(crate) fn set_line_end_live(
+    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
+    object_id: &str,
+    end: crate::ui::workspace::page_layout::editor::interaction::LineEnd,
+    (x, y): (f64, f64),
+) {
+    use crate::ui::workspace::page_layout::editor::interaction::LineEnd;
+    let mut objects = objects.borrow_mut();
+    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else { return };
+    if let PageObjectKindV1::Line(line) = &mut object.kind {
+        let point = match end {
+            LineEnd::Start => &mut line.start,
+            LineEnd::End => &mut line.end,
+        };
+        point.x = LengthV1::points(x);
+        point.y = LengthV1::points(y);
     }
 }

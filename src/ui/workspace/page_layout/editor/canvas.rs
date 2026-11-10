@@ -155,6 +155,11 @@ pub(crate) fn draw_page_objects(
         }
 
         let selected = selected_object_id == Some(object.id.as_str());
+        // A selected line shows itself in the selection color with a handle on each end, not a box.
+        if selected && let PageObjectKindV1::Line(line) = &object.kind {
+            draw_line_selection(context, line, zoom);
+            continue;
+        }
         // Unselected frames are outline-only so the design shows its real colors.
         if selected {
             context.set_source_rgba(0.20, 0.72, 1.0, 0.10);
@@ -308,6 +313,29 @@ pub(crate) fn draw_editor_view(
             let _ = context.fill();
         }
         let _ = context.restore();
+    }
+}
+
+/// Draws a selected line in the selection color, with a square drag handle on each end.
+fn draw_line_selection(context: &gtk::cairo::Context, line: &crate::state::LineObjectV1, zoom: f64) {
+    let (start_x, start_y) = (length_to_points(line.start.x), length_to_points(line.start.y));
+    let (end_x, end_y) = (length_to_points(line.end.x), length_to_points(line.end.y));
+    let _ = context.save();
+    context.set_source_rgb(0.10, 0.65, 1.0);
+    // Never thinner than the box outline, so the selected line is easy to see.
+    context.set_line_width(length_to_points(line.stroke.width).max(2.2 / zoom.max(MIN_ZOOM)));
+    context.move_to(start_x, start_y);
+    context.line_to(end_x, end_y);
+    let _ = context.stroke();
+    let _ = context.restore();
+    let handle_size = handle_size_points(zoom);
+    for (x, y) in [(start_x, start_y), (end_x, end_y)] {
+        context.set_source_rgb(1.0, 1.0, 1.0);
+        context.rectangle(x - handle_size / 2.0, y - handle_size / 2.0, handle_size, handle_size);
+        let _ = context.fill_preserve();
+        context.set_source_rgb(0.10, 0.65, 1.0);
+        context.set_line_width(1.0 / zoom.max(MIN_ZOOM));
+        let _ = context.stroke();
     }
 }
 

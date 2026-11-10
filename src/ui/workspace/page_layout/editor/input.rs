@@ -11,11 +11,12 @@ use super::column_drag::{
 };
 use super::{PAN_KEY_STEP_PX, ZOOM_STEP, object_frame, object_page_id};
 use crate::state::{
-    EditHistory, FrameOriginV1, PageFrameV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
+    EditHistory, FrameOriginV1, PageFrameV1, PageObjectKindV1, PageObjectV1, ReportAssetsV1,
+    ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::editor::inspector;
 use crate::ui::workspace::page_layout::editor::interaction::{
-    PointRect, cursor_names_for_drag_mode, rect_contains_point, drag_snap_point_for_rect, rect_from_points,
+    LineEnd, PointRect, cursor_names_for_drag_mode, line_handle_at, snap_line_point, rect_contains_point, drag_snap_point_for_rect, rect_from_points,
     rect_to_points, select_object_at, selected_object_drag_mode, selected_object_interaction,
     set_cursor_from_names, set_pan_cursor, snap_drag_rect, transformed_drag_rect,
     update_object_frame_from_drag,
@@ -407,6 +408,8 @@ fn install_primary_object_drag(
     let drag = gtk::GestureDrag::new();
     drag.set_button(gtk::gdk::BUTTON_PRIMARY);
     let drag_state: Rc<RefCell<Option<ObjectDragState>>> = Rc::new(RefCell::new(None));
+    // Set while one end of a line is being dragged.
+    let line_drag: Rc<RefCell<Option<LineDragState>>> = Rc::new(RefCell::new(None));
     // Set while a table header cell is being dragged to a new column position.
     let column_drag: Rc<RefCell<Option<ColumnDragState>>> = Rc::new(RefCell::new(None));
 
@@ -414,6 +417,7 @@ fn install_primary_object_drag(
         let state = state.clone();
         let objects = objects.clone();
         let drag_state = drag_state.clone();
+        let line_drag = line_drag.clone();
         let column_drag = column_drag.clone();
         let escape_installed = Rc::new(Cell::new(false));
         let area_for_escape = area.clone();
@@ -476,6 +480,19 @@ fn install_primary_object_drag(
                 drag_state.replace(None);
                 return;
             };
+            line_drag.replace(None);
+            // A line is dragged by its end handles only; there is no box to move or resize.
+            if let PageObjectKindV1::Line(line) = &object.kind {
+                drag_state.replace(None);
+                if let Some(end) = line_handle_at(&objects, &object.id, page_x, page_y, zoom) {
+                    line_drag.replace(Some(LineDragState {
+                        object_id: object.id.clone(),
+                        end,
+                        original: line.clone(),
+                    }));
+                }
+                return;
+            }
             let rect = rect_to_points(&object.top_left_rect());
             let cells = state
                 .borrow()
@@ -565,7 +582,63 @@ fn install_primary_object_drag(
         let area_for_drag = area.clone();
         let suppressed_click = suppressed_click.clone();
         let column_drag = column_drag.clone();
-        drag.connect_drag_update(move |_, offset_x, offset_y| {
+        let line_drag = line_drag.clone();
+        drag.connect_drag_update(move |gesture, offset_x, offset_y| {
+            // Dragging one end of a line.
+            let line_active = line_drag.borrow().clone();
+            if let Some(active) = line_active {
+                if offset_x.hypot(offset_y) > 2.0 {
+                    suppressed_click.set(true);
+                }
+                let (zoom, page_setup) = {
+                    let snapshot = state.borrow();
+                    (snapshot.zoom, snapshot.page_setup.clone())
+                };
+                let locks = crate::ui::workspace::page_layout::editor::widgets::line::axis_locks_for(
+                    &state.borrow(),
+                    &active.object_id,
+                    &active.original,
+                );
+                // A locked axis keeps both ends level with each other, so the handle cannot move on it.
+                let (mut can_x, mut can_y) = (!locks.0, !locks.1);
+                let (offset_x, offset_y) = (offset_x / zoom, offset_y / zoom);
+                // Holding Ctrl keeps the drag straight, along whichever open axis it is closer to.
+                if gesture.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) && can_x && can_y {
+                    if offset_x.abs() >= offset_y.abs() {
+                        can_y = false;
+                    } else {
+                        can_x = false;
+                    }
+                }
+                let origin = match active.end {
+                    LineEnd::Start => &active.original.start,
+                    LineEnd::End => &active.original.end,
+                };
+                let origin = (
+                    crate::state::length_to_points(origin.x),
+                    crate::state::length_to_points(origin.y),
+                );
+                let mut next = (
+                    origin.0 + if can_x { offset_x } else { 0.0 },
+                    origin.1 + if can_y { offset_y } else { 0.0 },
+                );
+                let snapped = snap_line_point(&objects.borrow(), &active.object_id, &page_setup, next, &behavior_state.borrow());
+                if can_x {
+                    next.0 = snapped.0;
+                }
+                if can_y {
+                    next.1 = snapped.1;
+                }
+                crate::ui::workspace::page_layout::editor::widgets::line::set_line_end_live(
+                    &objects,
+                    &active.object_id,
+                    active.end,
+                    next,
+                );
+                state.borrow_mut().drag_snap_point = Some(next);
+                area_for_drag.queue_draw();
+                return;
+            }
             if let Some(active) = column_drag.borrow_mut().as_mut() {
                 if offset_x.hypot(offset_y) > 2.0 {
                     suppressed_click.set(true);
@@ -649,7 +722,39 @@ fn install_primary_object_drag(
         let area_for_drag_end = area.clone();
         let drag_state = drag_state.clone();
         let column_drag = column_drag.clone();
+        let line_drag = line_drag.clone();
         drag.connect_drag_end(move |_, _, _| {
+            if let Some(active) = line_drag.replace(None) {
+                state.borrow_mut().drag_snap_point = None;
+                let after = objects
+                    .borrow()
+                    .iter()
+                    .find(|object| object.id == active.object_id)
+                    .and_then(|object| match &object.kind {
+                        PageObjectKindV1::Line(line) => Some(line.clone()),
+                        _ => None,
+                    });
+                let page_id = object_page_id(&objects.borrow(), &active.object_id);
+                if let (Some(after), Some(page_id)) = (after, page_id)
+                    && after != active.original
+                {
+                    record_page_editor_edit(
+                        &history,
+                        &history_changed,
+                        PageEditorEdit::UpdateLine {
+                            page_id,
+                            object_id: active.object_id,
+                            before: active.original,
+                            after,
+                        },
+                    );
+                    objects_changed();
+                    // The line panel shows the new coordinates.
+                    refresh_views();
+                }
+                area_for_drag_end.queue_draw();
+                return;
+            }
             if let Some(active) = column_drag.replace(None) {
                 state.borrow_mut().column_drop = None;
                 if let Some(resize) = active.resize {
@@ -783,6 +888,13 @@ fn install_hover_cursor(
                     &widget,
                     inside.then(|| cursor_names_for_drag_mode(ObjectDragMode::Move)),
                 );
+                return;
+            }
+            // The end handles of a selected line.
+            if let Some(id) = selected_object_id.as_deref()
+                && line_handle_at(&objects.borrow(), id, page_x, page_y, zoom).is_some()
+            {
+                set_cursor_from_names(&widget, Some(&["crosshair", "move"]));
                 return;
             }
             let cursor = selected_object_id
@@ -1056,6 +1168,15 @@ struct ColumnDragState {
     target: Option<(usize, bool)>,
     /// Set when the press was on a resize handle.
     resize: Option<ResizeState>,
+}
+
+/// A line end being dragged.
+#[derive(Clone)]
+struct LineDragState {
+    object_id: String,
+    end: LineEnd,
+    /// The line as it was when the drag began.
+    original: crate::state::LineObjectV1,
 }
 
 /// Internal drag state for the active object interaction.
