@@ -14,7 +14,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use super::WorkspaceInput;
-use super::grid::{GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
+use super::grid::{BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
@@ -27,7 +27,7 @@ const WHEEL_ZOOM_STEP: f64 = 1.1;
 const KEY_ZOOM_STEP: f64 = 1.2;
 
 /// Column and row sizes the user set, kept while the view is rebuilt (a refresh, a tab switch).
-type SizeMemory = HashMap<u64, (Vec<f64>, BTreeMap<usize, f64>)>;
+type SizeMemory = HashMap<u64, (Vec<f64>, (f64, f64))>;
 
 thread_local! {
     /// Every live table view, so zoom commands from outside can reach them.
@@ -76,6 +76,69 @@ pub(crate) fn freeze_header() -> bool {
     FREEZE_HEADER.with(Cell::get)
 }
 
+#[derive(Clone, Copy)]
+enum Direction {
+    Right,
+    Down,
+}
+
+thread_local! {
+    static GUTTER_CURSORS: RefCell<Option<(Option<gtk::gdk::Cursor>, Option<gtk::gdk::Cursor>)>> = const { RefCell::new(None) };
+}
+
+/// Returns the arrow cursor for a gutter: it points the way the selected data lies.
+fn gutter_cursor(direction: Direction) -> Option<gtk::gdk::Cursor> {
+    GUTTER_CURSORS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let (right, down) = cache.get_or_insert_with(|| (draw_arrow_cursor(Direction::Right), draw_arrow_cursor(Direction::Down)));
+        match direction {
+            Direction::Right => right.clone(),
+            Direction::Down => down.clone(),
+        }
+    })
+}
+
+/// Draws a dark arrow with a light outline into a cursor image.
+fn draw_arrow_cursor(direction: Direction) -> Option<gtk::gdk::Cursor> {
+    const SIZE: i32 = 24;
+    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, SIZE, SIZE).ok()?;
+    {
+        let cr = gtk::cairo::Context::new(&surface).ok()?;
+        if matches!(direction, Direction::Down) {
+            // Draw the right arrow turned a quarter.
+            cr.translate(f64::from(SIZE), 0.0);
+            cr.rotate(std::f64::consts::FRAC_PI_2);
+        }
+        cr.move_to(3.0, 9.5);
+        cr.line_to(13.0, 9.5);
+        cr.line_to(13.0, 4.0);
+        cr.line_to(21.0, 12.0);
+        cr.line_to(13.0, 20.0);
+        cr.line_to(13.0, 14.5);
+        cr.line_to(3.0, 14.5);
+        cr.close_path();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr.set_line_width(3.0);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(0.08, 0.08, 0.08, 1.0);
+        let _ = cr.fill();
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?.to_vec();
+    let texture = gtk::gdk::MemoryTexture::new(
+        SIZE,
+        SIZE,
+        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from_owned(data),
+        stride,
+    );
+    // The arrow's tip is what points at things.
+    let (x, y) = if matches!(direction, Direction::Right) { (21, 12) } else { (12, 21) };
+    Some(gtk::gdk::Cursor::from_texture(&texture, x, y, None))
+}
+
 fn showing_view() -> Option<Rc<TableCanvas>> {
     VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).find(|view| view.paint.is_mapped()))
 }
@@ -84,7 +147,10 @@ fn showing_view() -> Option<Rc<TableCanvas>> {
 #[derive(Clone, Copy)]
 enum ResizeKind {
     Column { index: usize, left_side: bool },
-    Row { index: usize, top_side: bool },
+    /// Every body row. `multiple` is how many row heights lie between the grid's top and the
+    /// dragged edge, so the edge follows the pointer.
+    Rows { multiple: f64, top_side: bool },
+    Header,
 }
 
 #[derive(Clone, Copy)]
@@ -514,7 +580,7 @@ impl TableCanvas {
             click.connect_pressed(move |gesture, presses, x, y| {
                 let _ = canvas.spacer.grab_focus();
                 let hit = canvas.hit(x, y);
-                if matches!(hit, GridHit::ColumnEdge { .. } | GridHit::RowEdge { .. }) {
+                if matches!(hit, GridHit::ColumnEdge { .. } | GridHit::RowEdge { .. } | GridHit::HeaderEdge) {
                     // A double click on an edge sizes the column or row back to its default.
                     if presses >= 2 {
                         canvas.reset_size(hit);
@@ -545,6 +611,9 @@ impl TableCanvas {
 
     fn hit(&self, x: f64, y: f64) -> GridHit {
         let state = self.state.borrow();
+        // A frozen header is drawn over the top of the view, wherever the rows have scrolled to.
+        let top = self.scroller.vadjustment().value();
+        let y = if state.freeze_header && y >= top && y - top < state.layout.header_height() { y - top } else { y };
         state.layout.hit_test(x, y, &state.selection)
     }
 
@@ -554,13 +623,16 @@ impl TableCanvas {
         if self.state.borrow().resize.is_some() {
             return;
         }
-        let name = match self.hit(x, y) {
-            GridHit::ColumnEdge { .. } => Some("col-resize"),
-            GridHit::RowEdge { .. } => Some("row-resize"),
-            GridHit::Corner | GridHit::ColumnStrip(_) | GridHit::HeaderCell(_) | GridHit::RowSelector(_) => Some("pointer"),
-            _ => None,
-        };
-        self.spacer.set_cursor_from_name(name);
+        // The gutters point the way the data they select lies.
+        match self.hit(x, y) {
+            GridHit::ColumnEdge { .. } => self.spacer.set_cursor_from_name(Some("col-resize")),
+            GridHit::RowEdge { .. } | GridHit::HeaderEdge => self.spacer.set_cursor_from_name(Some("row-resize")),
+            GridHit::Corner => self.spacer.set_cursor_from_name(Some("crosshair")),
+            GridHit::ColumnStrip(_) => self.spacer.set_cursor(gutter_cursor(Direction::Down).as_ref()),
+            GridHit::RowSelector(_) => self.spacer.set_cursor(gutter_cursor(Direction::Right).as_ref()),
+            GridHit::HeaderCell(_) => self.spacer.set_cursor_from_name(Some("pointer")),
+            _ => self.spacer.set_cursor(None),
+        }
     }
 
     /// Applies a click on a part of the grid to the selection and tells the application.
@@ -639,8 +711,12 @@ impl TableCanvas {
                 start_size: state.layout.base_column_width(column),
             },
             GridHit::RowEdge { row, top_side } => ResizeDrag {
-                kind: ResizeKind::Row { index: row, top_side },
-                start_size: state.layout.row_height(row) / state.layout.zoom(),
+                kind: ResizeKind::Rows { multiple: (if top_side { row } else { row + 1 }).max(1) as f64, top_side },
+                start_size: state.layout.base_row_heights().1,
+            },
+            GridHit::HeaderEdge => ResizeDrag {
+                kind: ResizeKind::Header,
+                start_size: state.layout.base_row_heights().0,
             },
             _ => {
                 state.resize = None;
@@ -660,10 +736,11 @@ impl TableCanvas {
                     let delta = if left_side { -dx } else { dx } / zoom;
                     state.layout.set_base_column_width(index, drag.start_size + delta);
                 }
-                ResizeKind::Row { index, top_side } => {
-                    let delta = if top_side { -dy } else { dy } / zoom;
-                    state.layout.set_base_row_height(index, drag.start_size + delta);
+                ResizeKind::Rows { multiple, top_side } => {
+                    let delta = if top_side { -dy } else { dy } / zoom / multiple;
+                    state.layout.set_base_body_row_height(drag.start_size + delta);
                 }
+                ResizeKind::Header => state.layout.set_base_header_height(drag.start_size + dy / zoom),
             }
         }
         self.update_extent();
@@ -683,7 +760,8 @@ impl TableCanvas {
             let mut state = self.state.borrow_mut();
             match drag.kind {
                 ResizeKind::Column { index, .. } => state.layout.set_base_column_width(index, drag.start_size),
-                ResizeKind::Row { index, .. } => state.layout.set_base_row_height(index, drag.start_size),
+                ResizeKind::Rows { .. } => state.layout.set_base_body_row_height(drag.start_size),
+                ResizeKind::Header => state.layout.set_base_header_height(drag.start_size),
             }
         }
         self.update_extent();
@@ -699,7 +777,8 @@ impl TableCanvas {
                     let fit = state.fit_widths.get(column).copied().unwrap_or(0.0);
                     state.layout.set_base_column_width(column, fit);
                 }
-                GridHit::RowEdge { row, .. } => state.layout.clear_row_height(row),
+                GridHit::RowEdge { .. } => state.layout.set_base_body_row_height(BASE_ROW_HEIGHT),
+                GridHit::HeaderEdge => state.layout.set_base_header_height(BASE_HEADER_HEIGHT),
                 _ => return,
             }
         }
@@ -709,7 +788,7 @@ impl TableCanvas {
 
     fn remember_sizes(&self) {
         let state = self.state.borrow();
-        let sizes = (state.layout.base_column_widths().to_vec(), state.layout.row_height_overrides().clone());
+        let sizes = (state.layout.base_column_widths().to_vec(), state.layout.base_row_heights());
         drop(state);
         SIZES.with(|memory| {
             memory.borrow_mut().insert(self.size_key, sizes);

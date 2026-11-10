@@ -4,8 +4,6 @@
 //! by one zoom number, so zooming never rebuilds anything and every part of the table scales
 //! exactly the same way.
 
-use std::collections::BTreeMap;
-
 use relm4::gtk::cairo;
 use relm4::gtk::pango;
 
@@ -48,8 +46,10 @@ pub(super) enum GridHit {
     DataCell { row: usize, column: usize },
     /// An edge of a column that can be dragged to resize it.
     ColumnEdge { column: usize, left_side: bool },
-    /// An edge of a row that can be dragged to resize it.
+    /// An edge of a row that can be dragged to resize every body row.
     RowEdge { row: usize, top_side: bool },
+    /// The bottom edge of the header band, which can be dragged to resize the header row.
+    HeaderEdge,
     Nothing,
 }
 
@@ -60,8 +60,10 @@ pub(super) struct GridLayout {
     row_count: usize,
     /// Column widths at 100% zoom.
     column_widths: Vec<f64>,
-    /// Heights of the rows that were resized, at 100% zoom, by row index.
-    row_heights: BTreeMap<usize, f64>,
+    /// Height of every data row at 100% zoom.
+    body_row_height: f64,
+    /// Height of the header band at 100% zoom.
+    header_row_height: f64,
     /// Left edge of each column at the current zoom, plus the right edge of the last one.
     column_edges: Vec<f64>,
 }
@@ -72,7 +74,8 @@ impl GridLayout {
             zoom: zoom.clamp(MIN_ZOOM, MAX_ZOOM),
             row_count,
             column_widths,
-            row_heights: BTreeMap::new(),
+            body_row_height: BASE_ROW_HEIGHT,
+            header_row_height: BASE_HEADER_HEIGHT,
             column_edges: Vec::new(),
         };
         layout.recompute();
@@ -112,7 +115,7 @@ impl GridLayout {
     }
 
     pub(super) fn header_height(&self) -> f64 {
-        BASE_HEADER_HEIGHT * self.zoom
+        self.header_row_height * self.zoom
     }
 
     pub(super) fn strip_height(&self) -> f64 {
@@ -124,7 +127,7 @@ impl GridLayout {
     }
 
     fn default_row_height(&self) -> f64 {
-        BASE_ROW_HEIGHT * self.zoom
+        self.body_row_height * self.zoom
     }
 
     /// Returns the width of a column at 100% zoom.
@@ -137,16 +140,17 @@ impl GridLayout {
         &self.column_widths
     }
 
-    /// Returns the resized row heights, at 100% zoom, by row.
-    pub(super) fn row_height_overrides(&self) -> &BTreeMap<usize, f64> {
-        &self.row_heights
+    /// Returns the height of the header band and of the data rows, at 100% zoom.
+    pub(super) fn base_row_heights(&self) -> (f64, f64) {
+        (self.header_row_height, self.body_row_height)
     }
 
-    pub(super) fn restore_sizes(&mut self, widths: Vec<f64>, rows: BTreeMap<usize, f64>) {
+    pub(super) fn restore_sizes(&mut self, widths: Vec<f64>, (header, body): (f64, f64)) {
         if widths.len() == self.column_widths.len() {
             self.column_widths = widths;
         }
-        self.row_heights = rows.into_iter().filter(|(row, _)| *row < self.row_count).collect();
+        self.header_row_height = header.max(MIN_ROW_HEIGHT);
+        self.body_row_height = body.max(MIN_ROW_HEIGHT);
         self.recompute();
     }
 
@@ -158,16 +162,14 @@ impl GridLayout {
         }
     }
 
-    /// Returns a row to the standard height.
-    pub(super) fn clear_row_height(&mut self, row: usize) {
-        self.row_heights.remove(&row);
+    /// Sets the height of every data row, given at 100% zoom.
+    pub(super) fn set_base_body_row_height(&mut self, height: f64) {
+        self.body_row_height = height.max(MIN_ROW_HEIGHT);
     }
 
-    /// Sets the height of a row, given at 100% zoom.
-    pub(super) fn set_base_row_height(&mut self, row: usize, height: f64) {
-        if row < self.row_count {
-            self.row_heights.insert(row, height.max(MIN_ROW_HEIGHT));
-        }
+    /// Sets the height of the header band, given at 100% zoom.
+    pub(super) fn set_base_header_height(&mut self, height: f64) {
+        self.header_row_height = height.max(MIN_ROW_HEIGHT + BASE_GUTTER_HEIGHT);
     }
 
     pub(super) fn column_left(&self, column: usize) -> f64 {
@@ -182,21 +184,13 @@ impl GridLayout {
         self.column_right(column) - self.column_left(column)
     }
 
-    pub(super) fn row_height(&self, row: usize) -> f64 {
-        self.row_heights
-            .get(&row)
-            .map_or_else(|| self.default_row_height(), |height| height * self.zoom)
+    pub(super) fn row_height(&self, _row: usize) -> f64 {
+        self.default_row_height()
     }
 
     /// Returns the top of a data row.
     pub(super) fn row_top(&self, row: usize) -> f64 {
-        let default = self.default_row_height();
-        let extra: f64 = self
-            .row_heights
-            .range(..row)
-            .map(|(_, height)| height * self.zoom - default)
-            .sum();
-        self.header_height() + row as f64 * default + extra
+        self.header_height() + row as f64 * self.default_row_height()
     }
 
     pub(super) fn row_bottom(&self, row: usize) -> f64 {
@@ -216,18 +210,7 @@ impl GridLayout {
         if y < self.header_height() || self.row_count == 0 || y >= self.content_height() {
             return None;
         }
-        // Rows only get taller or shorter than the default where they were resized, so look up a
-        // first guess from the default height and then search from there.
-        let (mut low, mut high) = (0usize, self.row_count);
-        while low + 1 < high {
-            let middle = (low + high) / 2;
-            if self.row_top(middle) <= y {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        Some(low)
+        Some((((y - self.header_height()) / self.default_row_height()) as usize).min(self.row_count - 1))
     }
 
     /// Returns the column that contains a horizontal position.
@@ -287,6 +270,10 @@ impl GridLayout {
                     return GridHit::ColumnEdge { column, left_side: true };
                 }
             }
+        }
+        // The bottom edge of the header band.
+        if x >= 0.0 && x < self.content_width() && (y - self.header_height()).abs() <= grab {
+            return GridHit::HeaderEdge;
         }
         // Row edges, along the row selector always and along selected rows and cells. An edge is
         // shared by two rows, so look at the row on each side of the pointer.
@@ -420,6 +407,9 @@ impl GridPainter<'_> {
         let zoom = layout.zoom();
         let pango_layout = pangocairo::functions::create_layout(cr);
         pango_layout.set_single_paragraph_mode(true);
+        // Long text wraps onto as many lines as the row has room for; the last one is cut off
+        // with an ellipsis.
+        pango_layout.set_wrap(pango::WrapMode::WordChar);
         pango_layout.set_ellipsize(pango::EllipsizeMode::End);
 
         let columns = layout.visible_columns(left, right);
@@ -599,6 +589,9 @@ impl GridPainter<'_> {
         text_layout.set_text(text);
         let padding = self.layout.padding();
         text_layout.set_width(((width - 2.0 * padding).max(1.0) * f64::from(pango::SCALE)) as i32);
+        // At least one line is always shown, however short the row.
+        let vertical_padding = padding / 3.0;
+        text_layout.set_height(((height - 2.0 * vertical_padding).max(1.0) * f64::from(pango::SCALE)) as i32);
         text_layout.set_alignment(match alignment {
             TextAlignmentV1::Left => pango::Alignment::Left,
             TextAlignmentV1::Center => pango::Alignment::Center,
@@ -639,16 +632,18 @@ mod tests {
     }
 
     #[test]
-    fn resized_rows_move_the_rows_below_them_and_are_found_again() {
+    fn resizing_rows_changes_every_body_row_and_the_header_separately() {
         let mut grid = layout(1.0);
-        let before = grid.row_top(10);
-        grid.set_base_row_height(3, BASE_ROW_HEIGHT + 20.0);
-        assert_eq!(grid.row_top(3), grid.header_height() + 3.0 * BASE_ROW_HEIGHT);
-        assert_eq!(grid.row_top(10), before + 20.0);
-        // A point inside the tall row finds it, and the row after it starts where it ends.
+        let header = grid.header_height();
+        grid.set_base_body_row_height(BASE_ROW_HEIGHT + 20.0);
+        assert_eq!(grid.row_top(10), header + 10.0 * (BASE_ROW_HEIGHT + 20.0));
+        assert_eq!(grid.header_height(), header, "the header keeps its own height");
         assert_eq!(grid.row_at(grid.row_top(3) + 40.0), Some(3));
-        assert_eq!(grid.row_at(grid.row_bottom(3) + 1.0), Some(4));
         assert_eq!(grid.content_height(), grid.row_top(1000));
+        grid.set_base_header_height(60.0);
+        assert_eq!(grid.row_top(0), 60.0);
+        grid.set_base_body_row_height(1.0);
+        assert_eq!(grid.row_height(0), MIN_ROW_HEIGHT);
     }
 
     #[test]
@@ -713,6 +708,15 @@ mod tests {
         assert_eq!(grid.hit_test(x, bottom, &row), GridHit::RowEdge { row: 2, top_side: false });
         let cell = [ReportSelection::DataCell { row: 2, column: 1 }];
         assert_eq!(grid.hit_test(x, bottom, &cell), GridHit::RowEdge { row: 2, top_side: false });
+    }
+
+    #[test]
+    fn the_header_bottom_edge_can_always_be_grabbed() {
+        let grid = layout(1.0);
+        let none: &[ReportSelection] = &[];
+        let x = BASE_SELECTOR_WIDTH + 30.0;
+        assert_eq!(grid.hit_test(x, grid.header_height(), none), GridHit::HeaderEdge);
+        assert_eq!(grid.hit_test(5.0, grid.header_height(), none), GridHit::HeaderEdge);
     }
 
     #[test]
