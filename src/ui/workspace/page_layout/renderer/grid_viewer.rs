@@ -4,7 +4,7 @@
 //! scroll smoothly, jump page to page with the arrow keys, zoom, and click the
 //! minimap to move around the grid.
 
-use crate::ui::workspace::zoom_bar::{ZoomActions, ZoomBar, ZoomMode, show_zoom_prompt};
+use crate::ui::workspace::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -340,8 +340,6 @@ struct Viewer {
     minimap_pane: gtk::Box,
     /// The zoom controls in the toolbar.
     zoom_bar: Rc<ZoomBar>,
-    /// What the custom zoom prompt is shown over.
-    overlay: gtk::Overlay,
     status_label: gtk::Label,
     selector: gtk::DropDown,
     /// The drop-down's list, edited in place so GTK never has to swap the whole model.
@@ -711,29 +709,6 @@ impl Viewer {
     fn choose_actual_zoom(self: &Rc<Self>) {
         self.set_zoom_at(1.0, None);
         self.zoom_bar.set_mode(ZoomMode::Actual);
-    }
-
-    /// Asks for a zoom level to use.
-    fn choose_custom_zoom(self: &Rc<Self>) {
-        let previous = self.zoom_bar.mode();
-        let current = self.state.borrow().zoom * 100.0;
-        let (apply, cancel) = (Rc::downgrade(self), Rc::downgrade(self));
-        show_zoom_prompt(
-            &self.overlay,
-            current,
-            (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
-            move |percent| {
-                if let Some(viewer) = apply.upgrade() {
-                    viewer.set_zoom_at(percent / 100.0, None);
-                    viewer.zoom_bar.set_mode(ZoomMode::Custom);
-                }
-            },
-            move || {
-                if let Some(viewer) = cancel.upgrade() {
-                    viewer.zoom_bar.set_mode(previous);
-                }
-            },
-        );
     }
 
     /// Changes zoom while keeping the point under `anchor` (in viewport pixels) fixed; the
@@ -1478,7 +1453,20 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             zoom_out: act(|viewer| viewer.user_zoom_by(1.0 / ZOOM_STEP)),
             actual: act(Viewer::choose_actual_zoom),
             fit: act(Viewer::refit),
-            custom: act(Viewer::choose_custom_zoom),
+            custom: {
+                let target = target.clone();
+                Rc::new(move |percent| {
+                    if let Some(viewer) = target.borrow().upgrade() {
+                        viewer.set_zoom_at(percent / 100.0, None);
+                        viewer.zoom_bar.set_mode(ZoomMode::Custom);
+                    }
+                })
+            },
+            current_percent: {
+                let target = target.clone();
+                Rc::new(move || target.borrow().upgrade().map_or(100.0, |viewer| viewer.state.borrow().zoom * 100.0))
+            },
+            range: (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
         },
         ZoomMode::Fit,
     );
@@ -1582,7 +1570,6 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         minimap_scroller: minimap_scroller.clone(),
         minimap_pane: minimap_pane.clone(),
         zoom_bar: zoom_bar.clone(),
-        overlay: overlay.clone(),
         status_label,
         selector: selector.clone(),
         selector_model,

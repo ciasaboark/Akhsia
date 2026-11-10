@@ -13,7 +13,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
-use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode, show_zoom_prompt};
+use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
 use super::WorkspaceInput;
 use super::grid::{fit_column_width, fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
@@ -115,7 +115,14 @@ pub(crate) fn build_toolbar(report_title: &str) -> gtk::Box {
             store_zoom(ZoomMode::Fit, zoom_state().factor);
             apply_zoom_everywhere();
         }),
-        custom: Rc::new(choose_custom_zoom),
+        custom: Rc::new(|percent| {
+            store_zoom(ZoomMode::Custom, percent / 100.0);
+            apply_zoom_everywhere();
+        }),
+        current_percent: Rc::new(|| {
+            showing_view().map_or(zoom_state().factor * 100.0, |view| view.state.borrow().layout.zoom() * 100.0)
+        }),
+        range: (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
     };
     let bar = ZoomBar::new(actions, zoom_state().mode);
     toolbar.append(bar.widget());
@@ -136,26 +143,6 @@ fn apply_zoom_everywhere() {
 fn choose_actual_zoom() {
     store_zoom(ZoomMode::Actual, 1.0);
     apply_zoom_everywhere();
-}
-
-/// Asks for a zoom level to use.
-fn choose_custom_zoom() {
-    let Some(view) = showing_view() else {
-        show_zoom_mode(zoom_state().mode);
-        return;
-    };
-    let Some(overlay) = view.overlay.borrow().clone() else { return };
-    let current = view.state.borrow().layout.zoom() * 100.0;
-    show_zoom_prompt(
-        &overlay,
-        current,
-        (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
-        |percent| {
-            store_zoom(ZoomMode::Custom, percent / 100.0);
-            apply_zoom_everywhere();
-        },
-        || show_zoom_mode(zoom_state().mode),
-    );
 }
 
 /// Zooms the table that is showing for one Ctrl + wheel turn; returns false when none is.

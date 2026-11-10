@@ -29,7 +29,12 @@ pub(crate) struct ZoomActions {
     pub(crate) zoom_out: Rc<dyn Fn()>,
     pub(crate) actual: Rc<dyn Fn()>,
     pub(crate) fit: Rc<dyn Fn()>,
-    pub(crate) custom: Rc<dyn Fn()>,
+    /// Applies a zoom level typed into the custom zoom popover, as a percentage.
+    pub(crate) custom: Rc<dyn Fn(f64)>,
+    /// The zoom level now showing, as a percentage; the popover starts from it.
+    pub(crate) current_percent: Rc<dyn Fn() -> f64>,
+    /// The lowest and highest percentage the popover accepts.
+    pub(crate) range: (f64, f64),
 }
 
 /// The zoom controls as one widget.
@@ -38,6 +43,11 @@ pub(crate) struct ZoomBar {
     actual: gtk::ToggleButton,
     fit: gtk::ToggleButton,
     custom: gtk::ToggleButton,
+    /// Asks for a zoom level; anchored to the custom button.
+    popover: gtk::Popover,
+    entry: gtk::Entry,
+    /// Set while the popover is open once a level was applied, so closing it is not a cancel.
+    applied: Cell<bool>,
     mode: Cell<ZoomMode>,
     /// Set while the toggles are being brought in line with the mode, so that does not count as
     /// the user choosing one.
@@ -74,8 +84,51 @@ impl ZoomBar {
         root.append(&steps);
         root.append(&levels);
 
-        let bar = Rc::new(Self { root, actual, fit, custom, mode: Cell::new(mode), syncing: Cell::new(false) });
+        let (popover, entry, apply) = build_custom_popover(&custom, actions.range);
+        let bar = Rc::new(Self {
+            root,
+            actual,
+            fit,
+            custom,
+            popover,
+            entry,
+            applied: Cell::new(false),
+            mode: Cell::new(mode),
+            syncing: Cell::new(false),
+        });
         bar.set_mode(mode);
+        {
+            let (weak, apply_level, range) = (Rc::downgrade(&bar), actions.custom.clone(), actions.range);
+            let submit = move || {
+                let Some(bar) = weak.upgrade() else { return };
+                match parse_zoom_percent(&bar.entry.text(), range.0, range.1) {
+                    Some(percent) => {
+                        bar.applied.set(true);
+                        bar.popover.popdown();
+                        bar.set_mode(ZoomMode::Custom);
+                        apply_level(percent);
+                    }
+                    None => bar.entry.add_css_class("error"),
+                }
+            };
+            let submit = Rc::new(submit);
+            {
+                let submit = submit.clone();
+                apply.connect_clicked(move |_| submit());
+            }
+            let submit = submit.clone();
+            bar.entry.connect_activate(move |_| submit());
+        }
+        {
+            // Dismissing the popover without applying puts the previous toggle back.
+            let weak = Rc::downgrade(&bar);
+            bar.popover.connect_closed(move |_| {
+                let Some(bar) = weak.upgrade() else { return };
+                if !bar.applied.replace(false) {
+                    bar.set_mode(bar.mode.get());
+                }
+            });
+        }
 
         {
             let action = actions.zoom_in;
@@ -85,10 +138,32 @@ impl ZoomBar {
             let action = actions.zoom_out;
             zoom_out.connect_clicked(move |_| action());
         }
+        {
+            let weak = Rc::downgrade(&bar);
+            let current = actions.current_percent;
+            bar.custom.connect_toggled(move |button| {
+                let Some(bar) = weak.upgrade() else { return };
+                if bar.syncing.get() {
+                    return;
+                }
+                if !button.is_active() {
+                    // Clicking the one that is on keeps it on, and asks again.
+                    bar.set_mode(bar.mode.get());
+                    if bar.mode.get() != ZoomMode::Custom {
+                        return;
+                    }
+                }
+                bar.entry.set_text(&format!("{:.0}", current()));
+                bar.entry.remove_css_class("error");
+                bar.applied.set(false);
+                bar.popover.popup();
+                bar.entry.grab_focus();
+                bar.entry.select_region(0, -1);
+            });
+        }
         for (button, action) in [
             (bar.actual.clone(), actions.actual),
             (bar.fit.clone(), actions.fit),
-            (bar.custom.clone(), actions.custom),
         ] {
             let bar = Rc::downgrade(&bar);
             button.connect_toggled(move |button| {
@@ -126,123 +201,48 @@ impl ZoomBar {
     }
 }
 
+/// Builds the popover for the custom zoom level: a title, the level with its percent sign, and an
+/// Apply button. Returns it with the entry and the Apply button.
+fn build_custom_popover(anchor: &gtk::ToggleButton, (min, max): (f64, f64)) -> (gtk::Popover, gtk::Entry, gtk::Button) {
+    let popover = gtk::Popover::new();
+    popover.set_parent(anchor);
+    // A popover must leave its parent before the parent is finalized.
+    {
+        let popover = popover.clone();
+        anchor.connect_destroy(move |_| popover.unparent());
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    let title = gtk::Label::new(Some("Custom Zoom"));
+    title.add_css_class("heading");
+    let entry = gtk::Entry::new();
+    entry.set_width_chars(6);
+    entry.set_max_width_chars(6);
+    gtk::prelude::EntryExt::set_alignment(&entry, 1.0);
+    entry.set_input_purpose(gtk::InputPurpose::Digits);
+    entry.set_tooltip_text(Some(&format!("A zoom level between {min:.0}% and {max:.0}%")));
+    let level = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    level.set_halign(gtk::Align::Center);
+    level.append(&entry);
+    level.append(&gtk::Label::new(Some("%")));
+    let apply = gtk::Button::with_label("Apply");
+    apply.add_css_class("suggested-action");
+    apply.set_halign(gtk::Align::Center);
+    entry.connect_changed(|entry| entry.remove_css_class("error"));
+    content.append(&title);
+    content.append(&level);
+    content.append(&apply);
+    popover.set_child(Some(&content));
+    (popover, entry, apply)
+}
+
 /// Parses what was typed into the custom zoom prompt as a percentage, accepting a trailing `%`.
 pub(crate) fn parse_zoom_percent(text: &str, min: f64, max: f64) -> Option<f64> {
     let value: f64 = text.trim().trim_end_matches('%').trim().parse().ok()?;
     (value.is_finite() && value >= min && value <= max).then_some(value)
-}
-
-/// Shows the custom zoom prompt over `overlay`: an entry for the zoom level with Cancel and Apply.
-///
-/// `on_apply` gets the percentage; `on_cancel` runs when the prompt is dismissed without one.
-pub(crate) fn show_zoom_prompt(
-    overlay: &gtk::Overlay,
-    current_percent: f64,
-    (min, max): (f64, f64),
-    on_apply: impl Fn(f64) + 'static,
-    on_cancel: impl Fn() + 'static,
-) {
-    let card = gtk::Frame::new(None);
-    card.add_css_class("card");
-    card.add_css_class("akh-overlay-card");
-    card.set_halign(gtk::Align::Center);
-    card.set_valign(gtk::Align::Center);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(20);
-    content.set_margin_bottom(20);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
-    content.set_width_request(320);
-
-    let title = gtk::Label::new(Some("Custom Zoom"));
-    title.add_css_class("title-2");
-    title.set_halign(gtk::Align::Start);
-    let hint = gtk::Label::new(Some(&format!("Enter a zoom level between {min:.0}% and {max:.0}%.")));
-    hint.add_css_class("dimmed");
-    hint.set_halign(gtk::Align::Start);
-    hint.set_wrap(true);
-    hint.set_xalign(0.0);
-    let entry = gtk::Entry::new();
-    entry.set_text(&format!("{current_percent:.0}%"));
-    entry.set_activates_default(false);
-    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-    separator.set_margin_top(4);
-    let cancel = gtk::Button::with_label("Cancel");
-    let apply = gtk::Button::with_label("Apply");
-    apply.add_css_class("suggested-action");
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_halign(gtk::Align::End);
-    buttons.append(&cancel);
-    buttons.append(&apply);
-    content.append(&title);
-    content.append(&hint);
-    content.append(&entry);
-    content.append(&separator);
-    content.append(&buttons);
-    card.set_child(Some(&content));
-    overlay.add_overlay(&card);
-    entry.grab_focus();
-    entry.select_region(0, -1);
-
-    let finished = Rc::new(Cell::new(false));
-    let close = {
-        let (overlay, card, finished) = (overlay.clone(), card.clone(), finished.clone());
-        Rc::new(move || {
-            finished.set(true);
-            overlay.remove_overlay(&card);
-        })
-    };
-    let on_cancel = Rc::new(on_cancel);
-    let on_apply = Rc::new(on_apply);
-
-    let submit = {
-        let (entry, close, finished) = (entry.clone(), close.clone(), finished.clone());
-        Rc::new(move || {
-            if finished.get() {
-                return;
-            }
-            match parse_zoom_percent(&entry.text(), min, max) {
-                Some(percent) => {
-                    close();
-                    on_apply(percent);
-                }
-                None => entry.add_css_class("error"),
-            }
-        })
-    };
-    let dismiss = {
-        let (close, finished) = (close.clone(), finished.clone());
-        Rc::new(move || {
-            if finished.get() {
-                return;
-            }
-            close();
-            on_cancel();
-        })
-    };
-    {
-        let submit = submit.clone();
-        apply.connect_clicked(move |_| submit());
-    }
-    {
-        let submit = submit.clone();
-        entry.connect_activate(move |_| submit());
-    }
-    entry.connect_changed(|entry| entry.remove_css_class("error"));
-    {
-        let dismiss = dismiss.clone();
-        cancel.connect_clicked(move |_| dismiss());
-    }
-    let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape {
-            dismiss();
-            gtk::glib::Propagation::Stop
-        } else {
-            gtk::glib::Propagation::Proceed
-        }
-    });
-    card.add_controller(keys);
 }
 
 #[cfg(test)]
