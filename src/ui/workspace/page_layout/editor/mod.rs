@@ -439,6 +439,8 @@ pub(crate) struct EditorViewportState {
     drag_snap_point: Option<(f64, f64)>,
     /// Insertion line shown while a column header is being dragged.
     pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
+    /// The copy of the column being dragged by its header.
+    pub(crate) column_ghost: Option<column_drag::ColumnGhost>,
     /// Header cells or body columns currently selected in a table.
     pub(crate) selected_cells: Option<column_drag::SelectedCells>,
     /// Whether each axis of a line is locked (start and end equal), by object ID: (X, Y).
@@ -656,6 +658,7 @@ impl EditorViewportState {
             selected_object_id: None,
             drag_snap_point: None,
             column_drop: None,
+            column_ghost: None,
             selected_cells: None,
             line_axis_locks: HashMap::new(),
             last_select_all: None,

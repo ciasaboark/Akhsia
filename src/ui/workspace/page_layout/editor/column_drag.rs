@@ -17,6 +17,32 @@ pub(crate) struct ColumnDropIndicator {
     pub(crate) height: f64,
 }
 
+/// A column picked up by its header and being dragged: drawn as a half-transparent copy that
+/// follows the pointer, so it is clear a column and not the whole table is moving.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ColumnGhost {
+    /// The table the column belongs to.
+    pub(crate) object_id: String,
+    /// Editor page the column was picked up from.
+    pub(crate) source_page: usize,
+    /// Left and right edge of the column on that page, in points.
+    pub(crate) source_left: f64,
+    pub(crate) source_right: f64,
+    /// Editor page under the pointer.
+    pub(crate) page_index: usize,
+    /// Page-local left edge of the copy, in points.
+    pub(crate) left: f64,
+}
+
+/// How many body rows the copy of a dragged column shows below its header.
+const GHOST_BODY_ROWS: f64 = 4.0;
+
+/// Returns how tall the copy of a dragged column is: the header and a few rows, never more than
+/// the table.
+pub(crate) fn ghost_height(table: &QueryTableFrameObjectV1, table_height: f64) -> f64 {
+    (table.table.header_height + GHOST_BODY_ROWS * table.table.row_height).min(table_height)
+}
+
 /// A column header located under a point on one editor page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ColumnHit {
@@ -400,7 +426,19 @@ impl ResizeState {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellGroups, ResizeKind, compute_resize, next_select_all};
+    use super::{CellGroups, ResizeKind, compute_resize, ghost_height, next_select_all};
+
+    #[test]
+    fn a_dragged_column_shows_its_header_and_a_few_rows_but_never_more_than_the_table() {
+        let mut table = crate::state::QueryTableFrameObjectV1 {
+            query_id: String::new(),
+            table: crate::state::QueryTableObjectV1::new(),
+        };
+        table.table.header_height = 20.0;
+        table.table.row_height = 10.0;
+        assert_eq!(ghost_height(&table, 500.0), 60.0);
+        assert_eq!(ghost_height(&table, 35.0), 35.0, "a short table is not overshot");
+    }
 
     #[test]
     fn select_all_cycles_from_the_table_a_column_or_a_header() {

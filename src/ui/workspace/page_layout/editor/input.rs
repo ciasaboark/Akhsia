@@ -460,7 +460,11 @@ fn install_primary_object_drag(
                                     |table| resize.write(table, false),
                                 );
                             }
-                            state.borrow_mut().column_drop = None;
+                            {
+                                let mut viewport = state.borrow_mut();
+                                viewport.column_drop = None;
+                                viewport.column_ghost = None;
+                            }
                             area.queue_draw();
                             return gtk::glib::Propagation::Stop;
                         }
@@ -529,6 +533,7 @@ fn install_primary_object_drag(
                         start: (x, y),
                         target: None,
                         resize,
+                        grab: None,
                     }));
                     drag_state.replace(None);
                 };
@@ -578,6 +583,9 @@ fn install_primary_object_drag(
                     && cells.headers.contains(&hit.column_index)
                 {
                     begin(None, hit.column_index);
+                    if let Some(active) = column_drag.borrow_mut().as_mut() {
+                        active.grab = Some((page_index, hit.left, hit.right, local_x - hit.left));
+                    }
                     return;
                 }
             }
@@ -729,7 +737,21 @@ fn install_primary_object_drag(
                         Some((hit.column_index, after, indicator))
                     });
                 active.target = target.map(|(index, after, _)| (index, after));
-                state.borrow_mut().column_drop = target.map(|(_, _, indicator)| indicator);
+                let ghost = active.grab.map(|(source_page, source_left, source_right, grab)| {
+                    crate::ui::workspace::page_layout::editor::column_drag::ColumnGhost {
+                        object_id: active.object_id.clone(),
+                        source_page,
+                        source_left,
+                        source_right,
+                        page_index,
+                        left: local_x - grab,
+                    }
+                });
+                {
+                    let mut viewport = state.borrow_mut();
+                    viewport.column_drop = target.map(|(_, _, indicator)| indicator);
+                    viewport.column_ghost = ghost;
+                }
                 area_for_drag.queue_draw();
                 return;
             }
@@ -811,7 +833,11 @@ fn install_primary_object_drag(
                 return;
             }
             if let Some(active) = column_drag.replace(None) {
-                state.borrow_mut().column_drop = None;
+                {
+                    let mut viewport = state.borrow_mut();
+                    viewport.column_drop = None;
+                    viewport.column_ghost = None;
+                }
                 if let Some(resize) = active.resize {
                     use crate::ui::workspace::page_layout::editor::widgets::query_table::child::{
                         update_query_table_frame, update_query_table_frame_without_recording,
@@ -1228,6 +1254,9 @@ struct ColumnDragState {
     target: Option<(usize, bool)>,
     /// Set when the press was on a resize handle.
     resize: Option<ResizeState>,
+    /// Where the column was picked up: its editor page, its edges there, and how far from its
+    /// left edge the pointer was. Set for a move.
+    grab: Option<(usize, f64, f64, f64)>,
 }
 
 /// A line end being dragged.

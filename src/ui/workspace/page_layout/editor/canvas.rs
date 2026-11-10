@@ -267,6 +267,7 @@ pub(crate) fn draw_editor_view(
     let selected_cells = state.selected_cells.clone();
     let drag_snap_point = state.drag_snap_point;
     let column_drop = state.column_drop;
+    let column_ghost = state.column_ghost.clone();
     let page_set_name = state.page_set_name.clone();
     let selected_origin_point =
         selected_object_origin_point(objects, selected_object_id.as_deref());
@@ -304,6 +305,9 @@ pub(crate) fn draw_editor_view(
             continuation_pages,
             &pango_context,
         );
+        if let Some(ghost) = &column_ghost {
+            draw_column_ghost(context, objects, ghost, query_result, page_index, continuation_pages, &pango_context);
+        }
         if page_index == 0 {
             if let Some((snap_x, snap_y)) = drag_snap_point {
                 draw_crosshair(context, snap_x, snap_y, zoom);
@@ -327,6 +331,57 @@ pub(crate) fn draw_editor_view(
         }
         let _ = context.restore();
     }
+}
+
+/// Draws the column being dragged: the place it was picked up from is dimmed, and a
+/// half-transparent copy of its header and first rows follows the pointer.
+fn draw_column_ghost(
+    context: &gtk::cairo::Context,
+    objects: &[PageObjectV1],
+    ghost: &super::column_drag::ColumnGhost,
+    query_result: Option<&QueryResult>,
+    page_index: usize,
+    page_count: usize,
+    pango_context: &gtk::pango::Context,
+) {
+    let Some(object) = objects.iter().find(|object| object.id == ghost.object_id) else {
+        return;
+    };
+    let Some((_, table_y, _, table)) = super::column_drag::table_geometry(object) else {
+        return;
+    };
+    let height = super::column_drag::ghost_height(table, length_to_points(object.top_left_rect().height));
+    let width = ghost.source_right - ghost.source_left;
+    if page_index == ghost.source_page {
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.55);
+        context.rectangle(ghost.source_left, table_y, width, height);
+        let _ = context.fill();
+    }
+    if page_index != ghost.page_index {
+        return;
+    }
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let bound = queries.iter().find(|query| Some(query.uuid) == table.query_uuid());
+    let unassigned = bound.is_none() && !queries.is_empty();
+    let table_result = match bound {
+        Some(query) => query.result.as_deref(),
+        None if queries.is_empty() => query_result,
+        None => None,
+    };
+    let _ = context.save();
+    context.push_group();
+    context.translate(ghost.left - ghost.source_left, 0.0);
+    context.rectangle(ghost.source_left, table_y, width, height);
+    context.clip();
+    draw_query_table_widget(context, object, table, table_result, unassigned, ghost.source_page, page_count, pango_context);
+    let _ = context.pop_group_to_source();
+    let _ = context.paint_with_alpha(0.6);
+    // A thin outline lifts the copy off the page.
+    context.set_source_rgba(0.10, 0.45, 0.95, 0.8);
+    context.set_line_width(1.0);
+    context.rectangle(ghost.left, table_y, width, height);
+    let _ = context.stroke();
+    let _ = context.restore();
 }
 
 /// Draws a selected line in the selection color, with a square drag handle on each end.
