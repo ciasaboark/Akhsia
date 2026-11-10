@@ -149,9 +149,13 @@ fn show_page_set_editor_breadcrumb(
     editing_label.set_xalign(0.0);
     breadcrumb.append(&editing_label);
 
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    breadcrumb.append(&spacer);
+    // The toggle groups follow the title from the left, set off from it by a divider.
+    let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+    divider.set_margin_start(12);
+    divider.set_margin_end(12);
+    divider.set_margin_top(4);
+    divider.set_margin_bottom(4);
+    breadcrumb.append(&divider);
 
     // Two groups: what the editor shows, and what objects snap to.
     let view_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
