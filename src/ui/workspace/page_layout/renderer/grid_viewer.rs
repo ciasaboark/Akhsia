@@ -97,8 +97,6 @@ pub(crate) struct GridViewerConfig {
     pub(crate) page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     pub(crate) report_title: String,
     pub(crate) initial_page_set_id: Option<String>,
-    /// Opens the editor for the page set at the given index.
-    pub(crate) on_edit: Rc<dyn Fn(usize)>,
     /// Returns to the list of all page sets.
     pub(crate) on_show_list: Rc<dyn Fn()>,
     /// Called whenever the visible page set changes.
@@ -339,9 +337,9 @@ struct Viewer {
     minimap: gtk::DrawingArea,
     minimap_scroller: gtk::ScrolledWindow,
     minimap_pane: gtk::Box,
-    zoom_label: gtk::Label,
     zoom_in_button: gtk::Button,
     zoom_out_button: gtk::Button,
+    fit_button: gtk::Button,
     status_label: gtk::Label,
     selector: gtk::DropDown,
     /// The drop-down's list, edited in place so GTK never has to swap the whole model.
@@ -416,8 +414,6 @@ impl Viewer {
         }
         self.paint.queue_draw();
         self.minimap.queue_draw();
-        self.zoom_label
-            .set_text(&format!("{:.0}%", self.state.borrow().zoom * 100.0));
     }
 
     /// Updates the status text for the focused page.
@@ -811,6 +807,7 @@ impl Viewer {
         self.state.borrow_mut().single = single;
         self.zoom_in_button.set_sensitive(!single);
         self.zoom_out_button.set_sensitive(!single);
+        self.fit_button.set_sensitive(!single);
         self.update_canvas_size();
         self.refit();
     }
@@ -1060,9 +1057,6 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
             state.pending.retain(|(_, w)| *w != width_px);
             state.visible = HashSet::from([page_index]);
         }
-        viewer
-            .zoom_label
-            .set_text(&format!("{:.0}%", zoom * 100.0));
         let view = (0.0, 0.0, f64::from(viewer.paint.width()), f64::from(viewer.paint.height()));
         paint_page(viewer, cr, page_index, width_px, (x, y, pw, ph), true, view, scale);
         cr.set_source_rgba(0.20, 0.52, 0.89, 0.9);
@@ -1438,7 +1432,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     root.set_hexpand(true);
     root.set_vexpand(true);
 
-    // Toolbar: page-set switcher on the left, zoom and actions on the right.
+    // Toolbar, all aligned to the left: back, the page-set switcher, then the zoom controls.
+    // Zooming only means something in continuous mode, so the zoom buttons follow that.
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     toolbar.set_margin_start(12);
     toolbar.set_margin_end(12);
@@ -1449,27 +1444,21 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     let selector_model = gtk::StringList::new(&[]);
     let selector = gtk::DropDown::new(Some(selector_model.clone()), gtk::Expression::NONE);
     selector.set_tooltip_text(Some("Choose the page set to view"));
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
     let zoom_out = gtk::Button::from_icon_name("zoom-out-symbolic");
     zoom_out.set_tooltip_text(Some("Zoom out"));
-    let zoom_label = gtk::Label::new(Some("100%"));
-    zoom_label.set_width_chars(5);
     let zoom_in = gtk::Button::from_icon_name("zoom-in-symbolic");
     zoom_in.set_tooltip_text(Some("Zoom in"));
-    let fit_button = gtk::Button::with_label("Fit");
+    let zoom_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    zoom_group.add_css_class("linked");
+    zoom_group.append(&zoom_out);
+    zoom_group.append(&zoom_in);
+    let fit_button = gtk::Button::from_icon_name("zoom-fit-best-symbolic");
     fit_button.set_tooltip_text(Some("Fit one page in the window"));
-    let edit_button = gtk::Button::with_label("Edit Page Set");
-    edit_button.add_css_class("suggested-action");
     toolbar.append(&back_button);
     toolbar.append(&selector);
-    toolbar.append(&spacer);
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    toolbar.append(&zoom_out);
-    toolbar.append(&zoom_label);
-    toolbar.append(&zoom_in);
+    toolbar.append(&zoom_group);
     toolbar.append(&fit_button);
-    toolbar.append(&edit_button);
     root.append(&toolbar);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
@@ -1565,9 +1554,9 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         minimap: minimap.clone(),
         minimap_scroller: minimap_scroller.clone(),
         minimap_pane: minimap_pane.clone(),
-        zoom_label,
         zoom_in_button: zoom_in.clone(),
         zoom_out_button: zoom_out.clone(),
+        fit_button: fit_button.clone(),
         status_label,
         selector: selector.clone(),
         selector_model,
@@ -1671,13 +1660,6 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         let viewer = viewer.clone();
         fit_button.connect_clicked(move |_| {
             viewer.refit();
-        });
-    }
-    {
-        let viewer = viewer.clone();
-        edit_button.connect_clicked(move |_| {
-            let index = viewer.state.borrow().active_index;
-            (viewer.config.on_edit)(index);
         });
     }
 

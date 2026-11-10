@@ -333,13 +333,11 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
             .clone()
             .or_else(layout_adapter::last_page_set_id),
     };
-    let host_for_edit = host.clone();
     let host_for_add = host.clone();
     let viewer = renderer::grid_viewer::build(renderer::grid_viewer::GridViewerConfig {
         page_sets: host.page_sets.clone(),
         report_title: host.report_title.clone(),
         initial_page_set_id: initial_id,
-        on_edit: Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
         on_show_list: Rc::new(move || show_page_set_list_screen(&host_for_add)),
         on_page_set_changed: Rc::new(|page_set_id| layout_adapter::set_last_page_set_id(&page_set_id)),
     });
