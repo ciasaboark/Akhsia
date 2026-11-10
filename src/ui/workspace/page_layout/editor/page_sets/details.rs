@@ -763,7 +763,12 @@ fn paper_size_display_label(size: PaperSizeV1) -> String {
     match size {
         PaperSizeV1::Letter => "Letter (8.50 in x 11.00 in)".to_string(),
         PaperSizeV1::Legal => "Legal (8.50 in x 14.00 in)".to_string(),
-        PaperSizeV1::Tabloid => "Tabloid (11.00 in x 17.00 in)".to_string(),
+        PaperSizeV1::Tabloid => "Tabloid / Ledger (11.00 in x 17.00 in)".to_string(),
+        PaperSizeV1::Executive => "Executive (7.25 in x 10.50 in)".to_string(),
+        PaperSizeV1::Statement => "Statement (5.50 in x 8.50 in)".to_string(),
+        PaperSizeV1::A3 => "A3 (297 mm x 420 mm)".to_string(),
+        PaperSizeV1::B4 => "B4 (250 mm x 353 mm)".to_string(),
+        PaperSizeV1::B5 => "B5 (176 mm x 250 mm)".to_string(),
         PaperSizeV1::A4 => "A4 (210 mm x 297 mm)".to_string(),
         PaperSizeV1::A5 => "A5 (148 mm x 210 mm)".to_string(),
         PaperSizeV1::A6 => "A6 (105 mm x 148 mm)".to_string(),
@@ -777,6 +782,11 @@ fn page_size_combo_id(size: &PaperSizeV1) -> String {
         PaperSizeV1::Letter => "paper:letter".to_string(),
         PaperSizeV1::Legal => "paper:legal".to_string(),
         PaperSizeV1::Tabloid => "paper:tabloid".to_string(),
+        PaperSizeV1::Executive => "paper:executive".to_string(),
+        PaperSizeV1::Statement => "paper:statement".to_string(),
+        PaperSizeV1::A3 => "paper:a3".to_string(),
+        PaperSizeV1::B4 => "paper:b4".to_string(),
+        PaperSizeV1::B5 => "paper:b5".to_string(),
         PaperSizeV1::A4 => "paper:a4".to_string(),
         PaperSizeV1::A5 => "paper:a5".to_string(),
         PaperSizeV1::A6 => "paper:a6".to_string(),
@@ -794,6 +804,11 @@ fn page_size_from_combo_id(id: &str) -> Option<PaperSizeV1> {
         "paper:letter" => Some(PaperSizeV1::Letter),
         "paper:legal" => Some(PaperSizeV1::Legal),
         "paper:tabloid" => Some(PaperSizeV1::Tabloid),
+        "paper:executive" => Some(PaperSizeV1::Executive),
+        "paper:statement" => Some(PaperSizeV1::Statement),
+        "paper:a3" => Some(PaperSizeV1::A3),
+        "paper:b4" => Some(PaperSizeV1::B4),
+        "paper:b5" => Some(PaperSizeV1::B5),
         "paper:a4" => Some(PaperSizeV1::A4),
         "paper:a5" => Some(PaperSizeV1::A5),
         "paper:a6" => Some(PaperSizeV1::A6),
@@ -826,32 +841,25 @@ fn field_label(text: &str) -> gtk::Label {
     label
 }
 
+/// The named sizes of each system, smallest first.
+const US_PAPER_SIZES: &[PaperSizeV1] = &[
+    PaperSizeV1::Statement,
+    PaperSizeV1::Executive,
+    PaperSizeV1::Letter,
+    PaperSizeV1::Legal,
+    PaperSizeV1::Tabloid,
+];
+const METRIC_PAPER_SIZES: &[PaperSizeV1] =
+    &[PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::B5, PaperSizeV1::A4, PaperSizeV1::B4, PaperSizeV1::A3];
+
 /// Returns the page-size combo entries for one unit system in display order.
 fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String)> {
     let mut entries = vec![("custom".to_string(), "Custom".to_string())];
 
     let (first_group_label, first_group_sizes, second_group_label, second_group_sizes) =
         match unit_system {
-            PageUnitSystemV1::Metric => (
-                "Metric",
-                [PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::A4],
-                "US Customary System",
-                [
-                    PaperSizeV1::Letter,
-                    PaperSizeV1::Legal,
-                    PaperSizeV1::Tabloid,
-                ],
-            ),
-            PageUnitSystemV1::UsCustomary => (
-                "US Customary System",
-                [
-                    PaperSizeV1::Letter,
-                    PaperSizeV1::Legal,
-                    PaperSizeV1::Tabloid,
-                ],
-                "Metric",
-                [PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::A4],
-            ),
+            PageUnitSystemV1::Metric => ("Metric", METRIC_PAPER_SIZES, "US Customary System", US_PAPER_SIZES),
+            PageUnitSystemV1::UsCustomary => ("US Customary System", US_PAPER_SIZES, "Metric", METRIC_PAPER_SIZES),
         };
 
     entries.push((
@@ -863,7 +871,7 @@ fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String
     ));
     entries.extend(first_group_sizes.into_iter().map(|size| {
         let id = page_size_combo_id(&size);
-        (id, format!("  {}", paper_size_display_label(size)))
+        (id, format!("  {}", paper_size_display_label(size.clone())))
     }));
     entries.push((
         format!(
@@ -874,7 +882,7 @@ fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String
     ));
     entries.extend(second_group_sizes.into_iter().map(|size| {
         let id = page_size_combo_id(&size);
-        (id, format!("  {}", paper_size_display_label(size)))
+        (id, format!("  {}", paper_size_display_label(size.clone())))
     }));
 
     entries
@@ -899,8 +907,16 @@ mod tests {
         let entries = page_size_combo_entries(PageUnitSystemV1::UsCustomary);
         assert_eq!(entries.first().map(|(id, _)| id.as_str()), Some("custom"));
         assert_eq!(entries[1].0.as_str(), "header:us-customary-system");
-        assert_eq!(entries[2].0.as_str(), "paper:letter");
-        assert_eq!(entries[5].0.as_str(), "header:metric");
+        // Each group runs from the smallest size to the largest.
+        let ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            &ids[2..8],
+            ["paper:statement", "paper:executive", "paper:letter", "paper:legal", "paper:tabloid", "header:metric"]
+        );
+        assert_eq!(
+            &ids[8..],
+            ["paper:a6", "paper:a5", "paper:b5", "paper:a4", "paper:b4", "paper:a3"]
+        );
     }
 
     /// Confirms that unit conversion helpers preserve the physical size across systems.

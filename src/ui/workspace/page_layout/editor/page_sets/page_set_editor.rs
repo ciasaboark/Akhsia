@@ -39,12 +39,27 @@ pub(crate) fn show_page_set_list(
         is_dirty: None,
     });
     clear_box_children(breadcrumb);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    breadcrumb.append(&spacer);
+    // The toolbar: the view's title, a divider, then its actions. The buttons are text only, as
+    // GNOME recommends for buttons outside a header bar.
+    let title = gtk::Label::new(Some("Page Sets"));
+    title.add_css_class("heading");
+    title.set_xalign(0.0);
+    breadcrumb.append(&title);
+    let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+    divider.set_margin_start(12);
+    divider.set_margin_end(12);
+    divider.set_margin_top(4);
+    divider.set_margin_bottom(4);
+    breadcrumb.append(&divider);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let add_button = gtk::Button::with_label("Add Page Set");
     add_button.connect_clicked(move |_| on_add_page_set());
-    breadcrumb.append(&add_button);
+    actions.append(&add_button);
+    // Placeholder until templates can be managed; it does nothing yet.
+    let templates_button = gtk::Button::with_label("Manage Templates");
+    templates_button.set_tooltip_text(Some("Managing templates is not available yet"));
+    actions.append(&templates_button);
+    breadcrumb.append(&actions);
 
     let content = build_page_set_browser(page_sets, report_id, &report_title, input_sender, on_edit, on_open, on_emptied);
     content.set_hexpand(true);

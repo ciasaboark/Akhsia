@@ -94,16 +94,21 @@ fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &g
 }
 
 /// Sizes offered per unit system, ending with Custom.
-const US_SIZES: [(&str, Option<PaperSizeV1>); 4] = [
+const US_SIZES: &[(&str, Option<PaperSizeV1>)] = &[
+    ("Statement (5.5 x 8.5 in)", Some(PaperSizeV1::Statement)),
+    ("Executive (7.25 x 10.5 in)", Some(PaperSizeV1::Executive)),
     ("Letter (8.5 x 11 in)", Some(PaperSizeV1::Letter)),
     ("Legal (8.5 x 14 in)", Some(PaperSizeV1::Legal)),
-    ("Tabloid (11 x 17 in)", Some(PaperSizeV1::Tabloid)),
+    ("Tabloid / Ledger (11 x 17 in)", Some(PaperSizeV1::Tabloid)),
     ("Custom", None),
 ];
-const METRIC_SIZES: [(&str, Option<PaperSizeV1>); 4] = [
+const METRIC_SIZES: &[(&str, Option<PaperSizeV1>)] = &[
     ("A6 (105 x 148 mm)", Some(PaperSizeV1::A6)),
     ("A5 (148 x 210 mm)", Some(PaperSizeV1::A5)),
+    ("B5 (176 x 250 mm)", Some(PaperSizeV1::B5)),
     ("A4 (210 x 297 mm)", Some(PaperSizeV1::A4)),
+    ("B4 (250 x 353 mm)", Some(PaperSizeV1::B4)),
+    ("A3 (297 x 420 mm)", Some(PaperSizeV1::A3)),
     ("Custom", None),
 ];
 
@@ -304,11 +309,11 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
             if units_changed {
                 // Keep the current size when the new units offer it; Custom works in both.
                 // Only a size that does not exist in the new units falls back to the default.
-                let old_sizes = if metric { &US_SIZES } else { &METRIC_SIZES };
+                let old_sizes = if metric { US_SIZES } else { METRIC_SIZES };
                 let previous = old_sizes
                     .get(size_drop.selected() as usize)
                     .map(|(_, paper)| paper.clone());
-                let new_sizes = if metric { &METRIC_SIZES } else { &US_SIZES };
+                let new_sizes = if metric { METRIC_SIZES } else { US_SIZES };
                 let keep = previous.and_then(|paper| new_sizes.iter().position(|(_, candidate)| *candidate == paper));
                 while size_model.n_items() > 0 {
                     size_model.remove(0);
@@ -332,7 +337,7 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
                 unit_label_w.set_text(unit);
                 unit_label_h.set_text(unit);
             }
-            let sizes = if metric { &METRIC_SIZES } else { &US_SIZES };
+            let sizes = if metric { METRIC_SIZES } else { US_SIZES };
             let custom = sizes
                 .get(size_drop.selected() as usize)
                 .is_some_and(|(_, paper)| paper.is_none());
@@ -358,7 +363,7 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
             Selection::None => false,
             Selection::Template(_) => true,
             Selection::Blank => {
-                let sizes = if units_drop.selected() == 1 { &METRIC_SIZES } else { &US_SIZES };
+                let sizes = if units_drop.selected() == 1 { METRIC_SIZES } else { US_SIZES };
                 let custom = sizes.get(size_drop.selected() as usize).is_some_and(|(_, paper)| paper.is_none());
                 // A custom size needs a real width and height; blank or zero is not allowed.
                 let positive = |spin: &gtk::SpinButton| spin.text().trim().parse::<f64>().is_ok_and(|value| value > 0.0);
@@ -414,7 +419,7 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
             return;
         }
         let metric = units_drop.selected() == 1;
-        let sizes = if metric { &METRIC_SIZES } else { &US_SIZES };
+        let sizes = if metric { METRIC_SIZES } else { US_SIZES };
         let paper = sizes
             .get(size_drop.selected() as usize)
             .and_then(|(_, paper)| paper.clone());

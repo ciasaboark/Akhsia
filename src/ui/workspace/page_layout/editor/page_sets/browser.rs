@@ -54,12 +54,6 @@ pub(crate) fn build(
     browser.set_margin_bottom(12);
     browser.set_margin_start(12);
 
-    let title = gtk::Label::new(Some("Page Sets"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    title.set_margin_bottom(12);
-    browser.append(&title);
-
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);

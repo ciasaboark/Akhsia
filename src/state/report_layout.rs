@@ -855,6 +855,16 @@ pub(crate) enum PaperSizeV1 {
     A5,
     /// ISO A6, 105 by 148 millimeters.
     A6,
+    /// ISO A3, 297 by 420 millimeters.
+    A3,
+    /// ISO B4, 250 by 353 millimeters.
+    B4,
+    /// ISO B5, 176 by 250 millimeters.
+    B5,
+    /// US Executive, 7.25 by 10.5 inches.
+    Executive,
+    /// US Statement, 5.5 by 8.5 inches.
+    Statement,
     /// Explicit custom paper size.
     Custom {
         /// Custom paper width.
@@ -874,10 +884,13 @@ impl PaperSizeV1 {
     /// Returns the page-size family used to group options in the editor.
     pub(crate) fn unit_system(&self) -> PageUnitSystemV1 {
         match self {
-            Self::A4 | Self::A5 | Self::A6 => PageUnitSystemV1::Metric,
-            Self::Letter | Self::Legal | Self::Tabloid | Self::Custom { .. } => {
-                PageUnitSystemV1::UsCustomary
-            }
+            Self::A3 | Self::A4 | Self::A5 | Self::A6 | Self::B4 | Self::B5 => PageUnitSystemV1::Metric,
+            Self::Letter
+            | Self::Legal
+            | Self::Tabloid
+            | Self::Executive
+            | Self::Statement
+            | Self::Custom { .. } => PageUnitSystemV1::UsCustomary,
         }
     }
 
@@ -887,6 +900,11 @@ impl PaperSizeV1 {
             Self::Letter => "Letter".to_string(),
             Self::Legal => "Legal".to_string(),
             Self::Tabloid => "Tabloid".to_string(),
+            Self::Executive => "Executive".to_string(),
+            Self::Statement => "Statement".to_string(),
+            Self::A3 => "A3".to_string(),
+            Self::B4 => "B4".to_string(),
+            Self::B5 => "B5".to_string(),
             Self::A4 => "A4".to_string(),
             Self::A5 => "A5".to_string(),
             Self::A6 => "A6".to_string(),
@@ -904,6 +922,11 @@ impl PaperSizeV1 {
             Self::Letter => Some((612.0, 792.0)),
             Self::Legal => Some((612.0, 1008.0)),
             Self::Tabloid => Some((792.0, 1224.0)),
+            Self::Executive => Some((522.0, 756.0)),
+            Self::Statement => Some((396.0, 612.0)),
+            Self::A3 => Some((841.8897637795277, 1190.5511811023623)),
+            Self::B4 => Some((708.6614173228347, 1000.6299212598426)),
+            Self::B5 => Some((498.89763779527556, 708.6614173228347)),
             Self::A4 => Some((595.2755905511812, 841.8897637795277)),
             Self::A5 => Some((419.52755905511816, 595.2755905511812)),
             Self::A6 => Some((297.6377952755906, 419.52755905511816)),
@@ -2249,6 +2272,31 @@ mod tests {
         assert_eq!(render(&roman), "v of xx", "roman numerals count pages one by one");
         let plain = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::PlainNumbers).with_total_pages(true);
         assert_eq!(render(&plain), "5 of 20");
+    }
+
+    #[test]
+    fn the_newer_paper_sizes_have_the_right_dimensions_units_and_stored_names() {
+        use super::{PageUnitSystemV1, PaperSizeV1};
+        let mm = |points: f64| points / 72.0 * 25.4;
+        let check = |size: PaperSizeV1, width_mm: f64, height_mm: f64| {
+            let (width, height) = size.points().unwrap();
+            assert!((mm(width) - width_mm).abs() < 0.01 && (mm(height) - height_mm).abs() < 0.01, "{size:?}");
+        };
+        check(PaperSizeV1::A3, 297.0, 420.0);
+        check(PaperSizeV1::B4, 250.0, 353.0);
+        check(PaperSizeV1::B5, 176.0, 250.0);
+        assert_eq!(PaperSizeV1::Executive.points(), Some((522.0, 756.0)));
+        assert_eq!(PaperSizeV1::Statement.points(), Some((396.0, 612.0)));
+        for size in [PaperSizeV1::A3, PaperSizeV1::B4, PaperSizeV1::B5] {
+            assert_eq!(size.unit_system(), PageUnitSystemV1::Metric);
+        }
+        for size in [PaperSizeV1::Executive, PaperSizeV1::Statement] {
+            assert_eq!(size.unit_system(), PageUnitSystemV1::UsCustomary);
+        }
+        // Stored under their lower-case names, and read back.
+        let stored = serde_json::to_string(&PaperSizeV1::Statement).unwrap();
+        assert_eq!(stored, r#"{"kind":"statement"}"#);
+        assert_eq!(serde_json::from_str::<PaperSizeV1>(r#"{"kind":"b4"}"#).unwrap(), PaperSizeV1::B4);
     }
 
     /// The stored key of sheet numbering stays `decimal`, so older files keep their numbering.
