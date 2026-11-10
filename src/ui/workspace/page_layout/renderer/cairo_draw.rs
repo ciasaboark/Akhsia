@@ -1013,13 +1013,41 @@ pub(crate) fn render_page_rect(
     plan: &PageRenderPlanV1,
     page_index: usize,
     scale: f64,
-    (x, y, width, height): (i32, i32, i32, i32),
+    rect: (i32, i32, i32, i32),
+) -> Result<PageBitmapV1, String> {
+    render_page_rect_in_mode(plan, page_index, scale, rect, super::image_processing::bitmap_mode())
+}
+
+/// Rasterizes one page as a small overview picture `width_px` wide, without applying image
+/// rendering methods, which nobody can see at that size.
+pub(crate) fn render_page_thumbnail(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    width_px: f64,
 ) -> Result<PageBitmapV1, String> {
     let page = plan
         .pages
         .get(page_index)
         .ok_or_else(|| format!("page index {page_index} is out of range"))?;
-    let _mode = super::image_processing::enter_mode(super::image_processing::bitmap_mode());
+    let (page_width, page_height) = page_size_points(&page.page_setup);
+    let scale = width_px / page_width;
+    let width = width_px.round().max(1.0) as i32;
+    let height = (page_height * scale).round().max(1.0) as i32;
+    render_page_rect_in_mode(plan, page_index, scale, (0, 0, width, height), super::image_processing::ImageRenderMode::Thumbnail)
+}
+
+fn render_page_rect_in_mode(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    scale: f64,
+    (x, y, width, height): (i32, i32, i32, i32),
+    mode: super::image_processing::ImageRenderMode,
+) -> Result<PageBitmapV1, String> {
+    let page = plan
+        .pages
+        .get(page_index)
+        .ok_or_else(|| format!("page index {page_index} is out of range"))?;
+    let _mode = super::image_processing::enter_mode(mode);
     let _ = super::image_processing::take_deferred_flag();
     let (width, height) = (width.max(1), height.max(1));
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)

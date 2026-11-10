@@ -19,6 +19,8 @@ pub(crate) enum ImageRenderMode {
     Preview,
     /// Windows the user is looking at: screen resolution, processed in the background.
     Interactive,
+    /// Tiny overview pictures: images are drawn as they are, with no rendering method applied.
+    Thumbnail,
 }
 
 thread_local! {
@@ -251,10 +253,14 @@ pub(crate) struct ProcessedImageRequest<'a> {
 /// Returns the processed image covering the whole frame, or `None` while it is still being made.
 pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo::ImageSurface> {
     let frame = request.frame;
-    if frame.render.method == ImageRenderMethodV1::Normal || request.width <= 0.0 || request.height <= 0.0 {
+    let mode = current_mode();
+    if frame.render.method == ImageRenderMethodV1::Normal
+        || request.width <= 0.0
+        || request.height <= 0.0
+        || mode == ImageRenderMode::Thumbnail
+    {
         return None;
     }
-    let mode = current_mode();
     let chosen_dpi = f64::from(frame.render.dpi.clamp(72, 1200));
     let mut dpi = match mode {
         ImageRenderMode::Print => chosen_dpi,

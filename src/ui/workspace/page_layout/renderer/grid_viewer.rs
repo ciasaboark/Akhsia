@@ -17,7 +17,7 @@ use relm4::gtk::prelude::*;
 use crate::state::PageLayoutV1;
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::{
-    PageBitmapV1, render_page_bitmap, render_page_rect,
+    PageBitmapV1, render_page_bitmap, render_page_rect, render_page_thumbnail,
 };
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns;
@@ -27,6 +27,12 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1,
 const GRID_MARGIN_PX: f64 = 72.0;
 /// Memory the rendered page bitmaps and thumbnails may use before old ones are dropped.
 const CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
+
+/// Widths, in pixels, that minimap thumbnails are rendered at. Each thumbnail uses the smallest
+/// one that is wide enough, so a change of zoom reuses the thumbnails already made.
+const THUMBNAIL_WIDTHS_PX: [u32; 6] = [48, 64, 96, 128, 192, 256];
+/// Most thumbnails kept; the least recently drawn ones go first when there are more.
+const THUMBNAIL_LIMIT: usize = 3000;
 
 /// Space between neighboring pages.
 const PAGE_GAP_PX: f64 = 28.0;
@@ -126,6 +132,12 @@ struct Detail {
     incomplete: bool,
 }
 
+/// A minimap thumbnail and the minimap paint that last used it.
+struct Thumbnail {
+    surface: cairo::ImageSurface,
+    last_used: u64,
+}
+
 /// A queued render of part of a big page.
 #[derive(Clone, PartialEq)]
 struct DetailJob {
@@ -161,17 +173,44 @@ struct ViewerState {
     single: bool,
     /// Pages drawn by the last canvas paint; these are kept when the cache is trimmed.
     visible: HashSet<usize>,
-    /// Pages whose thumbnails the last minimap paint used; these are kept when the cache is trimmed.
-    minimap_visible: HashSet<usize>,
+    /// Minimap thumbnails, kept apart from the page bitmaps so the two never push each other out.
+    thumbnails: HashMap<(usize, u32), Thumbnail>,
+    pending_thumbnails: Vec<(usize, u32)>,
+    /// Counts minimap paints; a thumbnail remembers the paint that last used it.
+    thumbnail_clock: u64,
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
 ///
-/// Pages shown in the main view or as minimap thumbnails are never dropped. Dropping them would
-/// blank them, and drawing them again asks for the same renders, which refills the cache.
+/// Pages shown in the main view are never dropped. Dropping them would blank them, and drawing
+/// them again asks for the same renders, which refills the cache.
 fn trim_cache(state: &mut ViewerState) {
-    let keep: HashSet<usize> = state.visible.union(&state.minimap_visible).copied().collect();
+    let keep = state.visible.clone();
     trim_surfaces(&mut state.cache, &mut state.incomplete, &keep, CACHE_BYTE_BUDGET);
+}
+
+/// Drops the thumbnails that were used longest ago once there are too many; ones the latest
+/// minimap paint used are always kept.
+fn trim_thumbnails(state: &mut ViewerState) {
+    let clock = state.thumbnail_clock;
+    trim_thumbnail_map(&mut state.thumbnails, clock, THUMBNAIL_LIMIT);
+}
+
+fn trim_thumbnail_map(thumbnails: &mut HashMap<(usize, u32), Thumbnail>, clock: u64, limit: usize) {
+    if thumbnails.len() <= limit {
+        return;
+    }
+    let mut old: Vec<((usize, u32), u64)> = thumbnails
+        .iter()
+        .filter(|(_, thumbnail)| thumbnail.last_used != clock)
+        .map(|(key, thumbnail)| (*key, thumbnail.last_used))
+        .collect();
+    old.sort_by_key(|(_, used)| *used);
+    // Go a little under the limit, so the next thumbnail does not trim again.
+    let excess = thumbnails.len() - limit * 9 / 10;
+    for (key, _) in old.into_iter().take(excess) {
+        thumbnails.remove(&key);
+    }
 }
 
 /// Drops surfaces of pages outside `keep`, largest first, until they fit the byte budget.
@@ -478,10 +517,60 @@ impl Viewer {
         true
     }
 
+    /// Queues the render of one minimap thumbnail.
+    fn request_thumbnail(self: &Rc<Self>, page_index: usize, width_px: u32) {
+        {
+            let mut state = self.state.borrow_mut();
+            let key = (page_index, width_px);
+            if state.thumbnails.contains_key(&key) || state.pending_thumbnails.contains(&key) {
+                return;
+            }
+            state.pending_thumbnails.push(key);
+            if state.render_scheduled {
+                return;
+            }
+            state.render_scheduled = true;
+        }
+        let viewer = self.clone();
+        glib::idle_add_local_once(move || viewer.render_next());
+    }
+
+    /// Renders one queued minimap thumbnail; returns true when one was handled.
+    fn render_next_thumbnail(self: &Rc<Self>) -> bool {
+        let (key, plan, generation) = {
+            let mut state = self.state.borrow_mut();
+            if state.pending_thumbnails.is_empty() {
+                return false;
+            }
+            let key = state.pending_thumbnails.remove(0);
+            let plan = state.active.as_ref().map(|active| active.plan.clone());
+            (key, plan, state.generation)
+        };
+        let Some(plan) = plan else { return true };
+        if let Ok(bitmap) = render_page_thumbnail(&plan, key.0, f64::from(key.1))
+            && let Some(surface) = bitmap_surface(bitmap)
+        {
+            let mut state = self.state.borrow_mut();
+            if state.generation == generation {
+                let last_used = state.thumbnail_clock;
+                state.thumbnails.insert(key, Thumbnail { surface, last_used });
+                trim_thumbnails(&mut state);
+            }
+        }
+        self.minimap.queue_draw();
+        true
+    }
+
     /// Renders one queued page, then schedules the next one.
     fn render_next(self: &Rc<Self>) {
         // Parts of big pages are in view, so they come before whole pages.
         if self.render_next_detail() {
+            let viewer = self.clone();
+            glib::idle_add_local_once(move || viewer.render_next());
+            return;
+        }
+        // Whole pages the main view needs come first, then minimap thumbnails.
+        if self.state.borrow().pending.is_empty() && self.render_next_thumbnail() {
             let viewer = self.clone();
             glib::idle_add_local_once(move || viewer.render_next());
             return;
@@ -715,6 +804,8 @@ impl Viewer {
             state.detail.clear();
             state.pending_detail.clear();
             state.incomplete.clear();
+            state.thumbnails.clear();
+            state.pending_thumbnails.clear();
             state.generation += 1;
             state.focused = (0, 0);
             state.fitted = false;
@@ -1091,8 +1182,14 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
     };
     let _ = zoom;
     let g = geometry;
-    let scale_factor = f64::from(viewer.minimap.scale_factor().max(1));
-    let thumb_width_px = (((g.cell_w * scale_factor) / 8.0).ceil() * 8.0).max(8.0) as u32;
+    // Thumbnails are small and need not be sharp: the smallest standard width that covers the cell.
+    let thumb_width_px = THUMBNAIL_WIDTHS_PX
+        .iter()
+        .copied()
+        .find(|width| f64::from(*width) >= g.cell_w)
+        .unwrap_or(THUMBNAIL_WIDTHS_PX[THUMBNAIL_WIDTHS_PX.len() - 1]);
+    viewer.state.borrow_mut().thumbnail_clock += 1;
+    let clock = viewer.state.borrow().thumbnail_clock;
     let v = viewer.minimap_scroller.vadjustment();
     let row_pitch = (g.cell_h + g.gap).max(0.5);
     let first_row = (((v.value() - MINIMAP_PAD_PX) / row_pitch).floor().max(0.0) as usize)
@@ -1101,20 +1198,24 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
         .floor()
         .max(0.0) as usize)
         .min(rows.saturating_sub(1));
-    let mut thumbnail_pages = HashSet::new();
     for row in first_row..=last_row {
         for col in 0..cols {
             let page_index = row * cols + col;
             if page_index >= count {
                 continue;
             }
-            thumbnail_pages.insert(page_index);
             let x = MINIMAP_PAD_PX + col as f64 * (g.cell_w + g.gap);
             let y = MINIMAP_PAD_PX + row as f64 * row_pitch;
             cr.set_source_rgb(1.0, 1.0, 1.0);
             cr.rectangle(x, y, g.cell_w, g.cell_h);
             let _ = cr.fill();
-            let surface = viewer.state.borrow().cache.get(&(page_index, thumb_width_px)).cloned();
+            let surface = {
+                let mut state = viewer.state.borrow_mut();
+                state.thumbnails.get_mut(&(page_index, thumb_width_px)).map(|thumbnail| {
+                    thumbnail.last_used = clock;
+                    thumbnail.surface.clone()
+                })
+            };
             match surface {
                 Some(surface) => {
                     let _ = cr.save();
@@ -1127,7 +1228,7 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
                     let _ = cr.paint();
                     let _ = cr.restore();
                 }
-                None => viewer.request_render(page_index, thumb_width_px, false),
+                None => viewer.request_thumbnail(page_index, thumb_width_px),
             }
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.3);
             cr.set_line_width(0.5);
@@ -1140,7 +1241,6 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
             }
         }
     }
-    viewer.state.borrow_mut().minimap_visible = thumbnail_pages;
     if single {
         return;
     }
@@ -1426,7 +1526,9 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
-            minimap_visible: HashSet::new(),
+            thumbnails: HashMap::new(),
+            pending_thumbnails: Vec::new(),
+            thumbnail_clock: 0,
         }),
         config,
         scroller: scroller.clone(),
@@ -1758,5 +1860,19 @@ mod cache_tests {
         let keep: HashSet<usize> = (0..50).collect();
         trim_surfaces(&mut cache, &mut HashSet::new(), &keep, 1);
         assert_eq!(cache.len(), 50);
+    }
+
+    #[test]
+    fn thumbnails_used_longest_ago_go_first_and_current_ones_stay() {
+        let mut thumbnails = HashMap::new();
+        for page in 0..20usize {
+            // Pages 0..10 were used by paint 1, pages 10..15 by paint 2, pages 15..20 by paint 3.
+            let last_used = if page < 10 { 1 } else if page < 15 { 2 } else { 3 };
+            thumbnails.insert((page, 64), Thumbnail { surface: surface(4, 4), last_used });
+        }
+        trim_thumbnail_map(&mut thumbnails, 3, 10);
+        assert!(thumbnails.len() <= 10);
+        assert!((15..20).all(|page| thumbnails.contains_key(&(page, 64))), "the latest paint's thumbnails stay");
+        assert!((0..10).all(|page| !thumbnails.contains_key(&(page, 64))), "the oldest are dropped first");
     }
 }
