@@ -214,6 +214,24 @@ type LockContext = (
     gtk::DrawingArea,
 );
 
+/// Widget name of the breadcrumb a sub-component inspector shows; the panel header adopts it.
+pub(crate) const BREADCRUMB_NAME: &str = "inspector-breadcrumb";
+
+/// Returns the first descendant with the given widget name.
+fn find_by_name(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_by_name(&current, name) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
 /// Returns the first label with the `heading` style inside a widget.
 fn find_heading_label(widget: &gtk::Widget) -> Option<gtk::Label> {
     if let Some(label) = widget.downcast_ref::<gtk::Label>()
@@ -238,23 +256,42 @@ fn find_heading_label(widget: &gtk::Widget) -> Option<gtk::Label> {
 fn add_lock_header(host: &gtk::Box, context: LockContext) {
     let (object_id, page_id, locked, objects, history, history_changed, objects_changed, canvas) = context;
     let Some(content) = host.first_child() else { return };
-    // Each inspector starts with its own type heading; it moves up into the header.
-    let title = find_heading_label(&content).map(|label| {
-        label.set_visible(false);
-        label.text().to_string()
+    // A sub-component's inspector brings a breadcrumb back to its widget, which takes the
+    // header's place. Otherwise the inspector's own type heading moves up into the header.
+    let breadcrumb = find_by_name(&content, BREADCRUMB_NAME).inspect(|breadcrumb| {
+        if let Some(parent) = breadcrumb.parent().and_then(|parent| parent.downcast::<gtk::Box>().ok()) {
+            parent.remove(breadcrumb);
+        }
     });
+    let title = if breadcrumb.is_some() {
+        None
+    } else {
+        find_heading_label(&content).map(|label| {
+            label.set_visible(false);
+            label.text().to_string()
+        })
+    };
     host.remove(&content);
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header.set_margin_top(14);
     header.set_margin_start(14);
     header.set_margin_end(14);
-    let type_label = gtk::Label::new(Some(title.as_deref().unwrap_or("Widget")));
-    type_label.add_css_class("heading");
-    type_label.set_xalign(0.0);
-    type_label.set_hexpand(true);
-    type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    header.append(&type_label);
+    let is_sub_component = breadcrumb.is_some();
+    match breadcrumb {
+        Some(breadcrumb) => {
+            breadcrumb.set_hexpand(true);
+            header.append(&breadcrumb);
+        }
+        None => {
+            let type_label = gtk::Label::new(Some(title.as_deref().unwrap_or("Widget")));
+            type_label.add_css_class("heading");
+            type_label.set_xalign(0.0);
+            type_label.set_hexpand(true);
+            type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            header.append(&type_label);
+        }
+    }
     let lock = gtk::ToggleButton::new();
     lock.add_css_class("flat");
     lock.set_active(locked);
@@ -268,6 +305,15 @@ fn add_lock_header(host: &gtk::Box, context: LockContext) {
     };
     show_state(&lock, locked);
     content.set_sensitive(!locked);
+    if is_sub_component {
+        // The state shows, but only the whole widget can be locked or unlocked.
+        lock.set_sensitive(false);
+        lock.set_tooltip_text(Some(if locked {
+            "Locked. Select the whole widget to unlock it."
+        } else {
+            "Select the whole widget to lock it."
+        }));
+    }
     {
         let content = content.clone();
         lock.connect_toggled(move |button| {

@@ -232,6 +232,8 @@ pub(crate) fn build_query_table_child_inspector(
     scroller.set_child(Some(&root));
 
     let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // The panel header takes this over, so the way back to the whole widget is always in view.
+    breadcrumb.set_widget_name(crate::ui::workspace::page_layout::editor::inspector::BREADCRUMB_NAME);
     let back = gtk::Button::with_label("Query Table");
     back.add_css_class("link");
     // Returns the inspector to the whole table, e.g. after a column is hidden.
