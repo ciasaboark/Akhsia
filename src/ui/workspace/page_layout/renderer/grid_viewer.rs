@@ -25,6 +25,9 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1,
 
 /// Space around the page grid; the part beyond the gap shows neighboring pages.
 const GRID_MARGIN_PX: f64 = 72.0;
+/// Memory the rendered page bitmaps and thumbnails may use before old ones are dropped.
+const CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
+
 /// Space between neighboring pages.
 const PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.1;
@@ -158,6 +161,45 @@ struct ViewerState {
     single: bool,
     /// Pages drawn by the last canvas paint; these are kept when the cache is trimmed.
     visible: HashSet<usize>,
+    /// Pages whose thumbnails the last minimap paint used; these are kept when the cache is trimmed.
+    minimap_visible: HashSet<usize>,
+}
+
+/// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
+///
+/// Pages shown in the main view or as minimap thumbnails are never dropped. Dropping them would
+/// blank them, and drawing them again asks for the same renders, which refills the cache.
+fn trim_cache(state: &mut ViewerState) {
+    let keep: HashSet<usize> = state.visible.union(&state.minimap_visible).copied().collect();
+    trim_surfaces(&mut state.cache, &mut state.incomplete, &keep, CACHE_BYTE_BUDGET);
+}
+
+/// Drops surfaces of pages outside `keep`, largest first, until they fit the byte budget.
+fn trim_surfaces(
+    cache: &mut HashMap<(usize, u32), cairo::ImageSurface>,
+    incomplete: &mut HashSet<(usize, u32)>,
+    keep: &HashSet<usize>,
+    budget: usize,
+) {
+    let bytes = |surface: &cairo::ImageSurface| surface.width().max(0) as usize * surface.height().max(0) as usize * 4;
+    let mut total: usize = cache.values().map(bytes).sum();
+    if total <= budget {
+        return;
+    }
+    let mut droppable: Vec<((usize, u32), usize)> = cache
+        .iter()
+        .filter(|((page, _), _)| !keep.contains(page))
+        .map(|(key, surface)| (*key, bytes(surface)))
+        .collect();
+    droppable.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+    for (key, size) in droppable {
+        if total <= budget {
+            break;
+        }
+        cache.remove(&key);
+        incomplete.remove(&key);
+        total = total.saturating_sub(size);
+    }
 }
 
 /// Returns the column label (A, B, ... Z, then numbers).
@@ -463,15 +505,8 @@ impl Viewer {
         {
             let mut state = self.state.borrow_mut();
             if state.generation == generation {
-                // Keep the cache bounded so very long reports do not exhaust memory.
-                if state.cache.len() > 200 {
-                    let visible = state.visible.clone();
-                    state.cache.retain(|(index, _), _| visible.contains(index));
-                    if state.cache.len() > 200 {
-                        state.cache.clear();
-                    }
-                }
                 state.cache.insert((page_index, width_px), surface);
+                trim_cache(&mut state);
                 if incomplete {
                     state.incomplete.insert((page_index, width_px));
                 } else {
@@ -1066,12 +1101,14 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
         .floor()
         .max(0.0) as usize)
         .min(rows.saturating_sub(1));
+    let mut thumbnail_pages = HashSet::new();
     for row in first_row..=last_row {
         for col in 0..cols {
             let page_index = row * cols + col;
             if page_index >= count {
                 continue;
             }
+            thumbnail_pages.insert(page_index);
             let x = MINIMAP_PAD_PX + col as f64 * (g.cell_w + g.gap);
             let y = MINIMAP_PAD_PX + row as f64 * row_pitch;
             cr.set_source_rgb(1.0, 1.0, 1.0);
@@ -1103,6 +1140,7 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
             }
         }
     }
+    viewer.state.borrow_mut().minimap_visible = thumbnail_pages;
     if single {
         return;
     }
@@ -1388,6 +1426,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
+            minimap_visible: HashSet::new(),
         }),
         config,
         scroller: scroller.clone(),
@@ -1679,4 +1718,45 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         first_focus.grab_focus();
     });
     root.upcast()
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn surface(width: i32, height: i32) -> cairo::ImageSurface {
+        cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).expect("surface should be created")
+    }
+
+    #[test]
+    fn trimming_keeps_pages_on_screen_and_drops_the_largest_others_first() {
+        let mut cache = HashMap::new();
+        // Page 1 is in the main view, page 2 is a minimap thumbnail, pages 3 and 4 are off screen.
+        cache.insert((1, 1000), surface(100, 100));
+        cache.insert((2, 80), surface(10, 10));
+        cache.insert((3, 80), surface(10, 10));
+        cache.insert((4, 1000), surface(100, 100));
+        let mut incomplete = HashSet::from([(4, 1000)]);
+        let keep = HashSet::from([1, 2]);
+
+        // Room for the two big and two small ones minus the big off-screen one.
+        trim_surfaces(&mut cache, &mut incomplete, &keep, 100 * 100 * 4 + 2 * 10 * 10 * 4);
+
+        assert!(cache.contains_key(&(1, 1000)));
+        assert!(cache.contains_key(&(2, 80)));
+        assert!(cache.contains_key(&(3, 80)), "the small off-screen thumbnail fits and stays");
+        assert!(!cache.contains_key(&(4, 1000)));
+        assert!(!incomplete.contains(&(4, 1000)));
+    }
+
+    #[test]
+    fn trimming_never_drops_pages_on_screen_even_over_budget() {
+        let mut cache = HashMap::new();
+        for page in 0..50 {
+            cache.insert((page, 80), surface(10, 10));
+        }
+        let keep: HashSet<usize> = (0..50).collect();
+        trim_surfaces(&mut cache, &mut HashSet::new(), &keep, 1);
+        assert_eq!(cache.len(), 50);
+    }
 }
