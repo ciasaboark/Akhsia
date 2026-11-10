@@ -160,7 +160,31 @@ struct ResizeDrag {
     start_size: f64,
 }
 
+/// What a rubber-band drag selects.
+#[derive(Clone, Copy, PartialEq)]
+enum BandKind {
+    Cells,
+    Headers,
+    Columns,
+    Rows,
+}
+
+/// A selection being dragged out with the pointer. Points are in content coordinates.
+struct Band {
+    kind: BandKind,
+    anchor: ReportSelection,
+    start: (f64, f64),
+    current: (f64, f64),
+    last: Option<ReportSelection>,
+    moved: bool,
+}
+
+/// How far the pointer must move before a press becomes a rubber band, in pixels.
+const BAND_START_DISTANCE_PX: f64 = 4.0;
+
 struct CanvasState {
+    /// The rubber band being dragged, if any.
+    band: Option<Band>,
     layout: GridLayout,
     selection: Vec<ReportSelection>,
     anchor: Option<ReportSelection>,
@@ -288,6 +312,7 @@ pub(super) fn build(
             layout,
             selection: selected_elements.to_vec(),
             anchor: selected_elements.last().cloned(),
+            band: None,
             freeze_header: freeze_header(),
             pointer: (0.0, 0.0),
             resize: None,
@@ -420,6 +445,16 @@ impl TableCanvas {
             freeze_header: state.freeze_header,
         }
         .draw(cr, view);
+        if let Some(band) = state.band.as_ref().filter(|band| band.moved) {
+            let (x, y) = (band.start.0.min(band.current.0), band.start.1.min(band.current.1));
+            let (width, height) = ((band.start.0 - band.current.0).abs(), (band.start.1 - band.current.1).abs());
+            cr.rectangle(x, y, width, height);
+            cr.set_source_rgba(0.10, 0.65, 1.0, 0.18);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.10, 0.65, 1.0, 0.9);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
     }
 
     // ---- zoom ----
@@ -599,15 +634,30 @@ impl TableCanvas {
         drag.set_button(gtk::gdk::BUTTON_PRIMARY);
         {
             let canvas = self.clone();
-            drag.connect_drag_begin(move |_, x, y| canvas.begin_resize(canvas.hit(x, y)));
+            drag.connect_drag_begin(move |gesture, x, y| {
+                let hit = canvas.hit(x, y);
+                canvas.begin_resize(hit);
+                if canvas.state.borrow().resize.is_none() {
+                    canvas.begin_band(hit, (x, y), gesture.current_event_state());
+                }
+            });
         }
         {
             let canvas = self.clone();
-            drag.connect_drag_update(move |_, dx, dy| canvas.update_resize(dx, dy));
+            drag.connect_drag_update(move |_, dx, dy| {
+                if canvas.state.borrow().resize.is_some() {
+                    canvas.update_resize(dx, dy);
+                } else {
+                    canvas.update_band(dx, dy);
+                }
+            });
         }
         {
             let canvas = self.clone();
-            drag.connect_drag_end(move |_, _, _| canvas.finish_resize());
+            drag.connect_drag_end(move |_, _, _| {
+                canvas.finish_resize();
+                canvas.finish_band();
+            });
         }
         self.spacer.add_controller(drag);
     }
@@ -702,6 +752,71 @@ impl TableCanvas {
             state.anchor = Some(target);
         }
         next
+    }
+
+    // ---- rubber band ----
+
+    /// Starts dragging out a selection from a press on a cell, header, column strip or row selector.
+    fn begin_band(&self, hit: GridHit, start: (f64, f64), modifiers: gtk::gdk::ModifierType) {
+        let held = gtk::gdk::ModifierType::SHIFT_MASK | gtk::gdk::ModifierType::CONTROL_MASK;
+        if modifiers.intersects(held) {
+            return;
+        }
+        let (kind, anchor) = match hit {
+            GridHit::DataCell { row, column } => (BandKind::Cells, ReportSelection::DataCell { row, column }),
+            GridHit::HeaderCell(column) => (BandKind::Headers, ReportSelection::HeaderCell { row: 0, column }),
+            GridHit::ColumnStrip(column) => (BandKind::Columns, ReportSelection::Column { column }),
+            GridHit::RowSelector(row) => (BandKind::Rows, ReportSelection::Row { row }),
+            _ => return,
+        };
+        self.state.borrow_mut().band = Some(Band { kind, anchor, start, current: start, last: None, moved: false });
+    }
+
+    fn update_band(&self, dx: f64, dy: f64) {
+        let mut state = self.state.borrow_mut();
+        let Some(band) = state.band.as_ref() else { return };
+        let current = (band.start.0 + dx, band.start.1 + dy);
+        let moved = band.moved || dx.hypot(dy) >= BAND_START_DISTANCE_PX;
+        if !moved {
+            return;
+        }
+        let layout = &state.layout;
+        // The pointer may leave the grid; the nearest cell stands in for it.
+        let column = layout
+            .column_at(current.0.clamp(layout.selector_width(), (layout.content_width() - 0.001).max(layout.selector_width())))
+            .unwrap_or(0);
+        let row = layout
+            .row_at(current.1.clamp(layout.header_height(), (layout.content_height() - 0.001).max(layout.header_height())))
+            .unwrap_or(0);
+        let target = match band.kind {
+            BandKind::Cells => ReportSelection::DataCell { row, column },
+            BandKind::Headers => ReportSelection::HeaderCell { row: 0, column },
+            BandKind::Columns => ReportSelection::Column { column },
+            BandKind::Rows => ReportSelection::Row { row },
+        };
+        let anchor = band.anchor.clone();
+        let changed = band.last.as_ref() != Some(&target);
+        if let Some(band) = state.band.as_mut() {
+            band.current = current;
+            band.moved = true;
+            band.last = Some(target.clone());
+        }
+        if changed {
+            state.selection = apply_table_selection(&[], Some(&anchor), target, TableSelectionMode::Extend);
+            state.anchor = Some(anchor);
+        }
+        drop(state);
+        self.paint.queue_draw();
+    }
+
+    fn finish_band(&self) {
+        let Some(band) = self.state.borrow_mut().band.take() else { return };
+        self.paint.queue_draw();
+        if band.moved {
+            let selection = self.state.borrow().selection.clone();
+            self.announce_selection(&selection);
+            self.input_sender.emit(WorkspaceInput::SelectReportElements(selection));
+        }
     }
 
     // ---- resizing ----
