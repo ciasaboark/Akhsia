@@ -1691,7 +1691,8 @@ impl SimpleComponent for AppModel {
             }
             AppInput::ClearReportSelection => {
                 if self.state.has_report_selection() {
-                    self.state.selected_report_elements.clear();
+                    // The query tab's own copy is what the rebuilt view reads.
+                    self.apply_active_report_selection(Vec::new());
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
                     self.sync_accelerators();
@@ -1699,8 +1700,8 @@ impl SimpleComponent for AppModel {
             }
             AppInput::SelectAllReportData => {
                 if self.active_table_data_can_select_all() {
-                    self.state.selected_report_elements =
-                        vec![next_select_all_target(&self.state.selected_report_elements)];
+                    let selection = vec![next_select_all_target(&self.state.selected_report_elements)];
+                    self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
                     self.sync_accelerators();

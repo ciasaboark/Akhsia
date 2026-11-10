@@ -228,6 +228,13 @@ pub(super) fn build(
     }
     canvas.install_pointer_input();
     canvas.install_keyboard_input();
+    // The table takes the keyboard when it appears, so copy and the zoom keys work at once.
+    spacer.connect_map(|spacer| {
+        let spacer = spacer.clone();
+        glib::idle_add_local_once(move || {
+            let _ = spacer.grab_focus();
+        });
+    });
 
     let overlay = gtk::Overlay::new();
     overlay.set_hexpand(true);
@@ -288,6 +295,9 @@ impl TableCanvas {
             cr.set_font_options(&options);
         }
         let view = self.view_rect();
+        // Nothing is drawn under the scrollbars.
+        cr.rectangle(0.0, 0.0, view.2 - view.0, view.3 - view.1);
+        cr.clip();
         cr.translate(-view.0, -view.1);
         GridPainter {
             layout: &state.layout,
