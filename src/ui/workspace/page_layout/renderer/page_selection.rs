@@ -118,12 +118,12 @@ impl PageSelectionPicker {
         SetRow { set, check, entry, message }
     }
 
-    /// Suggests a selection that is valid for the set.
+    /// Suggests a selection that is valid for the set; pages are numbered from 1 within each set.
     fn example_for(set: &PageSetPages) -> String {
         match set.rows() {
-            0 | 1 => set.first_row.to_string(),
-            2 => format!("{}, {}", set.first_row, set.last_row()),
-            _ => format!("{}, {}-{}", set.first_row, set.first_row + 1, set.last_row()),
+            0 | 1 => "1".to_string(),
+            2 => "1, 2".to_string(),
+            rows => format!("1, 2-{rows}"),
         }
     }
 
@@ -202,9 +202,9 @@ impl PageSelectionPicker {
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top.append(&row.check);
         let range = gtk::Label::new(Some(&if row.set.rows() == 1 {
-            format!("page {}", row.set.first_row)
+            "1 page".to_string()
         } else {
-            format!("pages {}\u{2013}{}", row.set.first_row, row.set.last_row())
+            format!("{} pages", format_count(row.set.rows()))
         }));
         range.add_css_class("dim-label");
         top.append(&range);
@@ -234,9 +234,12 @@ impl PageSelectionPicker {
         }
     }
 
-    /// Returns the chosen pages of one included set, or the message explaining what is wrong.
+    /// Returns the chosen pages of one included set as zero-based page numbers of the whole
+    /// report, or the message explaining what is wrong. The user numbers a set's pages from 1.
     fn pages_of(row: &SetRow) -> Result<Vec<usize>, String> {
-        parse_page_ranges_within(&row.entry.text(), row.set.first_row, row.set.last_row())
+        let offset = row.set.first_row.saturating_sub(1);
+        parse_page_ranges_within(&row.entry.text(), row.set.rows())
+            .map(|pages| pages.into_iter().map(|page| page + offset).collect())
     }
 
     /// Returns every zero-based page number chosen, or the first problem found.

@@ -46,21 +46,14 @@ pub(crate) fn parse_page_ranges(input: &str, page_count: usize) -> Result<Vec<us
         .collect())
 }
 
-/// Parses the pages chosen inside one page set whose page numbers run from `first` to `last`.
+/// Parses the pages chosen inside one page set of `page_count` pages, numbered from 1 within the set.
 ///
-/// An empty selection means every page of the set. Returns zero-based page indexes.
-pub(crate) fn parse_page_ranges_within(input: &str, first: usize, last: usize) -> Result<Vec<usize>, String> {
+/// An empty selection means every page of the set. Returns zero-based page indexes within the set.
+pub(crate) fn parse_page_ranges_within(input: &str, page_count: usize) -> Result<Vec<usize>, String> {
     if input.trim().is_empty() {
-        return Ok((first.saturating_sub(1)..last).collect());
+        return Ok((0..page_count).collect());
     }
-    let pages = parse_page_ranges(input, last)?;
-    if let Some(before) = pages.iter().find(|page| **page + 1 < first) {
-        return Err(format!(
-            "Page {} is not in this page set (pages {first}-{last}).",
-            before + 1
-        ));
-    }
-    Ok(pages)
+    parse_page_ranges(input, page_count)
 }
 
 /// Parses one one-based page number.
@@ -81,12 +74,14 @@ mod tests {
 
     #[test]
     fn selections_inside_a_page_set_stay_inside_it() {
-        assert_eq!(parse_page_ranges_within("", 4, 6).unwrap(), vec![3, 4, 5]);
-        assert_eq!(parse_page_ranges_within(" ", 4, 6).unwrap(), vec![3, 4, 5]);
-        assert_eq!(parse_page_ranges_within("5, 6", 4, 6).unwrap(), vec![4, 5]);
-        assert!(parse_page_ranges_within("3", 4, 6).unwrap_err().contains("not in this page set"));
-        assert!(parse_page_ranges_within("7", 4, 6).unwrap_err().contains("past the last page"));
-        assert!(parse_page_ranges_within("x", 4, 6).is_err());
+        // A set of three pages is numbered 1 to 3 whatever comes before it in the report.
+        assert_eq!(parse_page_ranges_within("", 3).unwrap(), vec![0, 1, 2]);
+        assert_eq!(parse_page_ranges_within(" ", 3).unwrap(), vec![0, 1, 2]);
+        assert_eq!(parse_page_ranges_within("2, 3", 3).unwrap(), vec![1, 2]);
+        assert_eq!(parse_page_ranges_within("1", 3).unwrap(), vec![0]);
+        assert!(parse_page_ranges_within("4", 3).unwrap_err().contains("past the last page"));
+        assert!(parse_page_ranges_within("0", 3).is_err());
+        assert!(parse_page_ranges_within("x", 3).is_err());
     }
 
     /// Confirms the mixed form from the requirements expands to the right pages.

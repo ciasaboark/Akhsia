@@ -1273,7 +1273,7 @@ pub(crate) enum PageNumberFormatV1 {
 
 impl PageNumberFormatV1 {
     /// Every format, in the order the UI lists them.
-    pub(crate) const ALL: [Self; 4] = [Self::PlainNumbers, Self::RomanLower, Self::RomanUpper, Self::Decimal];
+    pub(crate) const ALL: [Self; 4] = [Self::Decimal, Self::PlainNumbers, Self::RomanUpper, Self::RomanLower];
 
     /// Whether pages are numbered one after another in reading order, with no column letters.
     /// Sheet numbering is the only style that numbers by grid row.
