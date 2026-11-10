@@ -148,6 +148,30 @@ fn draw_arrow_cursor(direction: Direction) -> Option<gtk::gdk::Cursor> {
     Some(gtk::gdk::Cursor::from_texture(&texture, x, y, None))
 }
 
+/// Where a pinch zooms around, in the coordinates of the widget the gesture is on.
+///
+/// Fingers on a touchscreen give a center between them. A touchpad pinch has no touch points and
+/// may report no position or (0, 0), so the pointer is asked for instead.
+pub(crate) fn pinch_anchor(gesture: &gtk::GestureZoom, tracked_pointer: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let center = gesture.bounding_box_center().filter(|(x, y)| x.abs() + y.abs() > 0.5);
+    if gesture.sequences().len() >= 2 && center.is_some() {
+        return center;
+    }
+    let on_widget = gesture.widget().and_then(|widget| pointer_position(&widget));
+    on_widget.or(tracked_pointer).or(center)
+}
+
+/// Asks the pointer device where it is, in a widget's coordinates; `None` when it is elsewhere.
+fn pointer_position(widget: &gtk::Widget) -> Option<(f64, f64)> {
+    let pointer = widget.display().default_seat()?.pointer()?;
+    let (surface, x, y) = pointer.surface_at_position();
+    surface?;
+    let native = widget.native()?;
+    let (offset_x, offset_y) = native.surface_transform();
+    let point = native.compute_point(widget, &gtk::graphene::Point::new((x - offset_x) as f32, (y - offset_y) as f32))?;
+    Some((f64::from(point.x()), f64::from(point.y())))
+}
+
 fn showing_view() -> Option<Rc<TableCanvas>> {
     VIEWS.with(|views| views.borrow().iter().filter_map(Weak::upgrade).find(|view| view.paint.is_mapped()))
 }
@@ -172,8 +196,8 @@ struct ResizeDrag {
 /// What a rubber-band drag selects.
 #[derive(Clone, Copy, PartialEq)]
 enum BandKind {
+    /// Whatever header and data cells the rectangle touches.
     Cells,
-    Headers,
     Columns,
     Rows,
 }
@@ -185,6 +209,9 @@ struct Band {
     start: (f64, f64),
     current: (f64, f64),
     last: Option<ReportSelection>,
+    /// The cells the rectangle covered last time: first and last column and row, and whether it
+    /// touches the header and the body.
+    cells_key: Option<(usize, usize, usize, usize, bool, bool)>,
     moved: bool,
 }
 
@@ -538,13 +565,7 @@ impl TableCanvas {
         {
             let canvas = self.clone();
             pinch.connect_scale_changed(move |gesture, scale| {
-                // Only fingers on a touchscreen give a center between them; a touchpad pinch has
-                // no touch points, so it zooms around the pointer.
-                let anchor = if gesture.sequences().len() >= 2 {
-                    gesture.bounding_box_center()
-                } else {
-                    canvas.pointer_anchor()
-                };
+                let anchor = pinch_anchor(gesture, canvas.pointer_anchor());
                 canvas.set_zoom(start.get() * scale, anchor, true);
             });
         }
@@ -883,12 +904,12 @@ impl TableCanvas {
         }
         let (kind, anchor) = match hit {
             GridHit::DataCell { row, column } => (BandKind::Cells, ReportSelection::DataCell { row, column }),
-            GridHit::HeaderCell(column) => (BandKind::Headers, ReportSelection::HeaderCell { row: 0, column }),
+            GridHit::HeaderCell(column) => (BandKind::Cells, ReportSelection::HeaderCell { row: 0, column }),
             GridHit::ColumnStrip(column) => (BandKind::Columns, ReportSelection::Column { column }),
             GridHit::RowSelector(row) => (BandKind::Rows, ReportSelection::Row { row }),
             _ => return,
         };
-        self.state.borrow_mut().band = Some(Band { kind, anchor, start, current: start, last: None, moved: false });
+        self.state.borrow_mut().band = Some(Band { kind, anchor, start, current: start, last: None, cells_key: None, moved: false });
     }
 
     fn update_band(&self, dx: f64, dy: f64) {
@@ -907,21 +928,57 @@ impl TableCanvas {
         let row = layout
             .row_at(current.1.clamp(layout.header_height(), (layout.content_height() - 0.001).max(layout.header_height())))
             .unwrap_or(0);
-        let target = match band.kind {
-            BandKind::Cells => ReportSelection::DataCell { row, column },
-            BandKind::Headers => ReportSelection::HeaderCell { row: 0, column },
-            BandKind::Columns => ReportSelection::Column { column },
-            BandKind::Rows => ReportSelection::Row { row },
+        let (left, right) = (band.start.0.min(current.0), band.start.0.max(current.0));
+        let (top, bottom) = (band.start.1.min(current.1), band.start.1.max(current.1));
+        let first_column = layout
+            .column_at(left.clamp(layout.selector_width(), (layout.content_width() - 0.001).max(layout.selector_width())))
+            .unwrap_or(0);
+        let last_column = layout
+            .column_at(right.clamp(layout.selector_width(), (layout.content_width() - 0.001).max(layout.selector_width())))
+            .unwrap_or(0);
+        let row_at = |y: f64| {
+            layout
+                .row_at(y.clamp(layout.header_height(), (layout.content_height() - 0.001).max(layout.header_height())))
+                .unwrap_or(0)
         };
-        let anchor = band.anchor.clone();
-        let changed = band.last.as_ref() != Some(&target);
+        let (first_row, last_row) = (row_at(top), row_at(bottom));
+        let (kind, anchor, previous) = (band.kind, band.anchor.clone(), band.last.clone());
+        let touches_header = top < layout.header_height();
+        let touches_body = bottom >= layout.header_height() && layout.row_count() > 0;
+        let key = (first_column, last_column, first_row, last_row, touches_header, touches_body);
+        let (changed, next, last) = match kind {
+            BandKind::Cells => {
+                let changed = band.cells_key != Some(key);
+                let mut cells = Vec::new();
+                if touches_header {
+                    cells.extend((first_column..=last_column).map(|column| ReportSelection::HeaderCell { row: 0, column }));
+                }
+                if touches_body {
+                    for row in first_row..=last_row {
+                        cells.extend((first_column..=last_column).map(|column| ReportSelection::DataCell { row, column }));
+                    }
+                }
+                (changed, cells, None)
+            }
+            BandKind::Columns | BandKind::Rows => {
+                let target = if kind == BandKind::Columns {
+                    ReportSelection::Column { column: last_column }
+                } else {
+                    ReportSelection::Row { row: last_row }
+                };
+                let changed = previous.as_ref() != Some(&target);
+                let next = apply_table_selection(&[], Some(&anchor), target.clone(), TableSelectionMode::Extend);
+                (changed, next, Some(target))
+            }
+        };
         if let Some(band) = state.band.as_mut() {
             band.current = current;
             band.moved = true;
-            band.last = Some(target.clone());
+            band.cells_key = Some(key);
+            band.last = last;
         }
         if changed {
-            state.selection = apply_table_selection(&[], Some(&anchor), target, TableSelectionMode::Extend);
+            state.selection = next;
             state.anchor = Some(anchor);
         }
         drop(state);

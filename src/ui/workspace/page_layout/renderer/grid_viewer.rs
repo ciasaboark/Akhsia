@@ -1745,13 +1745,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             if viewer.state.borrow().single {
                 return;
             }
-            // Only fingers on a touchscreen give a center between them; a touchpad pinch has no
-            // touch points, so it zooms around the pointer.
-            let anchor = if gesture.sequences().len() >= 2 {
-                gesture.bounding_box_center()
-            } else {
-                viewer.state.borrow().pointer
-            };
+            let anchor = crate::ui::workspace::table::pinch_anchor(gesture, viewer.state.borrow().pointer);
             viewer.set_zoom_at(pinch_start_zoom.get() * scale, anchor);
         });
     }

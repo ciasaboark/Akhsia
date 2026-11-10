@@ -15,7 +15,7 @@ mod grid;
 mod minimap;
 mod query_tabs;
 
-pub(crate) use canvas_view::{apply_zoom_percent, copy_selection, freeze_header, set_freeze_header, set_zoom_reporter, zoom_with_wheel};
+pub(crate) use canvas_view::{apply_zoom_percent, copy_selection, pinch_anchor, freeze_header, set_freeze_header, set_zoom_reporter, zoom_with_wheel};
 pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
