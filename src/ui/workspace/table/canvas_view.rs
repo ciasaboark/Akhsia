@@ -403,7 +403,13 @@ impl TableCanvas {
         {
             let canvas = self.clone();
             pinch.connect_scale_changed(move |gesture, scale| {
-                let anchor = gesture.bounding_box_center();
+                // Only fingers on a touchscreen give a center between them; a touchpad pinch has
+                // no touch points, so it zooms around the pointer.
+                let anchor = if gesture.sequences().len() >= 2 {
+                    gesture.bounding_box_center()
+                } else {
+                    canvas.pointer_anchor()
+                };
                 canvas.set_zoom(start.get() * scale, anchor, true);
             });
         }

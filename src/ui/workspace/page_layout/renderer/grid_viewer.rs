@@ -178,6 +178,8 @@ struct ViewerState {
     pending_thumbnails: Vec<(usize, u32)>,
     /// Counts minimap paints; a thumbnail remembers the paint that last used it.
     thumbnail_clock: u64,
+    /// Where the pointer last was over the viewer, in viewport pixels; zooming stays put there.
+    pointer: Option<(f64, f64)>,
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
@@ -687,6 +689,12 @@ impl Viewer {
     /// Changes zoom while keeping the viewport center fixed.
     fn set_zoom(self: &Rc<Self>, zoom: f64) {
         self.set_zoom_at(zoom, None);
+    }
+
+    /// Zooms around the pointer when it is over the viewer, otherwise around the center.
+    fn set_zoom_at_pointer(self: &Rc<Self>, zoom: f64) {
+        let pointer = self.state.borrow().pointer;
+        self.set_zoom_at(zoom, pointer);
     }
 
     /// Changes zoom while keeping the point under `anchor` (in viewport pixels) fixed; the
@@ -1523,6 +1531,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             animation: None,
             fitted: false,
             user_zoomed: false,
+            pointer: None,
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
@@ -1712,7 +1721,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 .contains(gtk::gdk::ModifierType::CONTROL_MASK)
             {
                 let zoom = viewer.state.borrow().zoom * if dy < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
-                viewer.set_zoom(zoom);
+                viewer.set_zoom_at_pointer(zoom);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1736,11 +1745,30 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             if viewer.state.borrow().single {
                 return;
             }
-            let anchor = gesture.bounding_box_center();
+            // Only fingers on a touchscreen give a center between them; a touchpad pinch has no
+            // touch points, so it zooms around the pointer.
+            let anchor = if gesture.sequences().len() >= 2 {
+                gesture.bounding_box_center()
+            } else {
+                viewer.state.borrow().pointer
+            };
             viewer.set_zoom_at(pinch_start_zoom.get() * scale, anchor);
         });
     }
     overlay.add_controller(pinch);
+
+    // Remember the pointer so zooming can stay anchored on it.
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let viewer = viewer.clone();
+        motion.connect_motion(move |_, x, y| viewer.state.borrow_mut().pointer = Some((x, y)));
+    }
+    {
+        let viewer = viewer.clone();
+        motion.connect_leave(move |_| viewer.state.borrow_mut().pointer = None);
+    }
+    overlay.add_controller(motion);
 
     // Minimap: pressing outside the shaded view jumps there once and then does nothing more;
     // pressing inside it drags the view around. Releasing never moves anything.
@@ -1803,7 +1831,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 }
                 if !viewer.state.borrow().single {
                     let zoom = viewer.state.borrow().zoom * if delta_y < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
-                    viewer.set_zoom(zoom);
+                    viewer.set_zoom_at_pointer(zoom);
                 }
                 true
             }));
