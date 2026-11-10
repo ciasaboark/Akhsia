@@ -467,12 +467,13 @@ pub(crate) struct EditorBehaviorState {
 }
 
 impl Default for EditorBehaviorState {
-    /// Creates a new editor behavior state with all optional helpers disabled.
+    /// Creates a new editor behavior state: snapping to the grid and the margins is on, so new
+    /// objects line up by default, and everything else is off.
     fn default() -> Self {
         Self {
-            snap_to_grid: false,
+            snap_to_grid: true,
             snap_to_objects: false,
-            snap_to_margins: false,
+            snap_to_margins: true,
             show_grid_overlay: false,
             show_margins: true,
         }
@@ -1638,6 +1639,17 @@ mod tests {
         );
     }
 
+    /// Confirms a new editor snaps to the grid and the margins, and to nothing else.
+    #[test]
+    fn editor_behavior_snaps_to_grid_and_margins_by_default() {
+        let behavior = EditorBehaviorState::default();
+        assert!(behavior.snap_to_grid);
+        assert!(behavior.snap_to_margins);
+        assert!(!behavior.snap_to_objects);
+        assert!(!behavior.show_grid_overlay);
+        assert!(behavior.show_margins);
+    }
+
     /// Confirms move snapping uses the selected origin point instead of the
     /// widget's top-left corner.
     #[test]
@@ -1649,6 +1661,7 @@ mod tests {
          */
         let behavior = EditorBehaviorState {
             snap_to_grid: true,
+            snap_to_margins: false,
             ..EditorBehaviorState::default()
         };
         let rect = PointRect {
