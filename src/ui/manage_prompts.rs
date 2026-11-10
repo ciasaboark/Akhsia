@@ -76,8 +76,9 @@ pub(crate) fn build_prompt_manager_panel(
     let content = gtk::Paned::new(gtk::Orientation::Horizontal);
     content.set_wide_handle(true);
     content.set_position(450);
+    // The prompt list keeps its width; the prompt details take the difference when the window resizes.
     content.set_resize_start_child(false);
-    content.set_resize_end_child(false);
+    content.set_resize_end_child(true);
     content.set_shrink_start_child(false);
     content.set_shrink_end_child(false);
 
@@ -175,7 +176,7 @@ fn build_prompt_list_panel(
     on_changed: Rc<dyn Fn(Vec<ReportPrompt>)>,
 ) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    panel.set_hexpand(true);
+    panel.set_hexpand(false);
     panel.set_vexpand(true);
 
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);

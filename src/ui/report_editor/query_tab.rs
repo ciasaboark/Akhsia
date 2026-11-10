@@ -58,6 +58,8 @@ pub(crate) struct QueryListBehavior {
 pub(crate) fn build_query_list_panel(query_editor_state: &QueryEditorState) -> QueryListPanel {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
     panel.set_width_request(220);
+    // A fixed width: when the window resizes, the SQL editor takes the difference.
+    panel.set_hexpand(false);
     panel.set_vexpand(true);
     panel.add_css_class("query-list-panel");
 
