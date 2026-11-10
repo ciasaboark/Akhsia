@@ -234,8 +234,10 @@ pub(crate) fn build_query_table_child_inspector(
     let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     // The panel header takes this over, so the way back to the whole widget is always in view.
     breadcrumb.set_widget_name(crate::ui::workspace::page_layout::editor::inspector::BREADCRUMB_NAME);
-    let back = gtk::Button::with_label("Query Table");
-    back.add_css_class("link");
+    // A link label, not a button, so the text lines up with the heading of a whole widget's panel.
+    let back = gtk::Label::new(None);
+    back.set_markup("<a href=\"widget\">Query Table</a>");
+    back.add_css_class("heading");
     // Returns the inspector to the whole table, e.g. after a column is hidden.
     let go_to_table: Rc<dyn Fn()> = {
         let selection_state = selection_state.clone();
@@ -281,13 +283,18 @@ pub(crate) fn build_query_table_child_inspector(
     };
     {
         let go_to_table = go_to_table.clone();
-        back.connect_clicked(move |_| go_to_table());
+        back.connect_activate_link(move |_, _| {
+            go_to_table();
+            gtk::glib::Propagation::Stop
+        });
     }
     breadcrumb.append(&back);
-    breadcrumb.append(&gtk::Label::new(Some(">")));
-    breadcrumb.append(&gtk::Label::new(Some(query_table_child_kind_label(
-        &selected_targets,
-    ))));
+    let separator = gtk::Label::new(Some(">"));
+    separator.add_css_class("heading");
+    breadcrumb.append(&separator);
+    let kind = gtk::Label::new(Some(query_table_child_kind_label(&selected_targets)));
+    kind.add_css_class("heading");
+    breadcrumb.append(&kind);
     root.append(&breadcrumb);
 
     let Some(selection) = query_table_child_selection(&selection_state.borrow(), &object_id) else {
