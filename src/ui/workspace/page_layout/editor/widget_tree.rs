@@ -16,6 +16,8 @@ use crate::ui::workspace::page_layout::editor::selection::{SelectionState, Selec
 pub(crate) enum PageWidgetCreationKindV1 {
     /// Creates a blank literal text frame.
     Text,
+    /// Creates a report title widget.
+    ReportTitle,
     /// Creates a page number widget.
     PageNumber,
     /// Creates a current-date widget.
@@ -35,6 +37,7 @@ impl PageWidgetCreationKindV1 {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Text => "Text",
+            Self::ReportTitle => "Report Title",
             Self::PageNumber => "Page Number",
             Self::CurrentDate => "Current Date",
             Self::Line => "Line",
@@ -48,6 +51,7 @@ impl PageWidgetCreationKindV1 {
     pub(crate) fn icon_name(self) -> &'static str {
         match self {
             Self::Text => "widget-text-symbolic",
+            Self::ReportTitle => "widget-report-title-symbolic",
             Self::PageNumber => "widget-page-number-symbolic",
             Self::CurrentDate => "widget-date-time-symbolic",
             Self::Line => "widget-vertical-divider-symbolic",
@@ -58,9 +62,10 @@ impl PageWidgetCreationKindV1 {
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 7] {
+    pub(crate) fn all() -> [Self; 8] {
         [
             Self::Text,
+            Self::ReportTitle,
             Self::PageNumber,
             Self::CurrentDate,
             Self::Line,
@@ -480,7 +485,7 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
             format!("Text <{}>", truncate_label(value, 18))
         }
         [TextRunV1::GeneratedDate { .. }] => "Text".to_string(),
-        [TextRunV1::ReportTitle] => "Text".to_string(),
+        [TextRunV1::ReportTitle] => "Report Title".to_string(),
         _ if text_frame.page_number_parts().is_some() => "Page Number".to_string(),
         _ => "Text".to_string(),
     }
@@ -920,6 +925,7 @@ mod tests {
             labels,
             vec![
                 "Text",
+                "Report Title",
                 "Page Number",
                 "Current Date",
                 "Line",
@@ -928,9 +934,17 @@ mod tests {
                 "Query Table",
             ]
         );
-        assert!(
-            !labels.contains(&"Report Title"),
-            "Report Title should remain a preset, not a standalone widget choice."
-        );
+    }
+
+    /// Confirms the Report Title widget starts larger and bold, shows only the title, and is
+    /// recognised so its text cannot be edited.
+    #[test]
+    fn the_report_title_widget_is_large_bold_and_not_editable_text() {
+        let frame = TextFrameObjectV1::report_title_widget();
+        assert!(frame.is_report_title());
+        assert_eq!(frame.style.font_size.value, 14.0);
+        assert!(frame.style.bold);
+        assert!(!TextFrameObjectV1::literal("Title".to_string()).is_report_title());
+        assert_eq!(super::text_frame_label(&frame), "Report Title");
     }
 }

@@ -1459,6 +1459,27 @@ impl TextFrameObjectV1 {
         Some((literal(&self.runs[..position]), format, literal(&self.runs[position + 1..])))
     }
 
+    /// Creates the report title widget a user adds to a page: the report's title, larger and bold
+    /// unless the user changes it.
+    pub(crate) fn report_title_widget() -> Self {
+        Self {
+            runs: vec![TextRunV1::ReportTitle],
+            style: TextStyleV1 {
+                font_size: LengthV1::points(14.0),
+                bold: true,
+                ..TextStyleV1::default()
+            },
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Returns whether this frame shows only the report title, whose text the user cannot edit.
+    pub(crate) fn is_report_title(&self) -> bool {
+        matches!(self.runs.as_slice(), [TextRunV1::ReportTitle])
+    }
+
     /// Returns this page number frame with the page set name switched on or off.
     pub(crate) fn with_page_set_name(mut self, include: bool) -> Self {
         self.set_page_set_name(include);

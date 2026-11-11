@@ -138,6 +138,8 @@ pub(crate) fn build_text_frame_inspector(
 
     let title = gtk::Label::new(Some(if text_frame.page_number_parts().is_some() {
         "Page Number"
+    } else if text_frame.is_report_title() {
+        "Report Title"
     } else {
         "Text Frame"
     }));
@@ -193,6 +195,13 @@ pub(crate) fn build_text_frame_inspector(
             format,
             canvas.clone(),
         );
+    } else if text_frame.is_report_title() {
+        // The text is the report's title, which is changed in the report's own settings.
+        let note = gtk::Label::new(Some("Shows the report title. Change it in Edit Report."));
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.add_css_class("dim-label");
+        root.append(&note);
     } else {
         append_literal_text_controls(
             &root,
