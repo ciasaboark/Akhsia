@@ -7,64 +7,26 @@
 //!
 //! The value is an `Option`: `None` means the color is cleared. The row can only be cleared when
 //! it was set up as clearable. It is opaque unless alpha is allowed.
+//!
+//! The swatch is drawn here rather than by GTK's color button, so that its look is ours: a grey
+//! checkerboard behind a color that is not fully opaque, and a red checkerboard with an X for a
+//! cleared color. Clicking it opens a `gtk::ColorDialog`; that call is the one thing to change
+//! when the color picker is replaced.
 
 use std::cell::{Cell, RefCell};
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 
 use relm4::gtk::{self, gdk, glib, pango, prelude::*, subclass::prelude::*};
 
 use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, hex_from_rgba, rgba_from_hex};
 
-/// The side of one square of the checkerboard shown while the color is cleared.
+/// The side of one square of the checkerboards.
 const CHECKER_SIZE: f64 = 6.0;
-/// How far the arms of the X stay from the swatch's edge.
-const CROSS_INSET: f64 = 3.0;
-
-/// Draws the cleared look: a checkerboard (the usual picture of "nothing here") with an X over it.
-fn draw_cleared_mark(cr: &gtk::cairo::Context, width: f64, height: f64) {
-    let radius = 3.0;
-    let _ = cr.save();
-    cr.new_sub_path();
-    cr.arc(width - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
-    cr.arc(width - radius, height - radius, radius, 0.0, std::f64::consts::FRAC_PI_2);
-    cr.arc(radius, height - radius, radius, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-    cr.arc(radius, radius, radius, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
-    cr.close_path();
-    cr.clip();
-
-    // Light and dark red squares, so a cleared color is told apart from a transparent one (grey
-    // squares) by its color as well as by the X. The same in light and dark themes.
-    let columns = (width / CHECKER_SIZE).ceil() as i32;
-    let rows = (height / CHECKER_SIZE).ceil() as i32;
-    for row in 0..rows {
-        for column in 0..columns {
-            let (red, green, blue) = if (row + column) % 2 == 0 {
-                (0.98, 0.76, 0.76)
-            } else {
-                (0.72, 0.20, 0.20)
-            };
-            cr.set_source_rgb(red, green, blue);
-            cr.rectangle(
-                f64::from(column) * CHECKER_SIZE,
-                f64::from(row) * CHECKER_SIZE,
-                CHECKER_SIZE,
-                CHECKER_SIZE,
-            );
-            let _ = cr.fill();
-        }
-    }
-
-    // The X is black, not the theme's text color, so it reads on the red squares in any theme.
-    cr.set_source_rgb(0.0, 0.0, 0.0);
-    cr.set_line_width(1.5);
-    cr.set_line_cap(gtk::cairo::LineCap::Round);
-    cr.move_to(CROSS_INSET, CROSS_INSET);
-    cr.line_to(width - CROSS_INSET, height - CROSS_INSET);
-    cr.move_to(width - CROSS_INSET, CROSS_INSET);
-    cr.line_to(CROSS_INSET, height - CROSS_INSET);
-    let _ = cr.stroke();
-    let _ = cr.restore();
-}
+/// The corner radius of the swatch.
+const SWATCH_RADIUS: f64 = 3.0;
+/// The width of the X on a cleared swatch.
+const CROSS_WIDTH: f64 = 3.0;
 
 /// The sub-title text to show, or `None` when it is empty after trimming.
 fn visible_subtitle(subtitle: &str) -> Option<&str> {
@@ -88,6 +50,97 @@ fn replace_classes(label: &gtk::Label, applied: &RefCell<Vec<String>>, next: &[&
     *applied.borrow_mut() = next.iter().map(|class| (*class).to_owned()).collect();
 }
 
+/// Clips to a rounded rectangle covering the whole swatch.
+fn clip_rounded(cr: &gtk::cairo::Context, width: f64, height: f64) {
+    let r = SWATCH_RADIUS;
+    cr.new_sub_path();
+    cr.arc(width - r, r, r, -FRAC_PI_2, 0.0);
+    cr.arc(width - r, height - r, r, 0.0, FRAC_PI_2);
+    cr.arc(r, height - r, r, FRAC_PI_2, PI);
+    cr.arc(r, r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+    cr.clip();
+}
+
+/// Fills the whole swatch with a checkerboard of two colors, starting at the top left.
+fn draw_checkerboard(
+    cr: &gtk::cairo::Context,
+    width: f64,
+    height: f64,
+    first: (f64, f64, f64),
+    second: (f64, f64, f64),
+) {
+    let columns = (width / CHECKER_SIZE).ceil() as i32;
+    let rows = (height / CHECKER_SIZE).ceil() as i32;
+    for row in 0..rows {
+        for column in 0..columns {
+            let (red, green, blue) = if (row + column) % 2 == 0 { first } else { second };
+            cr.set_source_rgb(red, green, blue);
+            cr.rectangle(
+                f64::from(column) * CHECKER_SIZE,
+                f64::from(row) * CHECKER_SIZE,
+                CHECKER_SIZE,
+                CHECKER_SIZE,
+            );
+            let _ = cr.fill();
+        }
+    }
+}
+
+/// Draws the swatch: the color over a grey checkerboard, or for `None` a red checkerboard with a
+/// black X running from corner to corner.
+fn draw_swatch(cr: &gtk::cairo::Context, width: f64, height: f64, color: Option<&gdk::RGBA>) {
+    let _ = cr.save();
+    clip_rounded(cr, width, height);
+    match color {
+        Some(color) => {
+            // Shown behind every color, so only a color with some transparency shows it through.
+            draw_checkerboard(cr, width, height, (0.80, 0.80, 0.80), (0.55, 0.55, 0.55));
+            cr.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                f64::from(color.alpha()),
+            );
+            cr.rectangle(0.0, 0.0, width, height);
+            let _ = cr.fill();
+        }
+        None => {
+            // Light and dark red, so a cleared color differs from a transparent one by its color
+            // as well as by the X. The same in light and dark themes.
+            draw_checkerboard(cr, width, height, (0.98, 0.76, 0.76), (0.72, 0.20, 0.20));
+            cr.set_source_rgb(0.0, 0.0, 0.0);
+            cr.set_line_width(CROSS_WIDTH);
+            // Square ends run past the corners, where the clip trims them, so the arms reach
+            // every corner. The corners are those of the swatch, so the arms are not at 90°.
+            cr.set_line_cap(gtk::cairo::LineCap::Square);
+            cr.move_to(0.0, 0.0);
+            cr.line_to(width, height);
+            cr.move_to(width, 0.0);
+            cr.line_to(0.0, height);
+            let _ = cr.stroke();
+        }
+    }
+    let _ = cr.restore();
+
+    // A hairline edge, so a very light color is still visibly a swatch.
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
+    cr.set_line_width(1.0);
+    clip_rounded_path(cr, width, height);
+    let _ = cr.stroke();
+}
+
+/// The rounded outline as a path, inset by half a line so the stroke stays inside the swatch.
+fn clip_rounded_path(cr: &gtk::cairo::Context, width: f64, height: f64) {
+    let (inset, r) = (0.5, SWATCH_RADIUS - 0.5);
+    cr.new_sub_path();
+    cr.arc(width - inset - r, inset + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(width - inset - r, height - inset - r, r, 0.0, FRAC_PI_2);
+    cr.arc(inset + r, height - inset - r, r, FRAC_PI_2, PI);
+    cr.arc(inset + r, inset + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
 mod imp {
     use super::*;
 
@@ -101,14 +154,16 @@ mod imp {
         #[template_child]
         pub clear_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub swatch_button: TemplateChild<gtk::ColorDialogButton>,
+        pub swatch_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub cleared_mark: TemplateChild<gtk::DrawingArea>,
+        pub swatch_area: TemplateChild<gtk::DrawingArea>,
+        pub dialog: gtk::ColorDialog,
+        /// The color shown while the row is not cleared. It is kept while cleared, as the color
+        /// the dialog starts from.
+        pub color: RefCell<Option<gdk::RGBA>>,
         pub allow_alpha: Cell<bool>,
         pub clearable: Cell<bool>,
         pub cleared: Cell<bool>,
-        /// Set while the value is changed from code, which must not be reported as the user's.
-        pub silent: Cell<bool>,
         pub title_classes: RefCell<Vec<String>>,
         pub subtitle_classes: RefCell<Vec<String>>,
         pub listeners: RefCell<Vec<Rc<dyn Fn(Option<gdk::RGBA>)>>>,
@@ -133,18 +188,24 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let row = self.obj();
+            self.dialog.set_modal(true);
             // A new row has no color yet, so it starts cleared.
             self.cleared.set(true);
             row.refresh();
-            self.cleared_mark
-                .set_draw_func(|_, cr, width, height| {
-                    draw_cleared_mark(cr, f64::from(width), f64::from(height));
-                });
 
             let weak = row.downgrade();
-            self.swatch_button.connect_rgba_notify(move |_| {
+            self.swatch_area.set_draw_func(move |_, cr, width, height| {
                 if let Some(row) = weak.upgrade() {
-                    row.swatch_changed();
+                    let imp = row.imp();
+                    let color = imp.color.borrow();
+                    let shown = if imp.cleared.get() { None } else { color.as_ref() };
+                    draw_swatch(cr, f64::from(width), f64::from(height), shown);
+                }
+            });
+            let weak = row.downgrade();
+            self.swatch_button.connect_clicked(move |_| {
+                if let Some(row) = weak.upgrade() {
+                    row.choose_color();
                 }
             });
             let weak = row.downgrade();
@@ -196,9 +257,11 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         imp.title_label.set_label(title);
         self.update_property(&[gtk::accessible::Property::Label(title)]);
-        imp.clear_button.set_tooltip_text(Some(&format!("Clear {title}")));
-        imp.clear_button
-            .update_property(&[gtk::accessible::Property::Label(&format!("Clear {title}"))]);
+        let clear = format!("Clear {title}");
+        imp.clear_button.set_tooltip_text(Some(&clear));
+        imp.clear_button.update_property(&[gtk::accessible::Property::Label(&clear)]);
+        imp.swatch_button
+            .update_property(&[gtk::accessible::Property::Label(&format!("Choose {title}"))]);
     }
 
     /// Sets the line under the title. The line is left out while the text is empty after trimming.
@@ -221,12 +284,11 @@ impl AkhColorSettingRow {
     pub fn set_allow_alpha(&self, allow: bool) {
         let imp = self.imp();
         imp.allow_alpha.set(allow);
-        if let Some(dialog) = imp.swatch_button.dialog() {
-            dialog.set_with_alpha(allow);
-        }
+        imp.dialog.set_with_alpha(allow);
         if !allow {
-            let current = opaque(&imp.swatch_button.rgba());
-            self.set_swatch(&current);
+            let current = imp.color.borrow().as_ref().map(opaque);
+            *imp.color.borrow_mut() = current;
+            imp.swatch_area.queue_draw();
         }
     }
 
@@ -265,7 +327,7 @@ impl AkhColorSettingRow {
     /// The chosen color, or `None` when it is cleared.
     pub fn rgba(&self) -> Option<gdk::RGBA> {
         let imp = self.imp();
-        (!imp.cleared.get()).then(|| imp.swatch_button.rgba())
+        if imp.cleared.get() { None } else { imp.color.borrow().clone() }
     }
 
     /// The chosen color as `#rrggbb`, or `#rrggbbaa` when alpha is allowed and not full, or `None`
@@ -283,8 +345,7 @@ impl AkhColorSettingRow {
     pub fn set_rgba(&self, color: Option<&gdk::RGBA>) {
         match color {
             Some(color) => {
-                let color = if self.imp().allow_alpha.get() { color.clone() } else { opaque(color) };
-                self.set_swatch(&color);
+                self.store_color(color);
                 self.set_cleared(false, false);
             }
             None => self.set_cleared(true, false),
@@ -316,18 +377,26 @@ impl AkhColorSettingRow {
 
     // --- Internals ---
 
-    fn set_swatch(&self, color: &gdk::RGBA) {
+    /// Keeps a color for the swatch, without transparency unless the row allows it.
+    fn store_color(&self, color: &gdk::RGBA) {
         let imp = self.imp();
-        imp.silent.set(true);
-        imp.swatch_button.set_rgba(color);
-        imp.silent.set(false);
+        let color = if imp.allow_alpha.get() { color.clone() } else { opaque(color) };
+        *imp.color.borrow_mut() = Some(color);
     }
 
-    fn swatch_changed(&self) {
-        if self.imp().silent.get() {
-            return;
-        }
-        self.set_cleared(false, true);
+    /// Opens the color dialog. This is the only place that depends on the color picker in use.
+    fn choose_color(&self) {
+        let imp = self.imp();
+        let parent = self.root().and_downcast::<gtk::Window>();
+        let start = imp.color.borrow().clone().unwrap_or_else(|| gdk::RGBA::new(1.0, 1.0, 1.0, 1.0));
+        let weak = self.downgrade();
+        imp.dialog.choose_rgba(parent.as_ref(), Some(&start), gtk::gio::Cancellable::NONE, move |result| {
+            // A dismissed dialog is an error result, and changes nothing.
+            if let (Ok(color), Some(row)) = (result, weak.upgrade()) {
+                row.store_color(&color);
+                row.set_cleared(false, true);
+            }
+        });
     }
 
     /// Changes the cleared state and, when the user did it, reports the new value.
@@ -344,14 +413,14 @@ impl AkhColorSettingRow {
         }
     }
 
-    /// Updates what depends on the cleared state: the clear button and how the swatch looks.
+    /// Updates what depends on the cleared state: the clear button, the tooltip and the swatch.
     fn refresh(&self) {
         let imp = self.imp();
         let cleared = imp.cleared.get();
         imp.clear_button.set_visible(imp.clearable.get());
         imp.clear_button.set_sensitive(!cleared);
-        imp.cleared_mark.set_visible(cleared);
         imp.swatch_button.set_tooltip_text(cleared.then_some("No color"));
+        imp.swatch_area.queue_draw();
     }
 }
 
@@ -429,5 +498,22 @@ mod tests {
         assert!(seen.borrow().is_empty(), "setting from code is silent");
         row.imp().clear_button.emit_clicked();
         assert_eq!(*seen.borrow(), vec![false]);
+    }
+
+    #[gtk::test]
+    fn the_cleared_swatch_draws_across_its_whole_width() {
+        // Every column of pixels, the edge ones included, is painted: no stripe is left bare.
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 48, 28).unwrap();
+        let cr = gtk::cairo::Context::new(&surface).unwrap();
+        draw_swatch(&cr, 48.0, 28.0, None);
+        drop(cr);
+        let mut surface = surface;
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        let alpha_at = |x: usize, y: usize| data[y * stride + x * 4 + 3];
+        for y in 3..25 {
+            assert_eq!(alpha_at(0, y), 255, "left edge, row {y}");
+            assert_eq!(alpha_at(47, y), 255, "right edge, row {y}");
+        }
     }
 }

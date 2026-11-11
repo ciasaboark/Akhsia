@@ -28,29 +28,18 @@ template $AkhColorSettingRow : Box {
     Button clear_button {
         valign: center;
         visible: false;
-        icon-name: "edit-clear-symbolic";
+        icon-name: "edit-clear-all-symbolic";
         tooltip-text: "Clear";
         styles ["flat", "circular"]
     }
 
-    Overlay {
+    // The swatch is drawn by the row, so the button only provides the frame and the click.
+    Button swatch_button {
         valign: center;
 
-        ColorDialogButton swatch_button {
-            dialog: ColorDialog {
-                modal: true;
-            };
-        }
-
-        // Covers the swatch with a checkerboard and an X while the color is cleared.
-        [overlay]
-        DrawingArea cleared_mark {
-            can-target: false;
-            visible: false;
-            margin-top: 5;
-            margin-bottom: 5;
-            margin-start: 9;
-            margin-end: 9;
+        DrawingArea swatch_area {
+            content-width: 48;
+            content-height: 28;
         }
     }
 }
