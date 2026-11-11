@@ -63,7 +63,7 @@ fn clip_rounded(cr: &gtk::cairo::Context, width: f64, height: f64) {
 }
 
 /// Fills the whole swatch with a checkerboard of two colors, starting at the top left.
-fn draw_checkerboard(
+pub(crate) fn draw_checkerboard(
     cr: &gtk::cairo::Context,
     width: f64,
     height: f64,
@@ -89,7 +89,7 @@ fn draw_checkerboard(
 
 /// Draws the swatch: the color over a grey checkerboard, or for `None` a red checkerboard with a
 /// black X running from corner to corner.
-fn draw_swatch(cr: &gtk::cairo::Context, width: f64, height: f64, color: Option<&gdk::RGBA>) {
+pub(crate) fn draw_swatch(cr: &gtk::cairo::Context, width: f64, height: f64, color: Option<&gdk::RGBA>) {
     let _ = cr.save();
     clip_rounded(cr, width, height);
     match color {
@@ -157,7 +157,6 @@ mod imp {
         pub swatch_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub swatch_area: TemplateChild<gtk::DrawingArea>,
-        pub dialog: gtk::ColorDialog,
         /// The color shown while the row is not cleared. It is kept while cleared, as the color
         /// the dialog starts from.
         pub color: RefCell<Option<gdk::RGBA>>,
@@ -188,7 +187,6 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let row = self.obj();
-            self.dialog.set_modal(true);
             // A new row has no color yet, so it starts cleared.
             self.cleared.set(true);
             row.refresh();
@@ -284,7 +282,6 @@ impl AkhColorSettingRow {
     pub fn set_allow_alpha(&self, allow: bool) {
         let imp = self.imp();
         imp.allow_alpha.set(allow);
-        imp.dialog.set_with_alpha(allow);
         if !allow {
             let current = imp.color.borrow().as_ref().map(opaque);
             *imp.color.borrow_mut() = current;
@@ -388,15 +385,21 @@ impl AkhColorSettingRow {
     fn choose_color(&self) {
         let imp = self.imp();
         let parent = self.root().and_downcast::<gtk::Window>();
-        let start = imp.color.borrow().clone().unwrap_or_else(|| gdk::RGBA::new(1.0, 1.0, 1.0, 1.0));
+        let start = imp.color.borrow().clone();
         let weak = self.downgrade();
-        imp.dialog.choose_rgba(parent.as_ref(), Some(&start), gtk::gio::Cancellable::NONE, move |result| {
-            // A dismissed dialog is an error result, and changes nothing.
-            if let (Ok(color), Some(row)) = (result, weak.upgrade()) {
-                row.store_color(&color);
-                row.set_cleared(false, true);
-            }
-        });
+        crate::ui::color_picker::choose_color(
+            parent.as_ref(),
+            &imp.title_label.label(),
+            start.as_ref(),
+            imp.allow_alpha.get(),
+            move |color| {
+                // Cancelling the dialog never gets here, so it changes nothing.
+                if let Some(row) = weak.upgrade() {
+                    row.store_color(&color);
+                    row.set_cleared(false, true);
+                }
+            },
+        );
     }
 
     /// Changes the cleared state and, when the user did it, reports the new value.

@@ -1,6 +1,7 @@
 mod about_window;
 pub(crate) mod blueprint;
 mod blueprint_smoke_test;
+pub(crate) mod color_picker;
 mod desktop_integration;
 mod error_dialog;
 mod font_selector;

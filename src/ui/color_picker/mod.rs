@@ -1,0 +1,634 @@
+//! The color picker dialog that replaces GTK's color chooser.
+//!
+//! Its header is Cancel, the title and Select. Under it are three tabs: Saved (the colors the user
+//! saved and the ones used recently), Standard (a fixed palette) and Custom (an editor with a
+//! saturation/brightness square, hue and opacity strips, and number fields in RGBA, HSLA or
+//! HSVA). On the right a large swatch shows the current color and its hex code, and on the Custom
+//! tab a button saves it. Nothing in it scrolls.
+
+mod eyedropper;
+mod model;
+mod store;
+mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use relm4::gtk::{self, gdk, prelude::*};
+
+use crate::ui::blueprint::color_setting_row::draw_swatch;
+use model::{
+    ColorSpace, Hsva, STANDARD_COLUMNS, full_hex, parse_hex, standard_palette,
+};
+use store::{PickerMemory, PickerTab};
+use widgets::{ColorPlane, ColorStrip, StripKind, SwatchButton};
+
+/// How many swatches fit across the saved and recent colors.
+const SAVED_COLUMNS: usize = 7;
+
+/// Opens the color picker over `parent`. `on_selected` runs with the color when Select is pressed;
+/// nothing runs when the dialog is cancelled. Without `allow_alpha` the color is always opaque.
+pub(crate) fn choose_color(
+    parent: Option<&gtk::Window>,
+    title: &str,
+    initial: Option<&gdk::RGBA>,
+    allow_alpha: bool,
+    on_selected: impl FnOnce(gdk::RGBA) + 'static,
+) {
+    let start = match initial {
+        Some(color) => Hsva::from_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            if allow_alpha { f64::from(color.alpha()) } else { 1.0 },
+        ),
+        None => Hsva { h: 0.0, s: 0.0, v: 1.0, a: 1.0 },
+    };
+    let picker = Picker::build(parent, title, start, allow_alpha, Box::new(on_selected));
+    picker.window.present();
+}
+
+struct Picker {
+    window: gtk::Window,
+    color: Cell<Hsva>,
+    space: Cell<ColorSpace>,
+    allow_alpha: bool,
+    /// Set while the controls are being brought in line with the color, so that does not count as
+    /// the user editing them.
+    updating: Cell<bool>,
+    memory: RefCell<PickerMemory>,
+    on_selected: RefCell<Option<Box<dyn FnOnce(gdk::RGBA)>>>,
+
+    plane: ColorPlane,
+    hue: ColorStrip,
+    alpha: ColorStrip,
+    channel_labels: [gtk::Label; 3],
+    channel_units: [gtk::Label; 3],
+    channel_spins: [gtk::SpinButton; 3],
+    alpha_spin: gtk::SpinButton,
+    space_dropdown: gtk::DropDown,
+    preview: gtk::DrawingArea,
+    hex_label: gtk::Label,
+    save_button: gtk::Button,
+
+    stack: gtk::Stack,
+    tabs: [gtk::ToggleButton; 3],
+    saved_grid: gtk::Box,
+    recent_grid: gtk::Box,
+    standard_swatches: RefCell<Vec<(String, SwatchButton)>>,
+    saved_swatches: RefCell<Vec<(String, SwatchButton)>>,
+    recent_swatches: RefCell<Vec<(String, SwatchButton)>>,
+}
+
+const TAB_ORDER: [PickerTab; 3] = [PickerTab::Saved, PickerTab::Standard, PickerTab::Custom];
+
+fn tab_name(tab: PickerTab) -> &'static str {
+    match tab {
+        PickerTab::Saved => "saved",
+        PickerTab::Standard => "standard",
+        PickerTab::Custom => "custom",
+    }
+}
+
+fn tab_button(label: &str, icon: &str) -> gtk::ToggleButton {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name(icon));
+    content.append(&gtk::Label::new(Some(label)));
+    let button = gtk::ToggleButton::new();
+    button.set_child(Some(&content));
+    button
+}
+
+fn rgba_of(color: Hsva) -> gdk::RGBA {
+    let (r, g, b) = color.rgb();
+    gdk::RGBA::new(r as f32, g as f32, b as f32, color.a as f32)
+}
+
+fn heading(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("heading");
+    label.set_xalign(0.0);
+    label
+}
+
+fn dim_note(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("dim-label");
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label
+}
+
+fn spin(max: f64, digits: u32, step: f64) -> gtk::SpinButton {
+    let spin = gtk::SpinButton::with_range(0.0, max, step);
+    spin.set_digits(digits);
+    spin.set_numeric(true);
+    spin.set_width_chars(5);
+    spin
+}
+
+impl Picker {
+    fn build(
+        parent: Option<&gtk::Window>,
+        title: &str,
+        start: Hsva,
+        allow_alpha: bool,
+        on_selected: Box<dyn FnOnce(gdk::RGBA)>,
+    ) -> Rc<Self> {
+        let memory = store::load();
+        let start_tab = memory.start_tab();
+
+        let window = gtk::Window::new();
+        window.set_title(Some(title));
+        window.set_modal(true);
+        window.set_transient_for(parent);
+        window.set_resizable(false);
+
+        // The header is the usual Cancel, title, Select.
+        let header = gtk::HeaderBar::new();
+        header.set_show_title_buttons(false);
+        let cancel = gtk::Button::with_label("Cancel");
+        let select = gtk::Button::with_label("Select");
+        select.add_css_class("suggested-action");
+        header.pack_start(&cancel);
+        header.pack_end(&select);
+        let title_label = gtk::Label::new(Some(title));
+        title_label.add_css_class("title");
+        header.set_title_widget(Some(&title_label));
+        window.set_titlebar(Some(&header));
+        window.set_default_widget(Some(&select));
+
+        // The tabs, and the eyedropper pushed to the right end of the same row.
+        let tabs = [
+            tab_button("Saved", "starred-symbolic"),
+            tab_button("Standard", "view-grid-symbolic"),
+            tab_button("Custom", "document-edit-symbolic"),
+        ];
+        tabs[1].set_group(Some(&tabs[0]));
+        tabs[2].set_group(Some(&tabs[0]));
+        let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let linked = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        linked.add_css_class("linked");
+        for tab in &tabs {
+            linked.append(tab);
+        }
+        tab_row.append(&linked);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        tab_row.append(&spacer);
+        let eyedropper = gtk::Button::from_icon_name("color-select-symbolic");
+        eyedropper.add_css_class("flat");
+        eyedropper.set_tooltip_text(Some("Pick a color from the screen"));
+        eyedropper.update_property(&[gtk::accessible::Property::Label("Pick a color from the screen")]);
+        eyedropper.set_visible(eyedropper::AVAILABLE);
+        tab_row.append(&eyedropper);
+
+        // Custom tab widgets. Their change handlers are connected once the picker exists.
+        let plane = ColorPlane::new();
+        let hue = ColorStrip::new(StripKind::Hue);
+        let alpha = ColorStrip::new(StripKind::Alpha);
+        let channel_labels = [gtk::Label::new(None), gtk::Label::new(None), gtk::Label::new(None)];
+        let channel_units = [gtk::Label::new(None), gtk::Label::new(None), gtk::Label::new(None)];
+        let channel_spins = [spin(255.0, 0, 1.0), spin(255.0, 0, 1.0), spin(255.0, 0, 1.0)];
+        let alpha_spin = spin(1.0, 2, 0.01);
+        let space_dropdown = gtk::DropDown::from_strings(&ColorSpace::ALL.map(ColorSpace::name));
+
+        let preview = gtk::DrawingArea::new();
+        preview.set_content_width(130);
+        preview.set_content_height(96);
+        let hex_label = gtk::Label::new(None);
+        hex_label.add_css_class("title-4");
+        hex_label.set_selectable(true);
+        hex_label.set_xalign(0.0);
+        let save_button = gtk::Button::new();
+        let save_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        save_content.set_halign(gtk::Align::Center);
+        save_content.append(&gtk::Image::from_icon_name("starred-symbolic"));
+        save_content.append(&gtk::Label::new(Some("Save color")));
+        save_button.set_child(Some(&save_content));
+        save_button.set_tooltip_text(Some("Add this color to the saved colors"));
+
+        let stack = gtk::Stack::new();
+        let saved_grid = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let recent_grid = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+        let picker = Rc::new(Self {
+            window: window.clone(),
+            color: Cell::new(start),
+            space: Cell::new(ColorSpace::Rgba),
+            allow_alpha,
+            updating: Cell::new(false),
+            memory: RefCell::new(memory),
+            on_selected: RefCell::new(Some(on_selected)),
+            plane,
+            hue,
+            alpha,
+            channel_labels,
+            channel_units,
+            channel_spins,
+            alpha_spin,
+            space_dropdown,
+            preview,
+            hex_label,
+            save_button,
+            stack,
+            tabs,
+            saved_grid,
+            recent_grid,
+            standard_swatches: RefCell::new(Vec::new()),
+            saved_swatches: RefCell::new(Vec::new()),
+            recent_swatches: RefCell::new(Vec::new()),
+        });
+
+        // The pages.
+        picker.stack.add_named(&picker.build_saved_page(), Some("saved"));
+        picker.stack.add_named(&picker.build_standard_page(), Some("standard"));
+        picker.stack.add_named(&picker.build_custom_page(), Some("custom"));
+
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        picker.stack.set_hexpand(true);
+        body.append(&picker.stack);
+        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        body.append(&picker.build_preview_panel());
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        content.set_margin_top(14);
+        content.set_margin_bottom(16);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+        content.append(&tab_row);
+        content.append(&body);
+        window.set_child(Some(&content));
+
+        picker.wire(&cancel, &select, &eyedropper);
+        picker.rebuild_saved();
+        picker.rebuild_recent();
+        picker.configure_space();
+        picker.refresh();
+        picker.tabs[TAB_ORDER.iter().position(|tab| *tab == start_tab).unwrap_or(1)].set_active(true);
+        picker.show_tab(start_tab, false);
+        picker
+    }
+
+    fn weak(self: &Rc<Self>) -> Weak<Self> {
+        Rc::downgrade(self)
+    }
+
+    // --- Pages ---
+
+    fn build_saved_page(&self) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        page.set_valign(gtk::Align::Start);
+        page.append(&heading("Saved colors"));
+        page.append(&self.saved_grid);
+        page.append(&heading("Recent colors"));
+        page.append(&self.recent_grid);
+        page
+    }
+
+    fn build_standard_page(self: &Rc<Self>) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        page.set_valign(gtk::Align::Start);
+        page.append(&heading("Standard colors"));
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(4);
+        grid.set_row_spacing(4);
+        for (index, hex) in standard_palette().into_iter().enumerate() {
+            let Some(color) = parse_hex(&hex) else {
+                continue;
+            };
+            let swatch = SwatchButton::new(&rgba_of(color), &hex);
+            grid.attach(&swatch.button, (index % STANDARD_COLUMNS) as i32, (index / STANDARD_COLUMNS) as i32, 1, 1);
+            let picker = self.weak();
+            swatch.button.connect_clicked(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.color.set(color);
+                    picker.refresh();
+                }
+            });
+            self.standard_swatches.borrow_mut().push((full_hex(color), swatch));
+        }
+        page.append(&grid);
+        page
+    }
+
+    fn build_custom_page(&self) -> gtk::Grid {
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(12);
+        grid.set_row_spacing(10);
+        grid.set_valign(gtk::Align::Start);
+        grid.attach(&self.plane.area, 0, 0, 1, 1);
+        grid.attach(&self.hue.area, 1, 0, 1, 1);
+        if self.allow_alpha {
+            grid.attach(&self.alpha.area, 0, 1, 1, 1);
+        }
+
+        let fields = gtk::Grid::new();
+        fields.set_column_spacing(6);
+        fields.set_row_spacing(6);
+        fields.attach(&self.space_dropdown, 0, 0, 3, 1);
+        for index in 0..3 {
+            let label = &self.channel_labels[index];
+            label.set_xalign(0.0);
+            fields.attach(label, 0, index as i32 + 1, 1, 1);
+            fields.attach(&self.channel_spins[index], 1, index as i32 + 1, 1, 1);
+            self.channel_units[index].add_css_class("dim-label");
+            fields.attach(&self.channel_units[index], 2, index as i32 + 1, 1, 1);
+        }
+        if self.allow_alpha {
+            let label = gtk::Label::new(Some("A"));
+            label.set_xalign(0.0);
+            fields.attach(&label, 0, 4, 1, 1);
+            fields.attach(&self.alpha_spin, 1, 4, 1, 1);
+        }
+        grid.attach(&fields, 2, 0, 1, 2);
+        grid
+    }
+
+    /// The large swatch with its hex code, and under them the button that saves the color.
+    fn build_preview_panel(&self) -> gtk::Box {
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        panel.set_vexpand(true);
+        panel.set_width_request(130);
+        panel.append(&self.preview);
+        panel.append(&self.hex_label);
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        panel.append(&spacer);
+        // The button sits at the bottom of the panel.
+        self.save_button.set_valign(gtk::Align::End);
+        panel.append(&self.save_button);
+        panel
+    }
+
+    // --- Wiring ---
+
+    fn wire(self: &Rc<Self>, cancel: &gtk::Button, select: &gtk::Button, eyedropper: &gtk::Button) {
+        // The preview draws the current color over the checkerboard.
+        {
+            let picker = self.weak();
+            self.preview.set_draw_func(move |_, cr, width, height| {
+                if let Some(picker) = picker.upgrade() {
+                    let color = rgba_of(picker.color.get());
+                    draw_swatch(cr, f64::from(width), f64::from(height), Some(&color));
+                }
+            });
+        }
+
+        // The square, the strips and the number fields each change the one color.
+        {
+            let picker = self.weak();
+            self.plane.connect_changed(move |saturation, value| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.edit(|color| Hsva { s: saturation, v: value, ..color });
+                }
+            });
+        }
+        {
+            let picker = self.weak();
+            self.hue.connect_changed(move |fraction| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.edit(|color| Hsva { h: (fraction * 360.0).min(359.999), ..color });
+                }
+            });
+        }
+        {
+            let picker = self.weak();
+            self.alpha.connect_changed(move |fraction| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.edit(|color| Hsva { a: fraction, ..color });
+                }
+            });
+        }
+        for spin in self.channel_spins.iter().chain(std::iter::once(&self.alpha_spin)) {
+            let picker = self.weak();
+            spin.connect_value_changed(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.fields_edited();
+                }
+            });
+        }
+        {
+            let picker = self.weak();
+            self.space_dropdown.connect_selected_notify(move |dropdown| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.space.set(ColorSpace::ALL[(dropdown.selected() as usize).min(2)]);
+                    picker.configure_space();
+                    picker.refresh();
+                }
+            });
+        }
+
+        // Tabs.
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let picker = self.weak();
+            tab.connect_toggled(move |tab| {
+                if let (true, Some(picker)) = (tab.is_active(), picker.upgrade()) {
+                    picker.show_tab(TAB_ORDER[index], true);
+                }
+            });
+        }
+
+        // Eyedropper: the picked color is shown on the Custom tab.
+        {
+            let picker = self.weak();
+            eyedropper.connect_clicked(move |_| {
+                let picker = picker.clone();
+                eyedropper::pick_screen_color(move |(r, g, b)| {
+                    if let Some(picker) = picker.upgrade() {
+                        let alpha = picker.color.get().a;
+                        picker.color.set(Hsva::from_rgba(r, g, b, alpha));
+                        picker.tabs[2].set_active(true);
+                        picker.refresh();
+                    }
+                });
+            });
+        }
+
+        // Save color: adds the color to the front of the saved colors.
+        {
+            let picker = self.weak();
+            self.save_button.connect_clicked(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    {
+                        let mut memory = picker.memory.borrow_mut();
+                        memory.save_color(&full_hex(picker.color.get()));
+                        store::save(&memory);
+                    }
+                    picker.rebuild_saved();
+                    picker.update_rings();
+                }
+            });
+        }
+
+        // Cancel, Select and Escape.
+        {
+            let window = self.window.clone();
+            cancel.connect_clicked(move |_| window.close());
+        }
+        {
+            let picker = self.weak();
+            select.connect_clicked(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.select();
+                }
+            });
+        }
+        {
+            let window = self.window.clone();
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    window.close();
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            self.window.add_controller(keys);
+        }
+    }
+
+    /// Applies an edit from the square, a strip or a field.
+    fn edit(&self, change: impl FnOnce(Hsva) -> Hsva) {
+        if self.updating.get() {
+            return;
+        }
+        self.color.set(change(self.color.get()));
+        self.refresh();
+    }
+
+    fn fields_edited(&self) {
+        if self.updating.get() {
+            return;
+        }
+        let fields = [
+            self.channel_spins[0].value(),
+            self.channel_spins[1].value(),
+            self.channel_spins[2].value(),
+        ];
+        let mut color = self.space.get().color_from_fields(fields, self.color.get());
+        if self.allow_alpha {
+            color.a = self.alpha_spin.value().clamp(0.0, 1.0);
+        }
+        self.color.set(color);
+        self.refresh();
+    }
+
+    fn show_tab(&self, tab: PickerTab, remember: bool) {
+        self.stack.set_visible_child_name(tab_name(tab));
+        self.save_button.set_visible(tab == PickerTab::Custom);
+        if remember {
+            let mut memory = self.memory.borrow_mut();
+            memory.last_tab = Some(tab);
+            store::save(&memory);
+        }
+    }
+
+    /// Records the color as a recent one, hands it to the caller and closes.
+    fn select(&self) {
+        let color = self.color.get();
+        {
+            let mut memory = self.memory.borrow_mut();
+            memory.use_color(&full_hex(color));
+            store::save(&memory);
+        }
+        if let Some(on_selected) = self.on_selected.borrow_mut().take() {
+            on_selected(rgba_of(color));
+        }
+        self.window.close();
+    }
+
+    // --- Showing the color ---
+
+    /// Names and ranges the number fields for the color space in use.
+    fn configure_space(&self) {
+        let space = self.space.get();
+        self.updating.set(true);
+        for index in 0..3 {
+            self.channel_labels[index].set_text(space.channel_names()[index]);
+            self.channel_units[index].set_text(space.channel_units()[index]);
+            self.channel_spins[index].set_range(0.0, space.channel_maxima()[index]);
+        }
+        self.updating.set(false);
+    }
+
+    /// Brings every control in line with the color.
+    fn refresh(&self) {
+        let color = self.color.get();
+        self.updating.set(true);
+        self.plane.set(color.h, color.s, color.v);
+        self.hue.set(color.h / 360.0);
+        self.alpha.set(color.a);
+        self.alpha.set_base(color.rgb());
+        for (spin, value) in self.channel_spins.iter().zip(self.space.get().fields(color)) {
+            spin.set_value(value);
+        }
+        self.alpha_spin.set_value((color.a * 100.0).round() / 100.0);
+        self.preview.queue_draw();
+        self.hex_label.set_text(&color.hex(self.allow_alpha).to_uppercase());
+        self.updating.set(false);
+        self.update_rings();
+    }
+
+    /// Rings the swatch that matches the current color, if there is one.
+    fn update_rings(&self) {
+        let current = full_hex(self.color.get());
+        for swatches in [&self.standard_swatches, &self.saved_swatches, &self.recent_swatches] {
+            for (hex, swatch) in swatches.borrow().iter() {
+                swatch.set_selected(*hex == current);
+            }
+        }
+    }
+
+    // --- The saved and recent lists ---
+
+    fn rebuild_saved(self: &Rc<Self>) {
+        let colors: Vec<String> = self.memory.borrow().saved.iter().map(|entry| entry.color.clone()).collect();
+        self.fill_list(&self.saved_grid, &self.saved_swatches, &colors, "Nothing saved yet. Use Save color on the Custom tab.");
+    }
+
+    fn rebuild_recent(self: &Rc<Self>) {
+        let colors: Vec<String> = self.memory.borrow().recent.iter().map(|entry| entry.color.clone()).collect();
+        self.fill_list(&self.recent_grid, &self.recent_swatches, &colors, "Colors you select appear here.");
+    }
+
+    /// Replaces a list's swatches with one per color, seven to a row.
+    fn fill_list(
+        self: &Rc<Self>,
+        container: &gtk::Box,
+        swatches: &RefCell<Vec<(String, SwatchButton)>>,
+        colors: &[String],
+        empty_note: &str,
+    ) {
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+        swatches.borrow_mut().clear();
+        if colors.is_empty() {
+            container.append(&dim_note(empty_note));
+            return;
+        }
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(4);
+        grid.set_row_spacing(4);
+        for (index, hex) in colors.iter().enumerate() {
+            let Some(mut color) = parse_hex(hex) else {
+                continue;
+            };
+            if !self.allow_alpha {
+                color.a = 1.0;
+            }
+            let swatch = SwatchButton::new(&rgba_of(color), &color.hex(self.allow_alpha));
+            grid.attach(&swatch.button, (index % SAVED_COLUMNS) as i32, (index / SAVED_COLUMNS) as i32, 1, 1);
+            let picker = self.weak();
+            swatch.button.connect_clicked(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.color.set(color);
+                    picker.refresh();
+                }
+            });
+            swatches.borrow_mut().push((full_hex(color), swatch));
+        }
+        container.append(&grid);
+    }
+}
