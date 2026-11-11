@@ -999,11 +999,13 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns whether a table report has nothing to show yet because its query has not been fetched,
-/// and nothing is running or has failed, such as after the prompts were closed at the first open.
+/// Returns whether a table report has nothing to show because the user backed out of the prompt or
+/// cancelled the fetch, and nothing is running or has failed. A report that is merely on its way
+/// to showing data does not count.
 fn active_overlay_is_no_data(state: &AppState) -> bool {
     state.active_report().is_some_and(|report| {
         report.report.layout == ReportLayout::Table
+            && report.data_load_stage == crate::state::DataLoadStage::BackedOut
             && !report.execution_state.shows_overlay()
             && report.active_query_result().is_none()
     })
@@ -1793,6 +1795,33 @@ mod tests {
         state.loaded_reports.push(open_report);
         state.active_report_id = Some(1);
         state
+    }
+
+    #[test]
+    fn the_no_data_card_is_due_only_after_the_user_backed_out() {
+        use crate::state::DataLoadStage;
+        let mut state = app_state_with_failed_overlay();
+        state.loaded_reports[0].execution_state = ExecutionState::Idle;
+        for stage in [
+            DataLoadStage::NotStarted,
+            DataLoadStage::Checking,
+            DataLoadStage::PromptShowing,
+            DataLoadStage::Fetching,
+        ] {
+            state.loaded_reports[0].data_load_stage = stage;
+            assert!(!super::active_overlay_is_no_data(&state), "{stage:?} is on the way to showing data");
+        }
+        state.loaded_reports[0].data_load_stage = DataLoadStage::BackedOut;
+        assert!(super::active_overlay_is_no_data(&state), "backed out with no data");
+
+        // A fetch that is running or has failed has its own card.
+        state.loaded_reports[0].execution_state = ExecutionState::Running {
+            headline: String::new(),
+            detail: String::new(),
+        };
+        assert!(!super::active_overlay_is_no_data(&state));
+        // A report that starts out is not backed out.
+        assert_eq!(DataLoadStage::default(), DataLoadStage::NotStarted);
     }
 
     /// Collects label text from one widget tree for overlay-card assertions.

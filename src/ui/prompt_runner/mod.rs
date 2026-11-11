@@ -14,6 +14,7 @@ pub(crate) fn show_prompt_runner_window(
     prompts: Vec<ReportPrompt>,
     current_values: PromptRunResult,
     on_run: impl Fn(PromptRunResult) + 'static,
+    on_dismiss: impl Fn() + 'static,
 ) {
     // Use the Blueprint-backed prompt dialog shell
     let shell = crate::ui::blueprint::AkhPromptDialogShell::new();
@@ -31,12 +32,20 @@ pub(crate) fn show_prompt_runner_window(
     }
 
     // Connect callbacks
-    shell.connect_run_callback(move |values| {
-        on_run(values);
-    });
+    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let submitted = submitted.clone();
+        shell.connect_run_callback(move |values| {
+            submitted.set(true);
+            on_run(values);
+        });
+    }
 
+    // The window also closes after Run, so only a close without running counts as dismissing it.
     shell.connect_cancel_callback(move || {
-        // Close the window without submitting
+        if !submitted.get() {
+            on_dismiss();
+        }
     });
 
     shell.show();

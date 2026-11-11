@@ -347,6 +347,8 @@ pub(crate) enum AppInput {
         report_id: u64,
         values: HashMap<String, String>,
     },
+    /// The prompt dialog was closed without running the report.
+    PromptDismissed { report_id: u64 },
     /// Applies the result of a manual footer connection attempt.
     ConnectionConnectFinished {
         connection_name: String,
@@ -1648,6 +1650,16 @@ impl SimpleComponent for AppModel {
             AppInput::PromptValuesSubmitted { report_id, values } => {
                 self.apply_prompt_values_and_run(report_id, values, &sender);
             }
+            AppInput::PromptDismissed { report_id } => {
+                // Backing out of the prompt with no data to show is when the "no data" card is due.
+                if let Some(report) = self.state.loaded_reports.iter_mut().find(|report| report.id == report_id)
+                    && report.active_query_result().is_none()
+                    && !report.execution_state.shows_overlay()
+                {
+                    report.data_load_stage = crate::state::DataLoadStage::BackedOut;
+                    self.sync_shell_state();
+                }
+            }
             AppInput::ConnectionConnectFinished {
                 connection_name,
                 result,
@@ -2833,6 +2845,8 @@ impl AppModel {
                 duration_ms: 0,
             }
         } else {
+            // Cancelling a fetch that produced nothing leaves the report with no data to show.
+            report.data_load_stage = crate::state::DataLoadStage::BackedOut;
             ExecutionState::Idle
         };
 
@@ -3355,6 +3369,9 @@ impl AppModel {
             return;
         };
 
+        // Whatever the report was waiting on, it is being checked again now.
+        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Checking;
+
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
             self.sync_shell_state();
@@ -3370,6 +3387,9 @@ impl AppModel {
         }
 
         if self.report_needs_prompt_values(report_index) {
+            self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::PromptShowing;
+            // A card from an earlier back-out goes away while the prompt is up.
+            self.sync_shell_state();
             self.show_report_prompt_window(report_id, sender);
             return;
         }
@@ -3425,6 +3445,7 @@ impl AppModel {
         }
 
         self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
+        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Fetching;
         self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
             headline: String::from("Fetching Data"),
             detail: String::from("Preparing query batch"),
@@ -3707,9 +3728,13 @@ impl AppModel {
             &self.shell_root_window(),
             prompts,
             current_values,
-            move |values| {
-                input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+            {
+                let input_sender = input_sender.clone();
+                move |values| {
+                    input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+                }
             },
+            move || input_sender.emit(AppInput::PromptDismissed { report_id }),
         );
     }
 
