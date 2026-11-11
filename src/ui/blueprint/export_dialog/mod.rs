@@ -461,6 +461,7 @@ impl AkhExportDialog {
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
         dialog.install_pdf_format_handler();
+        dialog.install_escape_to_close();
         dialog.options_valid.set(dialog.csv_panel.is_valid());
         dialog.sync_export_button_state();
         dialog
@@ -818,6 +819,22 @@ impl AkhExportDialog {
                 content.queue_resize_to_content();
                 xlsx_dialog.sync_export_button_state();
             });
+    }
+
+    /// Closes the dialog when Escape is pressed, unless an export is under way.
+    ///
+    /// A control that uses Escape itself, such as an open popup, handles it first.
+    fn install_escape_to_close(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let (window, busy) = (self.window.clone(), self.busy.clone());
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape && !busy.get() {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
     }
 
     /// Installs the PDF toggle that swaps in its panel and info card.
