@@ -737,7 +737,26 @@ fn install_primary_object_drag(
                             page_index,
                             x: if after { hit.right } else { hit.left },
                             y: table_y,
-                            height: crate::ui::workspace::page_layout::common::query_table::QUERY_TABLE_HEADER_HEIGHT_POINTS,
+                            // The line runs the full height of the divider, as tall as the column.
+                            height: {
+                                let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+                                let result = queries
+                                    .iter()
+                                    .find(|query| Some(query.uuid) == table.query_uuid())
+                                    .and_then(|query| query.result.clone());
+                                let table_height = crate::state::length_to_points(object.top_left_rect().height);
+                                crate::ui::workspace::page_layout::editor::column_drag::ghost_height(
+                                    table,
+                                    table_height,
+                                    crate::ui::workspace::page_layout::editor::column_drag::rows_on_page(
+                                        table,
+                                        table_width,
+                                        table_height,
+                                        result.as_deref(),
+                                        page_index,
+                                    ),
+                                )
+                            },
                         };
                         Some((hit.column_index, after, indicator))
                     });

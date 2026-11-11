@@ -34,7 +34,7 @@ pub(crate) struct ColumnGhost {
     pub(crate) left: f64,
 }
 
-/// Returns how tall the copy of a dragged column is: the header and every row the column has on
+/// Returns how tall a dragged column is, for its copy and for the drop line: the header and every row the column has on
 /// its page, so the copy is as tall as the real column.
 pub(crate) fn ghost_height(table: &QueryTableFrameObjectV1, table_height: f64, rows_on_page: usize) -> f64 {
     (table.table.header_height + rows_on_page as f64 * table.table.row_height).min(table_height)
