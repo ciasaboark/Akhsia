@@ -574,6 +574,7 @@ impl WorkspaceHostComponent {
             active_report.file_path(),
             &query_names,
             &query_uuids,
+            &active_report.database_labels(),
             active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
@@ -1143,6 +1144,7 @@ fn build_active_report_widget(
     report_file_path: Option<&Path>,
     query_names: &[String],
     query_uuids: &[uuid::Uuid],
+    database_labels: &[Option<String>],
     report_title: &str,
     active_query_index: usize,
     query_views: &[TableQueryView<'_>],
@@ -1188,6 +1190,7 @@ fn build_active_report_widget(
                 report_title,
                 query_names,
                 query_uuids,
+                database_labels,
                 &query_views
                     .iter()
                     .map(|query_view| query_view.result)

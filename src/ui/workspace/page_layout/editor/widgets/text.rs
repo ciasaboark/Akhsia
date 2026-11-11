@@ -94,6 +94,7 @@ pub(crate) fn editable_text_value(text_frame: &TextFrameObjectV1) -> String {
             TextRunV1::Literal { value } => value.clone(),
             TextRunV1::ReportTitle => "Report Title".to_string(),
             TextRunV1::GeneratedDate { .. } => "Generated Date".to_string(),
+            TextRunV1::DatabaseName { .. } => "Database Name".to_string(),
             TextRunV1::PageNumber { .. } => "Page Number".to_string(),
         })
         .collect()
@@ -140,6 +141,8 @@ pub(crate) fn build_text_frame_inspector(
         "Page Number"
     } else if text_frame.is_report_title() {
         "Report Title"
+    } else if text_frame.is_database_name() {
+        "Database Name"
     } else {
         "Text Frame"
     }));
@@ -193,6 +196,17 @@ pub(crate) fn build_text_frame_inspector(
             objects_changed.clone(),
             object_id.clone(),
             format,
+            canvas.clone(),
+        );
+    } else if text_frame.is_database_name() {
+        append_database_query_controls(
+            &root,
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            text_frame.database_query_id().unwrap_or_default().to_string(),
             canvas.clone(),
         );
     } else if text_frame.is_report_title() {
@@ -263,6 +277,61 @@ pub(crate) fn build_text_frame_inspector(
     ));
     content.append(&footer);
     host.append(&content);
+}
+
+/// Appends the query selector of a database name widget.
+///
+/// A stored query that no longer exists is reported in red and the selector falls back to
+/// "No query assigned", which clears the reference.
+fn append_database_query_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    current_query_id: String,
+    canvas: gtk::DrawingArea,
+) {
+    use crate::ui::workspace::page_layout::common::layout_adapter::{available_queries, query_key};
+    let queries = available_queries();
+    root.append(&field_label("Query"));
+    let current = crate::state::parse_query_id(&current_query_id);
+    let exists = queries.iter().any(|query| Some(query.uuid) == current);
+    if !current_query_id.trim().is_empty() && !exists {
+        let warning = gtk::Label::new(Some("Assigned query no longer exists"));
+        warning.add_css_class("error");
+        warning.set_xalign(0.0);
+        root.append(&warning);
+    }
+    let mut names: Vec<&str> = vec!["No query assigned"];
+    names.extend(queries.iter().map(|query| query.name.as_str()));
+    let drop = gtk::DropDown::from_strings(&names);
+    let selected = queries
+        .iter()
+        .position(|query| Some(query.uuid) == current)
+        .map_or(0, |position| position + 1);
+    drop.set_selected(selected as u32);
+    drop.set_tooltip_text(Some("The report query whose database connection this widget names"));
+    let previous = Rc::new(std::cell::Cell::new(selected));
+    drop.connect_selected_notify(move |drop| {
+        let index = drop.selected() as usize;
+        if index == previous.replace(index) {
+            return;
+        }
+        let value = index
+            .checked_sub(1)
+            .and_then(|position| queries.get(position))
+            .map(|query| query_key(query.uuid))
+            .unwrap_or_default();
+        update_text_frame(&objects, &history, &history_changed, &objects_changed, &object_id, |frame| {
+            frame.set_database_query_id(value.clone());
+        });
+        canvas.queue_draw();
+        // The warning, if there was one, goes away with the old reference.
+        crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
+    });
+    root.append(&drop);
 }
 
 /// Appends text content controls for literal text frames.

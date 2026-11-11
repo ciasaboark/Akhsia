@@ -18,6 +18,8 @@ pub(crate) enum PageWidgetCreationKindV1 {
     Text,
     /// Creates a report title widget.
     ReportTitle,
+    /// Creates a database name widget.
+    DatabaseName,
     /// Creates a page number widget.
     PageNumber,
     /// Creates a current-date widget.
@@ -38,6 +40,7 @@ impl PageWidgetCreationKindV1 {
         match self {
             Self::Text => "Text",
             Self::ReportTitle => "Report Title",
+            Self::DatabaseName => "Database Name",
             Self::PageNumber => "Page Number",
             Self::CurrentDate => "Current Date",
             Self::Line => "Line",
@@ -52,6 +55,7 @@ impl PageWidgetCreationKindV1 {
         match self {
             Self::Text => "widget-text-symbolic",
             Self::ReportTitle => "widget-report-title-symbolic",
+            Self::DatabaseName => "widget-database-name-symbolic",
             Self::PageNumber => "widget-page-number-symbolic",
             Self::CurrentDate => "widget-date-time-symbolic",
             Self::Line => "widget-vertical-divider-symbolic",
@@ -62,10 +66,11 @@ impl PageWidgetCreationKindV1 {
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 8] {
+    pub(crate) fn all() -> [Self; 9] {
         [
             Self::Text,
             Self::ReportTitle,
+            Self::DatabaseName,
             Self::PageNumber,
             Self::CurrentDate,
             Self::Line,
@@ -466,6 +471,8 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
                 "widget-date-time-symbolic"
             } else if text_frame.runs.iter().any(|run| matches!(run, crate::state::TextRunV1::ReportTitle)) {
                 "widget-report-title-symbolic"
+            } else if text_frame.is_database_name() {
+                "widget-database-name-symbolic"
             } else {
                 "widget-text-symbolic"
             }
@@ -486,6 +493,7 @@ fn text_frame_label(text_frame: &TextFrameObjectV1) -> String {
         }
         [TextRunV1::GeneratedDate { .. }] => "Text".to_string(),
         [TextRunV1::ReportTitle] => "Report Title".to_string(),
+        [TextRunV1::DatabaseName { .. }] => "Database Name".to_string(),
         _ if text_frame.page_number_parts().is_some() => "Page Number".to_string(),
         _ => "Text".to_string(),
     }
@@ -834,6 +842,7 @@ mod tests {
                 name: "Query 1".to_string(),
                 uuid: uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap(),
                 result: None,
+                database_label: None,
             },
         ]);
         let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
@@ -926,6 +935,7 @@ mod tests {
             vec![
                 "Text",
                 "Report Title",
+                "Database Name",
                 "Page Number",
                 "Current Date",
                 "Line",

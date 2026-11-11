@@ -138,8 +138,29 @@ pub(crate) fn draw_page_objects(
     pango_context: &gtk::pango::Context,
 ) {
     let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let database_labels = crate::ui::workspace::page_layout::common::layout_adapter::available_database_labels();
     for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = object.top_left_rect();
+        // A database name widget shows its connection's name, or a hint while it has none.
+        let drawn_object;
+        let object = match &object.kind {
+            PageObjectKindV1::TextFrame(frame) if frame.is_database_name() => {
+                let mut resolved = object.clone();
+                resolved.resolve_database_label(&database_labels);
+                if let PageObjectKindV1::TextFrame(frame) = &mut resolved.kind {
+                    for run in &mut frame.runs {
+                        if let crate::state::TextRunV1::DatabaseName { label, .. } = run
+                            && label.is_none()
+                        {
+                            *label = Some("Database name".to_string());
+                        }
+                    }
+                }
+                drawn_object = resolved;
+                &drawn_object
+            }
+            _ => object,
+        };
         if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
             context,
             object,
@@ -447,7 +468,7 @@ page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
-        total_pages: 1,
+            total_pages: 1,
         sequence_number: 1,
         total_sequence: 1,
     });

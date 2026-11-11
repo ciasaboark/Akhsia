@@ -1371,6 +1371,12 @@ fn create_new_page_widget(
             LengthV1::points(180.0),
             LengthV1::points(36.0),
         ),
+        PageWidgetCreationKindV1::DatabaseName => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(72.0),
+            LengthV1::points(240.0),
+            LengthV1::points(24.0),
+        ),
         PageWidgetCreationKindV1::ReportTitle => RectV1::new(
             LengthV1::points(36.0),
             LengthV1::points(36.0),
@@ -1416,6 +1422,7 @@ fn create_new_page_widget(
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::new()))
         }
         PageWidgetCreationKindV1::ReportTitle => PageObjectKindV1::TextFrame(TextFrameObjectV1::report_title_widget()),
+        PageWidgetCreationKindV1::DatabaseName => PageObjectKindV1::TextFrame(TextFrameObjectV1::database_name_widget()),
         PageWidgetCreationKindV1::PageNumber => PageObjectKindV1::TextFrame(TextFrameObjectV1 {
             style: crate::state::TextStyleV1 {
                 alignment: crate::state::TextAlignmentV1::Center,

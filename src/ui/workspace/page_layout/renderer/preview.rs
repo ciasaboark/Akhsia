@@ -101,7 +101,7 @@ pub(crate) fn build_page_thumbnail_request(
         page_layout: PageLayoutV1 {
             page_setup: page_set.setup.clone(),
             page_definitions: vec![page_set.page.clone()],
-            objects: page_set.objects.clone(),
+            objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
             ..PageLayoutV1::default()
         },
         assets: page_set.assets.borrow().clone(),
@@ -292,7 +292,7 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
     let layout = PageLayoutV1 {
         page_setup: page_set.setup.clone(),
         page_definitions: vec![page_set.page.clone()],
-        objects: page_set.objects.clone(),
+        objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
         ..PageLayoutV1::default()
     };
     let assets = page_set.assets.borrow();
@@ -668,7 +668,7 @@ page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
-        total_pages: 1,
+            total_pages: 1,
         sequence_number: 1,
         total_sequence: 1,
     });

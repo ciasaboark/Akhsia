@@ -90,6 +90,17 @@ pub(crate) struct OpenReportState {
 }
 
 impl OpenReportState {
+    /// Returns what a database name widget shows for each query, in query order: the connection's
+    /// name, with the schema in square brackets when the query uses the selected schema.
+    pub(crate) fn database_labels(&self) -> Vec<Option<String>> {
+        let schema = self.active_schema_name.as_deref().or(self.report.selected_schema.as_deref());
+        self.report
+            .queries_for_storage()
+            .iter()
+            .map(|query| query.database_label(schema))
+            .collect()
+    }
+
     /// Builds an open-report state with query runtime slots initialized.
     pub(crate) fn new(
         id: u64,

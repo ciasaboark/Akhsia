@@ -54,6 +54,7 @@ pub(crate) fn build_page_layout_widget(
     report_title: &str,
     query_names: &[String],
     query_uuids: &[uuid::Uuid],
+    database_labels: &[Option<String>],
     query_results: &[Option<&QueryResult>],
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
@@ -69,6 +70,7 @@ pub(crate) fn build_page_layout_widget(
                     .copied()
                     .flatten()
                     .map(|result| Rc::new(result.clone())),
+                database_label: database_labels.get(index).cloned().flatten(),
             })
             .collect(),
     );

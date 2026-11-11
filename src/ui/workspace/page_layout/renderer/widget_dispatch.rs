@@ -277,7 +277,7 @@ page_set_name: None,
         report_title: context.report_title.clone(),
         generated_date: legacy_generated_date_text(),
         page_number: context.page_index + 1,
-        total_pages: context.page_index + 1,
+            total_pages: context.page_index + 1,
         sequence_number: context.page_index + 1,
         total_sequence: context.page_index + 1,
     });

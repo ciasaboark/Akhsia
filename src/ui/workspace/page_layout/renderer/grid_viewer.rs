@@ -260,7 +260,7 @@ fn build_active(page_set: &PageSetSummary, report_title: &str) -> Option<ActiveP
     let layout = PageLayoutV1 {
         page_setup: page_set.setup.clone(),
         page_definitions: vec![page_set.page.clone()],
-        objects: page_set.objects.clone(),
+        objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
         ..PageLayoutV1::default()
     };
     let assets = page_set.assets.borrow();

@@ -14,9 +14,20 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
 
 /// Builds the render plan for every page set of an open report, using its fetched data.
 pub(crate) fn plan_for_report(report: &OpenReportState) -> Option<PageRenderPlanV1> {
-    let layout = report.report.page_layout.clone()?;
+    let mut layout = report.report.page_layout.clone()?;
     if layout.page_definitions.is_empty() {
         return None;
+    }
+    // Database name widgets show the connection each query uses.
+    let labels: std::collections::HashMap<String, String> = report
+        .report
+        .queries
+        .iter()
+        .zip(report.database_labels())
+        .filter_map(|(query, label)| label.map(|label| (query.query_uuid.to_string(), label)))
+        .collect();
+    for object in &mut layout.objects {
+        object.resolve_database_label(&labels);
     }
     let query_names: Vec<String> = report
         .report

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -59,6 +59,30 @@ pub(crate) struct AvailableQuery {
     pub(crate) uuid: Uuid,
     /// Latest fetched result, when the query has been run.
     pub(crate) result: Option<Rc<QueryResult>>,
+    /// What a database name widget shows for this query; `None` when it has no connection.
+    pub(crate) database_label: Option<String>,
+}
+
+/// Returns the database name text of every query that has one, keyed by query UUID text.
+pub(crate) fn available_database_labels() -> HashMap<String, String> {
+    available_queries()
+        .iter()
+        .filter_map(|query| query.database_label.clone().map(|label| (query_key(query.uuid), label)))
+        .collect()
+}
+
+/// Returns copies of the objects with the text of any database name widget filled in, ready to
+/// be rendered.
+pub(crate) fn objects_with_database_labels(objects: &[crate::state::PageObjectV1]) -> Vec<crate::state::PageObjectV1> {
+    let labels = available_database_labels();
+    objects
+        .iter()
+        .cloned()
+        .map(|mut object| {
+            object.resolve_database_label(&labels);
+            object
+        })
+        .collect()
 }
 
 /// Records the report's queries so editors and viewers can resolve any table's query.

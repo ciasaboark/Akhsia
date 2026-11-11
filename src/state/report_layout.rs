@@ -1264,6 +1264,16 @@ pub(crate) enum TextRunV1 {
     ReportTitle,
     /// Generated report creation or execution date value.
     GeneratedDate { format: Option<String> },
+    /// Name of the database connection a report query uses, with the schema in square brackets
+    /// when the query uses one. Only the query is stored; the text comes from the report.
+    DatabaseName {
+        /// UUID text of the report query; empty when no query is assigned.
+        #[serde(default)]
+        query_id: String,
+        /// The text to show, worked out from the report just before rendering. Never saved.
+        #[serde(skip)]
+        label: Option<String>,
+    },
     /// Generated page number value.
     PageNumber {
         /// How the number is written.
@@ -1375,6 +1385,20 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) page_set_name: Option<String>,
 }
 
+impl PageObjectV1 {
+    /// Fills in the text of a database name widget from the labels worked out for each query,
+    /// keyed by query UUID text. Other objects are left alone.
+    pub(crate) fn resolve_database_label(&mut self, labels: &std::collections::HashMap<String, String>) {
+        let PageObjectKindV1::TextFrame(frame) = &mut self.kind else { return };
+        let key = frame.database_query_key();
+        for run in &mut frame.runs {
+            if let TextRunV1::DatabaseName { label, .. } = run {
+                *label = labels.get(&key).cloned();
+            }
+        }
+    }
+}
+
 impl TextRunV1 {
     /// Renders this text run into plain text with the supplied runtime context.
     pub(crate) fn render_plain_text(&self, context: &TextRenderContextV1) -> String {
@@ -1382,6 +1406,7 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
+            Self::DatabaseName { label, .. } => label.clone().unwrap_or_default(),
             Self::PageNumber { format, include_total, .. } => {
                 // Sheet numbering counts grid rows and adds a column letter; the others count pages.
                 let (number, letters, total) = if format.is_sequential() {
@@ -1472,6 +1497,48 @@ impl TextFrameObjectV1 {
             background_color: None,
             border: None,
             overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Creates the database name widget a user adds to a page; it has no query until one is chosen.
+    pub(crate) fn database_name_widget() -> Self {
+        Self {
+            runs: vec![TextRunV1::DatabaseName { query_id: String::new(), label: None }],
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Returns whether this frame shows a database name, whose text the user cannot edit.
+    pub(crate) fn is_database_name(&self) -> bool {
+        matches!(self.runs.as_slice(), [TextRunV1::DatabaseName { .. }])
+    }
+
+    /// Returns the stored query reference of a database name frame, which may be empty or stale.
+    pub(crate) fn database_query_id(&self) -> Option<&str> {
+        self.runs.iter().find_map(|run| match run {
+            TextRunV1::DatabaseName { query_id, .. } => Some(query_id.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Returns the key the database name's text is stored under in render plans: the query UUID as
+    /// text, or empty when the frame has no query or its stored value is not a UUID.
+    pub(crate) fn database_query_key(&self) -> String {
+        self.database_query_id()
+            .and_then(parse_query_id)
+            .map(|uuid| uuid.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Points a database name frame at a report query; an empty value clears it.
+    pub(crate) fn set_database_query_id(&mut self, value: String) {
+        for run in &mut self.runs {
+            if let TextRunV1::DatabaseName { query_id, .. } = run {
+                *query_id = value.clone();
+            }
         }
     }
 
@@ -2318,6 +2385,53 @@ mod tests {
         let stored = serde_json::to_string(&PaperSizeV1::Statement).unwrap();
         assert_eq!(stored, r#"{"kind":"statement"}"#);
         assert_eq!(serde_json::from_str::<PaperSizeV1>(r#"{"kind":"b4"}"#).unwrap(), PaperSizeV1::B4);
+    }
+
+    #[test]
+    fn a_database_name_widget_shows_its_resolved_label_and_saves_only_its_query() {
+        use super::{LengthV1, PageObjectKindV1, PageObjectV1, RectV1};
+        let query = uuid::Uuid::new_v4();
+        let mut frame = TextFrameObjectV1::database_name_widget();
+        frame.set_database_query_id(query.to_string());
+        assert!(frame.is_database_name());
+        let mut object = PageObjectV1::new(
+            "widget-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(20.0)),
+            PageObjectKindV1::TextFrame(frame),
+        );
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 1,
+            total_pages: 1,
+            sequence_number: 1,
+            total_sequence: 1,
+            page_label: None,
+            page_set_name: None,
+        };
+        let text = |object: &PageObjectV1| match &object.kind {
+            PageObjectKindV1::TextFrame(frame) => frame.render_plain_text(&context),
+            _ => unreachable!(),
+        };
+        assert_eq!(text(&object), "", "nothing shows until the report's labels are filled in");
+
+        let labels = std::collections::HashMap::from([(query.to_string(), "Warehouse [PUBLIC]".to_string())]);
+        let mut resolved = object.clone();
+        resolved.resolve_database_label(&labels);
+        assert_eq!(text(&resolved), "Warehouse [PUBLIC]");
+
+        // The text is worked out from the report each time, so only the query is saved.
+        let saved = serde_json::to_string(&resolved).unwrap();
+        assert!(saved.contains(&query.to_string()));
+        assert!(!saved.contains("Warehouse"));
+
+        // A stale or unassigned reference has no label.
+        if let PageObjectKindV1::TextFrame(frame) = &mut object.kind {
+            frame.set_database_query_id("Orders".to_string());
+        }
+        object.resolve_database_label(&labels);
+        assert_eq!(text(&object), "");
     }
 
     /// The stored key of sheet numbering stays `decimal`, so older files keep their numbering.

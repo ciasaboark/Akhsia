@@ -145,6 +145,25 @@ impl ReportQuery {
     }
 }
 
+impl ReportQuery {
+    /// Returns the text a database name widget shows for this query: the connection's name, with
+    /// the selected schema in square brackets when the query uses one.
+    ///
+    /// `None` when the query has no connection. A schema is shown only when the query refers to
+    /// it, so a connection without schemas never shows brackets.
+    pub(crate) fn database_label(&self, selected_schema: Option<&str>) -> Option<String> {
+        let connection = self.connection_name.as_deref()?.trim();
+        if connection.is_empty() {
+            return None;
+        }
+        let uses_schema = self.query_parts.iter().any(|part| matches!(part, QueryPart::SelectedSchema));
+        match selected_schema.map(str::trim).filter(|schema| uses_schema && !schema.is_empty()) {
+            Some(schema) => Some(format!("{connection} [{schema}]")),
+            None => Some(connection.to_string()),
+        }
+    }
+}
+
 /// Returns a fresh UUID for a new report query.
 fn new_report_query_uuid() -> Uuid {
     Uuid::new_v4()
@@ -646,5 +665,28 @@ mod tests {
             query_parts: QueryPart::from_query_text(String::from("select 1")),
             connection_name: None,
         }
+    }
+
+    #[test]
+    fn a_database_label_is_the_connection_name_with_the_schema_only_when_the_query_uses_one() {
+        let mut query = test_query("Orders");
+        assert_eq!(query.database_label(Some("PUBLIC")), None, "no connection, no label");
+
+        query.connection_name = Some("Warehouse".to_string());
+        assert_eq!(query.database_label(None).as_deref(), Some("Warehouse"));
+        assert_eq!(
+            query.database_label(Some("PUBLIC")).as_deref(),
+            Some("Warehouse"),
+            "a query that does not use the schema shows no brackets"
+        );
+
+        query.query_parts = vec![
+            QueryPart::Text { value: "SELECT * FROM ".to_string() },
+            QueryPart::SelectedSchema,
+            QueryPart::Text { value: ".orders".to_string() },
+        ];
+        assert_eq!(query.database_label(Some("PUBLIC")).as_deref(), Some("Warehouse [PUBLIC]"));
+        assert_eq!(query.database_label(Some("  ")).as_deref(), Some("Warehouse"), "a blank schema is none");
+        assert_eq!(query.database_label(None).as_deref(), Some("Warehouse"));
     }
 }

@@ -263,7 +263,7 @@ fn draw_text_frame(
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: numbering.row,
-        total_pages: numbering.total_rows,
+            total_pages: numbering.total_rows,
         sequence_number: numbering.sequence,
         total_sequence: numbering.total_sequence,
     };

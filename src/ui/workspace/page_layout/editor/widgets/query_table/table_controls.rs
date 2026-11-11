@@ -499,6 +499,7 @@ mod tests {
             name: "New".to_string(),
             uuid: uuid::Uuid::new_v4(),
             result: Some(std::rc::Rc::new(result)),
+            database_label: None,
         };
         rebind_table_to_query(&mut table, &query, 540.0, 360.0);
         assert_eq!(table.query_uuid(), Some(query.uuid));
