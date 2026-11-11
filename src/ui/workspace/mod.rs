@@ -121,6 +121,9 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_table_minimap_diff_sensitivity: Option<f64>,
     rendered_header_style: Option<TableTextStylePreference>,
     rendered_body_style: Option<TableTextStylePreference>,
+    /// What the report's own settings put on screen: its title, and each query's name, UUID and
+    /// database name. A change rebuilds the view so widgets that show them stay current.
+    rendered_report_texts: Option<ReportTexts>,
     rendered_active_query_index: Option<usize>,
     rendered_query_results: Vec<Option<Arc<QueryResult>>>,
     rendered_query_stack: Option<gtk::Stack>,
@@ -301,6 +304,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_table_minimap_diff_sensitivity: None,
             rendered_header_style: None,
             rendered_body_style: None,
+            rendered_report_texts: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
             rendered_query_stack: None,
@@ -525,6 +529,7 @@ impl WorkspaceHostComponent {
             self.rendered_table_minimap_diff_sensitivity = None;
             self.rendered_header_style = None;
             self.rendered_body_style = None;
+            self.rendered_report_texts = None;
             self.rendered_active_query_index = None;
             self.rendered_query_results.clear();
             self.rendered_query_stack = None;
@@ -591,6 +596,7 @@ impl WorkspaceHostComponent {
             Some(self.state.view_table_minimap_diff_sensitivity());
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
+        self.rendered_report_texts = Some(ReportTexts::of(active_report));
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -641,6 +647,10 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_body_style != Some(self.state.view_table_body_style()) {
+            return true;
+        }
+
+        if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(active_report)) {
             return true;
         }
 
@@ -1128,6 +1138,30 @@ fn scaled_preview_dimensions(
 }
 
 /// Builds the widget shown for the active report body.
+/// The report texts the workspace shows: the title and, for each query, its name, UUID and the
+/// database name a widget shows for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReportTexts {
+    title: String,
+    queries: Vec<(String, uuid::Uuid, Option<String>)>,
+}
+
+impl ReportTexts {
+    fn of(report: &crate::state::OpenReportState) -> Self {
+        let labels = report.database_labels();
+        Self {
+            title: report.report.title.clone(),
+            queries: report
+                .report
+                .queries_for_storage()
+                .into_iter()
+                .zip(labels)
+                .map(|(query, label)| (query.name, query.query_uuid, label))
+                .collect(),
+        }
+    }
+}
+
 fn build_active_report_widget(
     layout: ReportLayout,
     null_display: NullDisplayMode,

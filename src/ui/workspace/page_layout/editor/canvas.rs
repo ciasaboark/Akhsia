@@ -149,8 +149,11 @@ pub(crate) fn draw_page_objects(
                 resolved.resolve_database_label(&database_labels);
                 if let PageObjectKindV1::TextFrame(frame) = &mut resolved.kind {
                     for run in &mut frame.runs {
-                        if let crate::state::TextRunV1::DatabaseName { label, .. } = run
+                        // Only a widget with no query shows the hint. One whose query was deleted
+                        // shows nothing, as it does everywhere else.
+                        if let crate::state::TextRunV1::DatabaseName { query_id, label } = run
                             && label.is_none()
+                            && query_id.trim().is_empty()
                         {
                             *label = Some("Database name".to_string());
                         }
