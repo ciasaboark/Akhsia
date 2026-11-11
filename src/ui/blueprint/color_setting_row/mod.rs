@@ -32,13 +32,18 @@ fn draw_cleared_mark(cr: &gtk::cairo::Context, width: f64, height: f64) {
     cr.close_path();
     cr.clip();
 
-    // Light and mid grey squares, the same in light and dark themes so the X reads on both.
+    // Light and dark red squares, so a cleared color is told apart from a transparent one (grey
+    // squares) by its color as well as by the X. The same in light and dark themes.
     let columns = (width / CHECKER_SIZE).ceil() as i32;
     let rows = (height / CHECKER_SIZE).ceil() as i32;
     for row in 0..rows {
         for column in 0..columns {
-            let shade = if (row + column) % 2 == 0 { 1.0 } else { 0.8 };
-            cr.set_source_rgb(shade, shade, shade);
+            let (red, green, blue) = if (row + column) % 2 == 0 {
+                (0.98, 0.76, 0.76)
+            } else {
+                (0.72, 0.20, 0.20)
+            };
+            cr.set_source_rgb(red, green, blue);
             cr.rectangle(
                 f64::from(column) * CHECKER_SIZE,
                 f64::from(row) * CHECKER_SIZE,
@@ -49,8 +54,8 @@ fn draw_cleared_mark(cr: &gtk::cairo::Context, width: f64, height: f64) {
         }
     }
 
-    // The X is dark grey, not the theme's text color: the checkerboard is always light.
-    cr.set_source_rgba(0.25, 0.25, 0.25, 0.9);
+    // The X is black, not the theme's text color, so it reads on the red squares in any theme.
+    cr.set_source_rgb(0.0, 0.0, 0.0);
     cr.set_line_width(1.5);
     cr.set_line_cap(gtk::cairo::LineCap::Round);
     cr.move_to(CROSS_INSET, CROSS_INSET);
