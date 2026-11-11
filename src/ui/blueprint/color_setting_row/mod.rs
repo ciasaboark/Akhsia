@@ -9,8 +9,8 @@
 //! it was set up as clearable. It is opaque unless alpha is allowed.
 //!
 //! The swatch is drawn here rather than by GTK's color button, so that its look is ours: a grey
-//! checkerboard behind a color that is not fully opaque, and a red checkerboard with an X for a
-//! cleared color. Clicking it opens a `gtk::ColorDialog`; that call is the one thing to change
+//! checkerboard behind a color that is not fully opaque, and a red checkerboard for a cleared
+//! color. Clicking it opens a `gtk::ColorDialog`; that call is the one thing to change
 //! when the color picker is replaced.
 
 use std::cell::{Cell, RefCell};
@@ -25,8 +25,6 @@ use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, hex_
 const CHECKER_SIZE: f64 = 6.0;
 /// The corner radius of the swatch.
 const SWATCH_RADIUS: f64 = 3.0;
-/// The width of the X on a cleared swatch.
-const CROSS_WIDTH: f64 = 3.0;
 
 /// The sub-title text to show, or `None` when it is empty after trimming.
 fn visible_subtitle(subtitle: &str) -> Option<&str> {
@@ -87,8 +85,7 @@ pub(crate) fn draw_checkerboard(
     }
 }
 
-/// Draws the swatch: the color over a grey checkerboard, or for `None` a red checkerboard with a
-/// black X running from corner to corner.
+/// Draws the swatch: the color over a grey checkerboard, or for `None` a red checkerboard.
 pub(crate) fn draw_swatch(cr: &gtk::cairo::Context, width: f64, height: f64, color: Option<&gdk::RGBA>) {
     let _ = cr.save();
     clip_rounded(cr, width, height);
@@ -106,19 +103,9 @@ pub(crate) fn draw_swatch(cr: &gtk::cairo::Context, width: f64, height: f64, col
             let _ = cr.fill();
         }
         None => {
-            // Light and dark red, so a cleared color differs from a transparent one by its color
-            // as well as by the X. The same in light and dark themes.
+            // Light and dark red, so a cleared color is told apart from a transparent one (grey
+            // squares) by its color. The same in light and dark themes.
             draw_checkerboard(cr, width, height, (0.98, 0.76, 0.76), (0.72, 0.20, 0.20));
-            cr.set_source_rgb(0.0, 0.0, 0.0);
-            cr.set_line_width(CROSS_WIDTH);
-            // Square ends run past the corners, where the clip trims them, so the arms reach
-            // every corner. The corners are those of the swatch, so the arms are not at 90°.
-            cr.set_line_cap(gtk::cairo::LineCap::Square);
-            cr.move_to(0.0, 0.0);
-            cr.line_to(width, height);
-            cr.move_to(width, 0.0);
-            cr.line_to(0.0, height);
-            let _ = cr.stroke();
         }
     }
     let _ = cr.restore();
