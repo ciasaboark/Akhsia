@@ -247,6 +247,29 @@ fn append_schema_group(
         checkbox.set_halign(gtk::Align::Fill);
         row.append(&checkbox);
 
+        // An optional alias shown in the app in place of the real name, which stays what queries use.
+        let alias_entry = gtk::Entry::new();
+        alias_entry.set_placeholder_text(Some("Alias (optional)"));
+        alias_entry.set_tooltip_text(Some("Shown instead of the schema name; queries still use the real name"));
+        alias_entry.set_width_chars(18);
+        alias_entry.set_text(schema.alias.as_deref().unwrap_or(""));
+        row.append(&alias_entry);
+        {
+            // Saved when the field is left or confirmed, not on every key press.
+            let save = {
+                let context = context.clone();
+                move |entry: &gtk::Entry| {
+                    set_schema_entry_alias(profile_id, schema_index, &entry.text(), &context);
+                }
+            };
+            let save_on_activate = save.clone();
+            alias_entry.connect_activate(move |entry| save_on_activate(entry));
+            let focus = gtk::EventControllerFocus::new();
+            let entry = alias_entry.clone();
+            focus.connect_leave(move |_| save(&entry));
+            alias_entry.add_controller(focus);
+        }
+
         {
             let context = context.clone();
             checkbox.connect_toggled(move |checkbox| {
@@ -379,6 +402,7 @@ pub(crate) fn add_user_schema(profile_id: u64, name: String, context: &SchemaUiC
             name,
             enabled: true,
             source: ConnectionSchemaSource::User,
+            alias: None,
         });
     }
     persist_and_notify(context);
@@ -414,6 +438,21 @@ pub(crate) fn set_schema_entry_enabled(
         && let Some(schema) = profile.schemas.get_mut(schema_index)
     {
         schema.enabled = enabled;
+    }
+    persist_and_notify(context);
+}
+
+/// Sets or clears the alias of one schema; a blank alias clears it.
+pub(crate) fn set_schema_entry_alias(profile_id: u64, schema_index: usize, alias: &str, context: &SchemaUiContext) {
+    if let Some(profile) = context
+        .connection_profiles
+        .borrow_mut()
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+        && let Some(schema) = profile.schemas.get_mut(schema_index)
+    {
+        let alias = alias.trim();
+        schema.alias = (!alias.is_empty()).then(|| alias.to_string());
     }
     persist_and_notify(context);
 }
@@ -596,12 +635,20 @@ pub(crate) fn apply_discovered_schemas(
         .iter_mut()
         .find(|profile| profile.id == profile_id)
     {
+        // Aliases are the user's own, so a schema that is found again keeps its alias.
+        let aliases: std::collections::HashMap<String, String> = profile
+            .schemas
+            .iter()
+            .filter(|schema| schema.source == ConnectionSchemaSource::Found)
+            .filter_map(|schema| Some((schema.name.clone(), schema.alias.clone()?)))
+            .collect();
         profile
             .schemas
             .retain(|schema| schema.source != ConnectionSchemaSource::Found);
         profile
             .schemas
             .extend(schema_names.into_iter().map(|name| ConnectionSchema {
+                alias: aliases.get(&name).cloned(),
                 name,
                 enabled: false,
                 source: ConnectionSchemaSource::Found,

@@ -2139,6 +2139,7 @@ impl AppModel {
                 {
                     let window = self.shell_root_window();
                     match crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                        &self.state,
                         active_report,
                     ) {
                         Some(plan) => crate::ui::workspace::page_layout::renderer::output::print_plan(
@@ -2159,7 +2160,7 @@ impl AppModel {
                         &self.shell_root_window(),
                         active_report.title(),
                         active_report.report.queries.len() > 1,
-                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(active_report)
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(&self.state, active_report)
                             .map(|plan| plan.page_sets()),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
@@ -5098,6 +5099,7 @@ fn export_active_report_result(
                 return Err(String::from("No active report is available to export."));
             };
             let plan = crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                state,
                 active_report,
             )
             .ok_or_else(|| String::from("This report has no page layout to export."))?;

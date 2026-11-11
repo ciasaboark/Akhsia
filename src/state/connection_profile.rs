@@ -80,6 +80,21 @@ pub(crate) struct ConnectionSchema {
     /// Records whether the entry was manually added or discovered.
     #[serde(default)]
     pub(crate) source: ConnectionSchemaSource,
+    /// Optional friendlier name shown in place of `name` in the UI. The real name is still what
+    /// goes into queries and reports; a blank alias is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) alias: Option<String>,
+}
+
+impl ConnectionSchema {
+    /// Returns the alias when it has any text once trimmed, otherwise the real name.
+    pub(crate) fn display_name(&self) -> &str {
+        self.alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|alias| !alias.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Stores one editable field in a connection profile.
@@ -99,4 +114,29 @@ pub(crate) struct ConnectionFieldValue {
     /// Indicates whether this field must be stripped from exported connection definitions.
     #[serde(default)]
     pub(crate) exclude_from_export: bool,
+}
+
+#[cfg(test)]
+mod schema_alias_tests {
+    use super::{ConnectionSchema, ConnectionSchemaSource};
+
+    fn schema(alias: Option<&str>) -> ConnectionSchema {
+        ConnectionSchema {
+            name: "SALES_2024".to_string(),
+            enabled: true,
+            source: ConnectionSchemaSource::User,
+            alias: alias.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn an_alias_is_shown_in_place_of_the_schema_name_unless_it_is_blank() {
+        assert_eq!(schema(Some("Sales")).display_name(), "Sales");
+        assert_eq!(schema(Some("  Sales  ")).display_name(), "Sales");
+        assert_eq!(schema(None).display_name(), "SALES_2024");
+        assert_eq!(schema(Some("")).display_name(), "SALES_2024");
+        assert_eq!(schema(Some("   ")).display_name(), "SALES_2024");
+        // The real name is never replaced; only what is shown changes.
+        assert_eq!(schema(Some("Sales")).name, "SALES_2024");
+    }
 }

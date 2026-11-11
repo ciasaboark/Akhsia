@@ -462,6 +462,9 @@ struct StoredConnectionSchemaV3 {
     /// Whether the schema was user-added or database-discovered.
     #[serde(default)]
     source: ConnectionSchemaSource,
+    /// Optional name shown in the UI in place of the real name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
 }
 
 impl From<&ConnectionSchema> for StoredConnectionSchemaV3 {
@@ -471,6 +474,7 @@ impl From<&ConnectionSchema> for StoredConnectionSchemaV3 {
             name: schema.name.clone(),
             enabled: schema.enabled,
             source: schema.source,
+            alias: schema.alias.clone(),
         }
     }
 }
@@ -482,6 +486,7 @@ impl From<StoredConnectionSchemaV3> for ConnectionSchema {
             name: schema.name,
             enabled: schema.enabled,
             source: schema.source,
+            alias: schema.alias,
         }
     }
 }
@@ -553,9 +558,25 @@ mod tests {
                 name: String::from("PUBLIC"),
                 enabled: true,
                 source: ConnectionSchemaSource::User,
+                alias: None,
             }],
             schemas_fetched: true,
         }
+    }
+
+    #[test]
+    fn schema_aliases_are_exported_and_a_file_without_them_still_loads() {
+        let mut connection = sample_connection();
+        connection.schemas[0].alias = Some("Sales".to_string());
+        let exported = serde_json::to_value(build_export_file(&connection).unwrap()).unwrap();
+        assert_eq!(exported["connection"]["schemas"][0]["alias"], "Sales");
+
+        // A schema with no alias writes nothing, and an older file without the field reads as none.
+        connection.schemas[0].alias = None;
+        let exported = serde_json::to_value(build_export_file(&connection).unwrap()).unwrap();
+        assert!(exported["connection"]["schemas"][0].get("alias").is_none());
+        let old: StoredConnectionSchemaV3 = serde_json::from_str(r#"{"name":"PUBLIC","enabled":true}"#).unwrap();
+        assert_eq!(ConnectionSchema::from(old).alias, None);
     }
 
     #[test]

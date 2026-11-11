@@ -33,6 +33,15 @@ pub(crate) struct AppState {
     pub(crate) selected_report_elements: Vec<ReportSelection>,
 }
 
+/// One schema offered by the footer picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FooterSchemaChoice {
+    /// The schema's real name, which queries and reports use.
+    pub(crate) name: String,
+    /// What the picker shows: the alias when there is one.
+    pub(crate) label: String,
+}
+
 impl AppState {
     /// Lowest allowed zoom percentage.
     pub(crate) const MIN_ZOOM_PERCENT: f64 = 5.0;
@@ -303,8 +312,38 @@ impl AppState {
             })
     }
 
+    /// Returns what a database name widget shows for each query of a report, in query order: the
+    /// connection's name, with the schema's alias (or its name when it has none) in square
+    /// brackets when the query uses the selected schema.
+    pub(crate) fn database_labels(&self, report: &OpenReportState) -> Vec<Option<String>> {
+        let schema = report.active_schema_name.as_deref().or(report.report.selected_schema.as_deref());
+        report
+            .report
+            .queries_for_storage()
+            .iter()
+            .map(|query| {
+                let alias = schema.and_then(|real| {
+                    self.connection_profile_by_name(query.connection_name.as_deref()?)?
+                        .schemas
+                        .iter()
+                        .find(|candidate| candidate.name == real)
+                        .map(|candidate| candidate.display_name().to_string())
+                });
+                query.database_label(alias.as_deref().or(schema))
+            })
+            .collect()
+    }
+
     /// Returns enabled schema names for the footer-selected connection.
     pub(crate) fn footer_enabled_schema_names(&self) -> Vec<String> {
+        self.footer_schema_choices().into_iter().map(|choice| choice.name).collect()
+    }
+
+    /// Returns the schemas the footer picker offers: each real name with the label to show for it.
+    ///
+    /// The label is the schema's alias when it has one. When two choices would read the same, the
+    /// real name follows in brackets so they can be told apart.
+    pub(crate) fn footer_schema_choices(&self) -> Vec<FooterSchemaChoice> {
         let Some(active_report) = self.active_report() else {
             return Vec::new();
         };
@@ -326,17 +365,26 @@ impl AppState {
             return Vec::new();
         }
 
-        profile
+        let mut choices: Vec<FooterSchemaChoice> = profile
             .schemas
             .iter()
             .filter(|schema| schema.enabled)
-            .map(|schema| schema.name.clone())
-            .fold(Vec::new(), |mut names, name| {
-                if !names.iter().any(|existing| existing == &name) {
-                    names.push(name);
+            .fold(Vec::new(), |mut choices, schema| {
+                if !choices.iter().any(|existing| existing.name == schema.name) {
+                    choices.push(FooterSchemaChoice {
+                        name: schema.name.clone(),
+                        label: schema.display_name().to_string(),
+                    });
                 }
-                names
-            })
+                choices
+            });
+        let labels: Vec<String> = choices.iter().map(|choice| choice.label.clone()).collect();
+        for choice in &mut choices {
+            if labels.iter().filter(|label| **label == choice.label).count() > 1 {
+                choice.label = format!("{} ({})", choice.label, choice.name);
+            }
+        }
+        choices
     }
 
     /// Returns whether the footer should show the schema selector.

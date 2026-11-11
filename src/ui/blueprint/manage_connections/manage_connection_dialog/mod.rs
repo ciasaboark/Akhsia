@@ -566,6 +566,7 @@ mod tests {
                     name: String::from("public"),
                     enabled: true,
                     source: ConnectionSchemaSource::User,
+                    alias: None,
                 }],
                 schemas_fetched: true,
             },

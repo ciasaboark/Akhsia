@@ -20,6 +20,8 @@ pub(crate) enum StatusBarInput {
     SyncState(AppState),
     /// Requests a temporary in-memory schema switch for the active report.
     SelectSchema(Option<String>),
+    /// The picker's choice at this position was selected; it stands for a real schema name.
+    SelectSchemaAt(u32),
     /// Requests a footer command such as connect or disconnect.
     TriggerCommand(ShellCommand),
 }
@@ -106,7 +108,7 @@ impl SimpleComponent for StatusBarComponent {
                 #[watch]
                 set_selected: schema_choice_index(&model.state),
                 connect_selected_notify[sender] => move |dropdown| {
-                    sender.input(StatusBarInput::SelectSchema(schema_name_from_dropdown(dropdown)));
+                    sender.input(StatusBarInput::SelectSchemaAt(dropdown.selected()));
                 },
             },
 
@@ -156,9 +158,22 @@ impl SimpleComponent for StatusBarComponent {
                      * notification so opening a report does not overwrite the
                      * schema loaded from the .akh file.
                      */
-                    self.ignored_schema_selection =
-                        schema_choice_labels(&self.state).into_iter().next();
+                    self.ignored_schema_selection = self
+                        .state
+                        .footer_schema_choices()
+                        .into_iter()
+                        .next()
+                        .map(|choice| choice.name);
                 }
+            }
+            StatusBarInput::SelectSchemaAt(index) => {
+                // The picker shows aliases; the schema is chosen by position, not by its text.
+                let schema_name = self
+                    .state
+                    .footer_schema_choices()
+                    .get(index as usize)
+                    .map(|choice| choice.name.clone());
+                SimpleComponent::update(self, StatusBarInput::SelectSchema(schema_name), sender);
             }
             StatusBarInput::SelectSchema(schema_name) => {
                 if self.ignored_schema_selection.as_deref() == schema_name.as_deref()
@@ -224,7 +239,7 @@ fn truncate_footer_connection_name(name: &str) -> String {
 
 /// Returns the dropdown labels shown in the footer schema picker.
 fn schema_choice_labels(state: &AppState) -> Vec<String> {
-    state.footer_enabled_schema_names()
+    state.footer_schema_choices().into_iter().map(|choice| choice.label).collect()
 }
 
 /// Synchronizes the schema dropdown model with the active connection schemas.
@@ -254,24 +269,16 @@ fn string_list_matches(list: &gtk::StringList, labels: &[String]) -> bool {
 
 /// Returns the dropdown index matching the active report schema.
 fn schema_choice_index(state: &AppState) -> u32 {
-    let labels = schema_choice_labels(state);
     let Some(active_schema_name) = state.footer_schema_name() else {
         return 0;
     };
 
-    labels
+    state
+        .footer_schema_choices()
         .iter()
-        .position(|schema_name| schema_name == active_schema_name)
+        .position(|choice| choice.name == active_schema_name)
         .map(|index| index as u32)
         .unwrap_or(0)
-}
-
-/// Converts the currently selected schema dropdown entry into a schema name.
-fn schema_name_from_dropdown(dropdown: &gtk::DropDown) -> Option<String> {
-    let selected_item = dropdown.selected_item()?;
-    let string_object = selected_item.downcast::<gtk::StringObject>().ok()?;
-    let value = string_object.string();
-    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// Returns the symbolic icon used to represent the active report connection state.

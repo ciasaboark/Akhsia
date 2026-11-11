@@ -579,7 +579,7 @@ impl WorkspaceHostComponent {
             active_report.file_path(),
             &query_names,
             &query_uuids,
-            &active_report.database_labels(),
+            &self.state.database_labels(active_report),
             active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
@@ -596,7 +596,7 @@ impl WorkspaceHostComponent {
             Some(self.state.view_table_minimap_diff_sensitivity());
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
-        self.rendered_report_texts = Some(ReportTexts::of(active_report));
+        self.rendered_report_texts = Some(ReportTexts::of(&self.state, active_report));
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -650,7 +650,7 @@ impl WorkspaceHostComponent {
             return true;
         }
 
-        if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(active_report)) {
+        if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(&self.state, active_report)) {
             return true;
         }
 
@@ -1147,8 +1147,8 @@ struct ReportTexts {
 }
 
 impl ReportTexts {
-    fn of(report: &crate::state::OpenReportState) -> Self {
-        let labels = report.database_labels();
+    fn of(state: &crate::state::AppState, report: &crate::state::OpenReportState) -> Self {
+        let labels = state.database_labels(report);
         Self {
             title: report.report.title.clone(),
             queries: report

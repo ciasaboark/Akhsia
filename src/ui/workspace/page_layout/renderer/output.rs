@@ -13,7 +13,7 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{
 };
 
 /// Builds the render plan for every page set of an open report, using its fetched data.
-pub(crate) fn plan_for_report(report: &OpenReportState) -> Option<PageRenderPlanV1> {
+pub(crate) fn plan_for_report(state: &crate::state::AppState, report: &OpenReportState) -> Option<PageRenderPlanV1> {
     let mut layout = report.report.page_layout.clone()?;
     if layout.page_definitions.is_empty() {
         return None;
@@ -23,7 +23,7 @@ pub(crate) fn plan_for_report(report: &OpenReportState) -> Option<PageRenderPlan
         .report
         .queries
         .iter()
-        .zip(report.database_labels())
+        .zip(state.database_labels(report))
         .filter_map(|(query, label)| label.map(|label| (query.query_uuid.to_string(), label)))
         .collect();
     for object in &mut layout.objects {
