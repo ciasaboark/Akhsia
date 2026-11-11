@@ -126,6 +126,9 @@ pub(crate) struct WorkspaceHostComponent {
     /// What the report's own settings put on screen: its title, and each query's name, UUID and
     /// database name. A change rebuilds the view so widgets that show them stay current.
     rendered_report_texts: Option<ReportTexts>,
+    /// Which static overlay card is on screen. A card that has not changed is left alone, so it
+    /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
+    rendered_overlay_card: Option<OverlayCardKey>,
     rendered_active_query_index: Option<usize>,
     rendered_query_results: Vec<Option<Arc<QueryResult>>>,
     rendered_query_stack: Option<gtk::Stack>,
@@ -307,6 +310,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_header_style: None,
             rendered_body_style: None,
             rendered_report_texts: None,
+            rendered_overlay_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
             rendered_query_stack: None,
@@ -492,8 +496,15 @@ impl WorkspaceHostComponent {
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
             .set_visible(active_overlay_visible(&self.state) || active_overlay_is_no_data(&self.state));
-        clear_children(&self.overlay_progress_row);
-        if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
+        let card_key = overlay_card_key(&self.state);
+        let card_unchanged = card_key.is_some() && card_key == self.rendered_overlay_card;
+        self.rendered_overlay_card = card_key;
+        if !card_unchanged {
+            clear_children(&self.overlay_progress_row);
+        }
+        if card_unchanged {
+            // The same card is already showing; rebuilding it would only make it flicker.
+        } else if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
             let input_sender = self.input_sender.clone();
             self.overlay_progress_row
                 .append(&build_query_execution_card(batch_state, move || {
@@ -1121,6 +1132,37 @@ fn active_overlay_shows_spinner_for_legacy_overlay(state: &AppState) -> bool {
         state.active_report().map(|report| &report.execution_state),
         Some(ExecutionState::Running { .. })
     )
+}
+
+/// Identifies an overlay card that does not change while it is shown, so it can be kept as it is
+/// across updates. Cards with progress that moves are not keyed and are rebuilt each time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OverlayCardKey {
+    /// The failed-fetch card for one error.
+    Failed {
+        message: String,
+        kind: Option<crate::state::FailureKind>,
+        has_older_data: bool,
+    },
+    /// The card shown when the user backed out and there is no data.
+    NoData,
+}
+
+/// Returns the key of the static card the overlay should show, if it should show one.
+fn overlay_card_key(state: &AppState) -> Option<OverlayCardKey> {
+    if active_overlay_batch_view_model(state).is_some() {
+        return None;
+    }
+    if active_overlay_is_error(state) {
+        return Some(OverlayCardKey::Failed {
+            message: overlay_detail(state).to_string(),
+            kind: active_overlay_failure_kind(state),
+            has_older_data: state
+                .active_report()
+                .is_some_and(|report| report.active_query_result().is_some()),
+        });
+    }
+    active_overlay_is_no_data(state).then_some(OverlayCardKey::NoData)
 }
 
 /// Returns what the active report's failure is known to be, when its source says so.
@@ -1974,6 +2016,28 @@ mod tests {
             super::active_overlay_shows_progress(&state),
             "The execution overlay should still be considered visible while the batch is active."
         );
+    }
+
+    #[test]
+    fn a_static_overlay_card_has_a_key_so_it_is_not_rebuilt_while_nothing_changed() {
+        let mut state = app_state_with_failed_overlay();
+        let first = super::overlay_card_key(&state);
+        assert!(matches!(first, Some(super::OverlayCardKey::Failed { .. })));
+        // The same failure on a later update gives the same key, so the card is left alone.
+        assert_eq!(first, super::overlay_card_key(&state));
+
+        // A different message, or a failure that now has older data to go back to, is a new card.
+        if let ExecutionState::Failed { message, .. } = &mut state.loaded_reports[0].execution_state {
+            message.push_str(" again");
+        }
+        assert_ne!(first, super::overlay_card_key(&state));
+
+        // A running fetch has moving progress, so it has no key and is rebuilt on each update.
+        state.loaded_reports[0].execution_state = ExecutionState::Running {
+            headline: String::new(),
+            detail: String::new(),
+        };
+        assert_eq!(super::overlay_card_key(&state), None);
     }
 
     /// Collects the labels of the buttons in one widget tree.

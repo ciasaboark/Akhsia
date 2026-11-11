@@ -169,28 +169,44 @@ fn build_error_text(message: &str) -> gtk::Box {
     container.append(&scroller);
     container.append(&more);
 
-    // How many lines the error takes is known once it has been laid out at its real width.
+    // Until the width is known the error is capped at three lines, so the card does not change
+    // height when it is measured. The real line count then decides whether to fold it.
+    label.set_lines(FOLD_ABOVE_LINES);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+
+    // How many lines the error takes is measured at the width the label really has, so a long line
+    // that wraps counts as several. It is measured again when that width changes.
     let measured = std::rc::Rc::new(std::cell::Cell::new(0));
+    let expanded = std::rc::Rc::new(std::cell::Cell::new(false));
     {
-        let (more, measured) = (more.clone(), measured.clone());
+        let (more, measured, expanded) = (more.clone(), measured.clone(), expanded.clone());
+        let (text, last_width) = (message.to_string(), std::cell::Cell::new(0));
         label.add_tick_callback(move |label, _| {
-            if label.width() <= 0 {
+            let width = label.width();
+            if width <= 0 || width == last_width.get() {
                 return gtk::glib::ControlFlow::Continue;
             }
-            let layout = label.layout();
-            let total = layout.line_count();
+            last_width.set(width);
+            let total = measured_line_count(label, &text);
             measured.set(total);
-            if fold_for(total) == ErrorTextFold::Folded {
-                label.set_lines(COLLAPSED_ERROR_LINES);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                more.set_visible(true);
+            if !expanded.get() {
+                if fold_for(total) == ErrorTextFold::Folded {
+                    label.set_lines(COLLAPSED_ERROR_LINES);
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    more.set_visible(true);
+                } else {
+                    label.set_lines(FOLD_ABOVE_LINES);
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    more.set_visible(false);
+                }
             }
-            gtk::glib::ControlFlow::Break
+            gtk::glib::ControlFlow::Continue
         });
     }
     {
         let (label, scroller) = (label.clone(), scroller.clone());
         more.connect_activate_link(move |more, _| {
+            expanded.set(true);
             label.set_lines(-1);
             label.set_ellipsize(gtk::pango::EllipsizeMode::None);
             more.set_visible(false);
@@ -210,6 +226,19 @@ fn build_error_text(message: &str) -> gtk::Box {
         });
     }
     container
+}
+
+/// Returns how many lines `text` takes when wrapped at the width the label has now.
+///
+/// It lays the text out itself at that width, so a long line that wraps counts as several, and an
+/// explicit line break counts too. The label's own layout cannot be used, because it may already
+/// be cut short.
+fn measured_line_count(label: &gtk::Label, text: &str) -> i32 {
+    let layout = label.create_pango_layout(Some(text));
+    layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    layout.set_ellipsize(gtk::pango::EllipsizeMode::None);
+    layout.set_width(label.width() * gtk::pango::SCALE);
+    layout.line_count()
 }
 
 #[cfg(test)]
