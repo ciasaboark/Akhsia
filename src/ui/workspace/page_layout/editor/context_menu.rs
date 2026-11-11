@@ -172,43 +172,36 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
         let (context, id) = (context.clone(), object_id.to_string());
         add_action("delete", !locked, Rc::new(move || ask_to_delete(&context, &id)));
     }
-    context.area.insert_action_group("widget", Some(&group));
+    // The menu hangs from an ancestor that lays out its children, not from the drawing area, which
+    // does not; a popover needs that to be sized to its content. The actions go on the same widget.
+    let (parent, (menu_x, menu_y)) = menu_parent(&context.area, x, y);
+    parent.insert_action_group("widget", Some(&group));
 
-    // A plain popover of buttons rather than a menu-model popover: its size is just that of the
-    // rows, with no scrolled window of its own to cut it short.
-    let popover = gtk::Popover::new();
-    popover.add_css_class("menu");
+    let menu = gio::Menu::new();
+    let lock_section = gio::Menu::new();
+    lock_section.append(Some(if locked { "Unlock" } else { "Lock" }), Some("widget.lock"));
+    menu.append_section(None, &lock_section);
+
+    let stacking = gio::Menu::new();
+    stacking.append(Some("Bring to Front"), Some("widget.front"));
+    stacking.append(Some("Raise"), Some("widget.raise"));
+    stacking.append(Some("Lower"), Some("widget.lower"));
+    stacking.append(Some("Send to Back"), Some("widget.back"));
+    let arrange = gio::Menu::new();
+    arrange.append_submenu(Some("Stacking"), &stacking);
+    arrange.append(Some("Duplicate"), Some("widget.duplicate"));
+    arrange.append(Some("Align\u{2026}"), Some("widget.align"));
+    menu.append_section(None, &arrange);
+
+    let delete_section = gio::Menu::new();
+    delete_section.append(Some("Delete\u{2026}"), Some("widget.delete"));
+    menu.append_section(None, &delete_section);
+
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    rows.set_margin_top(6);
-    rows.set_margin_bottom(6);
-    rows.set_margin_start(6);
-    rows.set_margin_end(6);
-    rows.append(&menu_button(&popover, if locked { "Unlock" } else { "Lock" }, "widget.lock"));
-    rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-
-    let stacking = gtk::Label::new(Some("Stacking"));
-    stacking.add_css_class("dim-label");
-    stacking.add_css_class("caption");
-    stacking.set_xalign(0.0);
-    stacking.set_margin_start(10);
-    stacking.set_margin_top(2);
-    rows.append(&stacking);
-    rows.append(&menu_button(&popover, "Bring to Front", "widget.front"));
-    rows.append(&menu_button(&popover, "Raise", "widget.raise"));
-    rows.append(&menu_button(&popover, "Lower", "widget.lower"));
-    rows.append(&menu_button(&popover, "Send to Back", "widget.back"));
-    rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-
-    rows.append(&menu_button(&popover, "Duplicate", "widget.duplicate"));
-    rows.append(&menu_button(&popover, "Align\u{2026}", "widget.align"));
-    rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    rows.append(&menu_button(&popover, "Delete\u{2026}", "widget.delete"));
-    popover.set_child(Some(&rows));
-
-    popover.set_parent(&context.area);
-    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.set_parent(&parent);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(menu_x as i32, menu_y as i32, 1, 1)));
     // A popover has to leave its parent once it closes, but not while it is handling a click.
     popover.connect_closed(|popover| {
         let popover = popover.clone();
@@ -217,19 +210,18 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
     popover.popup();
 }
 
-/// One row of the menu: a flat button with left-aligned text that runs `action` (which makes it
-/// insensitive while the action is disabled) and closes the menu.
-fn menu_button(popover: &gtk::Popover, label: &str, action: &str) -> gtk::Button {
-    let text = gtk::Label::new(Some(label));
-    text.set_xalign(0.0);
-    text.set_hexpand(true);
-    let button = gtk::Button::new();
-    button.set_child(Some(&text));
-    button.add_css_class("flat");
-    button.set_action_name(Some(action));
-    let popover = popover.clone();
-    button.connect_clicked(move |_| popover.popdown());
-    button
+/// Returns the widget the menu hangs from and the point in its coordinates for a click at (x, y)
+/// in the drawing area: the nearest ancestor box, whose layout manager sizes a popover correctly.
+///
+/// A popover attached to a widget with no layout manager is not sized to its content unless that
+/// widget presents it itself, and can then show a scrollbar. The drawing area is such a widget.
+fn menu_parent(area: &gtk::DrawingArea, x: f64, y: f64) -> (gtk::Widget, (f64, f64)) {
+    if let Some(ancestor) = area.ancestor(gtk::Box::static_type())
+        && let Some(point) = area.compute_point(&ancestor, &gtk::graphene::Point::new(x as f32, y as f32))
+    {
+        return (ancestor, (f64::from(point.x()), f64::from(point.y())));
+    }
+    (area.clone().upcast(), (x, y))
 }
 
 /// Locks or unlocks the widget as one undoable step.
