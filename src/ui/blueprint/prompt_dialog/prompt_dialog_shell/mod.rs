@@ -144,6 +144,7 @@ impl AkhPromptDialogShell {
             body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
         };
         shell.install_run_report_shortcut();
+        shell.install_escape_to_close();
         shell
     }
 
@@ -408,6 +409,22 @@ impl AkhPromptDialogShell {
                     run_button.emit_clicked();
                     return glib::Propagation::Stop;
                 }
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
+    }
+
+    /// Closes the dialog when Escape is pressed.
+    ///
+    /// A control that uses Escape itself, such as an open date picker, handles it first.
+    fn install_escape_to_close(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let window = self.window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                window.close();
+                return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });

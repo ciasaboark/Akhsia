@@ -3890,11 +3890,27 @@ fn ensure_prompt_token_tag(buffer: &sourceview5::Buffer) {
         return;
     }
 
-    let prompt_tag = gtk::TextTag::builder()
-        .name(SQL_PROMPT_TOKEN_TAG_NAME)
-        .background("#e6e6e6")
-        .build();
+    let prompt_tag = gtk::TextTag::builder().name(SQL_PROMPT_TOKEN_TAG_NAME).build();
+    set_prompt_token_colors(&prompt_tag, relm4::adw::StyleManager::default().is_dark());
     buffer.tag_table().add(&prompt_tag);
+    // The colors follow the theme, so a switch between light and dark is picked up at once.
+    let weak_tag = prompt_tag.downgrade();
+    relm4::adw::StyleManager::default().connect_dark_notify(move |manager| {
+        if let Some(tag) = weak_tag.upgrade() {
+            set_prompt_token_colors(&tag, manager.is_dark());
+        }
+    });
+}
+
+/// Colors a prompt token so it reads clearly on the editor's background in the light or dark theme.
+fn set_prompt_token_colors(tag: &gtk::TextTag, dark: bool) {
+    if dark {
+        tag.set_background(Some("#4b4f58"));
+        tag.set_foreground(Some("#f0f0f0"));
+    } else {
+        tag.set_background(Some("#e6e6e6"));
+        tag.set_foreground(Some("#2e3436"));
+    }
 }
 
 /// Clears any prior SQL validation highlight from the editor.
