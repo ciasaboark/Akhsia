@@ -15,8 +15,51 @@ use relm4::gtk::{self, gdk, glib, pango, prelude::*, subclass::prelude::*};
 
 use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, hex_from_rgba, rgba_from_hex};
 
-/// How faded the swatch is while the color is cleared.
-const CLEARED_SWATCH_OPACITY: f64 = 0.4;
+/// The side of one square of the checkerboard shown while the color is cleared.
+const CHECKER_SIZE: f64 = 6.0;
+/// How far the arms of the X stay from the swatch's edge.
+const CROSS_INSET: f64 = 3.0;
+
+/// Draws the cleared look: a checkerboard (the usual picture of "nothing here") with an X over it.
+fn draw_cleared_mark(cr: &gtk::cairo::Context, width: f64, height: f64) {
+    let radius = 3.0;
+    let _ = cr.save();
+    cr.new_sub_path();
+    cr.arc(width - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(width - radius, height - radius, radius, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(radius, height - radius, radius, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+    cr.arc(radius, radius, radius, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+    cr.close_path();
+    cr.clip();
+
+    // Light and mid grey squares, the same in light and dark themes so the X reads on both.
+    let columns = (width / CHECKER_SIZE).ceil() as i32;
+    let rows = (height / CHECKER_SIZE).ceil() as i32;
+    for row in 0..rows {
+        for column in 0..columns {
+            let shade = if (row + column) % 2 == 0 { 1.0 } else { 0.8 };
+            cr.set_source_rgb(shade, shade, shade);
+            cr.rectangle(
+                f64::from(column) * CHECKER_SIZE,
+                f64::from(row) * CHECKER_SIZE,
+                CHECKER_SIZE,
+                CHECKER_SIZE,
+            );
+            let _ = cr.fill();
+        }
+    }
+
+    // The X is dark grey, not the theme's text color: the checkerboard is always light.
+    cr.set_source_rgba(0.25, 0.25, 0.25, 0.9);
+    cr.set_line_width(1.5);
+    cr.set_line_cap(gtk::cairo::LineCap::Round);
+    cr.move_to(CROSS_INSET, CROSS_INSET);
+    cr.line_to(width - CROSS_INSET, height - CROSS_INSET);
+    cr.move_to(width - CROSS_INSET, CROSS_INSET);
+    cr.line_to(CROSS_INSET, height - CROSS_INSET);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
 
 /// The sub-title text to show, or `None` when it is empty after trimming.
 fn visible_subtitle(subtitle: &str) -> Option<&str> {
@@ -54,6 +97,8 @@ mod imp {
         pub clear_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub swatch_button: TemplateChild<gtk::ColorDialogButton>,
+        #[template_child]
+        pub cleared_mark: TemplateChild<gtk::DrawingArea>,
         pub allow_alpha: Cell<bool>,
         pub clearable: Cell<bool>,
         pub cleared: Cell<bool>,
@@ -86,6 +131,10 @@ mod imp {
             // A new row has no color yet, so it starts cleared.
             self.cleared.set(true);
             row.refresh();
+            self.cleared_mark
+                .set_draw_func(|_, cr, width, height| {
+                    draw_cleared_mark(cr, f64::from(width), f64::from(height));
+                });
 
             let weak = row.downgrade();
             self.swatch_button.connect_rgba_notify(move |_| {
@@ -296,7 +345,7 @@ impl AkhColorSettingRow {
         let cleared = imp.cleared.get();
         imp.clear_button.set_visible(imp.clearable.get());
         imp.clear_button.set_sensitive(!cleared);
-        imp.swatch_button.set_opacity(if cleared { CLEARED_SWATCH_OPACITY } else { 1.0 });
+        imp.cleared_mark.set_visible(cleared);
         imp.swatch_button.set_tooltip_text(cleared.then_some("No color"));
     }
 }

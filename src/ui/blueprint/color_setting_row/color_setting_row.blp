@@ -33,10 +33,24 @@ template $AkhColorSettingRow : Box {
         styles ["flat", "circular"]
     }
 
-    ColorDialogButton swatch_button {
+    Overlay {
         valign: center;
-        dialog: ColorDialog {
-            modal: true;
-        };
+
+        ColorDialogButton swatch_button {
+            dialog: ColorDialog {
+                modal: true;
+            };
+        }
+
+        // Covers the swatch with a checkerboard and an X while the color is cleared.
+        [overlay]
+        DrawingArea cleared_mark {
+            can-target: false;
+            visible: false;
+            margin-top: 5;
+            margin-bottom: 5;
+            margin-start: 9;
+            margin-end: 9;
+        }
     }
 }
