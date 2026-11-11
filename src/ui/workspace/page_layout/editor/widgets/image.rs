@@ -12,7 +12,7 @@ use crate::state::{
     EditHistory, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1, PageFrameV1, PageObjectKindV1,
     PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
 };
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
+use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
 use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
 use crate::state::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
@@ -484,12 +484,7 @@ pub(crate) fn build_image_frame_inspector(
     content.append(&scroller);
     root.append(&alignment);
 
-    let background_row = inspector_setting_row("Background");
-    let background_button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
-    if let Some(color) = image_frame.background_color.as_deref() {
-        background_button.set_rgba(&rgba_from_hex(color));
-    }
-    let background_clear = gtk::Button::with_label("Clear");
+    let background = background_color_row(image_frame.background_color.as_deref());
     {
         let objects = objects.clone();
         let history = history.clone();
@@ -497,8 +492,7 @@ pub(crate) fn build_image_frame_inspector(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        background_button.connect_rgba_notify(move |button| {
-            let value = hex_from_rgba(&button.rgba());
+        background.connect_hex_changed(move |color| {
             update_image_frame(
                 &objects,
                 &history,
@@ -506,36 +500,13 @@ pub(crate) fn build_image_frame_inspector(
                 &objects_changed,
                 &object_id,
                 |frame| {
-                    frame.background_color = Some(value.clone());
+                    frame.background_color = color.clone();
                 },
             );
             canvas.queue_draw();
         });
     }
-    {
-        let objects = objects.clone();
-        let history = history.clone();
-        let history_changed = history_changed.clone();
-        let objects_changed = objects_changed.clone();
-        let object_id = object_id.clone();
-        let canvas = canvas.clone();
-        background_clear.connect_clicked(move |_| {
-            update_image_frame(
-                &objects,
-                &history,
-                &history_changed,
-                &objects_changed,
-                &object_id,
-                |frame| {
-                    frame.background_color = None;
-                },
-            );
-            canvas.queue_draw();
-        });
-    }
-    background_row.append(&background_button);
-    background_row.append(&background_clear);
-    root.append(&background_row);
+    root.append(&background);
 
     let footer = pinned_footer();
     footer.append(&build_delete_object_button(

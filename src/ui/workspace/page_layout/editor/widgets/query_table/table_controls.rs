@@ -13,9 +13,10 @@ use crate::state::{
     TableBordersV1,
 };
 use crate::ui::workspace::page_layout::common::color::{
-    hex_alpha_from_rgba, hex_from_rgba, new_color_button, rgba_from_hex,
+    hex_from_rgba, new_color_button, rgba_from_hex,
 };
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
+use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
 
 /// Everything needed to edit the selected table and redraw the canvas.
@@ -314,21 +315,12 @@ pub(crate) fn append_table_background_controls(
     context: &TableEditContext,
     background_color: Option<&str>,
 ) {
-    root.append(&field_label("Background Color"));
-    let button = new_color_button(true);
-    button.set_halign(gtk::Align::Start);
-    button.set_rgba(&match background_color {
-        Some(color) => rgba_from_hex(color),
-        None => gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0),
-    });
+    let background = background_color_row(background_color);
     let context = context.clone();
-    button.connect_rgba_notify(move |button| {
-        let rgba = button.rgba();
-        // A fully transparent pick is the same as no background at all.
-        let value = (rgba.alpha() > 0.0).then(|| hex_alpha_from_rgba(&rgba));
+    background.connect_hex_changed(move |value| {
         context.update(move |table| table.table.background_color = value);
     });
-    root.append(&button);
+    root.append(&background);
 }
 
 /// Re-binds a table to another query: per-column styling is dropped and columns are rebuilt

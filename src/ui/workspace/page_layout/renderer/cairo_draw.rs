@@ -396,8 +396,7 @@ fn draw_watermark(
     bounds: &RectV1,
 ) {
     let text = watermark.resolved_text();
-    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
-    if text.trim().is_empty() || opacity <= 0.0 {
+    if text.trim().is_empty() {
         return;
     }
     let rect = rect_points(bounds);
@@ -430,8 +429,11 @@ fn draw_watermark(
         step_y,
         font_size,
     );
-    let mut color = parse_color(&watermark.style.color).unwrap_or(Rgba(0.0, 0.0, 0.0, 1.0));
-    color.3 *= opacity;
+    // The font color's alpha is the watermark's opacity.
+    let color = parse_color(&watermark.style.color).unwrap_or(Rgba(0.0, 0.0, 0.0, 1.0));
+    if color.3 <= 0.0 {
+        return;
+    }
 
     let _ = cr.save();
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);

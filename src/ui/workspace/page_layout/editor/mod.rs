@@ -8,6 +8,7 @@ use relm4::gtk::prelude::*;
 
 pub(crate) mod align;
 pub(crate) mod canvas;
+pub(crate) mod color_section;
 pub(crate) mod column_drag;
 pub(crate) mod context_menu;
 pub(crate) mod geometry_controls;
@@ -2029,8 +2030,8 @@ mod tests {
             "Watermark widgets should start with the larger overlay font size."
         );
         assert_eq!(
-            watermark.opacity_percent, 5,
-            "Watermark widgets should start with a faint overlay opacity."
+            watermark.style.color, crate::state::DEFAULT_WATERMARK_COLOR,
+            "Watermark widgets should start with a faint overlay color."
         );
         let left = length_to_points(setup.margins.left);
         let right = length_to_points(setup.margins.right);

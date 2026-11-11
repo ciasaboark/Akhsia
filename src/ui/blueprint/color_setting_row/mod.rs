@@ -127,6 +127,15 @@ impl AkhColorSettingRow {
         row
     }
 
+    /// A row set up in one call, showing `hex` (or the cleared state for `None`).
+    pub fn configured(title: &str, allow_alpha: bool, clearable: bool, hex: Option<&str>) -> Self {
+        let row = Self::new(title);
+        row.set_allow_alpha(allow_alpha);
+        row.set_clearable(clearable);
+        row.set_hex(hex);
+        row
+    }
+
     // --- Setup ---
 
     pub fn set_title(&self, title: &str) {
@@ -239,6 +248,16 @@ impl AkhColorSettingRow {
     /// Runs `listener` with the new value when the user chooses a color or clears it.
     pub fn connect_changed(&self, listener: impl Fn(Option<gdk::RGBA>) + 'static) {
         self.imp().listeners.borrow_mut().push(Rc::new(listener));
+    }
+
+    /// Like `connect_changed`, with the value as stored hex (see `hex`).
+    pub fn connect_hex_changed(&self, listener: impl Fn(Option<String>) + 'static) {
+        let weak = self.downgrade();
+        self.connect_changed(move |_| {
+            if let Some(row) = weak.upgrade() {
+                listener(row.hex());
+            }
+        });
     }
 
     // --- Internals ---

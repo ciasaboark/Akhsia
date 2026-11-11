@@ -721,10 +721,9 @@ fn draw_watermark(
     context.clip();
     context.translate(rect.x + (rect.width / 2.0), rect.y + (rect.height / 2.0));
     context.rotate((-45.0_f64).to_radians());
-    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
     let (red, green, blue, alpha) =
         parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
-    context.set_source_rgba(red, green, blue, alpha * opacity);
+    context.set_source_rgba(red, green, blue, alpha);
     for tile in watermark_tile_positions(
         rect.width,
         rect.height,
@@ -768,9 +767,9 @@ fn draw_image_frame(
     report_file_path: Option<&std::path::Path>,
 ) {
     if let Some(color) = &image_frame.background_color
-        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+        && let Some((red, green, blue, alpha)) = parse_hex_color(color)
     {
-        context.set_source_rgb(red, green, blue);
+        context.set_source_rgba(red, green, blue, alpha);
         context.rectangle(rect.x, rect.y, rect.width, rect.height);
         let _ = context.fill();
     }
@@ -963,7 +962,6 @@ mod tests {
                 alignment: TextAlignmentV1::Center,
                 color: "#000000".to_string(),
             },
-            opacity_percent: 50,
             repeat: true,
         };
 

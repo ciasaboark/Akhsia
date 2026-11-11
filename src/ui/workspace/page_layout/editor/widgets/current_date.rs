@@ -11,8 +11,9 @@ use crate::state::{
     StrokeV1, TextAlignmentV1, TextStyleV1,
 };
 
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, parse_hex_color, rgba_from_hex,
+use crate::ui::workspace::page_layout::common::color::parse_hex_color;
+use crate::ui::workspace::page_layout::editor::color_section::{
+    background_color_row, colors_section, font_color_row,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
@@ -100,30 +101,16 @@ pub(crate) fn build_current_date_inspector(
         &current_date.style,
         canvas.clone(),
     );
-    append_current_date_color_button_row(
-        &root,
-        "Font Color",
-        &current_date.style.color,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        canvas.clone(),
-        |frame, value| frame.style.color = value,
-    );
     root.append(&alignment);
-    append_current_date_optional_color_button_row(
+    append_current_date_colors_section(
         &root,
-        "Background Color",
-        current_date.background_color.as_deref().unwrap_or(""),
+        &current_date,
         objects.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
         object_id.clone(),
         canvas.clone(),
-        |frame, value| frame.background_color = value,
     );
     append_current_date_border_controls(
         &root,
@@ -324,77 +311,55 @@ fn append_current_date_font_controls(
     root.append(&align_row);
 }
 
-/// Appends a required color swatch row for current-date objects.
-fn append_current_date_color_button_row<F>(
+/// Appends the font and background color rows for current-date objects under one "Colors" heading.
+fn append_current_date_colors_section(
     root: &gtk::Box,
-    label: &str,
-    value: &str,
+    current_date: &CurrentDateObjectV1,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
     object_id: String,
     canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut CurrentDateObjectV1, String) + 'static,
-{
-    let row = inspector_setting_row(label);
-    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
-    button.set_rgba(&rgba_from_hex(value));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
+) {
+    let font = font_color_row(&current_date.style.color);
+    let background = background_color_row(current_date.background_color.as_deref());
+    {
+        let (objects, history, history_changed, objects_changed, object_id, canvas) = (
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            canvas.clone(),
+        );
+        font.connect_hex_changed(move |hex| {
+            let Some(color) = hex else {
+                return;
+            };
+            update_current_date_object(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| frame.style.color = color.clone(),
+            );
+            canvas.queue_draw();
+        });
+    }
+    background.connect_hex_changed(move |color| {
         update_current_date_object(
             &objects,
             &history,
             &history_changed,
             &objects_changed,
             &object_id,
-            |frame| apply(frame, value.clone()),
+            |frame| frame.background_color = color.clone(),
         );
         canvas.queue_draw();
     });
-    row.append(&button);
-    root.append(&row);
-}
-
-/// Appends an optional color swatch row for current-date objects.
-fn append_current_date_optional_color_button_row<F>(
-    root: &gtk::Box,
-    label: &str,
-    value: &str,
-    objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
-    history_changed: Rc<dyn Fn(bool, bool, bool)>,
-    objects_changed: Rc<dyn Fn()>,
-    object_id: String,
-    canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut CurrentDateObjectV1, Option<String>) + 'static,
-{
-    let row = inspector_setting_row(label);
-    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
-    let initial_color = if value.trim().is_empty() {
-        "#ffffff"
-    } else {
-        value
-    };
-    button.set_rgba(&rgba_from_hex(initial_color));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
-        update_current_date_object(
-            &objects,
-            &history,
-            &history_changed,
-            &objects_changed,
-            &object_id,
-            |frame| apply(frame, Some(value.clone())),
-        );
-        canvas.queue_draw();
-    });
-    row.append(&button);
-    root.append(&row);
+    root.append(&colors_section(&[&font, &background]));
 }
 
 /// Appends controls for toggling and styling a current-date border.

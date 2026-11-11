@@ -670,10 +670,9 @@ fn draw_watermark(
     let center_y = length_to_points(rect.y) + (length_to_points(rect.height) / 2.0);
     context.translate(center_x, center_y);
     context.rotate((-45.0_f64).to_radians());
-    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
     let (red, green, blue, alpha) =
         parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
-    context.set_source_rgba(red, green, blue, alpha * opacity);
+    context.set_source_rgba(red, green, blue, alpha);
     let font_size = length_to_points(watermark.style.font_size);
     let (step_x, step_y) = watermark_repeat_step(f64::from(layout_width), font_size);
     for tile in watermark_tile_positions(
@@ -702,9 +701,9 @@ fn draw_image_frame(
     report_file_path: Option<&Path>,
 ) {
     if let Some(color) = &image_frame.background_color
-        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+        && let Some((red, green, blue, alpha)) = parse_hex_color(color)
     {
-        context.set_source_rgb(red, green, blue);
+        context.set_source_rgba(red, green, blue, alpha);
         context.rectangle(
             length_to_points(rect.x),
             length_to_points(rect.y),
@@ -1278,7 +1277,6 @@ mod tests {
                 alignment: TextAlignmentV1::Center,
                 color: "#000000".to_string(),
             },
-            opacity_percent: 50,
             repeat: false,
         };
 
@@ -1312,7 +1310,6 @@ mod tests {
                 alignment: TextAlignmentV1::Right,
                 color: "#ff0000".to_string(),
             },
-            opacity_percent: 50,
             repeat: false,
         };
 

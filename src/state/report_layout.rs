@@ -997,11 +997,6 @@ pub(crate) fn default_watermark_font_size() -> LengthV1 {
     LengthV1::points(30.0)
 }
 
-/// Returns the default opacity percentage for watermark widgets.
-pub(crate) fn default_watermark_opacity_percent() -> u8 {
-    5
-}
-
 /// Returns the default repeat setting for watermark widgets.
 pub(crate) fn default_watermark_repeat() -> bool {
     false
@@ -1795,6 +1790,7 @@ impl WatermarkPresetV1 {
 
 /// Watermark payload used to draw a large angled page overlay.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WatermarkObjectV1Serde")]
 pub(crate) struct WatermarkObjectV1 {
     /// Preset watermark choice shown in the editor dropdown.
     #[serde(default)]
@@ -1802,15 +1798,56 @@ pub(crate) struct WatermarkObjectV1 {
     /// Custom text used when the preset is set to `Custom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<String>,
-    /// Visual styling used when rendering the watermark.
+    /// Visual styling used when rendering the watermark. The font color carries the opacity as
+    /// its alpha channel.
     #[serde(default)]
     pub(crate) style: TextStyleV1,
-    /// Opacity percentage used when drawing the watermark.
-    #[serde(default = "default_watermark_opacity_percent")]
-    pub(crate) opacity_percent: u8,
     /// Whether the watermark text should repeat across the page area.
     #[serde(default = "default_watermark_repeat")]
     pub(crate) repeat: bool,
+}
+
+/// The watermark as stored, including the opacity percentage older files kept apart from the color.
+#[derive(Deserialize)]
+struct WatermarkObjectV1Serde {
+    #[serde(default)]
+    preset: WatermarkPresetV1,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    style: TextStyleV1,
+    #[serde(default)]
+    opacity_percent: Option<u8>,
+    #[serde(default = "default_watermark_repeat")]
+    repeat: bool,
+}
+
+impl From<WatermarkObjectV1Serde> for WatermarkObjectV1 {
+    fn from(raw: WatermarkObjectV1Serde) -> Self {
+        let mut style = raw.style;
+        // Older files kept the opacity in its own field; fold it into the color's alpha.
+        if let Some(percent) = raw.opacity_percent {
+            style.color = color_with_opacity_percent(&style.color, percent);
+        }
+        Self { preset: raw.preset, text: raw.text, style, repeat: raw.repeat }
+    }
+}
+
+/// The font color of a new watermark: black at about 5% opacity.
+pub(crate) const DEFAULT_WATERMARK_COLOR: &str = "#0000000d";
+
+/// Returns `color` as `#rrggbbaa` with its alpha scaled by `percent`; unreadable colors are kept.
+fn color_with_opacity_percent(color: &str, percent: u8) -> String {
+    let Some(hex) = color.strip_prefix('#').filter(|hex| hex.is_ascii()) else {
+        return color.to_owned();
+    };
+    let alpha = match hex.len() {
+        6 => 255.0,
+        8 => f64::from(u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)),
+        _ => return color.to_owned(),
+    };
+    let scaled = (alpha * f64::from(percent.min(100)) / 100.0).round() as u8;
+    format!("#{}{scaled:02x}", &hex[..6])
 }
 
 impl WatermarkObjectV1 {
@@ -1821,9 +1858,9 @@ impl WatermarkObjectV1 {
             text: None,
             style: TextStyleV1 {
                 font_size: default_watermark_font_size(),
+                color: DEFAULT_WATERMARK_COLOR.to_owned(),
                 ..TextStyleV1::default()
             },
-            opacity_percent: default_watermark_opacity_percent(),
             repeat: default_watermark_repeat(),
         }
     }
@@ -2301,7 +2338,6 @@ mod tests {
         StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
         TextRunV1, VerticalOverflowModeV1, WatermarkObjectV1, WatermarkPresetV1, default_alpha,
         default_page_start_number, default_true, default_watermark_font_size,
-        default_watermark_opacity_percent,
     };
     use crate::app_settings::TableTextStylePreference;
 
@@ -2508,7 +2544,26 @@ mod tests {
         assert_eq!(default_alpha(), 255);
         assert_eq!(default_page_start_number(), 1);
         assert_eq!(default_watermark_font_size(), LengthV1::points(30.0));
-        assert_eq!(default_watermark_opacity_percent(), 5);
+    }
+
+    /// Confirms an older watermark's separate opacity is folded into its font color's alpha.
+    #[test]
+    fn watermark_opacity_from_older_files_becomes_the_color_alpha() {
+        let older: WatermarkObjectV1 = serde_json::from_value(serde_json::json!({
+            "preset": "confidential",
+            "style": { "color": "#336699" },
+            "opacity_percent": 50,
+        }))
+        .expect("older watermark parses");
+        assert_eq!(older.style.color, "#33669980");
+
+        let current: WatermarkObjectV1 = serde_json::from_value(serde_json::json!({
+            "preset": "confidential",
+            "style": { "color": "#336699" },
+        }))
+        .expect("current watermark parses");
+        assert_eq!(current.style.color, "#336699", "no opacity field, so the color is as written");
+        assert_eq!(WatermarkObjectV1::new().style.color, "#0000000d");
     }
 
     /// Confirms layout length convenience constructors set units correctly.
@@ -3054,7 +3109,7 @@ page_set_name: None,
             "Watermarks should start larger than ordinary text widgets."
         );
         assert_eq!(
-            watermark.opacity_percent, 5,
+            watermark.style.color, super::DEFAULT_WATERMARK_COLOR,
             "Watermarks should start faint so they behave like overlays."
         );
         assert!(

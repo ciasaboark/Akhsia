@@ -10,7 +10,7 @@ use crate::state::{
     EditHistory, LengthV1, LineObjectV1, PageObjectKindV1, PageObjectV1, PageUnitSystemV1,
     StrokeDashV1, length_to_points,
 };
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, new_color_button, rgba_from_hex};
+use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, field_label, pinned_footer,
 };
@@ -339,15 +339,13 @@ fn append_stroke_controls(
         })
     };
 
-    root.append(&field_label("Color"));
-    let color = new_color_button(false);
-    color.set_halign(gtk::Align::Start);
-    color.set_rgba(&rgba_from_hex(&stroke.color));
+    let color = AkhColorSettingRow::configured("Line color", true, false, Some(&stroke.color));
     {
         let edit = edit.clone();
-        color.connect_rgba_notify(move |button| {
-            let value = hex_from_rgba(&button.rgba());
-            edit(Box::new(move |line| line.stroke.color = value));
+        color.connect_hex_changed(move |value| {
+            if let Some(value) = value {
+                edit(Box::new(move |line| line.stroke.color = value));
+            }
         });
     }
     root.append(&color);

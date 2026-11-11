@@ -11,10 +11,11 @@ use crate::app_settings::TextStyleConfig;
 use crate::ui::font_style_widget::{
     TextStylePatch, TextStyleWidgetCapabilities, build_text_style_widget,
 };
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, parse_hex_color, rgba_from_hex,
-};
+use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+use crate::ui::workspace::page_layout::editor::color_section::{
+    background_color_row, colors_section, font_color_row,
+};
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
     build_delete_object_button, pinned_footer, field_label,
@@ -240,17 +241,15 @@ pub(crate) fn build_text_frame_inspector(
         canvas.clone(),
     );
     root.append(&alignment);
-    append_optional_color_button_row(
+    append_colors_section(
         &root,
-        "Background Color",
-        text_frame.background_color.as_deref().unwrap_or(""),
+        &text_frame,
         objects.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
         object_id.clone(),
         canvas.clone(),
-        |frame, value| frame.background_color = value,
     );
     append_border_controls(
         &root,
@@ -534,7 +533,11 @@ fn append_text_style_widget(
     let style_widget = build_text_style_widget(
         root,
         text_style_config_from_frame_style(style),
-        TextStyleWidgetCapabilities::all(),
+        // The font color is in the panel's "Colors" section, next to the background color.
+        TextStyleWidgetCapabilities {
+            text_color: false,
+            ..TextStyleWidgetCapabilities::all()
+        },
         {
             let objects = objects.clone();
             let history = history.clone();
@@ -560,43 +563,55 @@ fn append_text_style_widget(
     root.append(&style_widget);
 }
 
-/// Appends an optional color swatch row for text frames.
-fn append_optional_color_button_row<F>(
+/// Appends the font and background color rows for text frames under one "Colors" heading.
+fn append_colors_section(
     root: &gtk::Box,
-    label: &str,
-    value: &str,
+    text_frame: &TextFrameObjectV1,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
     object_id: String,
     canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut TextFrameObjectV1, Option<String>) + 'static,
-{
-    let row = inspector_setting_row(label);
-    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
-    let initial_color = if value.trim().is_empty() {
-        "#ffffff"
-    } else {
-        value
-    };
-    button.set_rgba(&rgba_from_hex(initial_color));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
+) {
+    let font = font_color_row(&text_frame.style.color);
+    let background = background_color_row(text_frame.background_color.as_deref());
+    {
+        let (objects, history, history_changed, objects_changed, object_id, canvas) = (
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            canvas.clone(),
+        );
+        font.connect_hex_changed(move |hex| {
+            let Some(color) = hex else {
+                return;
+            };
+            update_text_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| frame.style.color = color.clone(),
+            );
+            canvas.queue_draw();
+        });
+    }
+    background.connect_hex_changed(move |color| {
         update_text_frame(
             &objects,
             &history,
             &history_changed,
             &objects_changed,
             &object_id,
-            |frame| apply(frame, Some(value.clone())),
+            |frame| frame.background_color = color.clone(),
         );
         canvas.queue_draw();
     });
-    row.append(&button);
-    root.append(&row);
+    root.append(&colors_section(&[&font, &background]));
 }
 
 /// Converts a saved frame style into the reusable widget's style model.

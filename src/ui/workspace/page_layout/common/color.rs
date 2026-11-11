@@ -1,19 +1,23 @@
 use relm4::gtk;
 
-/// Parses a six-digit hex color into normalized Cairo channel values.
+/// Parses a `#rrggbb` or `#rrggbbaa` hex color into normalized Cairo channel values.
 pub(crate) fn parse_hex_color(value: &str) -> Option<(f64, f64, f64, f64)> {
     let hex = value.strip_prefix('#')?;
-    if hex.len() != 6 {
+    if (hex.len() != 6 && hex.len() != 8) || !hex.is_ascii() {
         return None;
     }
     let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
     let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
     let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let alpha = match hex.get(6..8) {
+        Some(alpha) => u8::from_str_radix(alpha, 16).ok()?,
+        None => 255,
+    };
     Some((
         f64::from(red) / 255.0,
         f64::from(green) / 255.0,
         f64::from(blue) / 255.0,
-        1.0,
+        f64::from(alpha) / 255.0,
     ))
 }
 
