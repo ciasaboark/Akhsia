@@ -7,7 +7,11 @@
 //! tab a button saves it. Nothing in it scrolls.
 
 mod eyedropper;
+#[cfg(test)]
+mod harness;
 mod model;
+#[cfg(test)]
+mod screenshot;
 mod store;
 mod widgets;
 
@@ -18,14 +22,18 @@ use relm4::gtk::{self, gdk, prelude::*};
 
 use crate::ui::blueprint::color_setting_row::draw_swatch;
 use model::{
-    ColorSpace, Hsva, STANDARD_COLUMNS, full_hex, parse_hex, standard_palette,
+    ColorSpace, Hsva, RECENT_CAPACITY, SAVED_CAPACITY, STANDARD_COLUMNS, full_hex, hsl_to_hsv, hsv_to_hsl,
+    parse_hex, standard_palette,
 };
 use crate::app_settings::{ColorPickerTab, ColorSettings};
 pub(crate) use store::install;
-use widgets::{ColorPlane, ColorStrip, StripKind, SwatchButton};
+use widgets::{ColorPlane, ColorStrip, PlaneMode, SWATCH_SIZE, StripKind, SwatchButton, placeholder_swatch};
 
 /// How many swatches fit across the saved and recent colors.
 const SAVED_COLUMNS: usize = 7;
+/// The size of the large swatch that shows the current color.
+const PREVIEW_WIDTH: i32 = 170;
+const PREVIEW_HEIGHT: i32 = 120;
 
 /// Opens the color picker over `parent`.
 ///
@@ -60,6 +68,9 @@ struct Picker {
     /// Set while the controls are being brought in line with the color, so that does not count as
     /// the user editing them.
     updating: Cell<bool>,
+    /// Set while a drag in the square is being applied, so the square keeps the marker where the
+    /// pointer put it instead of moving it to where the color maps (they differ at the edges).
+    keep_plane: Cell<bool>,
     memory: RefCell<ColorSettings>,
     on_selected: RefCell<Option<Box<dyn FnOnce(gdk::RGBA)>>>,
     /// Whether there is a color to select: the one the dialog started with, or one picked since.
@@ -109,6 +120,14 @@ fn tab_button(label: &str, icon: &str) -> gtk::ToggleButton {
     button
 }
 
+/// What the square shows for a color space: lightness for HSLA, value for the others.
+fn plane_mode(space: ColorSpace) -> PlaneMode {
+    match space {
+        ColorSpace::Hsla => PlaneMode::Hsl,
+        ColorSpace::Rgba | ColorSpace::Hsva => PlaneMode::Hsv,
+    }
+}
+
 fn rgba_of(color: Hsva) -> gdk::RGBA {
     let (r, g, b) = color.rgb();
     gdk::RGBA::new(r as f32, g as f32, b as f32, color.a as f32)
@@ -118,14 +137,6 @@ fn heading(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class("heading");
     label.set_xalign(0.0);
-    label
-}
-
-fn dim_note(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.add_css_class("dim-label");
-    label.set_xalign(0.0);
-    label.set_wrap(true);
     label
 }
 
@@ -206,8 +217,8 @@ impl Picker {
         let space_dropdown = gtk::DropDown::from_strings(&ColorSpace::ALL.map(ColorSpace::name));
 
         let preview = gtk::DrawingArea::new();
-        preview.set_content_width(130);
-        preview.set_content_height(96);
+        preview.set_content_width(PREVIEW_WIDTH);
+        preview.set_content_height(PREVIEW_HEIGHT);
         let hex_label = gtk::Label::new(None);
         hex_label.add_css_class("title-4");
         hex_label.set_selectable(true);
@@ -230,6 +241,7 @@ impl Picker {
             space: Cell::new(ColorSpace::Rgba),
             allow_alpha,
             updating: Cell::new(false),
+            keep_plane: Cell::new(false),
             memory: RefCell::new(memory),
             on_selected: RefCell::new(Some(on_selected)),
             picked: Cell::new(start.is_some()),
@@ -322,14 +334,17 @@ impl Picker {
         let grid = gtk::Grid::new();
         grid.set_column_spacing(4);
         grid.set_row_spacing(4);
+        // The columns share the page's width, so no room is left over beside the swatches.
+        grid.set_column_homogeneous(true);
+        grid.set_hexpand(true);
         for (index, hex) in standard_palette().into_iter().enumerate() {
             let Some(color) = parse_hex(&hex) else {
                 continue;
             };
-            let swatch = SwatchButton::new(&rgba_of(color), &hex);
-            grid.attach(&swatch.button, (index % STANDARD_COLUMNS) as i32, (index / STANDARD_COLUMNS) as i32, 1, 1);
+            let swatch = SwatchButton::new(&rgba_of(color), &hex, 20, 34).stretch();
+            grid.attach(swatch.widget(), (index % STANDARD_COLUMNS) as i32, (index / STANDARD_COLUMNS) as i32, 1, 1);
             let picker = self.weak();
-            swatch.button.connect_clicked(move |_| {
+            swatch.connect_clicked(move || {
                 if let Some(picker) = picker.upgrade() {
                     picker.pick(color);
                 }
@@ -377,8 +392,11 @@ impl Picker {
     fn build_preview_panel(&self) -> gtk::Box {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
         panel.set_vexpand(true);
-        panel.set_width_request(130);
+        panel.set_width_request(PREVIEW_WIDTH);
         panel.append(&self.preview);
+        // The hex code is centered under the swatch.
+        self.hex_label.set_halign(gtk::Align::Center);
+        self.hex_label.set_xalign(0.5);
         panel.append(&self.hex_label);
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
@@ -407,9 +425,9 @@ impl Picker {
         // The square, the strips and the number fields each change the one color.
         {
             let picker = self.weak();
-            self.plane.connect_changed(move |saturation, value| {
+            self.plane.connect_changed(move |across, up| {
                 if let Some(picker) = picker.upgrade() {
-                    picker.edit(|color| Hsva { s: saturation, v: value, ..color });
+                    picker.edit_from_plane(across, up);
                 }
             });
         }
@@ -443,6 +461,7 @@ impl Picker {
                 if let Some(picker) = picker.upgrade() {
                     let space = ColorSpace::ALL[(dropdown.selected() as usize).min(2)];
                     picker.space.set(space);
+                    picker.plane.set_mode(plane_mode(space));
                     picker.configure_space();
                     picker.refresh();
                     // Recorded for later; the dialog does not open in this space yet.
@@ -529,6 +548,25 @@ impl Picker {
         self.pick(change(self.color.get()));
     }
 
+    /// Applies a position in the square. Its axes are saturation and value, or in HSLA saturation
+    /// and lightness.
+    fn edit_from_plane(&self, across: f64, up: f64) {
+        if self.updating.get() {
+            return;
+        }
+        let color = self.color.get();
+        let changed = match self.space.get() {
+            ColorSpace::Hsla => {
+                let (h, s, v) = hsl_to_hsv(color.h, across, up);
+                Hsva { h, s, v, a: color.a }
+            }
+            ColorSpace::Rgba | ColorSpace::Hsva => Hsva { s: across, v: up, ..color },
+        };
+        self.keep_plane.set(true);
+        self.pick(changed);
+        self.keep_plane.set(false);
+    }
+
     /// Takes a color the user chose, which is what makes Select available.
     fn pick(&self, color: Hsva) {
         self.color.set(color);
@@ -598,7 +636,16 @@ impl Picker {
     fn refresh(&self) {
         let color = self.color.get();
         self.updating.set(true);
-        self.plane.set(color.h, color.s, color.v);
+        if !self.keep_plane.get() {
+            let (across, up) = match self.space.get() {
+                ColorSpace::Hsla => {
+                    let (_, saturation, lightness) = hsv_to_hsl(color.h, color.s, color.v);
+                    (saturation, lightness)
+                }
+                ColorSpace::Rgba | ColorSpace::Hsva => (color.s, color.v),
+            };
+            self.plane.set(color.h, across, up);
+        }
         self.hue.set(color.h / 360.0);
         self.alpha.set(color.a);
         self.alpha.set_base(color.rgb());
@@ -631,44 +678,45 @@ impl Picker {
 
     fn rebuild_saved(self: &Rc<Self>) {
         let colors: Vec<String> = self.memory.borrow().saved.iter().map(|entry| entry.color.clone()).collect();
-        self.fill_list(&self.saved_grid, &self.saved_swatches, &colors, "Nothing saved yet. Use Save color on the Custom tab.");
+        self.fill_list(&self.saved_grid, &self.saved_swatches, &colors, SAVED_CAPACITY);
     }
 
     fn rebuild_recent(self: &Rc<Self>) {
         let colors: Vec<String> = self.memory.borrow().recent.iter().map(|entry| entry.color.clone()).collect();
-        self.fill_list(&self.recent_grid, &self.recent_swatches, &colors, "Colors you select appear here.");
+        self.fill_list(&self.recent_grid, &self.recent_swatches, &colors, RECENT_CAPACITY);
     }
 
-    /// Replaces a list's swatches with one per color, seven to a row.
+    /// Replaces a list's swatches with one per color, seven to a row. Every place the list can
+    /// hold is drawn, the empty ones as faint squares, so a color is always in the same spot.
     fn fill_list(
         self: &Rc<Self>,
         container: &gtk::Box,
         swatches: &RefCell<Vec<(String, SwatchButton)>>,
         colors: &[String],
-        empty_note: &str,
+        places: usize,
     ) {
         while let Some(child) = container.first_child() {
             container.remove(&child);
         }
         swatches.borrow_mut().clear();
-        if colors.is_empty() {
-            container.append(&dim_note(empty_note));
-            return;
-        }
         let grid = gtk::Grid::new();
         grid.set_column_spacing(4);
         grid.set_row_spacing(4);
-        for (index, hex) in colors.iter().enumerate() {
-            let Some(mut color) = parse_hex(hex) else {
+        grid.set_halign(gtk::Align::Start);
+        let mut colors = colors.iter().filter_map(|hex| parse_hex(hex));
+        for index in 0..places {
+            let (column, row) = ((index % SAVED_COLUMNS) as i32, (index / SAVED_COLUMNS) as i32);
+            let Some(mut color) = colors.next() else {
+                grid.attach(&placeholder_swatch(), column, row, 1, 1);
                 continue;
             };
             if !self.allow_alpha {
                 color.a = 1.0;
             }
-            let swatch = SwatchButton::new(&rgba_of(color), &color.hex(self.allow_alpha));
-            grid.attach(&swatch.button, (index % SAVED_COLUMNS) as i32, (index / SAVED_COLUMNS) as i32, 1, 1);
+            let swatch = SwatchButton::new(&rgba_of(color), &color.hex(self.allow_alpha), SWATCH_SIZE, SWATCH_SIZE);
+            grid.attach(swatch.widget(), column, row, 1, 1);
             let picker = self.weak();
-            swatch.button.connect_clicked(move |_| {
+            swatch.connect_clicked(move || {
                 if let Some(picker) = picker.upgrade() {
                     picker.pick(color);
                 }
@@ -704,7 +752,7 @@ mod tests {
             select: picker.select_button.clone(),
             save: picker.save_button.clone(),
             hex: picker.hex_label.clone(),
-            standard: picker.standard_swatches.borrow().iter().map(|(_, swatch)| swatch.button.clone()).collect(),
+            standard: picker.standard_swatches.borrow().iter().map(|(_, swatch)| swatch.clone()).collect(),
             spins: picker.channel_spins.clone(),
             dropdown: picker.space_dropdown.clone(),
         };
@@ -720,7 +768,7 @@ mod tests {
         select: gtk::Button,
         save: gtk::Button,
         hex: gtk::Label,
-        standard: Vec<gtk::Button>,
+        standard: Vec<SwatchButton>,
         spins: [gtk::SpinButton; 3],
         dropdown: gtk::DropDown,
     }
@@ -744,7 +792,7 @@ mod tests {
         let dialog = open(None, false);
         assert!(!dialog.select.is_sensitive(), "nothing is picked yet");
         assert_eq!(dialog.hex.text(), "No color");
-        dialog.standard[3].emit_clicked();
+        dialog.standard[3].click();
         let expected = parse_hex(&standard_palette()[3]).unwrap().hex(false).to_uppercase();
         assert_eq!(dialog.hex.text(), expected);
         assert!(dialog.select.is_sensitive());

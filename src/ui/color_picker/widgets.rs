@@ -10,45 +10,148 @@ use relm4::gtk::{self, gdk, prelude::*};
 use super::model::hsv_to_rgb;
 use crate::ui::blueprint::color_setting_row::{draw_checkerboard, draw_swatch};
 
-/// The side of a saved, recent or standard swatch.
-pub(crate) const SWATCH_SIZE: i32 = 32;
+/// The side of a saved or recent swatch, and of the empty places that wait for one.
+pub(crate) const SWATCH_SIZE: i32 = 40;
 
-/// A mostly square swatch in a flat button, with a ring around it while it is the current color.
+/// An empty place in the saved or recent colors: a faint square the size of a swatch, so the
+/// colors that fill the list later do not move anything.
+pub(crate) fn placeholder_swatch() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(SWATCH_SIZE)
+        .content_height(SWATCH_SIZE)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .build();
+    area.set_draw_func(|area, cr, width, height| {
+        let ink = area.color();
+        let (width, height) = (f64::from(width), f64::from(height));
+        let (r, g, b) = (f64::from(ink.red()), f64::from(ink.green()), f64::from(ink.blue()));
+        cr.set_source_rgba(r, g, b, 0.07);
+        cr.rectangle(0.0, 0.0, width, height);
+        let _ = cr.fill();
+        cr.set_source_rgba(r, g, b, 0.22);
+        cr.set_line_width(1.0);
+        cr.rectangle(0.5, 0.5, width - 1.0, height - 1.0);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+/// A clickable swatch, drawn whole so its size is exactly what was asked for: with a ring around
+/// it while it is the current color, an outline under the pointer, and a ring for keyboard focus.
+/// It takes the keyboard like a button: Enter or Space click it.
 #[derive(Clone)]
 pub(crate) struct SwatchButton {
-    pub(crate) button: gtk::Button,
     area: gtk::DrawingArea,
     selected: Rc<Cell<bool>>,
+    hovered: Rc<Cell<bool>>,
+    listener: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 impl SwatchButton {
-    pub(crate) fn new(color: &gdk::RGBA, name: &str) -> Self {
-        let area = gtk::DrawingArea::new();
-        area.set_content_width(SWATCH_SIZE);
-        area.set_content_height(SWATCH_SIZE);
-        // The ring takes the accent color from this style class.
+    /// A swatch of `width` by `height`, which does not grow unless `stretch` is called.
+    pub(crate) fn new(color: &gdk::RGBA, name: &str, width: i32, height: i32) -> Self {
+        let area = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::Button)
+            .focusable(true)
+            .content_width(width)
+            .content_height(height)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .build();
+        // The rings take the accent color from this style class.
         area.add_css_class("akh-accent-swatch");
-        let selected = Rc::new(Cell::new(false));
+        area.set_cursor_from_name(Some("pointer"));
+        area.set_tooltip_text(Some(name));
+        area.update_property(&[gtk::accessible::Property::Label(name)]);
+        let swatch = Self {
+            area: area.clone(),
+            selected: Rc::new(Cell::new(false)),
+            hovered: Rc::new(Cell::new(false)),
+            listener: Rc::new(RefCell::new(None)),
+        };
+
         {
-            let (color, selected) = (color.clone(), selected.clone());
+            let (color, swatch) = (color.clone(), swatch.clone());
             area.set_draw_func(move |area, cr, width, height| {
                 let (width, height) = (f64::from(width), f64::from(height));
                 draw_swatch(cr, width, height, Some(&color));
-                if selected.get() {
-                    let accent = area.color();
-                    cr.set_source_rgb(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()));
-                    cr.set_line_width(3.0);
-                    cr.rectangle(1.5, 1.5, width - 3.0, height - 3.0);
+                let accent = area.color();
+                cr.set_source_rgb(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()));
+                let ring = if swatch.selected.get() {
+                    Some(3.0)
+                } else if area.has_focus() {
+                    Some(2.0)
+                } else if swatch.hovered.get() {
+                    Some(1.5)
+                } else {
+                    None
+                };
+                if let Some(line) = ring {
+                    cr.set_line_width(line);
+                    cr.rectangle(line / 2.0, line / 2.0, width - line, height - line);
                     let _ = cr.stroke();
                 }
             });
         }
-        let button = gtk::Button::new();
-        button.set_child(Some(&area));
-        button.add_css_class("flat");
-        button.set_tooltip_text(Some(name));
-        button.update_property(&[gtk::accessible::Property::Label(name)]);
-        Self { button, area, selected }
+        {
+            let swatch = swatch.clone();
+            let click = gtk::GestureClick::new();
+            click.connect_released(move |_, _, _, _| swatch.click());
+            area.add_controller(click);
+        }
+        {
+            let motion = gtk::EventControllerMotion::new();
+            let (enter, leave) = (swatch.clone(), swatch.clone());
+            motion.connect_enter(move |_, _, _| {
+                enter.hovered.set(true);
+                enter.area.queue_draw();
+            });
+            motion.connect_leave(move |_| {
+                leave.hovered.set(false);
+                leave.area.queue_draw();
+            });
+            area.add_controller(motion);
+        }
+        {
+            let swatch = swatch.clone();
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space) {
+                    swatch.click();
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            area.add_controller(keys);
+        }
+        area.connect_has_focus_notify(|area| area.queue_draw());
+        swatch
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::DrawingArea {
+        &self.area
+    }
+
+    /// Lets the swatch grow to fill the room its grid cell has.
+    pub(crate) fn stretch(self) -> Self {
+        self.area.set_halign(gtk::Align::Fill);
+        self.area.set_valign(gtk::Align::Fill);
+        self.area.set_hexpand(true);
+        self
+    }
+
+    /// Runs `listener` when the swatch is clicked.
+    pub(crate) fn connect_clicked(&self, listener: impl Fn() + 'static) {
+        *self.listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    /// Clicks the swatch, as the pointer and the keyboard do.
+    pub(crate) fn click(&self) {
+        let listener = self.listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener();
+        }
     }
 
     pub(crate) fn set_selected(&self, selected: bool) {
@@ -128,12 +231,29 @@ fn clip_rounded(cr: &gtk::cairo::Context, width: f64, height: f64, radius: f64) 
     cr.clip();
 }
 
-/// The square for saturation (across) and value (up) at the current hue.
+/// The size of the square, which the strips beside and under it follow.
+pub(crate) const PLANE_WIDTH: i32 = 250;
+pub(crate) const PLANE_HEIGHT: i32 = 200;
+
+/// What the two axes of the square stand for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlaneMode {
+    /// Saturation across and value up: the pure hue is at the top right.
+    Hsv,
+    /// Saturation across and lightness up: white at the top, black at the bottom, and the pure
+    /// hue in the middle of the right edge.
+    Hsl,
+}
+
+/// The square for two of a color's values at the current hue.
 #[derive(Clone)]
 pub(crate) struct ColorPlane {
     pub(crate) area: gtk::DrawingArea,
     hue: Rc<Cell<f64>>,
+    mode: Rc<Cell<PlaneMode>>,
+    /// The saturation, across.
     saturation: Rc<Cell<f64>>,
+    /// The value or lightness (by the mode), up.
     value: Rc<Cell<f64>>,
     listener: Listener<(f64, f64)>,
 }
@@ -153,8 +273,8 @@ impl ColorPlane {
         let area = gtk::DrawingArea::builder()
             .accessible_role(gtk::AccessibleRole::Slider)
             .focusable(true)
-            .content_width(200)
-            .content_height(170)
+            .content_width(PLANE_WIDTH)
+            .content_height(PLANE_HEIGHT)
             .build();
         area.update_property(&[
             gtk::accessible::Property::Label("Saturation and brightness"),
@@ -163,6 +283,7 @@ impl ColorPlane {
         let plane = Self {
             area: area.clone(),
             hue: Rc::new(Cell::new(0.0)),
+            mode: Rc::new(Cell::new(PlaneMode::Hsv)),
             saturation: Rc::new(Cell::new(0.0)),
             value: Rc::new(Cell::new(1.0)),
             listener: Rc::new(RefCell::new(None)),
@@ -175,22 +296,44 @@ impl ColorPlane {
                 let _ = cr.save();
                 clip_rounded(cr, width, height, 4.0);
                 let (r, g, b) = hsv_to_rgb(plane.hue.get(), 1.0, 1.0);
-                cr.set_source_rgb(r, g, b);
-                cr.rectangle(0.0, 0.0, width, height);
-                let _ = cr.fill();
-                // White fading out to the right, then black fading in downwards.
-                let across = gtk::cairo::LinearGradient::new(0.0, 0.0, width, 0.0);
-                across.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0);
-                across.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-                let _ = cr.set_source(&across);
-                cr.rectangle(0.0, 0.0, width, height);
-                let _ = cr.fill();
-                let down = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
-                down.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-                down.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
-                let _ = cr.set_source(&down);
-                cr.rectangle(0.0, 0.0, width, height);
-                let _ = cr.fill();
+                match plane.mode.get() {
+                    PlaneMode::Hsv => {
+                        cr.set_source_rgb(r, g, b);
+                        cr.rectangle(0.0, 0.0, width, height);
+                        let _ = cr.fill();
+                        // White fading out to the right, then black fading in downwards.
+                        let across = gtk::cairo::LinearGradient::new(0.0, 0.0, width, 0.0);
+                        across.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0);
+                        across.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+                        let _ = cr.set_source(&across);
+                        cr.rectangle(0.0, 0.0, width, height);
+                        let _ = cr.fill();
+                        let down = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
+                        down.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+                        down.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+                        let _ = cr.set_source(&down);
+                        cr.rectangle(0.0, 0.0, width, height);
+                        let _ = cr.fill();
+                    }
+                    PlaneMode::Hsl => {
+                        // Grey on the left to the pure hue on the right, at half lightness.
+                        let across = gtk::cairo::LinearGradient::new(0.0, 0.0, width, 0.0);
+                        across.add_color_stop_rgb(0.0, 0.5, 0.5, 0.5);
+                        across.add_color_stop_rgb(1.0, r, g, b);
+                        let _ = cr.set_source(&across);
+                        cr.rectangle(0.0, 0.0, width, height);
+                        let _ = cr.fill();
+                        // Then white fading out to the middle, and black fading in from there.
+                        let down = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
+                        down.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0);
+                        down.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.0);
+                        down.add_color_stop_rgba(0.5, 0.0, 0.0, 0.0, 0.0);
+                        down.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+                        let _ = cr.set_source(&down);
+                        cr.rectangle(0.0, 0.0, width, height);
+                        let _ = cr.fill();
+                    }
+                }
                 let _ = cr.restore();
                 draw_marker(
                     cr,
@@ -236,7 +379,14 @@ impl ColorPlane {
         *self.listener.borrow_mut() = Some(Rc::new(move |(s, v)| listener(s, v)));
     }
 
-    /// Shows a color, without reporting it.
+    /// Chooses what the axes stand for. The values are shown again with the next `set`.
+    pub(crate) fn set_mode(&self, mode: PlaneMode) {
+        self.mode.set(mode);
+        self.area.queue_draw();
+    }
+
+    /// Shows a position, without reporting it: the saturation across, and up the value or the
+    /// lightness, by the mode.
     pub(crate) fn set(&self, hue: f64, saturation: f64, value: f64) {
         self.hue.set(hue);
         self.saturation.set(saturation);
@@ -268,8 +418,8 @@ pub(crate) struct ColorStrip {
 impl ColorStrip {
     pub(crate) fn new(kind: StripKind) -> Self {
         let (width, height, label) = match kind {
-            StripKind::Hue => (22, 170, "Hue"),
-            StripKind::Alpha => (200, 22, "Opacity"),
+            StripKind::Hue => (22, PLANE_HEIGHT, "Hue"),
+            StripKind::Alpha => (PLANE_WIDTH, 22, "Opacity"),
         };
         let area = gtk::DrawingArea::builder()
             .accessible_role(gtk::AccessibleRole::Slider)

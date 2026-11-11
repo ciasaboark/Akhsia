@@ -190,13 +190,13 @@ pub(crate) fn parse_hex(value: &str) -> Option<Hsva> {
 }
 
 /// The columns and rows of the standard palette.
-pub(crate) const STANDARD_COLUMNS: usize = 9;
+pub(crate) const STANDARD_COLUMNS: usize = 10;
 pub(crate) const STANDARD_ROWS: usize = 5;
 
-/// The standard palette: nine hues, each from a strong shade to a pale one, over a row of greys.
+/// The standard palette: ten hues, each from a strong shade to a pale one, over a row of greys.
 /// The list is by row, left to right, as `#rrggbb`.
 pub(crate) fn standard_palette() -> Vec<String> {
-    let hues = [2.0, 24.0, 44.0, 130.0, 172.0, 198.0, 214.0, 266.0, 292.0];
+    let hues = [2.0, 24.0, 44.0, 130.0, 172.0, 198.0, 214.0, 266.0, 292.0, 328.0];
     let lightness = [0.40, 0.52, 0.66, 0.80];
     let hex = |h: f64, s: f64, l: f64| {
         let (h, s, v) = hsl_to_hsv(h, s, l);
