@@ -1,0 +1,42 @@
+using Gtk 4.0;
+
+template $AkhColorSettingRow : Box {
+    orientation: horizontal;
+    spacing: 12;
+    styles ["akh-setting-row"]
+
+    Box {
+        orientation: vertical;
+        spacing: 2;
+        hexpand: true;
+        valign: center;
+
+        Label title_label {
+            xalign: 0.0;
+            wrap: true;
+            styles ["akh-setting-title"]
+        }
+
+        Label subtitle_label {
+            xalign: 0.0;
+            wrap: true;
+            visible: false;
+            styles ["caption", "dim-label", "akh-setting-subtitle"]
+        }
+    }
+
+    Button clear_button {
+        valign: center;
+        visible: false;
+        icon-name: "edit-clear-symbolic";
+        tooltip-text: "Clear";
+        styles ["flat", "circular"]
+    }
+
+    ColorDialogButton swatch_button {
+        valign: center;
+        dialog: ColorDialog {
+            modal: true;
+        };
+    }
+}
