@@ -4662,21 +4662,16 @@ fn show_import_confirmation_dialog(
     sql_scroller.set_vexpand(true);
     sql_scroller.set_child(Some(&sql_view));
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label(&trc("import.confirm.cancel", "Cancel"));
     let import_button = gtk::Button::with_label(&trc("import.confirm.import", "Import"));
     import_button.add_css_class("suggested-action");
-    footer.append(&cancel_button);
-    footer.append(&import_button);
 
     root.append(&title_label);
     root.append(&description_label);
     root.append(&warning_label);
     root.append(&sql_scroller);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
     dialog.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&dialog, &cancel_button, &import_button);
     install_escape_to_close_window(&dialog);
 
     {
@@ -5009,16 +5004,10 @@ fn build_unsafe_report_dialog(
     sql_scroller.set_vexpand(true);
     sql_scroller.set_child(Some(&sql_view));
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::Fill);
-    footer.set_hexpand(true);
-
     let risk_check = gtk::CheckButton::with_label(&trc(
         "unsafe_report.warning.accept_risk_checkbox",
         "I understand the risks",
     ));
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label(&trc("unsafe_report.warning.cancel", "Cancel"));
     let accept_button = gtk::Button::with_label(accept_label);
     accept_button.set_sensitive(false);
@@ -5030,17 +5019,13 @@ fn build_unsafe_report_dialog(
         });
     }
 
-    footer.append(&risk_check);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&accept_button);
-
+    // The checkbox stays under the SQL; Cancel and the action are in the header.
     root.append(&headline_label);
     root.append(&message_label);
     root.append(&sql_scroller);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
+    root.append(&risk_check);
     window.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&window, &cancel_button, &accept_button);
 
     UnsafeReportDialog {
         window,

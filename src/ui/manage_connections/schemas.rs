@@ -341,20 +341,16 @@ pub(crate) fn show_add_schema_dialog(
     let entry = gtk::Entry::new();
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label("Cancel");
     let add_button = gtk::Button::with_label("Add Schema");
     add_button.add_css_class("suggested-action");
     add_button.set_sensitive(false);
-    footer.append(&cancel_button);
-    footer.append(&add_button);
 
     root.append(&label);
     root.append(&entry);
     root.append(&spacer);
-    root.append(&footer);
     dialog.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&dialog, &cancel_button, &add_button);
     super::install_escape_to_close(&dialog);
 
     {

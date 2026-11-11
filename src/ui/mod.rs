@@ -4,6 +4,8 @@ mod blueprint_smoke_test;
 pub(crate) mod color_picker;
 mod desktop_integration;
 pub(crate) mod dialog_header;
+#[cfg(test)]
+mod dialog_header_shots;
 mod error_dialog;
 mod font_selector;
 mod font_style_widget;

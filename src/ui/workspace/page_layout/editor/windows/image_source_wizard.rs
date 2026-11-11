@@ -208,7 +208,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
     };
 
     let step_stack = stack.clone();
-    let source_page = build_image_source_choice_page(
+    let (source_page, source_cancel, source_primary) = build_image_source_choice_page(
         &selected_choice,
         &selected_path_kind,
         &selected_link_source_path,
@@ -216,7 +216,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
         &step_stack,
         apply_link_selection.clone(),
     );
-    let resize_page = build_image_resize_page(
+    let (resize_page, resize_back, resize_cancel, resize_add) = build_image_resize_page(
         &decoded,
         bytes.len(),
         selected_path
@@ -232,6 +232,30 @@ pub(crate) fn prompt_image_source_choice_dialog(
     stack.add_named(&resize_page, Some("resize"));
     stack.set_visible_child_name("source");
 
+    // The buttons are in the header: `[Cancel] Image Source [Next]` on the first step, and
+    // `[Cancel] [Back] Image Source [Add Image]` on the second. Each step's buttons show with it.
+    let header = gtk::HeaderBar::new();
+    header.set_show_title_buttons(false);
+    header.pack_start(&source_cancel);
+    header.pack_start(&resize_cancel);
+    header.pack_start(&resize_back);
+    header.pack_end(&source_primary);
+    header.pack_end(&resize_add);
+    window.set_titlebar(Some(&header));
+    let show_step = {
+        let stack = stack.clone();
+        move || {
+            let on_resize = stack.visible_child_name().as_deref() == Some("resize");
+            source_cancel.set_visible(!on_resize);
+            source_primary.set_visible(!on_resize);
+            resize_cancel.set_visible(on_resize);
+            resize_back.set_visible(on_resize);
+            resize_add.set_visible(on_resize);
+        }
+    };
+    show_step();
+    stack.connect_visible_child_name_notify(move |_| show_step());
+
     window.present();
 }
 
@@ -243,7 +267,7 @@ fn build_image_source_choice_page(
     report_file_path: Option<&Path>,
     stack: &gtk::Stack,
     apply_link_selection: Rc<dyn Fn()>,
-) -> gtk::Box {
+) -> (gtk::Box, gtk::Button, gtk::Button) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(18);
     page.set_margin_bottom(18);
@@ -472,15 +496,8 @@ fn build_image_source_choice_page(
 
     page.append(&options);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(4);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
+    // Cancel and the primary action go in the window's header, which the caller builds.
     let cancel_button = gtk::Button::with_label("Cancel");
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&primary_button);
-    page.append(&footer);
 
     {
         let stack = stack.clone();
@@ -518,7 +535,7 @@ fn build_image_source_choice_page(
     apply_choice_ui(initial_choice);
     update_link_preview();
 
-    page
+    (page, cancel_button, primary_button)
 }
 
 /// Builds the resize-and-preview page of the image source wizard.
@@ -530,7 +547,7 @@ fn build_image_resize_page(
     selected_custom_dimensions: &Rc<Cell<(u32, u32)>>,
     stack: &gtk::Stack,
     finalize_embedded_selection: Rc<dyn Fn()>,
-) -> gtk::Box {
+) -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(18);
     page.set_margin_bottom(18);
@@ -856,19 +873,11 @@ fn build_image_resize_page(
     content.attach(&control_panel, 1, 0, 1, 1);
     page.append(&content_overlay);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(4);
+    // Back, Cancel and the action go in the window's header, which the caller builds.
     let back_button = gtk::Button::with_label("Back");
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label("Cancel");
     let add_button = gtk::Button::with_label("Add Image");
     add_button.add_css_class("suggested-action");
-    footer.append(&back_button);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&add_button);
-    page.append(&footer);
 
     {
         let stack = stack.clone();
@@ -900,7 +909,7 @@ fn build_image_resize_page(
         });
     }
 
-    page
+    (page, back_button, cancel_button, add_button)
 }
 
 /// Draws the preview image inside the embed resize wizard.

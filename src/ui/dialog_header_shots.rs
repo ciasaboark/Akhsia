@@ -1,0 +1,62 @@
+//! A visual check of the dialog headers: renders a few dialogs to PNG. It is ignored by default,
+//! because it needs a display and a folder to write to. Run it by hand on the virtual display:
+//!
+//! `DIALOG_SHOTS=<folder> xvfb-run cargo test dialog_header_screenshots -- --ignored`
+
+use relm4::gtk::{self, glib, graphene, prelude::*};
+
+fn pump() {
+    let context = glib::MainContext::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < end {
+        while context.iteration(false) {}
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn save_png(window: &gtk::Window, path: &str) {
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, f64::from(window.width()), f64::from(window.height()));
+    let node = snapshot.to_node().expect("a render node");
+    let renderer = window.native().and_then(|native| native.renderer()).expect("a renderer");
+    let texture = renderer.render_texture(&node, None::<&graphene::Rect>);
+    texture.save_to_png(path).expect("the PNG is written");
+}
+
+fn shoot(window: &gtk::Window, directory: &str, name: &str) {
+    window.present();
+    pump();
+    save_png(window, &format!("{directory}/{name}.png"));
+    window.close();
+}
+
+#[gtk::test]
+#[ignore]
+fn dialog_header_screenshots() {
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let parent = gtk::Window::new();
+
+    let create = crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog::new(&parent, None);
+    shoot(create.window(), &directory, "create-connection");
+
+    let rename = crate::ui::blueprint::rename_item_dialog::AkhRenameItemDialog::new("Quarterly sales", |_| {});
+    shoot(rename.window(), &directory, "rename-item");
+
+    let export = crate::ui::blueprint::export_dialog::AkhExportDialog::new();
+    shoot(export.window(), &directory, "export");
+
+    let prompts = crate::ui::blueprint::AkhPromptDialogShell::new();
+    shoot(prompts.window(), &directory, "report-prompts");
+
+    let align = crate::ui::workspace::page_layout::editor::windows::icon_dialog::build_icon_dialog(
+        None,
+        "Align Widget",
+        "format-justify-center-symbolic",
+    );
+    let action = gtk::Button::with_label("Align");
+    action.add_css_class("suggested-action");
+    align.actions.append(&action);
+    align.content.append(&gtk::Label::new(Some("Aligns the widget to the page.")));
+    shoot(&align.window, &directory, "align-widget");
+}

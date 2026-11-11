@@ -266,6 +266,7 @@ impl AkhEditConnectionDialog {
             .build();
         let content = AkhEditConnectionDialogContent::new(&window, existing_profile);
         window.set_child(Some(&content));
+        crate::ui::dialog_header::move_buttons_to_header(&window, content.cancel_button(), content.save_button());
         install_escape_to_close(&window);
         Self { window, content }
     }
@@ -373,8 +374,13 @@ mod tests {
         let dialog = AkhEditConnectionDialog::new(&parent, &profile);
 
         assert!(
-            dialog.window().titlebar().is_none(),
-            "The edit dialog should use normal window chrome instead of a custom titlebar."
+            dialog.window().titlebar().is_some(),
+            "The edit dialog has a header with Cancel and the action."
+        );
+        assert!(
+            dialog.content().cancel_button().ancestor(gtk::HeaderBar::static_type()).is_some()
+                && dialog.content().save_button().ancestor(gtk::HeaderBar::static_type()).is_some(),
+            "Cancel and Save are in the header, not along the bottom."
         );
 
         let notebook = dialog.content().notebook();
