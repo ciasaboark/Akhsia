@@ -75,17 +75,17 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_list_holds_three_rows_of_seven_and_the_recent_list_one_row() {
+    fn the_saved_list_holds_three_rows_and_the_recent_list_one_row_of_the_palettes_width() {
         let mut colors = ColorSettings::default();
-        for index in 0..30u32 {
+        for index in 0..40u32 {
             let color = format!("#{index:06x}ff");
             colors.save_color(&color);
             colors.use_color(&color);
         }
-        assert_eq!(colors.saved.len(), 21);
-        assert_eq!(colors.recent.len(), 7);
-        assert_eq!(colors.saved[0].color, "#00001dff", "the newest is first");
-        assert_eq!(colors.saved[20].color, "#000009ff", "the oldest ones were dropped");
+        assert_eq!(colors.saved.len(), 30);
+        assert_eq!(colors.recent.len(), 10);
+        assert_eq!(colors.saved[0].color, "#000027ff", "the newest is first");
+        assert_eq!(colors.saved[29].color, "#00000aff", "the oldest ones were dropped");
     }
 
     #[test]

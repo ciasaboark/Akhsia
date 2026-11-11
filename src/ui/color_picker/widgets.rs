@@ -10,17 +10,18 @@ use relm4::gtk::{self, gdk, prelude::*};
 use super::model::hsv_to_rgb;
 use crate::ui::blueprint::color_setting_row::{draw_checkerboard, draw_swatch};
 
-/// The side of a saved or recent swatch, and of the empty places that wait for one.
-pub(crate) const SWATCH_SIZE: i32 = 40;
+/// The size of a color chip in every grid of the picker: the least width, which the chip grows
+/// from to fill its column, and the height.
+pub(crate) const CHIP_WIDTH: i32 = 20;
+pub(crate) const CHIP_HEIGHT: i32 = 34;
 
-/// An empty place in the saved or recent colors: a faint square the size of a swatch, so the
-/// colors that fill the list later do not move anything.
+/// An empty place in the saved or recent colors: a faint chip the size of a swatch, so the colors
+/// that fill the list later do not move anything.
 pub(crate) fn placeholder_swatch() -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
-        .content_width(SWATCH_SIZE)
-        .content_height(SWATCH_SIZE)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
+        .content_width(CHIP_WIDTH)
+        .content_height(CHIP_HEIGHT)
+        .hexpand(true)
         .build();
     area.set_draw_func(|area, cr, width, height| {
         let ink = area.color();

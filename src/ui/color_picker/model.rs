@@ -219,10 +219,10 @@ pub(crate) fn standard_palette() -> Vec<String> {
 /// A color that was saved or used, with when.
 pub(crate) use crate::app_settings::SavedColor as ColorEntry;
 
-/// How many colors the saved list holds: three rows of seven.
-pub(crate) const SAVED_CAPACITY: usize = 21;
+/// How many colors the saved list holds: three rows, as wide as the standard palette.
+pub(crate) const SAVED_CAPACITY: usize = 3 * STANDARD_COLUMNS;
 /// How many colors the recent list holds: one row.
-pub(crate) const RECENT_CAPACITY: usize = 7;
+pub(crate) const RECENT_CAPACITY: usize = STANDARD_COLUMNS;
 
 /// Puts `color` at the front of a list, with the time it was used. A color already in the list
 /// moves to the front instead of appearing twice, and the oldest are dropped past `capacity`.

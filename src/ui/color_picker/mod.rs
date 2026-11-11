@@ -18,6 +18,8 @@ mod widgets;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use relm4::adw;
+use relm4::adw::prelude::AnimationExt;
 use relm4::gtk::{self, gdk, prelude::*};
 
 use crate::ui::blueprint::color_setting_row::draw_swatch;
@@ -27,10 +29,10 @@ use model::{
 };
 use crate::app_settings::{ColorPickerTab, ColorSettings};
 pub(crate) use store::install;
-use widgets::{ColorPlane, ColorStrip, PlaneMode, SWATCH_SIZE, StripKind, SwatchButton, placeholder_swatch};
+use widgets::{CHIP_HEIGHT, CHIP_WIDTH, ColorPlane, ColorStrip, PlaneMode, StripKind, SwatchButton, placeholder_swatch};
 
-/// How many swatches fit across the saved and recent colors.
-const SAVED_COLUMNS: usize = 7;
+/// The size of the star in the Save color button.
+const ICON_SIZE: i32 = 16;
 /// The size of the large swatch that shows the current color.
 const PREVIEW_WIDTH: i32 = 170;
 const PREVIEW_HEIGHT: i32 = 120;
@@ -91,6 +93,9 @@ struct Picker {
     preview: gtk::DrawingArea,
     hex_label: gtk::Label,
     save_button: gtk::Button,
+    /// The star in the Save color button, which animates when a color is saved.
+    save_icon: gtk::Image,
+    save_animation: RefCell<Option<adw::TimedAnimation>>,
 
     stack: gtk::Stack,
     tabs: [gtk::ToggleButton; 3],
@@ -226,7 +231,9 @@ impl Picker {
         let save_button = gtk::Button::new();
         let save_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         save_content.set_halign(gtk::Align::Center);
-        save_content.append(&gtk::Image::from_icon_name("starred-symbolic"));
+        let save_icon = gtk::Image::from_icon_name("non-starred-symbolic");
+        save_icon.set_pixel_size(ICON_SIZE);
+        save_content.append(&save_icon);
         save_content.append(&gtk::Label::new(Some("Save color")));
         save_button.set_child(Some(&save_content));
         save_button.set_tooltip_text(Some("Add this color to the saved colors"));
@@ -258,6 +265,8 @@ impl Picker {
             preview,
             hex_label,
             save_button,
+            save_icon,
+            save_animation: RefCell::new(None),
             stack,
             tabs,
             saved_grid,
@@ -341,7 +350,7 @@ impl Picker {
             let Some(color) = parse_hex(&hex) else {
                 continue;
             };
-            let swatch = SwatchButton::new(&rgba_of(color), &hex, 20, 34).stretch();
+            let swatch = SwatchButton::new(&rgba_of(color), &hex, CHIP_WIDTH, CHIP_HEIGHT).stretch();
             grid.attach(swatch.widget(), (index % STANDARD_COLUMNS) as i32, (index / STANDARD_COLUMNS) as i32, 1, 1);
             let picker = self.weak();
             swatch.connect_clicked(move || {
@@ -502,13 +511,17 @@ impl Picker {
             let picker = self.weak();
             self.save_button.connect_clicked(move |_| {
                 if let Some(picker) = picker.upgrade() {
+                    let hex = full_hex(picker.color.get());
+                    let already_saved;
                     {
                         let mut memory = picker.memory.borrow_mut();
-                        memory.save_color(&full_hex(picker.color.get()));
+                        already_saved = memory.saved.iter().any(|entry| entry.color == hex);
+                        memory.save_color(&hex);
                         store::save(&memory);
                     }
                     picker.rebuild_saved();
                     picker.update_rings();
+                    picker.play_saved_feedback(already_saved);
                 }
             });
         }
@@ -546,6 +559,42 @@ impl Picker {
             return;
         }
         self.pick(change(self.color.get()));
+    }
+
+    /// Shows that Save color did something: the star in the button fills in, turns the accent
+    /// color and swells once, then goes back to how it was. A color that was already saved only
+    /// gets a smaller, shorter swell, with no fill.
+    fn play_saved_feedback(&self, already_saved: bool) {
+        let icon = self.save_icon.clone();
+        if let Some(previous) = self.save_animation.borrow_mut().take() {
+            // Finishing it puts the icon back, so the new run starts from rest.
+            previous.skip();
+        }
+        let (swell, duration) = if already_saved { (1.5, 350) } else { (3.0, 600) };
+        let target = adw::CallbackAnimationTarget::new({
+            let icon = icon.clone();
+            move |progress| {
+                let swelling = (progress * std::f64::consts::PI).sin();
+                icon.set_pixel_size(ICON_SIZE + (swell * swelling).round() as i32);
+                let active = progress > 0.05 && progress < 0.8;
+                let filled = active && !already_saved;
+                icon.set_icon_name(Some(if filled { "starred-symbolic" } else { "non-starred-symbolic" }));
+                if active {
+                    icon.add_css_class("accent");
+                } else {
+                    icon.remove_css_class("accent");
+                }
+            }
+        });
+        let animation = adw::TimedAnimation::new(&icon, 0.0, 1.0, duration, target);
+        animation.set_easing(adw::Easing::Linear);
+        animation.connect_done(move |_| {
+            icon.set_pixel_size(ICON_SIZE);
+            icon.set_icon_name(Some("non-starred-symbolic"));
+            icon.remove_css_class("accent");
+        });
+        animation.play();
+        *self.save_animation.borrow_mut() = Some(animation);
     }
 
     /// Applies a position in the square. Its axes are saturation and value, or in HSLA saturation
@@ -686,8 +735,9 @@ impl Picker {
         self.fill_list(&self.recent_grid, &self.recent_swatches, &colors, RECENT_CAPACITY);
     }
 
-    /// Replaces a list's swatches with one per color, seven to a row. Every place the list can
-    /// hold is drawn, the empty ones as faint squares, so a color is always in the same spot.
+    /// Replaces a list's swatches with one per color, as many to a row as the standard palette
+    /// has, in chips of the same size. Every place the list can hold is drawn, the empty ones as
+    /// faint chips, so a color is always in the same spot.
     fn fill_list(
         self: &Rc<Self>,
         container: &gtk::Box,
@@ -702,10 +752,11 @@ impl Picker {
         let grid = gtk::Grid::new();
         grid.set_column_spacing(4);
         grid.set_row_spacing(4);
-        grid.set_halign(gtk::Align::Start);
+        grid.set_column_homogeneous(true);
+        grid.set_hexpand(true);
         let mut colors = colors.iter().filter_map(|hex| parse_hex(hex));
         for index in 0..places {
-            let (column, row) = ((index % SAVED_COLUMNS) as i32, (index / SAVED_COLUMNS) as i32);
+            let (column, row) = ((index % STANDARD_COLUMNS) as i32, (index / STANDARD_COLUMNS) as i32);
             let Some(mut color) = colors.next() else {
                 grid.attach(&placeholder_swatch(), column, row, 1, 1);
                 continue;
@@ -713,7 +764,8 @@ impl Picker {
             if !self.allow_alpha {
                 color.a = 1.0;
             }
-            let swatch = SwatchButton::new(&rgba_of(color), &color.hex(self.allow_alpha), SWATCH_SIZE, SWATCH_SIZE);
+            let swatch =
+                SwatchButton::new(&rgba_of(color), &color.hex(self.allow_alpha), CHIP_WIDTH, CHIP_HEIGHT).stretch();
             grid.attach(swatch.widget(), column, row, 1, 1);
             let picker = self.weak();
             swatch.connect_clicked(move || {
@@ -824,5 +876,47 @@ mod tests {
         window.close();
         pump();
         assert!(weak.upgrade().is_none(), "released when the window closes");
+    }
+
+    /// Lets the main loop run for `milliseconds`, which animations need.
+    fn pump_for(milliseconds: u64) {
+        let context = glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
+        while std::time::Instant::now() < end {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[gtk::test]
+    fn saving_a_color_animates_the_star_and_puts_it_back() {
+        store::install(ColorSettings::default(), |_| {});
+        let start = Hsva::from_rgba(0.2, 0.4, 0.6, 1.0);
+        let picker = Picker::build(None, "Test", Some(start), false, Box::new(|_| {}));
+        picker.window.present();
+        // Animations only run on widgets that are on screen, which takes a moment after present.
+        pump_for(300);
+        let icon = picker.save_icon.clone();
+        assert_eq!(icon.icon_name().as_deref(), Some("non-starred-symbolic"), "an outline at rest");
+
+        picker.save_button.emit_clicked();
+        pump_for(250);
+        assert_eq!(icon.icon_name().as_deref(), Some("starred-symbolic"), "filled while it plays");
+        assert!(icon.has_css_class("accent"), "in the accent color while it plays");
+        assert_eq!(store::load().saved.len(), 1, "the color was saved");
+
+        pump_for(800);
+        assert_eq!(icon.icon_name().as_deref(), Some("non-starred-symbolic"), "back to the outline");
+        assert!(!icon.has_css_class("accent"));
+        assert_eq!(icon.pixel_size(), ICON_SIZE, "back to its size");
+
+        // Saving the same color again only swells the star, without filling it.
+        picker.save_button.emit_clicked();
+        pump_for(120);
+        assert_eq!(icon.icon_name().as_deref(), Some("non-starred-symbolic"));
+        assert_eq!(store::load().saved.len(), 1, "a color is saved once");
+        pump_for(500);
+        assert_eq!(icon.pixel_size(), ICON_SIZE);
+        picker.window.close();
     }
 }
