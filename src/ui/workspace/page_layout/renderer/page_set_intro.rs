@@ -492,8 +492,9 @@ pub(crate) fn show_new_page_set_dialog(
         on_create: create_and_close,
     });
     content.append(&view);
-    // The action lives in the window controls, like the export window.
+    // Cancel at the left and the action at the right.
     let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_closing(&header, &window);
     header.pack_end(&add_button);
     window.set_titlebar(Some(&header));
     window.set_child(Some(&content));

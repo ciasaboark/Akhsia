@@ -1,8 +1,8 @@
-//! The shape shared by the editor's small dialogs: a header bar with the actions in it, and a body
-//! with an icon on the left, a vertical divider, and the content on the right.
+//! The shape shared by the editor's small dialogs: a header bar with Cancel at the left and the
+//! action at the right, and a body with an icon on the left, a vertical divider, and the content
+//! on the right.
 //!
-//! It follows the overlay cards for no data and a failed refresh, and the export dialog's header
-//! bar, which has its action controls at the right end of the title bar.
+//! It follows the overlay cards for no data and a failed refresh.
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
@@ -29,9 +29,8 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, icon_
     window.set_default_width(560);
 
     let header = gtk::HeaderBar::new();
-    header.set_show_title_buttons(true);
-    // Only the close button, at the left, like the export dialog.
-    header.set_decoration_layout(Some("close:"));
+    // Cancel at the left, the title, and the action at the right.
+    crate::ui::dialog_header::add_cancel_closing(&header, &window);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     actions.set_valign(gtk::Align::Center);
     header.pack_end(&actions);

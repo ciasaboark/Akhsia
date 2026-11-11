@@ -790,10 +790,13 @@ fn show_report_query_dialog(
     );
     notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
     install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
+    // Cancel asks to close the window the same way Escape does, so unsaved changes are checked.
+    let cancel_request = request_dialog_close.clone();
     install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
-    // The action sits in the window's title bar, with Safe Mode to its left.
+    // Cancel at the left; the action at the right, with Safe Mode to its left.
     let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_button(&header, move || cancel_request());
     header.pack_end(&action_bar);
     dialog.set_titlebar(Some(&header));
 
@@ -2985,7 +2988,7 @@ fn build_action_bar(
     create_button.add_css_class("suggested-action");
     submit_button_holder.replace(Some(create_button.clone()));
 
-    // The window's own close button cancels, so there is no separate Cancel button.
+    // Cancel is in the window's header, next to the title, not in this bar.
     let _ = &request_dialog_close;
 
     update_create_button_sensitivity(

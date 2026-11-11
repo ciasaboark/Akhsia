@@ -201,6 +201,7 @@ pub(crate) fn show_image_render_dialog(
         });
     }
     let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_closing(&header, &window);
     header.pack_end(&apply);
     window.set_titlebar(Some(&header));
     window.set_child(Some(&content));

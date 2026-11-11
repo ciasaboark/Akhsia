@@ -43,6 +43,8 @@ pub(crate) mod imp {
         pub scrolling_prompt_content_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub run_report_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -429,6 +431,10 @@ impl AkhPromptDialogShell {
             glib::Propagation::Proceed
         });
         self.window.add_controller(key_controller);
+
+        // The Cancel button in the header does what Escape does.
+        let window = self.window.clone();
+        self.content.imp().cancel_button.connect_clicked(move |_| window.close());
     }
 
     /// Validates all prompt widgets.

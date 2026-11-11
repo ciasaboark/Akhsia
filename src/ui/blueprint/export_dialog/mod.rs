@@ -88,6 +88,8 @@ mod imp {
         pub export_spinner: TemplateChild<gtk::Spinner>,
         #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -252,6 +254,8 @@ impl AkhExportDialogContent {
         self.dialog_body().set_sensitive(!busy);
         self.titlebar_action_box().set_sensitive(!busy);
         self.export_button().set_sensitive(!busy);
+        // Like Escape, Cancel waits until the export is done.
+        self.imp().cancel_button.set_sensitive(!busy);
 
         if busy {
             self.export_spinner().set_visible(true);
@@ -835,6 +839,10 @@ impl AkhExportDialog {
             glib::Propagation::Proceed
         });
         self.window.add_controller(key_controller);
+
+        // The Cancel button in the header does what Escape does.
+        let window = self.window.clone();
+        self.content.imp().cancel_button.connect_clicked(move |_| window.close());
     }
 
     /// Installs the PDF toggle that swaps in its panel and info card.

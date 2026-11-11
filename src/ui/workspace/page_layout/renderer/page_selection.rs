@@ -394,6 +394,7 @@ pub(crate) fn show_print_selection_dialog(
         picker.connect_changed(update);
     }
     let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_closing(&header, &window);
     header.set_title_widget(Some(&total));
     header.pack_end(&next);
     window.set_titlebar(Some(&header));

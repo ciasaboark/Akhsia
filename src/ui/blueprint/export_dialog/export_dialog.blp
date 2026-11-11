@@ -12,8 +12,12 @@ template $AkhExportDialogContent: Window {
     resizable: false;
 
     titlebar: HeaderBar {
-        show-title-buttons: true;
-        decoration-layout: "close:";
+        show-title-buttons: false;
+
+        [start]
+        Button cancel_button {
+            label: _("Cancel");
+        }
 
         [end]
         Box titlebar_action_box {
