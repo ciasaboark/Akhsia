@@ -12,6 +12,7 @@ mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
 pub(crate) mod table;
+pub(crate) mod no_data_card;
 pub(crate) mod split_panel;
 pub(crate) mod zoom_bar;
 
@@ -490,7 +491,7 @@ impl WorkspaceHostComponent {
         self.active_report_host.set_visible(has_active_report);
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
-            .set_visible(active_overlay_visible(&self.state));
+            .set_visible(active_overlay_visible(&self.state) || active_overlay_is_no_data(&self.state));
         clear_children(&self.overlay_progress_row);
         if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
             let input_sender = self.input_sender.clone();
@@ -513,12 +514,18 @@ impl WorkspaceHostComponent {
                 },
                 move || input_sender.emit(WorkspaceInput::RetryActiveReport),
             ));
+        } else if active_overlay_is_no_data(&self.state) {
+            // Refresh asks for the prompts when they have not been answered, or starts the fetch.
+            let input_sender = self.input_sender.clone();
+            self.overlay_progress_row.append(&no_data_card::build_no_data_card(move || {
+                input_sender.emit(WorkspaceInput::RetryActiveReport)
+            }));
         } else {
             self.overlay_progress_row
                 .append(&build_active_overlay_progress_content(&self.state));
         }
         self.overlay_progress_row
-            .set_visible(active_overlay_shows_progress(&self.state));
+            .set_visible(active_overlay_shows_progress(&self.state) || active_overlay_is_no_data(&self.state));
 
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
@@ -992,6 +999,16 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns whether a table report has nothing to show yet because its query has not been fetched,
+/// and nothing is running or has failed, such as after the prompts were closed at the first open.
+fn active_overlay_is_no_data(state: &AppState) -> bool {
+    state.active_report().is_some_and(|report| {
+        report.report.layout == ReportLayout::Table
+            && !report.execution_state.shows_overlay()
+            && report.active_query_result().is_none()
+    })
+}
+
 /// Returns whether the active overlay should show the progress row.
 fn active_overlay_shows_progress(state: &AppState) -> bool {
     matches!(
@@ -1285,9 +1302,8 @@ fn build_table_query_stack(
                 query_view.selection,
                 input_sender.clone(),
             ),
-            None => {
-                build_placeholder_label("No data has been fetched for this query yet.").upcast()
-            }
+            // The "no data" card covers the table, so there is nothing to build here.
+            None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         };
         stack.add_named(&child, Some(&child_name));
     }
@@ -1388,18 +1404,6 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
 
     frame.set_child(Some(&content));
     frame
-}
-
-/// Builds a muted placeholder label used when no result set is available yet.
-fn build_placeholder_label(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.set_margin_top(12);
-    label.set_margin_start(12);
-    label.set_margin_end(12);
-    label.add_css_class("dim-label");
-    label
 }
 
 /// Removes all children from a GTK box before rebuilding its contents.
