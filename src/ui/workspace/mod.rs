@@ -12,6 +12,7 @@ mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
 pub(crate) mod table;
+pub(crate) mod failed_card;
 pub(crate) mod no_data_card;
 pub(crate) mod split_panel;
 pub(crate) mod zoom_bar;
@@ -27,7 +28,6 @@ use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
     ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
-use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 use crate::ui::workspace::page_layout::common::runtime::{
     PageSetRefreshReasonV1, ReportRefreshInvalidationV1, publish_report_refresh_invalidation,
 };
@@ -501,9 +501,17 @@ impl WorkspaceHostComponent {
                 }));
         } else if active_overlay_is_error(&self.state) {
             let input_sender = self.input_sender.clone();
-            self.overlay_progress_row.append(&AkhErrorOverlayCard::new(
-                overlay_detail(&self.state),
-                overlay_explanation(&self.state),
+            self.overlay_progress_row.append(&failed_card::build_refresh_failed_card(
+                failed_card::FailedCardContent {
+                    message: overlay_detail(&self.state).to_string(),
+                    kind: active_overlay_failure_kind(&self.state),
+                    explanation: overlay_explanation(&self.state).map(str::to_string),
+                    // Only with earlier data to go back to can the card be closed.
+                    has_older_data: self
+                        .state
+                        .active_report()
+                        .is_some_and(|report| report.active_query_result().is_some()),
+                },
                 {
                     let input_sender = input_sender.clone();
                     move || input_sender.emit(WorkspaceInput::CancelActiveReport)
@@ -1115,6 +1123,14 @@ fn active_overlay_shows_spinner_for_legacy_overlay(state: &AppState) -> bool {
     )
 }
 
+/// Returns what the active report's failure is known to be, when its source says so.
+fn active_overlay_failure_kind(state: &AppState) -> Option<crate::state::FailureKind> {
+    match state.active_report().map(|report| &report.execution_state) {
+        Some(ExecutionState::Failed { kind, .. }) => *kind,
+        _ => None,
+    }
+}
+
 /// Returns whether the active overlay should use the error-card styling.
 fn active_overlay_is_error(state: &AppState) -> bool {
     matches!(
@@ -1684,7 +1700,6 @@ mod tests {
         ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
         ResultColumn,
     };
-    use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 
     /// Builds one open report with a batch execution state for overlay assertions.
     fn app_state_with_batch_overlay() -> AppState {
@@ -1961,13 +1976,62 @@ mod tests {
         );
     }
 
+    /// Collects the labels of the buttons in one widget tree.
+    fn collect_button_labels(widget: &gtk::Widget, labels: &mut Vec<String>) {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            labels.push(
+                button
+                    .label()
+                    .map(|label| label.to_string())
+                    .or_else(|| button.icon_name().map(|name| name.to_string()))
+                    .unwrap_or_default(),
+            );
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            collect_button_labels(&current, labels);
+            child = current.next_sibling();
+        }
+    }
+
+    /// Confirms the failed card has Edit Report and Retry, never Cancel, and a close button only
+    /// when older data is on screen.
+    #[gtk::test]
+    fn the_failed_card_offers_a_close_button_only_with_older_data() {
+        let buttons = |has_older_data: bool| {
+            let card = super::failed_card::build_refresh_failed_card(
+                super::failed_card::FailedCardContent {
+                    message: String::from("boom"),
+                    kind: None,
+                    explanation: None,
+                    has_older_data,
+                },
+                || {},
+                || {},
+                || {},
+            );
+            let mut labels = Vec::new();
+            collect_button_labels(card.upcast_ref::<gtk::Widget>(), &mut labels);
+            labels
+        };
+        let without = buttons(false);
+        assert!(without.contains(&"Edit Report".to_string()) && without.contains(&"Retry".to_string()));
+        assert!(!without.contains(&"Cancel".to_string()));
+        assert!(!without.contains(&"window-close-symbolic".to_string()), "nothing to go back to");
+        assert!(buttons(true).contains(&"window-close-symbolic".to_string()));
+    }
+
     /// Confirms the overlay body swaps to the error card when execution fails.
     #[gtk::test]
     fn active_overlay_progress_content_uses_error_card_when_execution_fails() {
         let state = app_state_with_failed_overlay();
-        let widget = AkhErrorOverlayCard::new(
-            overlay_detail(&state),
-            Some("Edit the report to resolve the error, then retry."),
+        let widget = super::failed_card::build_refresh_failed_card(
+            super::failed_card::FailedCardContent {
+                message: overlay_detail(&state).to_string(),
+                kind: None,
+                explanation: Some("Edit the report to resolve the error, then retry.".to_string()),
+                has_older_data: false,
+            },
             || {},
             || {},
             || {},
