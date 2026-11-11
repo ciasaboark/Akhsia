@@ -180,6 +180,14 @@ fn install_primary_selection(
             .current_event_state()
             .intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK);
         if let Some(target) = table_cell_target(&state, &objects.borrow(), x, y) {
+            // A double click on a header cell goes straight to the Header Text field, with its
+            // text selected, so the header can be retyped at once.
+            let edit_header = presses >= 2
+                && !extend
+                && matches!(&target, SelectionTargetV1::SubComponent { component_id, .. } if component_id.starts_with("header:"));
+            if edit_header {
+                crate::ui::workspace::page_layout::editor::widgets::query_table::inspector::request_header_text_focus();
+            }
             let mut selection = selection_state.borrow_mut();
             if extend {
                 selection.toggle(target);
@@ -188,8 +196,11 @@ fn install_primary_selection(
             }
             drop(selection);
             refresh_views();
-            // Rebuilding the inspector can move focus; keep it on the canvas so shortcuts work.
-            area_for_click.grab_focus();
+            // Rebuilding the inspector can move focus; keep it on the canvas so shortcuts work,
+            // except when the header text field is meant to have it.
+            if !edit_header {
+                area_for_click.grab_focus();
+            }
             area_for_click.queue_draw();
             return;
         }

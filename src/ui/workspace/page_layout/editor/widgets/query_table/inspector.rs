@@ -397,6 +397,17 @@ pub(crate) fn build_query_table_child_inspector(
     host.append(&content);
 }
 
+thread_local! {
+    /// Set by a double click on a header cell: the next Header Text field takes the focus.
+    static FOCUS_HEADER_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Asks for the Header Text field of the next inspector to take the focus with its text selected,
+/// so a header can be retyped straight away.
+pub(crate) fn request_header_text_focus() {
+    FOCUS_HEADER_TEXT.with(|flag| flag.set(true));
+}
+
 /// Appends the editable header title field for selected query-table header cells.
 fn append_query_table_header_text_editor(
     root: &gtk::Box,
@@ -420,6 +431,15 @@ fn append_query_table_header_text_editor(
     let buffer = gtk::TextBuffer::new(None);
     buffer.set_text(&initial_label);
     text_view.set_buffer(Some(&buffer));
+    if FOCUS_HEADER_TEXT.with(|flag| flag.replace(false)) {
+        // Once the inspector is on screen, focus the field and select what is in it.
+        let (text_view, buffer) = (text_view.clone(), buffer.clone());
+        gtk::glib::idle_add_local_once(move || {
+            text_view.grab_focus();
+            let (start, end) = (buffer.start_iter(), buffer.end_iter());
+            buffer.select_range(&start, &end);
+        });
+    }
     buffer.connect_changed(move |buffer| {
         let start = buffer.start_iter();
         let end = buffer.end_iter();
