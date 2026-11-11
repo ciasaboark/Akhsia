@@ -169,18 +169,15 @@ fn build_error_text(message: &str) -> gtk::Box {
     container.append(&scroller);
     container.append(&more);
 
-    // Until the width is known the error is capped at three lines, so the card does not change
-    // height when it is measured. The real line count then decides whether to fold it.
-    label.set_lines(FOLD_ABOVE_LINES);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-
     // How many lines the error takes is measured at the width the label really has, so a long line
-    // that wraps counts as several. It is measured again when that width changes.
+    // that wraps counts as several. It is measured again when that width changes. A folded error
+    // is shown as shortened text, because the label's own line limit did not hold the height.
     let measured = std::rc::Rc::new(std::cell::Cell::new(0));
     let expanded = std::rc::Rc::new(std::cell::Cell::new(false));
+    let full_text = std::rc::Rc::new(message.to_string());
     {
         let (more, measured, expanded) = (more.clone(), measured.clone(), expanded.clone());
-        let (text, last_width) = (message.to_string(), std::cell::Cell::new(0));
+        let (text, last_width) = (full_text.clone(), std::cell::Cell::new(0));
         label.add_tick_callback(move |label, _| {
             let width = label.width();
             if width <= 0 || width == last_width.get() {
@@ -191,12 +188,13 @@ fn build_error_text(message: &str) -> gtk::Box {
             measured.set(total);
             if !expanded.get() {
                 if fold_for(total) == ErrorTextFold::Folded {
-                    label.set_lines(COLLAPSED_ERROR_LINES);
-                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    let folded = fold_to_lines(&text, COLLAPSED_ERROR_LINES, &|probe| {
+                        measure_wrapped(label, probe, COLLAPSED_ERROR_LINES)
+                    });
+                    label.set_text(&folded);
                     more.set_visible(true);
                 } else {
-                    label.set_lines(FOLD_ABOVE_LINES);
-                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    label.set_text(&text);
                     more.set_visible(false);
                 }
             }
@@ -207,8 +205,7 @@ fn build_error_text(message: &str) -> gtk::Box {
         let (label, scroller) = (label.clone(), scroller.clone());
         more.connect_activate_link(move |more, _| {
             expanded.set(true);
-            label.set_lines(-1);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            label.set_text(&full_text);
             more.set_visible(false);
             if expanded_scrolls(measured.get()) {
                 // Taller than five lines: keep the card to five and scroll the rest.
@@ -234,17 +231,88 @@ fn build_error_text(message: &str) -> gtk::Box {
 /// explicit line break counts too. The label's own layout cannot be used, because it may already
 /// be cut short.
 fn measured_line_count(label: &gtk::Label, text: &str) -> i32 {
+    measure_wrapped(label, text, 1).0
+}
+
+/// Lays `text` out at the label's width and returns its line count and the byte offset where line
+/// number `keep_lines` (counting from one) ends, or the end of the text if it has fewer lines.
+fn measure_wrapped(label: &gtk::Label, text: &str, keep_lines: i32) -> (i32, usize) {
     let layout = label.create_pango_layout(Some(text));
     layout.set_wrap(gtk::pango::WrapMode::WordChar);
     layout.set_ellipsize(gtk::pango::EllipsizeMode::None);
     layout.set_width(label.width() * gtk::pango::SCALE);
-    layout.line_count()
+    let end = layout
+        .line_readonly((keep_lines - 1).max(0))
+        .map_or(text.len(), |line| (line.start_index() + line.length()).max(0) as usize);
+    (layout.line_count(), end.min(text.len()))
+}
+
+/// Shortens `text` so it takes `keep_lines` lines, ending in an ellipsis.
+///
+/// `measure` returns how many lines a text takes and the byte offset where line `keep_lines`
+/// ends. The text is cut there, and then a little more is dropped until the ellipsis fits too.
+pub(crate) fn fold_to_lines(text: &str, keep_lines: i32, measure: &dyn Fn(&str) -> (i32, usize)) -> String {
+    let (total, end) = measure(text);
+    if total <= keep_lines {
+        return text.to_string();
+    }
+    let mut kept = text[..end.min(text.len())].trim_end().to_string();
+    loop {
+        let probe = format!("{kept}\u{2026}");
+        if measure(&probe).0 <= keep_lines || kept.is_empty() {
+            return probe;
+        }
+        kept.pop();
+        kept = kept.trim_end().to_string();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorTextFold, diagnosis_text, expanded_scrolls, fold_for};
+    use super::{ErrorTextFold, diagnosis_text, expanded_scrolls, fold_for, fold_to_lines};
     use crate::state::FailureKind;
+
+    /// A stand-in for measuring: text wraps every `width` characters, and an explicit line break
+    /// starts a new line. Returns the line count and where line `keep` ends.
+    fn measure_at(width: usize, keep: usize) -> impl Fn(&str) -> (i32, usize) {
+        move |text: &str| {
+            let (mut lines, mut column, mut end_of_kept) = (1usize, 0usize, None);
+            for (index, character) in text.char_indices() {
+                if character == '\n' || column == width {
+                    if lines == keep && end_of_kept.is_none() {
+                        end_of_kept = Some(index);
+                    }
+                    lines += 1;
+                    column = 0;
+                    if character == '\n' {
+                        continue;
+                    }
+                }
+                column += 1;
+            }
+            (lines as i32, end_of_kept.unwrap_or(text.len()))
+        }
+    }
+
+    #[test]
+    fn a_long_error_is_cut_to_two_lines_ending_in_an_ellipsis_that_still_fits() {
+        let text = "a".repeat(90);
+        let folded = fold_to_lines(&text, 2, &measure_at(20, 2));
+        assert!(folded.ends_with('\u{2026}'));
+        assert_eq!(measure_at(20, 2)(&folded).0, 2, "{folded:?} takes two lines");
+        assert!(folded.chars().count() <= 40);
+    }
+
+    #[test]
+    fn line_breaks_count_as_lines_not_just_as_characters() {
+        // Short lines, but five of them: more than three lines once measured.
+        let text = "one\ntwo\nthree\nfour\nfive";
+        assert!(measure_at(60, 2)(text).0 > 3);
+        let folded = fold_to_lines(text, 2, &measure_at(60, 2));
+        assert_eq!(folded, "one\ntwo\u{2026}");
+        // A short error is left as it is.
+        assert_eq!(fold_to_lines("one\ntwo", 2, &measure_at(60, 2)), "one\ntwo");
+    }
 
     #[test]
     fn an_error_of_up_to_three_lines_is_shown_whole_and_a_longer_one_is_folded() {
