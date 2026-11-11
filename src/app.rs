@@ -3640,6 +3640,7 @@ impl AppModel {
             headline: String::from("Error Fetching Data"),
             message: format!("Query \"{query_name}\": {message}"),
             actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
+            kind: None,
         };
     }
 
@@ -3690,6 +3691,7 @@ impl AppModel {
             headline: String::from("Prompt Error"),
             message: blocker.message(),
             actions,
+            kind: None,
         };
     }
 
@@ -3704,6 +3706,7 @@ impl AppModel {
                 ExecutionErrorAction::EditQuery,
                 ExecutionErrorAction::ManageConnections,
             ],
+            kind: None,
         };
     }
 
@@ -3921,6 +3924,7 @@ impl AppModel {
             ReportExecutionUpdate::Failed {
                 message,
                 failure_policy,
+                kind,
                 ..
             } => {
                 self.inflight_results.remove(&result_key);
@@ -3941,6 +3945,7 @@ impl AppModel {
                     headline: String::from("Error Fetching Data"),
                     message: format!("Query \"{query_name}\": Error: {message}"),
                     actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
+                    kind,
                 };
                 if has_pending_batches {
                     report.execution_state = ExecutionState::Running {

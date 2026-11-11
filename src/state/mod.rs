@@ -28,7 +28,7 @@ pub(crate) use connection_runtime_state::ConnectionRuntimeState;
 pub(crate) use edit_history::{
     DEFAULT_EDIT_HISTORY_LIMIT, EDIT_MERGE_WINDOW, EditHistory, PageLayoutEdit, ReportEdit,
 };
-pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState};
+pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState, FailureKind};
 pub(crate) use open_report_state::{DataLoadStage, OpenReportState};
 pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
 pub(crate) use query_table_column_matching::{

@@ -28,6 +28,21 @@ pub(crate) enum QueryExecutionFailurePolicyV1 {
     FailBatch,
 }
 
+/// A failure to open a connection, with the cause when the connection layer identifies it.
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectFailure {
+    /// User-facing failure text.
+    pub(crate) message: String,
+    /// What the failure is known to be, from a structured source rather than from the text.
+    pub(crate) kind: Option<crate::state::FailureKind>,
+}
+
+impl From<String> for ConnectFailure {
+    fn from(message: String) -> Self {
+        Self { message, kind: None }
+    }
+}
+
 /// Carries one worker-thread update for an in-flight report execution.
 #[derive(Debug)]
 pub(crate) struct ReportExecutionEvent {
@@ -80,6 +95,8 @@ pub(crate) enum ReportExecutionUpdate {
         message: String,
         /// Policy telling the app whether later queued queries in this batch must fail too.
         failure_policy: QueryExecutionFailurePolicyV1,
+        /// What the failure is known to be, when its source identifies it.
+        kind: Option<crate::state::FailureKind>,
     },
     /// Reports that the query was cancelled without treating it as a report error.
     QueryCancelled,

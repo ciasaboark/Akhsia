@@ -21,6 +21,8 @@ pub(crate) struct OdbcExecutionFailureV1 {
     pub(crate) message: String,
     /// Policy describing whether later queries in the current batch should fail too.
     pub(crate) failure_policy: QueryExecutionFailurePolicyV1,
+    /// What the failure is known to be, when the ODBC error identifies it.
+    pub(crate) kind: Option<crate::state::FailureKind>,
 }
 
 /// Builds a DSN-less ODBC connection string from the saved connection profile.
@@ -71,11 +73,36 @@ pub(crate) fn build_connection_string(
 pub(crate) fn connect(
     connection_profile: &ConnectionProfile,
 ) -> Result<odbc_api::Connection<'static>, String> {
+    connect_classified(connection_profile).map_err(|failure| failure.message)
+}
+
+/// Like `connect`, but a failure carries its cause when the ODBC error identifies it.
+pub(crate) fn connect_classified(
+    connection_profile: &ConnectionProfile,
+) -> Result<odbc_api::Connection<'static>, super::ConnectFailure> {
     let connection_string = build_connection_string(connection_profile)?;
     let environment = odbc_environment()?;
     environment
         .connect_with_connection_string(&connection_string, ConnectionOptions::default())
-        .map_err(|error| format!("Unable to connect: {error}"))
+        .map_err(|error| super::ConnectFailure {
+            message: format!("Unable to connect: {error}"),
+            kind: classify_odbc_failure_kind(&error),
+        })
+}
+
+/// Names the cause of an ODBC failure when its SQLSTATE says so.
+///
+/// Class `08` is a connection exception (the server could not be reached, or the link failed),
+/// and `HYT00` and `HYT01` are timeouts. Anything else is left without a kind.
+pub(crate) fn classify_odbc_failure_kind(error: &OdbcError) -> Option<crate::state::FailureKind> {
+    match error {
+        OdbcError::Diagnostics { record, .. } => {
+            let state = record.state.as_str();
+            (state.starts_with("08") || state == "HYT00" || state == "HYT01")
+                .then_some(crate::state::FailureKind::Network)
+        }
+        _ => None,
+    }
 }
 
 /// Attempts to discover schemas for ODBC drivers that have a known metadata query.
@@ -136,6 +163,7 @@ pub(crate) fn execute_query_on_connection(
         odbc_parameter_values(&query.params).map_err(|message| OdbcExecutionFailureV1 {
             message,
             failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+            kind: None,
         })?;
     match connection.execute(&query.sql, parameters.as_slice()) {
         Ok(Some(cursor)) => read_result_set(
@@ -238,6 +266,7 @@ fn read_result_set(
                 .map_err(|error| OdbcExecutionFailureV1 {
                     message: format!("Unable to decode a result column name from ODBC: {error}"),
                     failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                    kind: None,
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -361,6 +390,7 @@ fn odbc_failure_from_error(error: OdbcError) -> OdbcExecutionFailureV1 {
     OdbcExecutionFailureV1 {
         message: format!("Unable to execute query: {error}"),
         failure_policy: classify_odbc_failure_policy(&error),
+        kind: classify_odbc_failure_kind(&error),
     }
 }
 
@@ -447,6 +477,24 @@ mod tests {
                 message: to_vec_sql_char(message),
             },
             function: "SQLExecDirect",
+        }
+    }
+
+    #[test]
+    fn connection_failures_are_named_from_the_sqlstate_not_the_message() {
+        use super::classify_odbc_failure_kind;
+        use crate::state::FailureKind;
+        for state in [*b"08001", *b"08S01", *b"08004", *b"HYT00", *b"HYT01"] {
+            assert_eq!(
+                classify_odbc_failure_kind(&diagnostic_error(state, "any text at all")),
+                Some(FailureKind::Network),
+                "{}",
+                String::from_utf8_lossy(&state)
+            );
+        }
+        // Generic and SQL errors are not diagnosed, whatever their text says.
+        for state in [*b"HY000", *b"42000", *b"28000"] {
+            assert_eq!(classify_odbc_failure_kind(&diagnostic_error(state, "Could not resolve hostname")), None);
         }
     }
 

@@ -1789,6 +1789,7 @@ mod tests {
                 ExecutionErrorAction::EditQuery,
                 ExecutionErrorAction::ManagePrompts,
             ],
+            kind: None,
         };
 
         let mut state = AppState::default();
