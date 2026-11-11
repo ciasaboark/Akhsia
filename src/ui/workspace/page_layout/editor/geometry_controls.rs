@@ -4,6 +4,7 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+use super::origin_picker::OriginPicker;
 use crate::state::{FrameOriginV1, LengthV1, PageFrameV1};
 use crate::ui::workspace::page_layout::common::layout_adapter::length_to_points;
 
@@ -171,46 +172,14 @@ fn unit_control(control: &gtk::SpinButton) -> gtk::Box {
     wrapper
 }
 
-/// Builds the 3x3 origin selector.
+/// Builds the origin selector: a rectangle with a point on each corner and edge and in the middle.
 fn origin_grid(
     active_origin: FrameOriginV1,
     on_changed: impl Fn(FrameOriginV1) + Clone + 'static,
-) -> gtk::Grid {
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(4);
-    grid.set_column_spacing(4);
-
-    let mut first_button: Option<gtk::CheckButton> = None;
-    for (index, origin) in [
-        FrameOriginV1::TopLeft,
-        FrameOriginV1::TopCenter,
-        FrameOriginV1::TopRight,
-        FrameOriginV1::CenterLeft,
-        FrameOriginV1::Center,
-        FrameOriginV1::CenterRight,
-        FrameOriginV1::BottomLeft,
-        FrameOriginV1::BottomCenter,
-        FrameOriginV1::BottomRight,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let button = gtk::CheckButton::new();
-        button.set_active(origin == active_origin);
-        button.set_group(first_button.as_ref());
-        if first_button.is_none() {
-            first_button = Some(button.clone());
-        }
-        let on_changed = on_changed.clone();
-        button.connect_toggled(move |button| {
-            if button.is_active() {
-                on_changed(origin);
-            }
-        });
-        grid.attach(&button, (index % 3) as i32, (index / 3) as i32, 1, 1);
-    }
-
-    grid
+) -> gtk::Box {
+    let picker = OriginPicker::new(active_origin);
+    picker.connect_changed(on_changed);
+    picker.widget().clone()
 }
 
 /// Connects one geometry control to emit the full frame after any value change.

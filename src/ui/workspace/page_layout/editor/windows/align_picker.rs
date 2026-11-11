@@ -27,10 +27,10 @@ const MAX_SHEET_RATIO: f64 = 2.2;
 /// The smallest the widget's box is drawn, so a thin widget can still be seen.
 const MIN_BOX_SIDE: f64 = 6.0;
 /// Radius of each point's circle, and the size of the radio button laid over it.
-const POINT_RADIUS: f64 = 7.5;
-const POINT_HIT_SIZE: i32 = 30;
+pub(crate) const POINT_RADIUS: f64 = 7.5;
+pub(crate) const POINT_HIT_SIZE: i32 = 30;
 /// How long the crosshair and the box take to move, in milliseconds.
-const ANIMATION_MS: u32 = 180;
+pub(crate) const ANIMATION_MS: u32 = 180;
 
 /// What the picture needs to know about the page and the widget.
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +90,7 @@ pub(crate) fn is_not_to_scale(geometry: &PickerGeometry) -> bool {
 }
 
 /// The pointing position of each of the nine places along a span: the start, the middle, the end.
-fn fraction(index: usize) -> (f64, f64) {
+pub(crate) fn fraction(index: usize) -> (f64, f64) {
     let (vertical, horizontal) = ALIGN_POSITIONS[index];
     (
         match horizontal {
@@ -121,7 +121,7 @@ pub(crate) fn position_name(vertical: AlignV, horizontal: AlignH) -> &'static st
     }
 }
 
-fn lerp(from: f64, to: f64, amount: f64) -> f64 {
+pub(crate) fn lerp(from: f64, to: f64, amount: f64) -> f64 {
     from + (to - from) * amount
 }
 
@@ -466,44 +466,72 @@ impl AlignPicker {
             } else {
                 0.0
             };
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
-            cr.arc(x, y, POINT_RADIUS, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
-            cr.set_line_width(1.0);
-            cr.set_source_rgba(
-                lerp(0.0, accent.0, crosshair),
-                lerp(0.0, accent.1, crosshair),
-                lerp(0.0, accent.2, crosshair),
-                lerp(0.45, 1.0, crosshair),
+            draw_point(
+                cr,
+                (x, y),
+                crosshair,
+                accent,
+                (0.0, 0.0, 0.0),
+                Some((1.0, 1.0, 1.0, 0.92)),
+                inner.hovered.get() == Some(index),
+                inner.radios[index].has_focus(),
             );
-            cr.arc(x, y, POINT_RADIUS - 0.5, 0.0, std::f64::consts::TAU);
-            let _ = cr.stroke();
-            if crosshair > 0.001 {
-                let reach = (POINT_RADIUS - 1.5) * crosshair;
-                cr.set_source_rgb(accent.0, accent.1, accent.2);
-                cr.set_line_width(1.4);
-                cr.move_to(x - reach, y);
-                cr.line_to(x + reach, y);
-                cr.move_to(x, y - reach);
-                cr.line_to(x, y + reach);
-                let _ = cr.stroke();
-                cr.arc(x, y, 1.6 * crosshair, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-            }
-            // A faint ring under the pointer, and a stronger one around the focused point.
-            if inner.hovered.get() == Some(index) {
-                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.35);
-                cr.set_line_width(1.5);
-                cr.arc(x, y, POINT_RADIUS + 3.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.stroke();
-            }
-            if inner.radios[index].has_focus() {
-                cr.set_source_rgba(accent.0, accent.1, accent.2, 0.9);
-                cr.set_line_width(2.0);
-                cr.arc(x, y, POINT_RADIUS + 4.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.stroke();
-            }
         }
+    }
+}
+
+/// Draws one of the points: a ring with an accent crosshair as big as `crosshair` (0 to 1), a faint
+/// ring when the pointer is over it and a stronger one when it has the keyboard focus.
+///
+/// `ring` is the neutral color of the ring, and `disc` an optional fill behind it, for points that
+/// sit on a busy background.
+pub(crate) fn draw_point(
+    cr: &gtk::cairo::Context,
+    (x, y): (f64, f64),
+    crosshair: f64,
+    accent: (f64, f64, f64),
+    ring: (f64, f64, f64),
+    disc: Option<(f64, f64, f64, f64)>,
+    hovered: bool,
+    focused: bool,
+) {
+    if let Some(disc) = disc {
+        cr.set_source_rgba(disc.0, disc.1, disc.2, disc.3);
+        cr.arc(x, y, POINT_RADIUS, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(
+        lerp(ring.0, accent.0, crosshair),
+        lerp(ring.1, accent.1, crosshair),
+        lerp(ring.2, accent.2, crosshair),
+        lerp(0.45, 1.0, crosshair),
+    );
+    cr.arc(x, y, POINT_RADIUS - 0.5, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+    if crosshair > 0.001 {
+        let reach = (POINT_RADIUS - 1.5) * crosshair;
+        cr.set_source_rgb(accent.0, accent.1, accent.2);
+        cr.set_line_width(1.4);
+        cr.move_to(x - reach, y);
+        cr.line_to(x + reach, y);
+        cr.move_to(x, y - reach);
+        cr.line_to(x, y + reach);
+        let _ = cr.stroke();
+        cr.arc(x, y, 1.6 * crosshair, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+    if hovered {
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.35);
+        cr.set_line_width(1.5);
+        cr.arc(x, y, POINT_RADIUS + 3.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+    }
+    if focused {
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.9);
+        cr.set_line_width(2.0);
+        cr.arc(x, y, POINT_RADIUS + 4.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
     }
 }
 

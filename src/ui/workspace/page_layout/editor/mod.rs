@@ -14,6 +14,7 @@ pub(crate) mod geometry_controls;
 pub(crate) mod input;
 pub(crate) mod inspector;
 pub(crate) mod interaction;
+pub(crate) mod origin_picker;
 pub(crate) mod page_set_card;
 pub(crate) mod page_sets;
 pub(crate) mod selection;
