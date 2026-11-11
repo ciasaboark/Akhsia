@@ -1,41 +1,50 @@
-//! The color picker's memory across sessions: the saved colors, the recent colors and the tab it
-//! was last left on. It is shared by every color row in the app, and kept in its own small file
-//! beside the preferences.
+//! The color picker's memory across sessions: the saved colors, the recent colors, the tab it was
+//! last left on and the color space it last showed. It lives in the app's preferences under
+//! `colors`, shared by every color row.
+//!
+//! The preferences belong to the app, so the picker keeps a copy it reads from here, and every
+//! change is handed to the function the app installed at startup, which saves it.
 
-use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use super::model::{RECENT_CAPACITY, SAVED_CAPACITY, record_color};
+use crate::app_settings::{ColorPickerTab, ColorSettings};
 
-use super::model::{ColorEntry, RECENT_CAPACITY, SAVED_CAPACITY, record_color};
+type Sink = Rc<dyn Fn(ColorSettings)>;
 
-/// The tabs of the dialog.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum PickerTab {
-    Saved,
-    Standard,
-    Custom,
+thread_local! {
+    /// The colors as last loaded or saved.
+    static COLORS: RefCell<ColorSettings> = RefCell::new(ColorSettings::default());
+    /// Where a change goes to be saved.
+    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
 }
 
-/// What the picker remembers.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-pub(crate) struct PickerMemory {
-    /// Newest first.
-    #[serde(default)]
-    pub(crate) saved: Vec<ColorEntry>,
-    /// Newest first.
-    #[serde(default)]
-    pub(crate) recent: Vec<ColorEntry>,
-    /// The tab used last, if any.
-    #[serde(default)]
-    pub(crate) last_tab: Option<PickerTab>,
+/// Gives the picker the saved colors from the preferences, and `sink` to hand changes to.
+pub(crate) fn install(colors: ColorSettings, sink: impl Fn(ColorSettings) + 'static) {
+    COLORS.with(|current| *current.borrow_mut() = colors);
+    SINK.with(|current| *current.borrow_mut() = Some(Rc::new(sink)));
 }
 
-impl PickerMemory {
+/// The colors as they are now.
+pub(crate) fn load() -> ColorSettings {
+    COLORS.with(|current| current.borrow().clone())
+}
+
+/// Keeps the colors, and hands them to the app to be written to the preferences.
+pub(crate) fn save(colors: &ColorSettings) {
+    COLORS.with(|current| *current.borrow_mut() = colors.clone());
+    let sink = SINK.with(|current| current.borrow().clone());
+    if let Some(sink) = sink {
+        sink(colors.clone());
+    }
+}
+
+impl ColorSettings {
     /// The tab to open on: the last one used, or Standard when none is recorded.
-    pub(crate) fn start_tab(&self) -> PickerTab {
-        self.last_tab.unwrap_or(PickerTab::Standard)
+    pub(crate) fn start_tab(&self) -> ColorPickerTab {
+        self.last_tab.unwrap_or(ColorPickerTab::Standard)
     }
 
     /// Adds a color to the front of the saved colors.
@@ -53,77 +62,41 @@ fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-/// The file the memory is kept in, beside the preferences file.
-fn memory_path() -> Option<PathBuf> {
-    crate::app_settings::preferences_file_path().ok().map(|path| path.with_file_name("color_picker.json"))
-}
-
-/// Reads the memory; a missing or unreadable file is an empty memory.
-pub(crate) fn load() -> PickerMemory {
-    memory_path().map(|path| load_from(&path)).unwrap_or_default()
-}
-
-/// Writes the memory. A failure is logged and otherwise ignored: the picker works without it.
-pub(crate) fn save(memory: &PickerMemory) {
-    let Some(path) = memory_path() else {
-        return;
-    };
-    if let Err(error) = save_to(&path, memory) {
-        log::warn!("the color picker's saved colors were not written: {error}");
-    }
-}
-
-fn load_from(path: &Path) -> PickerMemory {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn save_to(path: &Path, memory: &PickerMemory) -> Result<(), String> {
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(memory).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_start_tab_is_standard_until_one_is_recorded() {
-        let mut memory = PickerMemory::default();
-        assert_eq!(memory.start_tab(), PickerTab::Standard);
-        memory.last_tab = Some(PickerTab::Custom);
-        assert_eq!(memory.start_tab(), PickerTab::Custom);
+        let mut colors = ColorSettings::default();
+        assert_eq!(colors.start_tab(), ColorPickerTab::Standard);
+        colors.last_tab = Some(ColorPickerTab::Custom);
+        assert_eq!(colors.start_tab(), ColorPickerTab::Custom);
     }
 
     #[test]
     fn the_saved_list_holds_three_rows_of_seven_and_the_recent_list_one_row() {
-        let mut memory = PickerMemory::default();
+        let mut colors = ColorSettings::default();
         for index in 0..30u32 {
             let color = format!("#{index:06x}ff");
-            memory.save_color(&color);
-            memory.use_color(&color);
+            colors.save_color(&color);
+            colors.use_color(&color);
         }
-        assert_eq!(memory.saved.len(), 21);
-        assert_eq!(memory.recent.len(), 7);
-        assert_eq!(memory.saved[0].color, "#00001dff", "the newest is first");
-        assert_eq!(memory.saved[20].color, "#000009ff", "the oldest ones were dropped");
+        assert_eq!(colors.saved.len(), 21);
+        assert_eq!(colors.recent.len(), 7);
+        assert_eq!(colors.saved[0].color, "#00001dff", "the newest is first");
+        assert_eq!(colors.saved[20].color, "#000009ff", "the oldest ones were dropped");
     }
 
     #[test]
-    fn the_memory_survives_a_write_and_a_read() {
-        let directory = std::env::temp_dir().join(format!("akhsia-color-picker-{}", std::process::id()));
-        let path = directory.join("color_picker.json");
-        let mut memory = PickerMemory::default();
-        memory.save_color("#112233ff");
-        memory.last_tab = Some(PickerTab::Saved);
-        save_to(&path, &memory).unwrap();
-        assert_eq!(load_from(&path), memory);
-        let _ = std::fs::remove_dir_all(directory);
-        assert_eq!(load_from(&path), PickerMemory::default(), "a missing file is an empty memory");
+    fn a_change_is_kept_and_handed_to_the_app() {
+        let handed = Rc::new(RefCell::new(Vec::new()));
+        let sink = handed.clone();
+        install(ColorSettings::default(), move |colors| sink.borrow_mut().push(colors));
+        let mut colors = load();
+        colors.save_color("#112233ff");
+        save(&colors);
+        assert_eq!(load(), colors);
+        assert_eq!(*handed.borrow(), vec![colors]);
     }
 }

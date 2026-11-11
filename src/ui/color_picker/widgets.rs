@@ -102,8 +102,12 @@ fn arrow_step(key: gdk::Key, state: gdk::ModifierType) -> Option<(f64, f64)> {
 }
 
 /// The marker: a ring with a dark edge, so it shows on any color. Larger while focused.
-fn draw_marker(cr: &gtk::cairo::Context, x: f64, y: f64, focused: bool) {
+fn draw_marker(cr: &gtk::cairo::Context, x: f64, y: f64, size: (f64, f64), focused: bool) {
     let radius = if focused { 8.0 } else { 6.5 };
+    // At the very edge of its area the ring would be cut off, so it stays just inside.
+    let edge: f64 = 9.0;
+    let x = x.clamp(edge.min(size.0 / 2.0), (size.0 - edge).max(size.0 / 2.0));
+    let y = y.clamp(edge.min(size.1 / 2.0), (size.1 - edge).max(size.1 / 2.0));
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
     cr.set_line_width(3.0);
     cr.arc(x, y, radius, 0.0, 2.0 * PI);
@@ -192,6 +196,7 @@ impl ColorPlane {
                     cr,
                     plane.saturation.get() * width,
                     (1.0 - plane.value.get()) * height,
+                    (width, height),
                     area.has_focus(),
                 );
             });
@@ -316,7 +321,7 @@ impl ColorStrip {
                     StripKind::Hue => (width / 2.0, strip.fraction.get() * height),
                     StripKind::Alpha => (strip.fraction.get() * width, height / 2.0),
                 };
-                draw_marker(cr, x, y, area.has_focus());
+                draw_marker(cr, x, y, (width, height), area.has_focus());
             });
         }
         {

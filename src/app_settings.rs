@@ -30,6 +30,8 @@ pub(crate) struct AppSettings {
     pub(crate) files: FileSettings,
     /// Persisted export dialog state.
     pub(crate) export_dialog: ExportDialogSettings,
+    /// The colors the user saved or used, and where the color picker was left.
+    pub(crate) colors: ColorSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
 }
@@ -42,9 +44,52 @@ impl Default for AppSettings {
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
+            colors: ColorSettings::default(),
             connection_profiles: Vec::new(),
         }
     }
+}
+
+/// The tabs of the color picker dialog.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColorPickerTab {
+    Saved,
+    Standard,
+    Custom,
+}
+
+/// A color the user saved or used, with when.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct SavedColor {
+    /// The color as `#rrggbbaa`.
+    pub(crate) color: String,
+    /// When it was last saved or used, in milliseconds since the Unix epoch.
+    pub(crate) used_at: u64,
+}
+
+/// The color spaces the color picker's number fields can show.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColorSpaceSetting {
+    Rgb,
+    Hsl,
+    Hsv,
+}
+
+/// What the color picker remembers between sessions, shared by every color row in the app.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct ColorSettings {
+    /// Colors saved with "Save color", newest first.
+    pub(crate) saved: Vec<SavedColor>,
+    /// Colors chosen with Select, newest first.
+    pub(crate) recent: Vec<SavedColor>,
+    /// The tab used last, if any.
+    pub(crate) last_tab: Option<ColorPickerTab>,
+    /// The color space of the Custom tab's number fields when it was last used. It is recorded but
+    /// not restored yet.
+    pub(crate) last_colorspace: Option<ColorSpaceSetting>,
 }
 
 /// Stores report creation preferences.
@@ -514,6 +559,12 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces the saved colors state and immediately writes the preferences file.
+    pub(crate) fn set_color_settings(&mut self, colors: ColorSettings) -> Result<(), String> {
+        self.settings.colors = colors;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -833,6 +884,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
+        colors: ColorSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -853,8 +905,9 @@ struct LegacySettingsFile {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppSettings, ExportDialogSettings, ExportFormat, ExportPanelSettings, ExportSettingValue,
-        NullDisplayMode, PreferenceStore, PreferenceValue, TableMinimapMode, TextStyleConfig,
+        AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
+        ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
+        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
         resolve_export_dialog_initial_dir,
     };
     use std::fs;
@@ -1161,6 +1214,28 @@ mod tests {
             Some("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml"),
             "The installed MIME XML path should round-trip."
         );
+    }
+
+    /// Checks that the saved and recent colors round-trip, under a `colors` section of the file.
+    #[test]
+    fn preference_store_persists_the_saved_and_recent_colors() {
+        let path = temp_preferences_path("colors");
+        let _ = fs::remove_file(&path);
+        let colors = ColorSettings {
+            saved: vec![SavedColor { color: String::from("#336699ff"), used_at: 7 }],
+            recent: vec![SavedColor { color: String::from("#ff000080"), used_at: 9 }],
+            last_tab: Some(ColorPickerTab::Custom),
+            last_colorspace: Some(ColorSpaceSetting::Hsl),
+        };
+
+        let mut store = PreferenceStore::open_at(path.clone()).expect("A new store should open.");
+        store.set_color_settings(colors.clone()).expect("Colors should persist.");
+
+        let text = fs::read_to_string(&path).expect("The preferences file should exist.");
+        assert!(text.contains("\"colors\""), "The colors are in their own section: {text}");
+        assert!(text.contains("\"last_colorspace\": \"hsl\""), "{text}");
+        let reloaded = PreferenceStore::open_at(path).expect("The file should reload.");
+        assert_eq!(reloaded.settings().colors, colors);
     }
 
     /// Checks that the export-dialog settings tree round-trips through the preference store.

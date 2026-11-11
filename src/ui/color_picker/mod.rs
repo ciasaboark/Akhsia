@@ -20,14 +20,19 @@ use crate::ui::blueprint::color_setting_row::draw_swatch;
 use model::{
     ColorSpace, Hsva, STANDARD_COLUMNS, full_hex, parse_hex, standard_palette,
 };
-use store::{PickerMemory, PickerTab};
+use crate::app_settings::{ColorPickerTab, ColorSettings};
+pub(crate) use store::install;
 use widgets::{ColorPlane, ColorStrip, StripKind, SwatchButton};
 
 /// How many swatches fit across the saved and recent colors.
 const SAVED_COLUMNS: usize = 7;
 
-/// Opens the color picker over `parent`. `on_selected` runs with the color when Select is pressed;
-/// nothing runs when the dialog is cancelled. Without `allow_alpha` the color is always opaque.
+/// Opens the color picker over `parent`.
+///
+/// With a `initial` color the dialog opens on the Custom tab showing it, in RGBA. Without one it
+/// opens on the tab used last, and Select stays disabled until a color is picked. `on_selected`
+/// runs with the color when Select is pressed; nothing runs when the dialog is cancelled. Without
+/// `allow_alpha` the color is always opaque.
 pub(crate) fn choose_color(
     parent: Option<&gtk::Window>,
     title: &str,
@@ -35,15 +40,14 @@ pub(crate) fn choose_color(
     allow_alpha: bool,
     on_selected: impl FnOnce(gdk::RGBA) + 'static,
 ) {
-    let start = match initial {
-        Some(color) => Hsva::from_rgba(
+    let start = initial.map(|color| {
+        Hsva::from_rgba(
             f64::from(color.red()),
             f64::from(color.green()),
             f64::from(color.blue()),
             if allow_alpha { f64::from(color.alpha()) } else { 1.0 },
-        ),
-        None => Hsva { h: 0.0, s: 0.0, v: 1.0, a: 1.0 },
-    };
+        )
+    });
     let picker = Picker::build(parent, title, start, allow_alpha, Box::new(on_selected));
     picker.window.present();
 }
@@ -56,8 +60,14 @@ struct Picker {
     /// Set while the controls are being brought in line with the color, so that does not count as
     /// the user editing them.
     updating: Cell<bool>,
-    memory: RefCell<PickerMemory>,
+    memory: RefCell<ColorSettings>,
     on_selected: RefCell<Option<Box<dyn FnOnce(gdk::RGBA)>>>,
+    /// Whether there is a color to select: the one the dialog started with, or one picked since.
+    picked: Cell<bool>,
+    select_button: gtk::Button,
+    /// Keeps the picker alive while its window is open. The controls only hold weak references
+    /// to it, so without this it would be gone as soon as the dialog opened.
+    keep_alive: RefCell<Option<Rc<Picker>>>,
 
     plane: ColorPlane,
     hue: ColorStrip,
@@ -80,13 +90,13 @@ struct Picker {
     recent_swatches: RefCell<Vec<(String, SwatchButton)>>,
 }
 
-const TAB_ORDER: [PickerTab; 3] = [PickerTab::Saved, PickerTab::Standard, PickerTab::Custom];
+const TAB_ORDER: [ColorPickerTab; 3] = [ColorPickerTab::Saved, ColorPickerTab::Standard, ColorPickerTab::Custom];
 
-fn tab_name(tab: PickerTab) -> &'static str {
+fn tab_name(tab: ColorPickerTab) -> &'static str {
     match tab {
-        PickerTab::Saved => "saved",
-        PickerTab::Standard => "standard",
-        PickerTab::Custom => "custom",
+        ColorPickerTab::Saved => "saved",
+        ColorPickerTab::Standard => "standard",
+        ColorPickerTab::Custom => "custom",
     }
 }
 
@@ -131,13 +141,13 @@ impl Picker {
     fn build(
         parent: Option<&gtk::Window>,
         title: &str,
-        start: Hsva,
+        start: Option<Hsva>,
         allow_alpha: bool,
         on_selected: Box<dyn FnOnce(gdk::RGBA)>,
     ) -> Rc<Self> {
         let memory = store::load();
-        let start_tab = memory.start_tab();
-
+        // A color to show opens on the Custom tab. Without one, the tab used last.
+        let start_tab = if start.is_some() { ColorPickerTab::Custom } else { memory.start_tab() };
         let window = gtk::Window::new();
         window.set_title(Some(title));
         window.set_modal(true);
@@ -150,6 +160,8 @@ impl Picker {
         let cancel = gtk::Button::with_label("Cancel");
         let select = gtk::Button::with_label("Select");
         select.add_css_class("suggested-action");
+        // There is nothing to select until a color is picked, unless the dialog started with one.
+        select.set_sensitive(start.is_some());
         header.pack_start(&cancel);
         header.pack_end(&select);
         let title_label = gtk::Label::new(Some(title));
@@ -214,12 +226,15 @@ impl Picker {
 
         let picker = Rc::new(Self {
             window: window.clone(),
-            color: Cell::new(start),
+            color: Cell::new(start.unwrap_or(Hsva { h: 0.0, s: 0.0, v: 1.0, a: 1.0 })),
             space: Cell::new(ColorSpace::Rgba),
             allow_alpha,
             updating: Cell::new(false),
             memory: RefCell::new(memory),
             on_selected: RefCell::new(Some(on_selected)),
+            picked: Cell::new(start.is_some()),
+            select_button: select.clone(),
+            keep_alive: RefCell::new(None),
             plane,
             hue,
             alpha,
@@ -260,13 +275,27 @@ impl Picker {
         content.append(&body);
         window.set_child(Some(&content));
 
+        // The tab is chosen before the handlers exist, so opening is not recorded as a choice.
+        picker.tabs[TAB_ORDER.iter().position(|tab| *tab == start_tab).unwrap_or(1)].set_active(true);
+        picker.show_tab(start_tab, false);
         picker.wire(&cancel, &select, &eyedropper);
         picker.rebuild_saved();
         picker.rebuild_recent();
         picker.configure_space();
         picker.refresh();
-        picker.tabs[TAB_ORDER.iter().position(|tab| *tab == start_tab).unwrap_or(1)].set_active(true);
-        picker.show_tab(start_tab, false);
+
+        // The controls hold only weak references to the picker, so it is kept here until the
+        // window closes.
+        *picker.keep_alive.borrow_mut() = Some(picker.clone());
+        {
+            let picker = picker.weak();
+            window.connect_close_request(move |_| {
+                if let Some(picker) = picker.upgrade() {
+                    picker.keep_alive.borrow_mut().take();
+                }
+                gtk::glib::Propagation::Proceed
+            });
+        }
         picker
     }
 
@@ -302,8 +331,7 @@ impl Picker {
             let picker = self.weak();
             swatch.button.connect_clicked(move |_| {
                 if let Some(picker) = picker.upgrade() {
-                    picker.color.set(color);
-                    picker.refresh();
+                    picker.pick(color);
                 }
             });
             self.standard_swatches.borrow_mut().push((full_hex(color), swatch));
@@ -369,8 +397,9 @@ impl Picker {
             let picker = self.weak();
             self.preview.set_draw_func(move |_, cr, width, height| {
                 if let Some(picker) = picker.upgrade() {
-                    let color = rgba_of(picker.color.get());
-                    draw_swatch(cr, f64::from(width), f64::from(height), Some(&color));
+                    // Until a color is picked there is none to show, which looks like a cleared one.
+                    let color = picker.picked.get().then(|| rgba_of(picker.color.get()));
+                    draw_swatch(cr, f64::from(width), f64::from(height), color.as_ref());
                 }
             });
         }
@@ -412,9 +441,14 @@ impl Picker {
             let picker = self.weak();
             self.space_dropdown.connect_selected_notify(move |dropdown| {
                 if let Some(picker) = picker.upgrade() {
-                    picker.space.set(ColorSpace::ALL[(dropdown.selected() as usize).min(2)]);
+                    let space = ColorSpace::ALL[(dropdown.selected() as usize).min(2)];
+                    picker.space.set(space);
                     picker.configure_space();
                     picker.refresh();
+                    // Recorded for later; the dialog does not open in this space yet.
+                    let mut memory = picker.memory.borrow_mut();
+                    memory.last_colorspace = Some(space.setting());
+                    store::save(&memory);
                 }
             });
         }
@@ -437,9 +471,8 @@ impl Picker {
                 eyedropper::pick_screen_color(move |(r, g, b)| {
                     if let Some(picker) = picker.upgrade() {
                         let alpha = picker.color.get().a;
-                        picker.color.set(Hsva::from_rgba(r, g, b, alpha));
                         picker.tabs[2].set_active(true);
-                        picker.refresh();
+                        picker.pick(Hsva::from_rgba(r, g, b, alpha));
                     }
                 });
             });
@@ -493,7 +526,14 @@ impl Picker {
         if self.updating.get() {
             return;
         }
-        self.color.set(change(self.color.get()));
+        self.pick(change(self.color.get()));
+    }
+
+    /// Takes a color the user chose, which is what makes Select available.
+    fn pick(&self, color: Hsva) {
+        self.color.set(color);
+        self.picked.set(true);
+        self.select_button.set_sensitive(true);
         self.refresh();
     }
 
@@ -510,13 +550,12 @@ impl Picker {
         if self.allow_alpha {
             color.a = self.alpha_spin.value().clamp(0.0, 1.0);
         }
-        self.color.set(color);
-        self.refresh();
+        self.pick(color);
     }
 
-    fn show_tab(&self, tab: PickerTab, remember: bool) {
+    fn show_tab(&self, tab: ColorPickerTab, remember: bool) {
         self.stack.set_visible_child_name(tab_name(tab));
-        self.save_button.set_visible(tab == PickerTab::Custom);
+        self.save_button.set_visible(tab == ColorPickerTab::Custom);
         if remember {
             let mut memory = self.memory.borrow_mut();
             memory.last_tab = Some(tab);
@@ -526,6 +565,9 @@ impl Picker {
 
     /// Records the color as a recent one, hands it to the caller and closes.
     fn select(&self) {
+        if !self.picked.get() {
+            return;
+        }
         let color = self.color.get();
         {
             let mut memory = self.memory.borrow_mut();
@@ -565,17 +607,22 @@ impl Picker {
         }
         self.alpha_spin.set_value((color.a * 100.0).round() / 100.0);
         self.preview.queue_draw();
-        self.hex_label.set_text(&color.hex(self.allow_alpha).to_uppercase());
+        if self.picked.get() {
+            self.hex_label.set_text(&color.hex(self.allow_alpha).to_uppercase());
+        } else {
+            self.hex_label.set_text("No color");
+        }
+        self.save_button.set_sensitive(self.picked.get());
         self.updating.set(false);
         self.update_rings();
     }
 
-    /// Rings the swatch that matches the current color, if there is one.
+    /// Rings the swatch that matches the current color, if one has been picked.
     fn update_rings(&self) {
-        let current = full_hex(self.color.get());
+        let current = self.picked.get().then(|| full_hex(self.color.get()));
         for swatches in [&self.standard_swatches, &self.saved_swatches, &self.recent_swatches] {
             for (hex, swatch) in swatches.borrow().iter() {
-                swatch.set_selected(*hex == current);
+                swatch.set_selected(current.as_deref() == Some(hex.as_str()));
             }
         }
     }
@@ -623,12 +670,111 @@ impl Picker {
             let picker = self.weak();
             swatch.button.connect_clicked(move |_| {
                 if let Some(picker) = picker.upgrade() {
-                    picker.color.set(color);
-                    picker.refresh();
+                    picker.pick(color);
                 }
             });
             swatches.borrow_mut().push((full_hex(color), swatch));
         }
         container.append(&grid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use relm4::gtk::glib;
+
+    /// Lets the main loop run, as it does while a dialog is open.
+    fn pump() {
+        let context = glib::MainContext::default();
+        for _ in 0..50 {
+            while context.iteration(false) {}
+        }
+    }
+
+    /// Opens the dialog the way a color row does, and lets go of the picker as `choose_color`
+    /// does when it returns. Only the widgets are kept, to drive them like a user.
+    fn open(start: Option<Hsva>, allow_alpha: bool) -> Opened {
+        store::install(ColorSettings::default(), |_| {});
+        let picker = Picker::build(None, "Test", start, allow_alpha, Box::new(|_| {}));
+        let opened = Opened {
+            window: picker.window.clone(),
+            tabs: picker.tabs.clone(),
+            stack: picker.stack.clone(),
+            select: picker.select_button.clone(),
+            save: picker.save_button.clone(),
+            hex: picker.hex_label.clone(),
+            standard: picker.standard_swatches.borrow().iter().map(|(_, swatch)| swatch.button.clone()).collect(),
+            spins: picker.channel_spins.clone(),
+            dropdown: picker.space_dropdown.clone(),
+        };
+        drop(picker);
+        pump();
+        opened
+    }
+
+    struct Opened {
+        window: gtk::Window,
+        tabs: [gtk::ToggleButton; 3],
+        stack: gtk::Stack,
+        select: gtk::Button,
+        save: gtk::Button,
+        hex: gtk::Label,
+        standard: Vec<gtk::Button>,
+        spins: [gtk::SpinButton; 3],
+        dropdown: gtk::DropDown,
+    }
+
+    #[gtk::test]
+    fn the_tabs_switch_after_the_dialog_has_opened() {
+        let dialog = open(None, false);
+        assert_eq!(dialog.stack.visible_child_name().as_deref(), Some("standard"), "no tab was recorded");
+        dialog.tabs[0].set_active(true);
+        assert_eq!(dialog.stack.visible_child_name().as_deref(), Some("saved"));
+        dialog.tabs[2].set_active(true);
+        assert_eq!(dialog.stack.visible_child_name().as_deref(), Some("custom"));
+        assert!(dialog.save.property::<bool>("visible"), "Save color is on the Custom tab");
+        dialog.tabs[1].set_active(true);
+        assert!(!dialog.save.property::<bool>("visible"));
+        assert_eq!(store::load().last_tab, Some(ColorPickerTab::Standard), "the tab is remembered");
+    }
+
+    #[gtk::test]
+    fn clicking_a_standard_color_picks_it_and_enables_select() {
+        let dialog = open(None, false);
+        assert!(!dialog.select.is_sensitive(), "nothing is picked yet");
+        assert_eq!(dialog.hex.text(), "No color");
+        dialog.standard[3].emit_clicked();
+        let expected = parse_hex(&standard_palette()[3]).unwrap().hex(false).to_uppercase();
+        assert_eq!(dialog.hex.text(), expected);
+        assert!(dialog.select.is_sensitive());
+    }
+
+    #[gtk::test]
+    fn a_starting_color_opens_the_custom_tab_in_rgba_with_select_enabled() {
+        let start = Hsva::from_rgba(79.0 / 255.0, 129.0 / 255.0, 189.0 / 255.0, 1.0);
+        let dialog = open(Some(start), false);
+        assert_eq!(dialog.stack.visible_child_name().as_deref(), Some("custom"));
+        assert!(dialog.select.is_sensitive());
+        assert_eq!(dialog.hex.text(), "#4F81BD");
+        assert_eq!(dialog.dropdown.selected(), 0, "RGBA");
+        let values: Vec<f64> = dialog.spins.iter().map(|spin| spin.value()).collect();
+        assert_eq!(values, [79.0, 129.0, 189.0]);
+        assert_eq!(store::load().last_tab, None, "opening on the color is not a choice of tab");
+    }
+
+    #[gtk::test]
+    fn closing_the_window_lets_the_picker_go() {
+        store::install(ColorSettings::default(), |_| {});
+        let picker = Picker::build(None, "Test", None, false, Box::new(|_| {}));
+        let weak = Rc::downgrade(&picker);
+        let window = picker.window.clone();
+        window.present();
+        drop(picker);
+        pump();
+        assert!(weak.upgrade().is_some(), "alive while the window is open");
+        window.close();
+        pump();
+        assert!(weak.upgrade().is_none(), "released when the window closes");
     }
 }

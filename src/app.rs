@@ -1428,6 +1428,11 @@ impl SimpleComponent for AppModel {
         crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
         crate::ui::workspace::table::set_show_row_numbers(state.settings.view.table_layout.show_row_numbers);
         crate::ui::workspace::page_layout::set_confirm_widget_delete(state.settings.view.page_editor.confirm_widget_delete);
+        // The color picker reads its saved colors from here and sends changes back to be saved.
+        crate::ui::color_picker::install(state.settings.colors.clone(), {
+            let input_sender = sender.input_sender().clone();
+            move |colors| input_sender.emit(AppInput::Command(ShellCommand::SetColorSettings(colors)))
+        });
         let shell = ShellComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
@@ -1987,6 +1992,12 @@ impl AppModel {
                 }
                 self.state.settings = self.preference_store.settings().clone();
                 crate::ui::workspace::page_layout::set_confirm_widget_delete(enabled);
+            }
+            ShellCommand::SetColorSettings(colors) => {
+                if let Err(error) = self.preference_store.set_color_settings(colors) {
+                    eprintln!("{error}");
+                }
+                self.state.settings = self.preference_store.settings().clone();
             }
             ShellCommand::SetShowRowNumbers(enabled) => {
                 if let Err(error) = self

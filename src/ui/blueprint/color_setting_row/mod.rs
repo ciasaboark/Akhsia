@@ -385,7 +385,8 @@ impl AkhColorSettingRow {
     fn choose_color(&self) {
         let imp = self.imp();
         let parent = self.root().and_downcast::<gtk::Window>();
-        let start = imp.color.borrow().clone();
+        // A cleared row has no color to show, so the dialog starts without one.
+        let start = self.rgba();
         let weak = self.downgrade();
         crate::ui::color_picker::choose_color(
             parent.as_ref(),

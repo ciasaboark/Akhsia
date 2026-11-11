@@ -2,8 +2,6 @@
 //!
 //! Nothing here needs GTK, so it can be tested on its own.
 
-use serde::{Deserialize, Serialize};
-
 /// A color as hue, saturation, value and opacity. This is what the picker edits: the other color
 /// spaces are views of it, so switching between them never loses the hue of a grey.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +26,16 @@ pub(crate) enum ColorSpace {
 
 impl ColorSpace {
     pub(crate) const ALL: [ColorSpace; 3] = [Self::Rgba, Self::Hsla, Self::Hsva];
+
+    /// How the space is recorded in the preferences.
+    pub(crate) fn setting(self) -> crate::app_settings::ColorSpaceSetting {
+        use crate::app_settings::ColorSpaceSetting;
+        match self {
+            Self::Rgba => ColorSpaceSetting::Rgb,
+            Self::Hsla => ColorSpaceSetting::Hsl,
+            Self::Hsva => ColorSpaceSetting::Hsv,
+        }
+    }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -209,13 +217,7 @@ pub(crate) fn standard_palette() -> Vec<String> {
 }
 
 /// A color that was saved or used, with when.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub(crate) struct ColorEntry {
-    /// `#rrggbbaa`.
-    pub(crate) color: String,
-    /// When it was last saved or used, in milliseconds since the Unix epoch.
-    pub(crate) used_at: u64,
-}
+pub(crate) use crate::app_settings::SavedColor as ColorEntry;
 
 /// How many colors the saved list holds: three rows of seven.
 pub(crate) const SAVED_CAPACITY: usize = 21;
