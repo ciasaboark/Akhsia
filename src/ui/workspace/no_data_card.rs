@@ -3,10 +3,13 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+/// The artwork shown beside the message.
+const NO_DATA_ARTWORK: &[u8] = include_bytes!("../../../assets/no-data.png");
+
 /// Builds the card that says no data has been fetched, with a Refresh button.
 ///
 /// Refresh asks for the report's prompts if they have not been answered yet, and otherwise starts
-/// fetching the data. The icon is the database icon bundled with the application.
+/// fetching the data.
 pub(crate) fn build_no_data_card(on_refresh: impl Fn() + 'static) -> gtk::Frame {
     let card = gtk::Frame::new(None);
     card.add_css_class("card");
@@ -18,10 +21,15 @@ pub(crate) fn build_no_data_card(on_refresh: impl Fn() + 'static) -> gtk::Frame 
     content.set_margin_start(32);
     content.set_margin_end(32);
 
-    let icon = gtk::Image::from_icon_name("widget-database-name-symbolic");
-    icon.set_pixel_size(96);
+    let icon = gtk::Image::new();
+    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(NO_DATA_ARTWORK)) {
+        icon.set_paintable(Some(&texture));
+    } else {
+        // The bundled artwork should always decode; fall back to a plain icon if it does not.
+        icon.set_icon_name(Some("dialog-information-symbolic"));
+    }
+    icon.set_pixel_size(128);
     icon.set_valign(gtk::Align::Center);
-    icon.add_css_class("dim-label");
     content.append(&icon);
     content.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
