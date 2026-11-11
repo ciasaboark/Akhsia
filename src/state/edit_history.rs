@@ -112,6 +112,22 @@ pub(crate) enum PageLayoutEdit {
     },
     /// Several edits made by one action, undone and redone together.
     Batch(Vec<PageLayoutEdit>),
+    /// Moved widgets in the stack of widgets that overlap on a page.
+    ReorderStack {
+        /// Page definition that owns the widgets.
+        page_id: String,
+        /// Each widget that changed place, with its stacking value before and after.
+        changes: Vec<(String, i32, i32)>,
+    },
+    /// Added an object to the page layout, such as a duplicate of another widget.
+    AddObject {
+        /// Page definition the object was added to.
+        page_id: String,
+        /// The object that was added.
+        object: PageObjectV1,
+        /// Index the object was inserted at.
+        index: usize,
+    },
     /// Removed an object from the page layout.
     DeleteObject {
         /// Page definition that owned the deleted object.

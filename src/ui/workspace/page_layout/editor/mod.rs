@@ -6,8 +6,10 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+pub(crate) mod align;
 pub(crate) mod canvas;
 pub(crate) mod column_drag;
+pub(crate) mod context_menu;
 pub(crate) mod geometry_controls;
 pub(crate) mod input;
 pub(crate) mod inspector;
@@ -15,6 +17,7 @@ pub(crate) mod interaction;
 pub(crate) mod page_set_card;
 pub(crate) mod page_sets;
 pub(crate) mod selection;
+pub(crate) mod stack_order;
 pub(crate) mod widget_tree;
 pub(crate) mod widgets;
 pub(crate) mod windows;
@@ -68,6 +71,18 @@ thread_local! {
     static LAST_EDIT_HISTORY: RefCell<Option<KeptEditHistory>> = const { RefCell::new(None) };
     /// Set while the view is rebuilt, so the next editor for the same page set reuses its history.
     static REUSE_EDIT_HISTORY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether deleting a widget from its context menu asks first (the saved preference).
+    static CONFIRM_WIDGET_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Sets whether deleting a widget from the context menu asks for confirmation.
+pub(crate) fn set_confirm_widget_delete(enabled: bool) {
+    CONFIRM_WIDGET_DELETE.with(|flag| flag.set(enabled));
+}
+
+/// Whether deleting a widget from the context menu asks for confirmation.
+pub(crate) fn confirm_widget_delete() -> bool {
+    CONFIRM_WIDGET_DELETE.with(std::cell::Cell::get)
 }
 
 /// An editor's undo history together with the page set it belongs to.
@@ -308,6 +323,8 @@ fn build_editor_page(
         }
     });
     let history = edit_history_for_new_editor(report_id, &page_id);
+    // The editor also reports changes of its own settings back through this sender.
+    let settings_sender = input_sender.clone();
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
         Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
             input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
@@ -418,6 +435,18 @@ fn build_editor_page(
         history_changed.clone(),
         objects_changed.clone(),
         refresh_sidebars.clone(),
+    );
+    // Right-clicking the selected widget opens its menu.
+    context_menu::install_widget_context_menu(
+        &area,
+        state.clone(),
+        objects.clone(),
+        selection_state.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        refresh_sidebars.clone(),
+        settings_sender,
     );
     refresh_sidebars();
     register_active_page_editor(
@@ -1131,6 +1160,15 @@ fn apply_page_editor_edit(
             }
         }
         PageEditorEdit::SetLocked { object_id, after, .. } => set_object_locked(objects, object_id, *after),
+        PageEditorEdit::ReorderStack { changes, .. } => {
+            for (object_id, _, after) in changes {
+                set_object_z_index(objects, object_id, *after);
+            }
+        }
+        PageEditorEdit::AddObject { object, index, .. } => {
+            insert_object_at(objects, object.clone(), *index);
+            state.borrow_mut().selected_object_id = Some(object.id.clone());
+        }
         PageEditorEdit::DeleteObject { object, .. } => {
             remove_object_by_id(objects, &object.id);
             if state.borrow().selected_object_id.as_deref() == Some(object.id.as_str()) {
@@ -1183,6 +1221,20 @@ fn undo_page_editor_edit(
             }
         }
         PageEditorEdit::SetLocked { object_id, before, .. } => set_object_locked(objects, object_id, *before),
+        PageEditorEdit::ReorderStack { changes, .. } => {
+            for (object_id, before, _) in changes {
+                set_object_z_index(objects, object_id, *before);
+            }
+        }
+        PageEditorEdit::AddObject { object, .. } => {
+            // Taking the object away is not blocked by its lock, as the lock came after it was added.
+            let mut objects = objects.borrow_mut();
+            objects.retain(|existing| existing.id != object.id);
+            let mut state = state.borrow_mut();
+            if state.selected_object_id.as_deref() == Some(object.id.as_str()) {
+                state.selected_object_id = None;
+            }
+        }
         PageEditorEdit::DeleteObject { object, index, .. } => {
             insert_object_at(objects, object.clone(), *index);
             state.borrow_mut().selected_object_id = Some(object.id.clone());
@@ -1262,8 +1314,15 @@ pub(crate) fn set_object_locked(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object
     }
 }
 
+/// Sets the stacking value of one page object.
+pub(crate) fn set_object_z_index(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, z_index: i32) {
+    if let Some(object) = objects.borrow_mut().iter_mut().find(|object| object.id == object_id) {
+        object.z_index = z_index;
+    }
+}
+
 /// Inserts an object at its original index, clamping when the object list has changed.
-fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObjectV1, index: usize) {
+pub(crate) fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObjectV1, index: usize) {
     let mut objects = objects.borrow_mut();
     let insert_index = index.min(objects.len());
     objects.insert(insert_index, object);
@@ -1625,6 +1684,39 @@ mod tests {
 
         assert!(history.redo_with(|edit| apply_page_editor_edit(&objects, &state, edit)));
         assert!(objects.borrow().is_empty(), "one redo removes all three again");
+    }
+
+    #[test]
+    fn moving_in_the_stack_and_adding_a_widget_undo_and_redo() {
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 0, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        let z = |objects: &Rc<RefCell<Vec<PageObjectV1>>>, id: &str| {
+            objects.borrow().iter().find(|object| object.id == id).unwrap().z_index
+        };
+
+        // Sending "b" to the back swaps the two.
+        let reorder = PageEditorEdit::ReorderStack {
+            page_id: "page-1".to_string(),
+            changes: vec![("a".to_string(), 0, 1), ("b".to_string(), 1, 0)],
+        };
+        apply_page_editor_edit(&objects, &state, &reorder);
+        assert_eq!((z(&objects, "a"), z(&objects, "b")), (1, 0));
+        undo_page_editor_edit(&objects, &state, &reorder);
+        assert_eq!((z(&objects, "a"), z(&objects, "b")), (0, 1));
+
+        // A duplicate is added with an edit, and taking it back removes it, even once locked.
+        let copy = super::context_menu::duplicate_of(&objects.borrow(), "a").unwrap();
+        let add = PageEditorEdit::AddObject { page_id: "page-1".to_string(), object: copy.clone(), index: 2 };
+        apply_page_editor_edit(&objects, &state, &add);
+        assert_eq!(objects.borrow().len(), 3);
+        assert_eq!(state.borrow().selected_object_id.as_deref(), Some(copy.id.as_str()));
+        set_object_locked(&objects, &copy.id, true);
+        undo_page_editor_edit(&objects, &state, &add);
+        assert_eq!(objects.borrow().len(), 2);
+        assert_eq!(state.borrow().selected_object_id, None);
     }
 
     #[test]

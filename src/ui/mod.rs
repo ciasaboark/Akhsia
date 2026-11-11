@@ -81,6 +81,8 @@ pub(crate) enum ShellCommand {
     /// Saves whether table headers stay in view while rows scroll.
     SetFreezeHeader(bool),
     SetShowRowNumbers(bool),
+    /// Saves whether deleting a widget from the page editor's menu asks for confirmation.
+    SetConfirmWidgetDelete(bool),
     CycleNextReport,
     CancelRefresh,
 }
