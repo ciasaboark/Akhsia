@@ -19,6 +19,9 @@ const US_TEMPLATE_MARGIN_POINTS: f64 = 72.0;
 /// Margin of the A4 template: 2.5 centimeters.
 const A4_TEMPLATE_MARGIN_POINTS: f64 = 2.5 / 2.54 * 72.0;
 
+/// Font size of the report title in every template.
+const TEMPLATE_TITLE_FONT_POINTS: f64 = 16.0;
+
 /// A ready-made page layout the user can start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageTemplateV1 {
@@ -207,6 +210,13 @@ fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_
             continue;
         };
         let mut kind = object.kind.clone();
+        // The template's title is the report title widget, at 16 pt, instead of fixed text.
+        if object.id.starts_with("report-title") {
+            kind = PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+                style: TextStyleV1 { font_size: pt(TEMPLATE_TITLE_FONT_POINTS), ..TextFrameObjectV1::report_title_widget().style },
+                ..TextFrameObjectV1::report_title_widget()
+            });
+        }
         if let PageObjectKindV1::Line(line) = &mut kind {
             line.start.x = pt(left);
             line.end.x = pt(left + content_width);
@@ -277,6 +287,22 @@ mod tests {
                 page_set.objects.iter().map(|object| &object.kind).collect();
             assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::QueryTable(_))));
             assert!(kinds.iter().any(|k| matches!(k, PageObjectKindV1::TextFrame(_))));
+            // The title is the report title widget at 16 pt, not fixed text.
+            let title = page_set
+                .objects
+                .iter()
+                .find_map(|object| match &object.kind {
+                    PageObjectKindV1::TextFrame(frame) if frame.is_report_title() => Some(frame),
+                    _ => None,
+                })
+                .expect("the template has a report title widget");
+            assert_eq!(title.style.font_size.value, 16.0);
+            assert!(title.style.bold);
+            assert!(
+                !kinds.iter().any(|k| matches!(k, PageObjectKindV1::TextFrame(frame)
+                    if matches!(frame.runs.as_slice(), [TextRunV1::Literal { .. }]))),
+                "no fixed-text title is left"
+            );
             let (width, height) = page_size_points(&page_set.setup, &page_set.page);
             let margin = template.margin_points();
             for object in &page_set.objects {
