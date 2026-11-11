@@ -37,6 +37,7 @@ sourceview5 = "0.10"
 pangocairo = "0.21"
 cairo-rs = { version = "0.21", features = ["pdf"] }
 num-format = { version = "0.4.4", features = ["with-system-locale"] }
+webp = "0.3.1"
 
 [build-dependencies]
 serde_json = "1"

@@ -31,6 +31,62 @@ fn shoot(window: &gtk::Window, directory: &str, name: &str) {
     window.close();
 }
 
+/// The first button under `widget` with this label, if any.
+fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+        if button.label().as_deref() == Some(label) {
+            return Some(button.clone());
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_button(&current, label) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
+/// Renders the second step of the Image Source wizard for a JPEG, which starts with lossy on.
+#[gtk::test]
+#[ignore]
+fn image_wizard_screenshots() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let mut picture = image::RgbImage::new(640, 400);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        *pixel = image::Rgb([(x / 3) as u8, (y / 2) as u8, ((x + y) / 5) as u8]);
+    }
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(picture).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+
+    crate::ui::workspace::page_layout::editor::windows::image_source_wizard::prompt_image_source_choice_dialog(
+        None,
+        std::path::PathBuf::from("/tmp/photo.jpg"),
+        jpeg.into_inner(),
+        Some(String::from("photo.jpg")),
+        String::from("image/jpeg"),
+        String::from("hash"),
+        Rc::new(RefCell::new(crate::state::ReportAttachmentsV1::default())),
+        None,
+        crate::state::ImageSourceV1::Embedded { attachment_hash: String::new() },
+        Rc::new(|_, _| {}),
+    );
+    pump();
+    let window = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.title().as_deref() == Some("Image Source"))
+        .expect("the wizard window");
+    find_button(window.upcast_ref(), "Next").expect("a Next button").emit_clicked();
+    pump();
+    pump();
+    save_png(&window, &format!("{directory}/image-wizard-resize.png"));
+    window.close();
+}
+
 #[gtk::test]
 #[ignore]
 fn dialog_header_screenshots() {
