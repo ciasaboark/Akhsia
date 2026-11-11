@@ -197,6 +197,8 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
+    // The menu is short, so it takes the height it needs and never scrolls.
+    keep_menu_unscrolled(popover.upcast_ref());
     popover.set_parent(&context.area);
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     // A popover has to leave its parent once it closes, but not while it is handling a click.
@@ -205,6 +207,26 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
         glib::idle_add_local_once(move || popover.unparent());
     });
     popover.popup();
+}
+
+/// Stops the scroll areas inside a popover menu from adding a scrollbar.
+///
+/// A popover menu keeps its items in scrolled windows, which can end up with less height than
+/// the items need and then scroll, however much room the window has. The windows are made to ask
+/// for the full height of their content and never to scroll vertically.
+fn keep_menu_unscrolled(widget: &gtk::Widget) {
+    if let Some(scrolled) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        scrolled.set_propagate_natural_height(true);
+        scrolled.set_propagate_natural_width(true);
+        scrolled.set_min_content_height(-1);
+        scrolled.set_max_content_height(-1);
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        keep_menu_unscrolled(&current);
+        child = current.next_sibling();
+    }
 }
 
 /// Locks or unlocks the widget as one undoable step.
