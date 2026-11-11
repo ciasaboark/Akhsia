@@ -416,7 +416,7 @@ pub(super) struct GridPainter<'a> {
 /// and on any background color the user chose.
 pub(super) fn alternate_shade(base: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
     let luminance = 0.2126 * base.0 + 0.7152 * base.1 + 0.0722 * base.2;
-    let (target, amount) = if luminance > 0.5 { (0.0, 0.05) } else { (1.0, 0.07) };
+    let (target, amount) = if luminance > 0.5 { (0.0, 0.03) } else { (1.0, 0.045) };
     let mix = |channel: f64| channel + (target - channel) * amount;
     (mix(base.0), mix(base.1), mix(base.2), base.3)
 }
