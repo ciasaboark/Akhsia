@@ -20,6 +20,7 @@ pub(crate) mod xlsx_export_config_panel;
 
 const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
 const DOCUMENT_XLSX_BYTES: &[u8] = include_bytes!("../../../../assets/document_xlsx.png");
+const DOCUMENT_PDF_BYTES: &[u8] = include_bytes!("../../../../assets/document_pdf.png");
 const MAX_EXPORT_FILENAME_BYTES: usize = 255;
 
 /// Describes the severity used when rendering validation feedback inline.
@@ -61,6 +62,8 @@ mod imp {
         pub xlsx_format_icon_image: TemplateChild<gtk::Image>,
         #[template_child]
         pub pdf_format_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub pdf_format_icon_image: TemplateChild<gtk::Image>,
         #[template_child]
         pub info_title_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -152,6 +155,11 @@ impl AkhExportDialogContent {
     /// Returns the XLSX format button.
     pub(crate) fn pdf_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().pdf_format_button
+    }
+
+    /// Returns the PDF format selector icon image.
+    pub(crate) fn pdf_format_icon_image(&self) -> &gtk::Image {
+        &self.imp().pdf_format_icon_image
     }
 
     /// Returns the XLSX format toggle.
@@ -317,6 +325,11 @@ impl AkhExportDialogContent {
         self.xlsx_format_icon_image().set_paintable(texture);
     }
 
+    /// Sets the PDF selector artwork.
+    pub(crate) fn set_pdf_format_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
+        self.pdf_format_icon_image().set_paintable(texture);
+    }
+
     /// Sets the info card artwork.
     pub(crate) fn set_info_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
         self.info_icon_image().set_paintable(texture);
@@ -393,6 +406,7 @@ pub(crate) struct AkhExportDialog {
     pdf_panel: pdf_export_config_panel::AkhPdfExportConfigPanel,
     csv_artwork: gtk::gdk::Texture,
     xlsx_artwork: gtk::gdk::Texture,
+    pdf_artwork: gtk::gdk::Texture,
     export_settings: Rc<RefCell<ExportDialogSettings>>,
     busy: Rc<Cell<bool>>,
     export_path_valid: Rc<Cell<bool>>,
@@ -416,10 +430,12 @@ impl AkhExportDialog {
         let pdf_panel = pdf_export_config_panel::AkhPdfExportConfigPanel::new();
         let csv_artwork = load_export_texture(DOCUMENT_CSV_BYTES);
         let xlsx_artwork = load_export_texture(DOCUMENT_XLSX_BYTES);
+        let pdf_artwork = load_export_texture(DOCUMENT_PDF_BYTES);
         let export_settings = Rc::new(RefCell::new(ExportDialogSettings::default()));
 
         content.set_csv_format_icon_texture(Some(&csv_artwork));
         content.set_xlsx_format_icon_texture(Some(&xlsx_artwork));
+        content.set_pdf_format_icon_texture(Some(&pdf_artwork));
 
         content.set_config_panel(csv_panel.widget());
         content.csv_format_button().set_active(true);
@@ -434,6 +450,7 @@ impl AkhExportDialog {
             pdf_panel,
             csv_artwork,
             xlsx_artwork,
+            pdf_artwork,
             export_settings,
             busy: Rc::new(Cell::new(false)),
             export_path_valid: Rc::new(Cell::new(false)),
@@ -816,9 +833,7 @@ impl AkhExportDialog {
                 dialog.options_valid.set(dialog.pdf_panel.is_valid());
                 dialog.content.set_config_panel(dialog.pdf_panel.widget());
                 dialog.content.set_format_info(ExportFormat::Pdf);
-                dialog.content.info_icon_image().set_paintable(Option::<&gtk::gdk::Paintable>::None);
-                dialog.content.info_icon_image().set_icon_name(Some("x-office-document-symbolic"));
-                dialog.content.info_icon_image().set_pixel_size(96);
+                dialog.content.set_info_icon_texture(Some(&dialog.pdf_artwork));
                 dialog.apply_pdf_suffix();
                 dialog.content.queue_resize_to_content();
                 dialog.sync_export_button_state();
@@ -1076,6 +1091,10 @@ mod tests {
                 .paintable()
                 .is_some(),
             "The XLSX selector icon should use the bundled artwork."
+        );
+        assert!(
+            dialog.content().pdf_format_icon_image().paintable().is_some(),
+            "The PDF selector icon should use the bundled artwork like CSV and XLSX."
         );
         assert!(
             dialog.content().info_icon_image().paintable().is_some(),
