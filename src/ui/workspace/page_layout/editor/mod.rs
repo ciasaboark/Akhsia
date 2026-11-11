@@ -133,7 +133,7 @@ pub(crate) fn build(
     widget_tree_host.set_size_request(260, -1);
     widget_tree_host.set_hexpand(false);
     widget_tree_host.set_vexpand(true);
-    widget_tree_host.set_halign(gtk::Align::Start);
+    widget_tree_host.set_halign(gtk::Align::Fill);
     widget_tree_host.add_css_class("page-layout-sidebar");
 
     let scroller = gtk::ScrolledWindow::new();
@@ -144,7 +144,7 @@ pub(crate) fn build(
     inspector_host.set_width_request(INSPECTOR_WIDTH_PX);
     inspector_host.set_size_request(INSPECTOR_WIDTH_PX, -1);
     inspector_host.set_hexpand(false);
-    inspector_host.set_halign(gtk::Align::End);
+    inspector_host.set_halign(gtk::Align::Fill);
     inspector_host.add_css_class("page-layout-editor-sidebar");
     inspector_host.set_vexpand(true);
     inspector::show_empty_inspector(&inspector_host);
@@ -167,9 +167,16 @@ pub(crate) fn build(
         on_objects_changed,
     );
     scroller.set_child(Some(&page));
-    root.append(&widget_tree_host);
-    root.append(&scroller);
-    root.append(&inspector_host);
+    // Both side panels can be widened by dragging their dividers, and keep at least their width.
+    let with_inspector =
+        crate::ui::workspace::split_panel::split_with_side_panel("editor-properties", &scroller, &inspector_host, true);
+    let with_components = crate::ui::workspace::split_panel::split_with_side_panel(
+        "editor-components",
+        &with_inspector,
+        &widget_tree_host,
+        false,
+    );
+    root.append(&with_components);
 
     root.upcast()
 }

@@ -12,6 +12,7 @@ mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
 pub(crate) mod table;
+pub(crate) mod split_panel;
 pub(crate) mod zoom_bar;
 
 use self::query_execution_card::build_query_execution_card;

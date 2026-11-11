@@ -147,6 +147,8 @@ struct DetailJob {
 
 /// Mutable viewer state shared by the widgets.
 struct ViewerState {
+    /// Width of the minimap panel, which the user can change by dragging its divider.
+    minimap_width: f64,
     active_index: usize,
     active: Option<ActivePageSet>,
     zoom: f64,
@@ -406,7 +408,7 @@ impl Viewer {
         self.canvas.set_content_width(width.ceil() as i32);
         self.canvas.set_content_height(height.ceil() as i32);
         if let Some(active) = &self.state.borrow().active {
-            let geometry = minimap_geometry(active, self.state.borrow().zoom);
+            let geometry = minimap_geometry(active, self.state.borrow().zoom, self.state.borrow().minimap_width);
             self.minimap
                 .set_content_width((geometry.total_w + MINIMAP_PAD_PX * 2.0).ceil() as i32);
             self.minimap
@@ -1151,12 +1153,12 @@ struct MinimapGeometry {
 }
 
 /// Fits the grid's columns into the minimap pane, keeping the main view's proportions.
-fn minimap_geometry(active: &ActivePageSet, zoom: f64) -> MinimapGeometry {
+fn minimap_geometry(active: &ActivePageSet, zoom: f64, panel_width: f64) -> MinimapGeometry {
     let cols = active.cols as f64;
     let rows = active.rows as f64;
     let page_px = active.page_width * zoom;
     let gap_ratio = PAGE_GAP_PX / page_px.max(1.0);
-    let avail = MINIMAP_WIDTH_PX - MINIMAP_PAD_PX * 2.0;
+    let avail = panel_width - MINIMAP_PAD_PX * 2.0;
     let cell_w = (avail / (cols + (cols - 1.0) * gap_ratio)).max(3.0);
     let scale = cell_w / page_px.max(1.0);
     let cell_h = active.page_height * zoom * scale;
@@ -1183,7 +1185,7 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, _width: i32, _height: 
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
         (
-            minimap_geometry(active, state.zoom),
+            minimap_geometry(active, state.zoom, state.minimap_width),
             state.focused,
             active.rows,
             active.cols,
@@ -1282,7 +1284,7 @@ fn sync_minimap_scroll(viewer: &Viewer) {
     let (single, focused_row, geometry) = {
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
-        (state.single, state.focused.0, minimap_geometry(active, state.zoom))
+        (state.single, state.focused.0, minimap_geometry(active, state.zoom, state.minimap_width))
     };
     let value = if single {
         let pitch = geometry.cell_h + geometry.gap;
@@ -1312,7 +1314,7 @@ fn minimap_track(viewer: &Viewer) -> Option<MinimapTrack> {
     let (geometry, single) = {
         let state = viewer.state.borrow();
         let active = state.active.as_ref()?;
-        (minimap_geometry(active, state.zoom), state.single)
+        (minimap_geometry(active, state.zoom, state.minimap_width), state.single)
     };
     if single {
         return None;
@@ -1332,7 +1334,7 @@ fn minimap_view_rect(viewer: &Viewer) -> Option<(f64, f64, f64, f64)> {
     let (geometry, single) = {
         let state = viewer.state.borrow();
         let active = state.active.as_ref()?;
-        (minimap_geometry(active, state.zoom), state.single)
+        (minimap_geometry(active, state.zoom, state.minimap_width), state.single)
     };
     if single {
         return None;
@@ -1353,7 +1355,7 @@ fn jump_from_minimap(viewer: &Rc<Viewer>, x: f64, y: f64) {
     let (geometry, rows, cols, single) = {
         let state = viewer.state.borrow();
         let Some(active) = &state.active else { return };
-        (minimap_geometry(active, state.zoom), active.rows, active.cols, state.single)
+        (minimap_geometry(active, state.zoom, state.minimap_width), active.rows, active.cols, state.single)
     };
     // Position inside the grid in main-view pixels.
     let grid_x = (x - MINIMAP_PAD_PX) / geometry.scale;
@@ -1503,7 +1505,6 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     minimap_scroller.set_size_request(MINIMAP_WIDTH_PX as i32, -1);
     minimap_scroller.set_child(Some(&minimap));
     let minimap_pane = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    minimap_pane.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     minimap_pane.append(&minimap_scroller);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.set_vexpand(true);
@@ -1512,8 +1513,14 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     overlay.set_vexpand(true);
     overlay.set_child(Some(&paint));
     overlay.add_overlay(&scroller);
-    body.append(&overlay);
-    body.append(&minimap_pane);
+    // The minimap panel can be widened by dragging its divider; it keeps at least its width.
+    minimap_scroller.set_hexpand(true);
+    body.append(&crate::ui::workspace::split_panel::split_with_side_panel(
+        "viewer-minimap",
+        &overlay,
+        &minimap_pane,
+        true,
+    ));
     root.append(&body);
 
     let status_label = gtk::Label::new(None);
@@ -1537,6 +1544,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         .unwrap_or(0);
     let viewer = Rc::new(Viewer {
         state: RefCell::new(ViewerState {
+            minimap_width: MINIMAP_WIDTH_PX,
             active_index: initial_index,
             active: None,
             zoom: 1.0,
@@ -1578,6 +1586,25 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     });
 
     *target.borrow_mut() = Rc::downgrade(&viewer);
+    {
+        // The minimap fits the width of its panel, so dragging the divider redraws it.
+        let weak = Rc::downgrade(&viewer);
+        let last_width = Cell::new(MINIMAP_WIDTH_PX);
+        viewer.minimap_scroller.add_tick_callback(move |scroller, _| {
+            let width = f64::from(scroller.width());
+            if width > 1.0 && (width - last_width.get()).abs() > 0.5 {
+                last_width.set(width);
+                match weak.upgrade() {
+                    Some(viewer) => {
+                        viewer.state.borrow_mut().minimap_width = width;
+                        viewer.update_canvas_size();
+                    }
+                    None => return gtk::glib::ControlFlow::Break,
+                }
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+    }
     {
         let viewer = viewer.clone();
         paint.set_draw_func(move |_, cr, _, _| draw_canvas(&viewer, cr));

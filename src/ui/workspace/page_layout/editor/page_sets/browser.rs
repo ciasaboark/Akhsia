@@ -204,8 +204,14 @@ pub(crate) fn build(
         });
     }
 
-    root.append(&browser);
-    root.append(&details.widget());
+    // The details panel can be widened by dragging the divider; it never gets narrower than now.
+    let split = crate::ui::workspace::split_panel::split_with_side_panel(
+        "page-set-details",
+        &browser,
+        &details.widget(),
+        true,
+    );
+    root.append(&split);
     root.upcast()
 }
 

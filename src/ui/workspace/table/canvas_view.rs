@@ -562,7 +562,9 @@ pub(super) fn build(
     let panel = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel.set_hexpand(true);
     panel.set_vexpand(true);
-    panel.append(&overlay);
+    if !show_minimap {
+        panel.append(&overlay);
+    }
     if show_minimap {
         let tiles = Rc::new(super::minimap::table_tiles(
             query_result,
@@ -579,7 +581,13 @@ pub(super) fn build(
         );
         // Clear of the table's scrollbar already, because it sits beside the table's panel.
         minimap.set_margin_end(0);
-        panel.append(&minimap);
+        // The minimap panel can be widened by dragging its divider; it keeps at least its width.
+        panel.append(&crate::ui::workspace::split_panel::split_with_side_panel(
+            "table-minimap",
+            &overlay,
+            &minimap,
+            true,
+        ));
     }
     // The canvas lives as long as the widget does.
     unsafe {

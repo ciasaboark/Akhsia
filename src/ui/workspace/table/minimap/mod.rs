@@ -53,7 +53,8 @@ pub(super) fn build(
             tiles,
         ),
     };
-    minimap.set_halign(gtk::Align::End);
+    // It fills its panel, so a panel made wider gets a wider minimap.
+    minimap.set_halign(gtk::Align::Fill);
     if matches!(mode, TableMinimapMode::TrueLayout) {
         minimap.set_valign(gtk::Align::Fill);
     } else {
