@@ -15,6 +15,7 @@ use super::align::{AlignArea, AlignH, AlignV, align_frame};
 use super::interaction::{rect_contains_point, rect_to_points};
 use super::selection::{SelectionState, SelectionTargetV1};
 use super::stack_order::{StackMove, stack_changes};
+use super::windows::align_picker::PickerGeometry;
 use super::windows::align_widget_dialog::show_align_widget_dialog;
 use super::windows::delete_widget_dialog::show_delete_widget_dialog;
 use super::{
@@ -310,8 +311,22 @@ pub(crate) fn duplicate_of(objects: &[PageObjectV1], object_id: &str) -> Option<
 /// Opens the Align window for the widget.
 fn open_align(context: &MenuContext, object_id: &str) {
     let parent = context.area.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+    // The picture shows the page, its margins and the widget's box at the widget's size.
+    let widget_size = context.objects.borrow().iter().find(|object| object.id == object_id).map(|object| {
+        let rect = object.top_left_rect();
+        (length_to_points(rect.width), length_to_points(rect.height))
+    });
+    let geometry = {
+        let state = context.state.borrow();
+        PickerGeometry {
+            page_width: state.page_width,
+            page_height: state.page_height,
+            margins: AlignArea::of_page(state.page_width, state.page_height, &state.page_setup.margins, false),
+            widget: widget_size,
+        }
+    };
     let (context, object_id) = (context.clone(), object_id.to_string());
-    show_align_widget_dialog(parent.as_ref(), move |vertical, horizontal, ignore_margins| {
+    show_align_widget_dialog(parent.as_ref(), geometry, move |vertical, horizontal, ignore_margins| {
         align_widget(&context, &object_id, vertical, horizontal, ignore_margins);
     });
 }

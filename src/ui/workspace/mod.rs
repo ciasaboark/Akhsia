@@ -1537,6 +1537,11 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-image: none;
         }
 
+        /* Drawn controls read the system accent color from the color of a widget with this class. */
+        .akh-accent-swatch {
+            color: @accent_color;
+        }
+
         flowboxchild {
             padding: 0;
             margin: 0;

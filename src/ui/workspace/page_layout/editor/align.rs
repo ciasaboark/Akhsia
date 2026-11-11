@@ -67,6 +67,13 @@ impl AlignArea {
 pub(crate) fn align_frame(frame: &PageFrameV1, vertical: AlignV, horizontal: AlignH, area: AlignArea) -> PageFrameV1 {
     let rect = frame.to_top_left_rect();
     let (width, height) = (length_to_points(rect.width), length_to_points(rect.height));
+    let (left, top) = aligned_top_left(width, height, vertical, horizontal, area);
+    let moved = RectV1::new(LengthV1::points(left), LengthV1::points(top), rect.width, rect.height);
+    PageFrameV1::from_top_left_rect_with_origin(moved, frame.origin)
+}
+
+/// Returns the top-left corner of a box of the given size placed at the chosen place in the area.
+pub(crate) fn aligned_top_left(width: f64, height: f64, vertical: AlignV, horizontal: AlignH, area: AlignArea) -> (f64, f64) {
     let left = match horizontal {
         AlignH::Left => area.left,
         AlignH::Center => (area.left + area.right - width) / 2.0,
@@ -77,13 +84,37 @@ pub(crate) fn align_frame(frame: &PageFrameV1, vertical: AlignV, horizontal: Ali
         AlignV::Middle => (area.top + area.bottom - height) / 2.0,
         AlignV::Bottom => area.bottom - height,
     };
-    let moved = RectV1::new(LengthV1::points(left), LengthV1::points(top), rect.width, rect.height);
-    PageFrameV1::from_top_left_rect_with_origin(moved, frame.origin)
+    (left, top)
+}
+
+/// Says in words where the widget will be put, for the Align window.
+///
+/// `ignore_margins` chooses between the page margins and the page itself.
+pub(crate) fn describe_alignment(vertical: AlignV, horizontal: AlignH, ignore_margins: bool) -> String {
+    let reference = if ignore_margins { "page" } else { "margin" };
+    let place = match (vertical, horizontal) {
+        (AlignV::Middle, AlignH::Center) => {
+            return if ignore_margins {
+                "Center the widget in the page".to_string()
+            } else {
+                "Center the widget within the margins".to_string()
+            };
+        }
+        (AlignV::Top, AlignH::Center) => "top",
+        (AlignV::Bottom, AlignH::Center) => "bottom",
+        (AlignV::Middle, AlignH::Left) => "left",
+        (AlignV::Middle, AlignH::Right) => "right",
+        (AlignV::Top, AlignH::Left) => "top left",
+        (AlignV::Top, AlignH::Right) => "top right",
+        (AlignV::Bottom, AlignH::Left) => "bottom left",
+        (AlignV::Bottom, AlignH::Right) => "bottom right",
+    };
+    format!("Align to {reference} {place}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ALIGN_POSITIONS, AlignArea, AlignH, AlignV, align_frame};
+    use super::{ALIGN_POSITIONS, AlignArea, AlignH, AlignV, align_frame, describe_alignment};
     use crate::state::{FrameOriginV1, InsetsV1, LengthV1, PageFrameV1, length_to_points};
 
     fn frame(origin: FrameOriginV1, x: f64, y: f64, width: f64, height: f64) -> PageFrameV1 {
@@ -127,6 +158,22 @@ mod tests {
             };
             assert!((left - expected_left).abs() < 1e-9 && (top - expected_top).abs() < 1e-9, "{vertical:?} {horizontal:?}");
         }
+    }
+
+    #[test]
+    fn the_wording_says_where_the_widget_will_go() {
+        assert_eq!(describe_alignment(AlignV::Middle, AlignH::Center, true), "Center the widget in the page");
+        assert_eq!(describe_alignment(AlignV::Middle, AlignH::Center, false), "Center the widget within the margins");
+        assert_eq!(describe_alignment(AlignV::Top, AlignH::Center, false), "Align to margin top");
+        assert_eq!(describe_alignment(AlignV::Bottom, AlignH::Center, true), "Align to page bottom");
+        assert_eq!(describe_alignment(AlignV::Middle, AlignH::Left, false), "Align to margin left");
+        assert_eq!(describe_alignment(AlignV::Bottom, AlignH::Right, true), "Align to page bottom right");
+        // Every place has a distinct sentence.
+        let mut sentences: Vec<String> =
+            ALIGN_POSITIONS.iter().map(|(v, h)| describe_alignment(*v, *h, false)).collect();
+        sentences.sort();
+        sentences.dedup();
+        assert_eq!(sentences.len(), 9);
     }
 
     #[test]
