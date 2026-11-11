@@ -489,6 +489,8 @@ impl SimpleComponent for WorkspaceHostComponent {
 impl WorkspaceHostComponent {
     /// Rebuilds the active workspace presentation from the latest application state.
     fn refresh_view(&mut self) {
+        // The alternating row background is a preference; the tables redraw when it changes.
+        table::set_alternate_rows(self.state.settings.view.table_layout.alternate_body_background_enabled);
         let active_report = self.state.active_report();
         let has_active_report = active_report.is_some();
 

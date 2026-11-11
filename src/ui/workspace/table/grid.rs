@@ -407,6 +407,18 @@ pub(super) struct GridPainter<'a> {
     pub(super) freeze_header: bool,
     /// Show each row's number in the gutter instead of the plain selector mark.
     pub(super) show_row_numbers: bool,
+    /// Give every second body row a slightly different background.
+    pub(super) alternate_rows: bool,
+}
+
+/// Returns the background for the alternate rows: the base color nudged a little toward black when
+/// it is light and toward white when it is dark, so the stripe reads in the light and dark themes
+/// and on any background color the user chose.
+pub(super) fn alternate_shade(base: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let luminance = 0.2126 * base.0 + 0.7152 * base.1 + 0.0722 * base.2;
+    let (target, amount) = if luminance > 0.5 { (0.0, 0.05) } else { (1.0, 0.07) };
+    let mix = |channel: f64| channel + (target - channel) * amount;
+    (mix(base.0), mix(base.1), mix(base.2), base.3)
 }
 
 impl GridPainter<'_> {
@@ -438,7 +450,7 @@ impl GridPainter<'_> {
                         (layout.column_left(column), row_top, layout.column_width(column), row_height),
                         &text,
                         selected,
-                        false,
+                        row,
                     );
                 }
             }
@@ -520,14 +532,19 @@ impl GridPainter<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_cell(&self, cr: &cairo::Context, text_layout: &pango::Layout, rect: (f64, f64, f64, f64), text: &str, selected: bool, _header: bool) {
+    fn draw_cell(&self, cr: &cairo::Context, text_layout: &pango::Layout, rect: (f64, f64, f64, f64), text: &str, selected: bool, row: usize) {
         let style = self.style;
         let custom = style.body_style.as_ref();
-        let (background, foreground) = match (selected, custom) {
+        let (mut background, foreground) = match (selected, custom) {
             (true, _) => (style.selected_background, style.selected_foreground),
             (false, Some(custom)) => (custom.background, custom.text_color),
             (false, None) => (style.background, style.foreground),
         };
+        // Every second row is a little different, whatever the base color is; a selected cell
+        // keeps the selection color.
+        if self.alternate_rows && row % 2 == 1 && !selected {
+            background = alternate_shade(background);
+        }
         self.fill(cr, rect, background);
         let alignment = custom.map_or(TextAlignmentV1::Left, |custom| custom.alignment);
         self.draw_text(cr, text_layout, rect, text, foreground, alignment, false, false);
@@ -879,6 +896,29 @@ mod tests {
     }
 
     #[test]
+    fn the_alternate_row_color_differs_a_little_from_any_base_in_the_right_direction() {
+        let luminance = |c: (f64, f64, f64, f64)| 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2;
+        // The light theme: white becomes a light grey.
+        let light = alternate_shade((1.0, 1.0, 1.0, 1.0));
+        assert!(luminance(light) < 1.0 && luminance(light) > 0.9, "{light:?}");
+        // The dark theme: a near-black background becomes a little lighter.
+        let dark_base = (0.14, 0.14, 0.15, 1.0);
+        let dark = alternate_shade(dark_base);
+        assert!(luminance(dark) > luminance(dark_base) && luminance(dark) < 0.35, "{dark:?}");
+        // A custom background of any kind: light ones get darker, dark ones get lighter.
+        for base in [(0.9, 0.95, 0.8, 1.0), (1.0, 0.9, 0.9, 1.0), (0.1, 0.2, 0.5, 1.0), (0.0, 0.0, 0.0, 1.0)] {
+            let shaded = alternate_shade(base);
+            assert_ne!(shaded, base);
+            if luminance(base) > 0.5 {
+                assert!(luminance(shaded) < luminance(base));
+            } else {
+                assert!(luminance(shaded) > luminance(base));
+            }
+            assert_eq!(shaded.3, base.3, "the opacity is kept");
+        }
+    }
+
+    #[test]
     fn colors_parse_from_hex() {
         assert_eq!(parse_hex_color("#ff0000"), Some((1.0, 0.0, 0.0, 1.0)));
         assert_eq!(parse_hex_color("#f00"), Some((1.0, 0.0, 0.0, 1.0)));
@@ -928,6 +968,7 @@ mod tests {
             style: &style,
             freeze_header,
             show_row_numbers: false,
+            alternate_rows: false,
         };
         // The view starts 500 pixels down the grid, so only a frozen header is in it.
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 100).expect("surface");

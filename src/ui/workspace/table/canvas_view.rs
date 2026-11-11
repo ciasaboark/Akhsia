@@ -55,6 +55,7 @@ thread_local! {
     /// Whether the header row stays at the top while rows scroll.
     static FREEZE_HEADER: Cell<bool> = const { Cell::new(true) };
     static SHOW_ROW_NUMBERS: Cell<bool> = const { Cell::new(false) };
+    static ALTERNATE_ROWS: Cell<bool> = const { Cell::new(false) };
     static SIZES: RefCell<SizeMemory> = RefCell::new(HashMap::new());
 }
 
@@ -190,6 +191,21 @@ pub(crate) fn set_show_row_numbers(enabled: bool) {
 /// Whether the gutter shows row numbers.
 pub(crate) fn show_row_numbers() -> bool {
     SHOW_ROW_NUMBERS.with(Cell::get)
+}
+
+/// Turns the alternating row background on or off for every table view, redrawing them when it
+/// changes. It is the "Alternate background colors" preference.
+pub(crate) fn set_alternate_rows(enabled: bool) {
+    if ALTERNATE_ROWS.with(|flag| flag.replace(enabled)) == enabled {
+        return;
+    }
+    for view in all_views() {
+        view.paint.queue_draw();
+    }
+}
+
+fn alternate_rows() -> bool {
+    ALTERNATE_ROWS.with(Cell::get)
 }
 
 #[derive(Clone, Copy)]
@@ -647,6 +663,7 @@ impl TableCanvas {
             style: &style,
             freeze_header: state.freeze_header,
             show_row_numbers: state.show_row_numbers,
+            alternate_rows: alternate_rows(),
         }
         .draw(cr, view);
         if let Some(band) = state.band.as_ref().filter(|band| band.moved) {
