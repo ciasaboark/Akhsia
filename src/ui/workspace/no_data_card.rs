@@ -45,9 +45,14 @@ pub(crate) fn build_no_data_card(on_refresh: impl Fn() + 'static) -> gtk::Frame 
     detail.set_xalign(0.0);
     detail.set_wrap(true);
     detail.set_max_width_chars(36);
+    // The footer spans the text column, and the button sits at its right edge.
+    text.set_hexpand(true);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_margin_top(8);
+    footer.set_halign(gtk::Align::Fill);
     let refresh = gtk::Button::with_label("Refresh");
+    refresh.set_hexpand(true);
+    refresh.set_halign(gtk::Align::End);
     refresh.add_css_class("suggested-action");
     refresh.connect_clicked(move |_| on_refresh());
     footer.append(&refresh);
