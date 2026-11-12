@@ -166,11 +166,12 @@ impl PageLayoutV1 {
         names
     }
 
-    /// Forgets that widgets came from a newer version. Called once they have been saved in the
-    /// version this build writes, after which they are ordinary widgets.
-    pub(crate) fn clear_newer_version_flags(&mut self) {
+    /// Forgets what loading the widgets found out: that they came from a newer version, and the
+    /// notes about what was upgraded. Called once the report has been saved, after which the
+    /// widgets are in the version this build writes and there is nothing left to warn about.
+    pub(crate) fn clear_load_warnings(&mut self) {
         for object in &mut self.objects {
-            object.load_info.newer_version = None;
+            object.load_info = WidgetLoadInfoV1::default();
         }
     }
 }
@@ -3538,8 +3539,8 @@ mod image_render_tests {
         layout.objects[0].load_info.newer_version = Some(3);
         assert!(layout.has_widgets_from_newer_version());
         assert_eq!(layout.unknown_widget_names(), ["x"]);
-        layout.clear_newer_version_flags();
+        layout.clear_load_warnings();
         assert!(!layout.has_widgets_from_newer_version());
-        assert_eq!(layout.objects[0].load_info.notes, ["upgraded"], "the notes stay until the report is reopened");
+        assert!(layout.objects.iter().all(|object| !object.load_info.has_warnings()), "the notes go too");
     }
 }

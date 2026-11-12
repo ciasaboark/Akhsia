@@ -290,9 +290,6 @@ pub(crate) struct AppModel {
     undrawn_widgets_accepted: Option<ShellCommand>,
 }
 
-/// The warning shown before a report with widgets from a newer version is saved.
-const NEWER_WIDGET_SAVE_WARNING: &str = "Warning, this report was created in a newer version of the application. Saving this file will revert it to the older version. Some data might be lost.";
-
 /// The warning shown before a print or export when some widgets cannot be drawn.
 fn undrawn_widgets_message(names: &[String]) -> String {
     let list = names.join(", ");
@@ -3150,16 +3147,13 @@ impl AppModel {
         }
         self.newer_widget_save_prompt_open = true;
         let (confirm_sender, decline_sender) = (sender.input_sender().clone(), sender.input_sender().clone());
-        AkhDiscardDialog::new(NEWER_WIDGET_SAVE_WARNING)
-            .with_title("Save in an Older Format?")
-            .with_description("The file on disk is not changed unless you choose Save Anyway.")
-            .with_cancel_label("Cancel")
-            .with_discard_label("Save Anyway")
-            .with_save_button_visible(false)
-            .with_esc_closable(true)
-            .on_cancel(move || decline_sender.emit(AppInput::NewerWidgetSaveDeclined))
-            .on_discard(move || confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed { report_id, resume: resume.clone() }))
-            .show_modal(&self.shell_root_window());
+        let parent = self.shell_root_window();
+        crate::ui::version_mismatch_dialog::build_version_mismatch_dialog(
+            Some(parent.upcast_ref()),
+            move || confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed { report_id, resume: resume.clone() }),
+            move || decline_sender.emit(AppInput::NewerWidgetSaveDeclined),
+        )
+        .present();
         true
     }
 
@@ -4581,9 +4575,9 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.selected_schema = saved_definition.selected_schema.clone();
     report.report.queries = saved_definition.queries.clone();
     report.report.page_layout = saved_definition.page_layout.clone();
-    // What was saved is in this version's format now, so the widgets are no longer from a newer one.
+    // What was saved is in this version's format now, so there is nothing left to warn about.
     if let Some(layout) = report.report.page_layout.as_mut() {
-        layout.clear_newer_version_flags();
+        layout.clear_load_warnings();
     }
     report.report.assets = saved_definition.assets.clone();
     report.report.attachments = saved_definition.attachments.clone();
