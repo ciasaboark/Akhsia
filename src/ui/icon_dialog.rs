@@ -16,7 +16,9 @@ pub(crate) const MISSING_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../asset
 /// Artwork for the warning about unsaved changes to a report.
 pub(crate) const UNSAVED_REPORT_ARTWORK: &[u8] = include_bytes!("../../assets/unsaved-report.png");
 /// How large the artwork is shown, in pixels.
-const ARTWORK_SIZE_PX: i32 = 144;
+const ARTWORK_SIZE_PX: i32 = 96;
+/// The space around the artwork in a dialog, in pixels, so it does not look hemmed in.
+const ARTWORK_PADDING_PX: i32 = 16;
 
 /// The parts of a dialog built by `build_icon_dialog`, for the caller to fill in.
 pub(crate) struct IconDialog {
@@ -35,7 +37,7 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, artwo
     window.set_modal(true);
     window.set_transient_for(parent);
     window.set_resizable(false);
-    window.set_default_width(620);
+    window.set_default_width(580);
 
     let header = gtk::HeaderBar::new();
     // Cancel at the left, the title, and the action at the right.
@@ -50,7 +52,12 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, artwo
     body.set_margin_bottom(28);
     body.set_margin_start(32);
     body.set_margin_end(32);
-    body.append(&artwork_image(artwork));
+    let icon = artwork_image(artwork);
+    icon.set_margin_top(ARTWORK_PADDING_PX);
+    icon.set_margin_bottom(ARTWORK_PADDING_PX);
+    icon.set_margin_start(ARTWORK_PADDING_PX);
+    icon.set_margin_end(ARTWORK_PADDING_PX);
+    body.append(&icon);
     body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_hexpand(true);
