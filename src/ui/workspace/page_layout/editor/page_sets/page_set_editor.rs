@@ -55,9 +55,9 @@ pub(crate) fn show_page_set_list(
     let add_button = gtk::Button::with_label("Add Page Set");
     add_button.connect_clicked(move |_| on_add_page_set());
     actions.append(&add_button);
-    // Placeholder until templates can be managed; it does nothing yet.
     let templates_button = gtk::Button::with_label("Manage Templates");
-    templates_button.set_tooltip_text(Some("Managing templates is not available yet"));
+    templates_button.set_tooltip_text(Some("Browse, search and delete your saved page set templates"));
+    templates_button.connect_clicked(move |button| open_template_manager(button));
     actions.append(&templates_button);
     breadcrumb.append(&actions);
 
@@ -80,7 +80,14 @@ pub(crate) fn show_page_set_editor(
     on_close_editor: Rc<dyn Fn()>,
 ) {
     clear_box_children(content_host);
-    show_page_set_editor_breadcrumb(breadcrumb, editor_behavior.clone(), &page_set.name, on_close_editor);
+    show_page_set_editor_breadcrumb(
+        breadcrumb,
+        editor_behavior.clone(),
+        &page_set.name,
+        page_sets.clone(),
+        page_set.page_id.clone(),
+        on_close_editor,
+    );
 
     let layout_page_sets = page_sets.clone();
     let layout_input_sender = input_sender.clone();
@@ -152,6 +159,8 @@ fn show_page_set_editor_breadcrumb(
     breadcrumb: &gtk::Box,
     editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     page_set_name: &str,
+    page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
+    page_id: String,
     on_close_editor: Rc<dyn Fn()>,
 ) {
     clear_box_children(breadcrumb);
@@ -237,6 +246,20 @@ fn show_page_set_editor_breadcrumb(
     breadcrumb.append(&view_group);
     breadcrumb.append(&snap_group);
 
+    // Saving as a template is on its own at the far right, away from the editing tools. It saves
+    // the page set as it is in the editor now, whether or not the report has been saved.
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    breadcrumb.append(&spacer);
+    let template_button = gtk::Button::with_label("Save as Template");
+    template_button.set_tooltip_text(Some("Save this page set as a template you can reuse"));
+    template_button.connect_clicked(move |button| {
+        let current = page_sets.borrow().iter().find(|page_set| page_set.page_id == page_id).cloned();
+        if let Some(page_set) = current {
+            save_page_set_as_template(button, page_set);
+        }
+    });
+    breadcrumb.append(&template_button);
 }
 
 /// Builds one toggle button used by the page-set editor toolbar.
@@ -265,6 +288,28 @@ fn build_editor_behavior_toggle(
         editor::queue_active_page_editor_redraw();
     });
     button
+}
+
+/// Opens Save as Template for a page set, as it is in memory. When Reveal is checked, the new
+/// template is shown in the Manage Templates window afterwards.
+pub(crate) fn save_page_set_as_template(anchor: &impl IsA<gtk::Widget>, page_set: PageSetSummary) {
+    let parent = anchor.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+    let reveal_parent = parent.clone();
+    crate::ui::workspace::page_layout::editor::windows::save_template_dialog::show_save_as_template_dialog(
+        parent.as_ref(),
+        page_set,
+        move |path, reveal| {
+            if reveal {
+                crate::ui::templates_window::open(reveal_parent.as_ref(), Some(&path));
+            }
+        },
+    );
+}
+
+/// Opens the Manage Templates window.
+pub(crate) fn open_template_manager(anchor: &impl IsA<gtk::Widget>) {
+    let parent = anchor.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+    crate::ui::templates_window::open(parent.as_ref(), None);
 }
 
 /// Removes all child widgets from a GTK box.

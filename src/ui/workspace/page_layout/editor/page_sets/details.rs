@@ -41,6 +41,7 @@ pub(crate) struct PageSetDetailsPanel {
     margin_spins: [gtk::SpinButton; 4],
     delete_button: gtk::Button,
     edit_button: gtk::Button,
+    template_button: gtk::Button,
 }
 
 impl PageSetDetailsPanel {
@@ -152,17 +153,18 @@ impl PageSetDetailsPanel {
         }
         content.append(&margin_grid);
 
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        // Three full-width buttons: the page set's actions, from the common one to the destructive.
+        let footer = gtk::Box::new(gtk::Orientation::Vertical, 8);
         footer.set_margin_top(4);
-        let delete_button = gtk::Button::with_label("Delete Page Set");
-        delete_button.add_css_class("destructive-action");
-        let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        footer_spacer.set_hexpand(true);
         let edit_button = gtk::Button::with_label("Edit Page Set");
         edit_button.add_css_class("suggested-action");
-        footer.append(&delete_button);
-        footer.append(&footer_spacer);
+        let template_button = gtk::Button::with_label("Save As Template");
+        template_button.set_tooltip_text(Some("Save this page set as a template you can reuse"));
+        let delete_button = gtk::Button::with_label("Delete Page Set");
+        delete_button.add_css_class("destructive-action");
         footer.append(&edit_button);
+        footer.append(&template_button);
+        footer.append(&delete_button);
         root.append(&footer);
 
         let panel = Self {
@@ -186,6 +188,7 @@ impl PageSetDetailsPanel {
             margin_spins,
             delete_button,
             edit_button,
+            template_button,
         };
         panel.install_handlers();
         panel
@@ -209,6 +212,11 @@ impl PageSetDetailsPanel {
     /// Returns the delete button used by the page-set details panel.
     pub(crate) fn delete_button(&self) -> gtk::Button {
         self.delete_button.clone()
+    }
+
+    /// Returns the Save As Template button used by the page-set details panel.
+    pub(crate) fn template_button(&self) -> gtk::Button {
+        self.template_button.clone()
     }
 
     /// Replaces the displayed values with the selected page set's editable properties.
@@ -260,6 +268,7 @@ impl PageSetDetailsPanel {
                 }
                 self.delete_button.set_sensitive(true);
                 self.edit_button.set_sensitive(true);
+                self.template_button.set_sensitive(true);
             }
             None => {
                 *self.selected_page_set.borrow_mut() = None;
@@ -270,6 +279,7 @@ impl PageSetDetailsPanel {
                 self.custom_size_row.set_visible(false);
                 self.delete_button.set_sensitive(false);
                 self.edit_button.set_sensitive(false);
+                self.template_button.set_sensitive(false);
             }
         }
         self.syncing.set(false);

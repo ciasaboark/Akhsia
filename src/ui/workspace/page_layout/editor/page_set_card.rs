@@ -18,6 +18,8 @@ pub(crate) struct PageSetCardActions {
     pub(crate) on_open: Box<dyn Fn(usize)>,
     /// A card was dropped on this one: (dragged index, target index).
     pub(crate) on_reorder: Box<dyn Fn(usize, usize)>,
+    /// The card was right-clicked: its index, the card, and where the pointer is on it.
+    pub(crate) on_context: Box<dyn Fn(usize, &gtk::Widget, f64, f64)>,
 }
 
 /// Builds one selectable, draggable page set card of uniform size.
@@ -72,6 +74,16 @@ pub(crate) fn build(
         }
     });
     card.add_controller(click);
+
+    // A right click opens the card's menu.
+    let secondary = gtk::GestureClick::new();
+    secondary.set_button(gtk::gdk::BUTTON_SECONDARY);
+    let on_context = actions.on_context;
+    {
+        let card = card.clone();
+        secondary.connect_pressed(move |_, _, x, y| on_context(index, card.upcast_ref(), x, y));
+    }
+    card.add_controller(secondary);
 
     // Drag a card onto another to move it to that position.
     let drag = gtk::DragSource::new();

@@ -87,6 +87,9 @@ pub(crate) struct TemplateTarget {
     pub(crate) path: PathBuf,
     /// When the template at `path` was first saved, if a template with this title is there.
     pub(crate) existing_created_ms: Option<u64>,
+    /// The title of that template as it was written, which may differ from the new title in
+    /// case and spacing.
+    pub(crate) existing_title: Option<String>,
 }
 
 impl TemplateTarget {
@@ -113,11 +116,15 @@ pub(crate) fn resolve_target(dir: &Path, title: &str) -> TemplateTarget {
         };
         let path = dir.join(name);
         if !path.exists() {
-            return TemplateTarget { path, existing_created_ms: None };
+            return TemplateTarget { path, existing_created_ms: None, existing_title: None };
         }
         if let Ok(existing) = read_template(&path) {
             if normalise_title(&existing.template.title) == wanted {
-                return TemplateTarget { path, existing_created_ms: Some(existing.template.created_ms) };
+                return TemplateTarget {
+                    path,
+                    existing_created_ms: Some(existing.template.created_ms),
+                    existing_title: Some(existing.template.title),
+                };
             }
         }
         // A file that cannot be read as a template is not ours to replace: look further.
@@ -199,6 +206,44 @@ impl TemplateSummary {
             thumbnail: file.thumbnail.clone(),
         }
     }
+}
+
+/// The name of a page size given in points, for the list of templates and its filter: a standard
+/// paper size ("Letter", "A4") when it matches one, whichever way round the page is, otherwise the
+/// size in inches.
+pub(crate) fn page_size_name(points: (f64, f64)) -> String {
+    use crate::state::PaperSizeV1;
+    let (short, long) = if points.0 <= points.1 { points } else { (points.1, points.0) };
+    let standard = [
+        PaperSizeV1::Letter,
+        PaperSizeV1::Legal,
+        PaperSizeV1::Tabloid,
+        PaperSizeV1::Executive,
+        PaperSizeV1::Statement,
+        PaperSizeV1::A3,
+        PaperSizeV1::A4,
+        PaperSizeV1::A5,
+        PaperSizeV1::A6,
+        PaperSizeV1::B4,
+        PaperSizeV1::B5,
+    ];
+    for size in standard {
+        if let Some((width, height)) = size.points() {
+            if (short - width).abs() < 1.0 && (long - height).abs() < 1.0 {
+                return size.label();
+            }
+        }
+    }
+    let inches = |value: f64| {
+        let text = format!("{:.2}", value / 72.0);
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    format!("{} \u{d7} {} in", inches(short), inches(long))
+}
+
+/// Whether a page of this size is wider than it is tall.
+pub(crate) fn is_landscape(points: (f64, f64)) -> bool {
+    points.0 > points.1
 }
 
 /// One file of the templates folder: its summary, or why it could not be read.
@@ -305,6 +350,17 @@ mod tests {
         // Same slug, different titles: different files.
         assert_ne!(template_file_name("A / B"), template_file_name("A_B"));
         assert_ne!(template_file_name("Sales"), template_file_name("Sales 2"));
+    }
+
+    #[test]
+    fn page_sizes_are_named_whichever_way_round_they_are() {
+        assert_eq!(page_size_name((612.0, 792.0)), "Letter");
+        assert_eq!(page_size_name((792.0, 612.0)), "Letter", "landscape is the same size");
+        assert_eq!(page_size_name((595.28, 841.89)), "A4");
+        assert_eq!(page_size_name((1224.0, 792.0)), "Tabloid");
+        assert_eq!(page_size_name((720.0, 1080.0)), "10 \u{d7} 15 in");
+        assert_eq!(page_size_name((648.0, 864.0)), "9 \u{d7} 12 in");
+        assert!(is_landscape((792.0, 612.0)) && !is_landscape((612.0, 792.0)));
     }
 
     #[test]

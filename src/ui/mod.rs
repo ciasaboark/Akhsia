@@ -20,6 +20,7 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
+pub(crate) mod templates_window;
 pub(crate) mod workspace;
 
 use crate::state::ReportLayout;

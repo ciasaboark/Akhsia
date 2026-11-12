@@ -23,6 +23,56 @@ struct ListHandlers {
     reorder: Rc<dyn Fn(usize, usize)>,
     /// Called after the last page set is deleted.
     emptied: Rc<dyn Fn()>,
+    /// Asks before deleting the page set at an index.
+    delete: Rc<dyn Fn(usize)>,
+    /// Opens Save as Template for the page set at an index.
+    save_template: Rc<dyn Fn(usize)>,
+}
+
+/// Shows the menu of one page set card at the pointer: Edit, Save As Template and Delete.
+fn show_card_menu(
+    anchor: &gtk::Widget,
+    (x, y): (f64, f64),
+    index: usize,
+    edit: Rc<dyn Fn(usize)>,
+    save_template: Rc<dyn Fn(usize)>,
+    delete: Rc<dyn Fn(usize)>,
+) {
+    let popover = gtk::Popover::new();
+    popover.set_parent(anchor);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|popover| popover.unparent());
+
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    menu.set_margin_top(4);
+    menu.set_margin_bottom(4);
+    menu.set_margin_start(4);
+    menu.set_margin_end(4);
+    let item = |label: &str, danger: bool, action: Rc<dyn Fn(usize)>| {
+        let button = gtk::Button::with_label(label);
+        button.add_css_class("flat");
+        if danger {
+            button.add_css_class("error");
+        }
+        if let Some(text) = button.child().and_then(|child| child.downcast::<gtk::Label>().ok()) {
+            text.set_xalign(0.0);
+        }
+        let popover = popover.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+            action(index);
+        });
+        button
+    };
+    menu.append(&item("Edit Page Set", false, edit));
+    menu.append(&item("Save As Template\u{2026}", false, save_template));
+    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    menu.append(&item("Delete Page Set", true, delete));
+    popover.set_child(Some(&menu));
+    popover.popup();
 }
 
 thread_local! {
@@ -160,12 +210,49 @@ pub(crate) fn build(
             });
         })
     };
+    // Deleting and saving as a template are used by the buttons of the side panel and by the menu
+    // of each card.
+    let delete_at: Rc<dyn Fn(usize)> = {
+        let card_grid = card_grid.clone();
+        let page_sets = page_sets.clone();
+        let report_title = report_title.to_string();
+        let selected_index = selected_index.clone();
+        let details = details.clone();
+        let input_sender = input_sender.clone();
+        Rc::new(move |index: usize| {
+            let Some(page_set) = page_sets.borrow().get(index).cloned() else {
+                return;
+            };
+            let confirm_context = DeleteConfirmContext {
+                card_grid: card_grid.clone(),
+                page_sets: page_sets.clone(),
+                report_title: report_title.clone(),
+                selected_index: selected_index.clone(),
+                details: details.clone(),
+                report_id,
+                input_sender: input_sender.clone(),
+            };
+            show_delete_page_set_confirmation_dialog(&details.widget(), page_set, confirm_context);
+        })
+    };
+    let save_template_at: Rc<dyn Fn(usize)> = {
+        let page_sets = page_sets.clone();
+        let details = details.clone();
+        Rc::new(move |index: usize| {
+            let page_set = page_sets.borrow().get(index).cloned();
+            if let Some(page_set) = page_set {
+                super::page_set_editor::save_page_set_as_template(&details.widget(), page_set);
+            }
+        })
+    };
     LIST_HANDLERS.with(|slot| {
         slot.replace(Some(ListHandlers {
             edit: on_edit.clone(),
             open: on_open,
             emptied: on_emptied,
             reorder,
+            delete: delete_at.clone(),
+            save_template: save_template_at.clone(),
         }));
     });
     rebuild_cards(
@@ -181,27 +268,12 @@ pub(crate) fn build(
         details.edit_button().connect_clicked(move |_| on_edit(selected_index.get()));
     }
     {
-        let card_grid = card_grid.clone();
-        let page_sets = page_sets.clone();
-        let report_title = report_title.to_string();
+        let (selected_index, delete_at) = (selected_index.clone(), delete_at.clone());
+        details.delete_button().connect_clicked(move |_| delete_at(selected_index.get()));
+    }
+    {
         let selected_index = selected_index.clone();
-        let details = details.clone();
-        let input_sender = input_sender.clone();
-        details.delete_button().connect_clicked(move |_| {
-            let Some(page_set) = page_sets.borrow().get(selected_index.get()).cloned() else {
-                return;
-            };
-            let confirm_context = DeleteConfirmContext {
-                card_grid: card_grid.clone(),
-                page_sets: page_sets.clone(),
-                report_title: report_title.clone(),
-                selected_index: selected_index.clone(),
-                details: details.clone(),
-                report_id,
-                input_sender: input_sender.clone(),
-            };
-            show_delete_page_set_confirmation_dialog(&details.widget(), page_set, confirm_context);
-        });
+        details.template_button().connect_clicked(move |_| save_template_at(selected_index.get()));
     }
 
     // The details panel can be widened by dragging the divider; it never gets narrower than now.
@@ -272,6 +344,16 @@ fn rebuild_cards(
             }
         };
         let reorder = handlers.reorder.clone();
+        // A right click selects the card, then shows its menu.
+        let on_context = {
+            let on_select = on_select.clone();
+            let (edit, save_template, delete) =
+                (handlers.edit.clone(), handlers.save_template.clone(), handlers.delete.clone());
+            move |index: usize, card: &gtk::Widget, x: f64, y: f64| {
+                on_select(index);
+                show_card_menu(card, (x, y), index, edit.clone(), save_template.clone(), delete.clone());
+            }
+        };
         let card = page_set_card::build(
             page_set,
             &report_title,
@@ -280,6 +362,7 @@ fn rebuild_cards(
                 on_select: Box::new(on_select),
                 on_open: Box::new(on_open),
                 on_reorder: Box::new(move |from, to| reorder(from, to)),
+                on_context: Box::new(on_context),
             },
         );
         card_grid.insert(&card, -1);
