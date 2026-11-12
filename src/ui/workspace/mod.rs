@@ -135,7 +135,7 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_query_tab_bar: Option<gtk::Box>,
     rendered_table_viewports: Vec<Option<TableViewportSnapshot>>,
     active_report_host: gtk::Box,
-    empty_workspace_frame: gtk::Frame,
+    empty_workspace_frame: gtk::Box,
     overlay_box: gtk::Box,
     overlay_progress_row: gtk::Box,
 }
@@ -1458,10 +1458,13 @@ fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: us
 
 /// The artwork for the Create Report card of the landing card.
 const NEW_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/new-report.png");
-/// How large a themed icon is shown on the landing card, in pixels.
-const EMPTY_WORKSPACE_ICON_SIZE_PX: i32 = 64;
-/// How large the artwork is shown on the landing card, in pixels.
-const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 96;
+/// How large the artwork is shown on a landing tile, in pixels.
+const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 160;
+/// How large a themed icon is shown on a landing tile, in pixels. It sits in a slot as big as the
+/// artwork, so tiles with an icon and tiles with artwork line up.
+const EMPTY_WORKSPACE_ICON_SIZE_PX: i32 = 96;
+/// The width of a landing tile, in pixels.
+const EMPTY_WORKSPACE_TILE_WIDTH_PX: i32 = 300;
 
 /// The picture on one action of the landing card: a themed icon, or bundled artwork (PNG bytes).
 enum EmptyWorkspaceIcon {
@@ -1469,41 +1472,30 @@ enum EmptyWorkspaceIcon {
     Artwork(&'static [u8]),
 }
 
-/// Builds the centered empty-workspace landing card.
-fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Frame {
-    let frame = gtk::Frame::new(None);
-    frame.set_halign(gtk::Align::Center);
-    frame.set_valign(gtk::Align::Center);
-    frame.set_hexpand(true);
-    frame.set_margin_top(60);
+/// Builds the landing screen: two large tiles, Create Report and Open Report, centered in the
+/// workspace both ways.
+fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Box {
+    let tiles = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+    tiles.set_halign(gtk::Align::Center);
+    tiles.set_valign(gtk::Align::Center);
+    tiles.set_hexpand(true);
+    tiles.set_vexpand(true);
 
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    content.set_margin_top(24);
-    content.set_margin_bottom(24);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
-
-    content.append(&build_empty_workspace_action(
+    tiles.append(&build_empty_workspace_action(
         "Create Report",
-        "Create a new report by\nentering in a SQL query",
+        "Create a new report by entering in a SQL query.",
         EmptyWorkspaceIcon::Artwork(NEW_REPORT_ARTWORK),
         input_sender.clone(),
         ShellCommand::New,
     ));
-    let separator = gtk::Separator::new(gtk::Orientation::Vertical);
-    separator.set_margin_start(24);
-    separator.set_margin_end(24);
-    content.append(&separator);
-    content.append(&build_empty_workspace_action(
+    tiles.append(&build_empty_workspace_action(
         "Open Report",
         "Open an existing report.",
         EmptyWorkspaceIcon::Named("document-open-symbolic"),
         input_sender,
         ShellCommand::Open,
     ));
-
-    frame.set_child(Some(&content));
-    frame
+    tiles
 }
 
 /// Removes all children from a GTK box before rebuilding its contents.
@@ -1518,6 +1510,10 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
+        label.akh-landing-description {
+            font-weight: normal;
+        }
+
         box.workspace-unsafe-report {
             background-image: none;
             background-color: #fff0f3;
@@ -1724,7 +1720,8 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     );
 }
 
-/// Builds one half of the empty-workspace landing card.
+/// Builds one tile of the landing screen: the picture, the title and a line of description, all
+/// of it one button.
 fn build_empty_workspace_action(
     title: &str,
     description: &str,
@@ -1733,25 +1730,30 @@ fn build_empty_workspace_action(
     command: ShellCommand,
 ) -> gtk::Button {
     let button = gtk::Button::new();
-    button.add_css_class("flat");
+    // A card-shaped button, so the whole tile highlights under the pointer.
+    button.add_css_class("card");
     button.set_focus_on_click(true);
-    button.set_tooltip_text(Some(title));
+    button.set_valign(gtk::Align::Center);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
-    content.set_width_request(280);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    content.set_margin_top(28);
+    content.set_margin_bottom(28);
+    content.set_margin_start(28);
+    content.set_margin_end(28);
+    content.set_width_request(EMPTY_WORKSPACE_TILE_WIDTH_PX);
 
     let title_label = gtk::Label::new(Some(title));
     title_label.set_xalign(0.5);
-    title_label.add_css_class("title-3");
+    title_label.add_css_class("title-2");
 
+    // The description is ordinary text, lighter than the title.
     let description_label = gtk::Label::new(Some(description));
     description_label.set_xalign(0.5);
     description_label.set_justify(gtk::Justification::Center);
     description_label.set_wrap(true);
+    description_label.set_max_width_chars(30);
+    description_label.add_css_class("dim-label");
+    description_label.add_css_class("akh-landing-description");
 
     let icon = match icon {
         EmptyWorkspaceIcon::Named(name) => {
@@ -1766,10 +1768,16 @@ fn build_empty_workspace_action(
         }
     };
     icon.set_halign(gtk::Align::Center);
+    icon.set_valign(gtk::Align::Center);
+    // The picture sits in a slot of the artwork's size, so the two tiles line up.
+    let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    slot.set_size_request(EMPTY_WORKSPACE_ARTWORK_SIZE_PX, EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
+    slot.set_halign(gtk::Align::Center);
+    slot.append(&icon);
 
+    content.append(&slot);
     content.append(&title_label);
     content.append(&description_label);
-    content.append(&icon);
     button.set_child(Some(&content));
     button.connect_clicked(move |_| {
         input_sender.emit(WorkspaceInput::TriggerCommand(command.clone()));
@@ -1800,6 +1808,26 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert!(found[0].paintable().is_some(), "the Create Report artwork decodes and is shown");
         assert_eq!(found[1].icon_name().as_deref(), Some("document-open-symbolic"));
+    }
+
+    /// Each action is one card-shaped button, and the tiles are centered both ways.
+    #[gtk::test]
+    fn the_landing_screen_is_two_card_tiles_centered_in_the_workspace() {
+        let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
+        let tiles = super::build_empty_workspace_frame(sender);
+        assert_eq!((tiles.halign(), tiles.valign()), (gtk::Align::Center, gtk::Align::Center));
+        assert!(tiles.hexpands() && tiles.vexpands(), "it gets the room to center in");
+        let mut buttons = Vec::new();
+        let mut child = tiles.first_child();
+        while let Some(current) = child {
+            buttons.push(current.clone());
+            child = current.next_sibling();
+        }
+        assert_eq!(buttons.len(), 2);
+        for tile in &buttons {
+            let button = tile.downcast_ref::<gtk::Button>().expect("a tile is a button");
+            assert!(button.has_css_class("card"));
+        }
     }
 
     use std::sync::Arc;
