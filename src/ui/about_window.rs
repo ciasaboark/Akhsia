@@ -252,14 +252,18 @@ fn build_about_home(
     scrolled_page(&page)
 }
 
-/// Loads the bundled stable-release app icon for About-window display.
-fn build_app_icon_texture() -> Option<gtk::gdk::Texture> {
-    let bytes = match release_channel() {
+/// The bundled app icon (PNG bytes) for this build's release channel.
+pub(crate) fn app_icon_bytes() -> &'static [u8] {
+    match release_channel() {
         ReleaseChannel::Alpha => ALPHA_APP_ICON_BYTES,
         ReleaseChannel::Beta => BETA_APP_ICON_BYTES,
         ReleaseChannel::Stable => STABLE_APP_ICON_BYTES,
-    };
-    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)).ok()
+    }
+}
+
+/// Loads the bundled app icon for About-window display.
+fn build_app_icon_texture() -> Option<gtk::gdk::Texture> {
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(app_icon_bytes())).ok()
 }
 
 /// Builds a button-like card that invokes an action.
