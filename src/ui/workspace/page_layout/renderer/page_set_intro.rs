@@ -238,22 +238,23 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     stack.set_vhomogeneous(false);
     stack.set_hhomogeneous(false);
     stack.set_interpolate_size(true);
-    root.append(&stack);
-
-    // Page one: templates.
-    let templates_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    // The title stays put while the pages slide under it.
     let title = gtk::Label::new(Some("Create a printable page layout"));
     title.add_css_class("title-2");
     title.set_xalign(0.0);
-    let blank = gtk::Button::with_label("start with a blank page");
-    blank.add_css_class("link");
+    root.append(&title);
+    root.append(&stack);
+
+    // Page one: templates. A button at the top leads to the blank page; the blank page has a
+    // button in the same place that leads back.
+    let templates_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let blank = gtk::Button::with_label("start with a blank page \u{2192}");
     blank.set_valign(gtk::Align::Center);
-    let intro = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let intro = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let intro_text = gtk::Label::new(Some("Start with a template or"));
     intro_text.add_css_class("dim-label");
     intro.append(&intro_text);
     intro.append(&blank);
-    templates_page.append(&title);
     templates_page.append(&intro);
     let error_label = gtk::Label::new(None);
     error_label.add_css_class("error");
@@ -372,7 +373,6 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     // Page two: blank page size.
     let blank_page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     let back = gtk::Button::with_label("\u{2190} Back to templates");
-    back.add_css_class("flat");
     back.set_halign(gtk::Align::Start);
     blank_page.append(&back);
 
