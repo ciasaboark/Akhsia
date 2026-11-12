@@ -372,7 +372,16 @@ fn write_report_with_newer_widgets() {
         if is_newer {
             config.insert("added_in_version_9".to_string(), serde_json::json!({ "glow": 3, "mode": "fancy" }));
         }
-        map.insert("type".to_string(), kind);
+        // Widgets named in UAT_UNKNOWN (comma separated ids) become a type this build does not know.
+        let id = map["id"].as_str().unwrap_or_default().to_string();
+        let unknown = std::env::var("UAT_UNKNOWN").unwrap_or_default();
+        if unknown.split(',').any(|name| !name.is_empty() && name == id) {
+            config.insert("version".to_string(), serde_json::json!(2));
+            config.insert("chart_series".to_string(), serde_json::json!([{ "field": "amount" }]));
+            map.insert("type".to_string(), serde_json::json!("bar_chart"));
+        } else {
+            map.insert("type".to_string(), kind);
+        }
         map.insert("config".to_string(), serde_json::Value::Object(config));
     }
     crate::akh_wrapper::write_v1_akh(
