@@ -469,6 +469,8 @@ impl SimpleComponent for WorkspaceHostComponent {
                     .expect("shell component should stay alive for workspace lifetime");
             }
             WorkspaceInput::MarkActiveEditSaved { report_id } => {
+                // The widgets of every page set are saved in this version's format now.
+                page_layout::clear_page_set_load_warnings(report_id);
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
                     page_layout::mark_active_page_editor_saved(report_id)
                 {
