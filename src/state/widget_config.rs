@@ -100,7 +100,7 @@ pub(crate) const INVALID_SETTINGS_NOTE: &str = "Some of this widget's saved sett
 
 /// Reads a widget's saved config. `raw` is `None` when the widget had no config at all, which is
 /// the case for widgets saved in the older format that stored their settings among the host's.
-/// Those start from their defaults without a note: that format was never released."
+/// Those start from their defaults without a note: that format was never released.
 pub(crate) fn load_config<T: WidgetConfig>(raw: Option<&Value>, frame: &PageFrameV1) -> LoadedConfig<T> {
     let mut info = WidgetLoadInfoV1::default();
     let Some(raw) = raw else {
