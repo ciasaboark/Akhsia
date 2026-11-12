@@ -74,34 +74,41 @@ fn page_silhouette(setup: &PageSetupV1, with_content: bool) -> gtk::DrawingArea 
     area
 }
 
-/// Builds the card the user clicks to start from a template.
+/// Builds the card the user clicks to start from a standard template. It looks like the cards of
+/// the user's templates: a picture of the page, the title, and the page size under it.
 fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &gtk::Button)>) -> gtk::Button {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.set_margin_top(12);
-    content.set_margin_bottom(12);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.set_margin_top(10);
+    content.set_margin_bottom(10);
+    content.set_margin_start(10);
+    content.set_margin_end(10);
     content.append(&page_silhouette(&template.setup(), true));
     let title = gtk::Label::new(Some(template.label()));
     title.add_css_class("heading");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_max_width_chars(18);
     content.append(&title);
-    let description = gtk::Label::new(Some(template.description()));
-    description.add_css_class("dim-label");
-    description.set_wrap(true);
-    description.set_max_width_chars(24);
-    description.set_justify(gtk::Justification::Center);
-    content.append(&description);
+    let setup = template.setup();
+    let (mut width, mut height) = setup.paper_size.points().unwrap_or((612.0, 792.0));
+    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let size = gtk::Label::new(Some(&page_size_name((width, height))));
+    size.add_css_class("dim-label");
+    size.add_css_class("caption");
+    content.append(&size);
     let button = gtk::Button::new();
     button.set_child(Some(&content));
-    button.set_width_request(200);
+    button.set_width_request(STANDARD_CARD_WIDTH_PX);
+    button.set_tooltip_text(Some(template.description()));
     button.connect_clicked(move |button| on_pick(template, button));
     button
 }
 
+/// The width of a standard template's card, about that of a card in the user's list.
+const STANDARD_CARD_WIDTH_PX: i32 = 205;
 /// How wide a user template's thumbnail is drawn in the picker, in pixels.
 const USER_THUMBNAIL_WIDTH_PX: i32 = 80;
-/// The least height of the standard templates row, so wrapped descriptions are not cut off.
-const STANDARD_LIST_MIN_HEIGHT_PX: i32 = 245;
 /// The height of the user templates list: about two rows of cards.
 const USER_LIST_MAX_HEIGHT_PX: i32 = 385;
 
@@ -248,12 +255,14 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     // Page one: templates. A button at the top leads to the blank page; the blank page has a
     // button in the same place that leads back.
     let templates_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let blank = gtk::Button::with_label("start with a blank page \u{2192}");
+    let blank = gtk::Button::with_label("Start with a blank page \u{2192}");
     blank.set_valign(gtk::Align::Center);
     let intro = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let intro_text = gtk::Label::new(Some("Start with a template or"));
     intro_text.add_css_class("dim-label");
     intro.append(&intro_text);
+    blank.set_hexpand(true);
+    blank.set_halign(gtk::Align::End);
     intro.append(&blank);
     templates_page.append(&intro);
     let error_label = gtk::Label::new(None);
@@ -294,8 +303,6 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     let standard_scroller = gtk::ScrolledWindow::new();
     standard_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
     standard_scroller.set_propagate_natural_height(true);
-    // The cards' descriptions wrap, so their height is only known once laid out; leave room.
-    standard_scroller.set_min_content_height(STANDARD_LIST_MIN_HEIGHT_PX);
     standard_scroller.set_child(Some(&cards));
     templates_page.append(&standard_scroller);
 
