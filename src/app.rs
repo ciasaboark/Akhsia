@@ -1582,6 +1582,20 @@ impl SimpleComponent for AppModel {
                         self.sync_shell_state();
                     }
                 }
+                ShellOutput::PageSetsEdited {
+                    report_id,
+                    page_layout,
+                } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.apply_page_set_edit(page_layout);
+                        self.sync_shell_state();
+                    }
+                }
                 ShellOutput::PageAssetsChanged { report_id, assets } => {
                     if let Some(report) = self
                         .state

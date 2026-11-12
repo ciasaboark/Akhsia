@@ -164,7 +164,7 @@ pub(crate) fn build(
                 selected_index.clone(),
                 details_for_refresh.unwrap(),
             );
-            input_sender.emit(WorkspaceInput::PageLayoutChanged {
+            input_sender.emit(WorkspaceInput::PageSetsEdited {
                 report_id,
                 page_layout: super::page_set_editor::page_layout_from_page_sets(
                     &page_sets.borrow(),
@@ -204,7 +204,7 @@ pub(crate) fn build(
                 selected_index.clone(),
                 details.clone(),
             );
-            input_sender.emit(WorkspaceInput::PageLayoutChanged {
+            input_sender.emit(WorkspaceInput::PageSetsEdited {
                 report_id,
                 page_layout: super::page_set_editor::page_layout_from_page_sets(&page_sets.borrow()),
             });
@@ -465,7 +465,7 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
         context.selected_index.clone(),
         context.details.clone(),
     );
-    context.input_sender.emit(WorkspaceInput::PageLayoutChanged {
+    context.input_sender.emit(WorkspaceInput::PageSetsEdited {
         report_id: context.report_id,
         page_layout: super::page_set_editor::page_layout_from_page_sets(&context.page_sets.borrow()),
     });

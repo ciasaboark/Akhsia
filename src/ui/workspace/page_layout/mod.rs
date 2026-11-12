@@ -216,7 +216,8 @@ struct PageLayoutHost {
 impl PageLayoutHost {
     /// Saves the current page sets into the report.
     fn persist(&self) {
-        self.input_sender.emit(WorkspaceInput::PageLayoutChanged {
+        // Creating a page set is a change made from the page set list, not in the editor.
+        self.input_sender.emit(WorkspaceInput::PageSetsEdited {
             report_id: self.report_id,
             page_layout: editor::page_sets::page_layout_from_page_sets(&self.page_sets.borrow()),
         });

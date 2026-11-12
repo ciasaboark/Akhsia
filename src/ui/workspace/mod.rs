@@ -168,6 +168,13 @@ pub(crate) enum WorkspaceInput {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
+    /// Stores a page layout changed from the page set list (a rename, a size, orientation, units
+    /// or margins, a new order, a new or deleted page set). Unlike an edit in the page editor,
+    /// these are not in any undo history, so the report is marked as having unsaved changes.
+    PageSetsEdited {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
     /// Stores changed embedded assets for one page-layout report.
     PageAssetsChanged {
         report_id: u64,
@@ -219,6 +226,11 @@ pub(crate) enum WorkspaceOutput {
     QueryTabSelected { report_id: u64, query_index: usize },
     /// Reports that a page layout changed in the page editor.
     PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Reports that page sets were changed from the page set list.
+    PageSetsEdited {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
@@ -404,6 +416,17 @@ impl SimpleComponent for WorkspaceHostComponent {
             } => {
                 sender
                     .output(WorkspaceOutput::PageLayoutChanged {
+                        report_id,
+                        page_layout,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
+            WorkspaceInput::PageSetsEdited {
+                report_id,
+                page_layout,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageSetsEdited {
                         report_id,
                         page_layout,
                     })
