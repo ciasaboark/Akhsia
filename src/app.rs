@@ -49,7 +49,6 @@ use crate::state::{
     ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
     next_select_all_target, selection_to_clipboard_text,
 };
-use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
@@ -5029,29 +5028,28 @@ fn current_import_timestamp() -> String {
 
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
-    _parent: &gtk::ApplicationWindow,
+    parent: &gtk::ApplicationWindow,
     query_name: &str,
     connection_name: &str,
     path: PathBuf,
     report_definition: ReportDefinition,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = AkhAlertDialog::new()
-        .with_title(trc("report_open.missing_connection.title", "Open Report"))
-        .with_message(&format!(
+    crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        Some(parent.upcast_ref()),
+        &trc("report_open.missing_connection.title", "Open Report"),
+        &format!(
             "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
-        ))
-        .with_cancel_button(&trc("report_open.missing_connection.cancel", "Cancel"), || {
-            // Cancel just closes the dialog
-        })
-        .with_primary_button(&trc("report_open.missing_connection.load_report", "Load Report"), move || {
+        ),
+        &trc("report_open.missing_connection.load_report", "Load Report"),
+        move || {
             input_sender.emit(AppInput::OpenImportedReport {
                 path: path.clone(),
                 report_definition: report_definition.clone(),
             });
-        });
-
-    dialog.present();
+        },
+    )
+    .present();
 }
 
 /// Shows the warning displayed before loading an unsafe report file.
@@ -5425,53 +5423,28 @@ fn show_dirty_report_dialog(
     final_action: PostCloseAction,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    use std::sync::Arc;
-
-    let parent_for_show = parent.clone();
-    let report_title = report_title.to_string();
-
-    // Generate the prompt text before moving final_action into Arc
-    let prompt_text = dirty_report_prompt_text(&report_title, &final_action);
-
-    let input_sender_cancel = Arc::new(input_sender.clone());
-    let input_sender_discard = Arc::new(input_sender.clone());
-    let input_sender_save = Arc::new(input_sender);
-    let final_action_cancel = Arc::new(final_action.clone());
-    let final_action_discard = Arc::new(final_action.clone());
-    let final_action_save = Arc::new(final_action);
-
-    AkhDiscardDialog::new(prompt_text)
-        .with_title("Unsaved Changes")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard Changes")
-        .with_save_label("Save Changes")
-        .with_save_button_visible(true)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            let final_action = (*final_action_cancel).clone();
-            input_sender_cancel.emit(AppInput::ResolveCloseDirtyReport {
+    let prompt_text = dirty_report_prompt_text(report_title, &final_action);
+    let resolve = move |decision: DirtyReportDecision| {
+        let (input_sender, final_action) = (input_sender.clone(), final_action.clone());
+        move || {
+            input_sender.emit(AppInput::ResolveCloseDirtyReport {
                 report_id,
-                decision: DirtyReportDecision::Cancel,
-                final_action,
+                decision: decision.clone(),
+                final_action: final_action.clone(),
             });
-        })
-        .on_discard(move || {
-            let final_action = (*final_action_discard).clone();
-            input_sender_discard.emit(AppInput::ResolveCloseDirtyReport {
-                report_id,
-                decision: DirtyReportDecision::DiscardChanges,
-                final_action,
-            });
-        })
-        .on_save(move || {
-            let final_action = (*final_action_save).clone();
-            input_sender_save.emit(AppInput::ResolveCloseDirtyReport {
-                report_id,
-                decision: DirtyReportDecision::SaveChanges,
-                final_action,
-            });
-        })
-        .show_modal(&parent_for_show);
+        }
+    };
+    crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        Some(parent.upcast_ref()),
+        &prompt_text,
+        None,
+        "Discard Changes",
+        "Save Changes",
+        resolve(DirtyReportDecision::Cancel),
+        resolve(DirtyReportDecision::DiscardChanges),
+        resolve(DirtyReportDecision::SaveChanges),
+    )
+    .present();
 }
 
 /// Shows the multi-report dirty prompt used when the whole app is closing.
@@ -5480,44 +5453,27 @@ fn show_dirty_reports_exit_dialog(
     report_titles: &[String],
     input_sender: relm4::Sender<AppInput>,
 ) {
-    use std::sync::Arc;
-
-    let parent_for_show = parent.clone();
-    let input_sender_cancel = Arc::new(input_sender.clone());
-    let input_sender_discard = Arc::new(input_sender.clone());
-    let input_sender_save = Arc::new(input_sender);
-
-    // Build the list of report titles for the description
+    // Build the list of report titles for the details
     let report_list: String = report_titles
         .iter()
         .map(|title| format!("• {title}"))
         .collect::<Vec<_>>()
         .join("\n");
-
-    AkhDiscardDialog::new("")
-        .with_title("Unsaved Changes")
-        .with_description(&report_list)
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard All")
-        .with_save_label("Save All")
-        .with_save_button_visible(true)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            input_sender_cancel.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::Cancel,
-            });
-        })
-        .on_discard(move || {
-            input_sender_discard.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::DiscardAll,
-            });
-        })
-        .on_save(move || {
-            input_sender_save.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::SaveAll,
-            });
-        })
-        .show_modal(&parent_for_show);
+    let resolve = move |decision: DirtyReportsExitDecision| {
+        let input_sender = input_sender.clone();
+        move || input_sender.emit(AppInput::ResolveExitDirtyReports { decision: decision.clone() })
+    };
+    crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        Some(parent.upcast_ref()),
+        "These reports have unsaved changes:",
+        Some(&report_list),
+        "Discard All",
+        "Save All",
+        resolve(DirtyReportsExitDecision::Cancel),
+        resolve(DirtyReportsExitDecision::DiscardAll),
+        resolve(DirtyReportsExitDecision::SaveAll),
+    )
+    .present();
 }
 
 /// Builds the shared file filter used for `.akh` open and save dialogs.

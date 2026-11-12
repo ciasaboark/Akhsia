@@ -1,11 +1,22 @@
-//! The shape shared by the editor's small dialogs: a header bar with Cancel at the left and the
-//! action at the right, and a body with an icon on the left, a vertical divider, and the content
-//! on the right.
+//! The shape shared by the application's small dialogs: a header bar with Cancel at the left and
+//! the action at the right, and a body with artwork on the left, a vertical divider, and the
+//! content on the right.
 //!
 //! It follows the overlay cards for no data and a failed refresh.
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
+
+/// Artwork for the Delete Widget confirmation.
+pub(crate) const DELETE_WIDGET_ARTWORK: &[u8] = include_bytes!("../../assets/delete-widget.png");
+/// Artwork for the Align Widget dialog.
+pub(crate) const PAGE_ALIGN_ARTWORK: &[u8] = include_bytes!("../../assets/page-align.png");
+/// Artwork for the warning about a report whose connection is not defined.
+pub(crate) const MISSING_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../assets/missing-connection.png");
+/// Artwork for the warning about unsaved changes to a report.
+pub(crate) const UNSAVED_REPORT_ARTWORK: &[u8] = include_bytes!("../../assets/unsaved-report.png");
+/// How large the artwork is shown, in pixels.
+const ARTWORK_SIZE_PX: i32 = 96;
 
 /// The parts of a dialog built by `build_icon_dialog`, for the caller to fill in.
 pub(crate) struct IconDialog {
@@ -17,10 +28,8 @@ pub(crate) struct IconDialog {
     pub(crate) content: gtk::Box,
 }
 
-/// Builds a modal dialog with the given title and icon, over `parent`.
-///
-/// The icon is a themed icon name used until each dialog has its own artwork.
-pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, icon_name: &str) -> IconDialog {
+/// Builds a modal dialog with the given title and artwork (PNG bytes), over `parent`.
+pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, artwork: &'static [u8]) -> IconDialog {
     let window = gtk::Window::new();
     window.set_title(Some(title));
     window.set_modal(true);
@@ -41,10 +50,7 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, icon_
     body.set_margin_bottom(28);
     body.set_margin_start(32);
     body.set_margin_end(32);
-    let icon = gtk::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(96);
-    icon.set_valign(gtk::Align::Center);
-    body.append(&icon);
+    body.append(&artwork_image(artwork));
     body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_hexpand(true);
@@ -67,6 +73,18 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, icon_
     IconDialog { window, actions, content }
 }
 
+/// The artwork as an image of the size the dialogs show it at. Artwork that does not decode, which
+/// the bundled files should never do, leaves an empty image instead of failing the dialog.
+pub(crate) fn artwork_image(artwork: &'static [u8]) -> gtk::Image {
+    let icon = gtk::Image::new();
+    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(artwork)) {
+        icon.set_paintable(Some(&texture));
+    }
+    icon.set_pixel_size(ARTWORK_SIZE_PX);
+    icon.set_valign(gtk::Align::Center);
+    icon
+}
+
 /// A heading for the dialog body.
 pub(crate) fn dialog_title(text: &str) -> gtk::Label {
     let title = gtk::Label::new(Some(text));
@@ -75,6 +93,15 @@ pub(crate) fn dialog_title(text: &str) -> gtk::Label {
     title.set_wrap(true);
     title.set_max_width_chars(40);
     title
+}
+
+/// A paragraph of the dialog's main message, in the normal text color.
+pub(crate) fn dialog_message(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_max_width_chars(40);
+    label
 }
 
 /// A paragraph of explanatory text for the dialog body.

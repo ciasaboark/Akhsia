@@ -3,7 +3,7 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::icon_dialog::{build_icon_dialog, dialog_text, dialog_title};
+use crate::ui::icon_dialog::{DELETE_WIDGET_ARTWORK, build_icon_dialog, dialog_text, dialog_title};
 
 /// Asks whether to delete a widget of the given type.
 ///
@@ -14,8 +14,7 @@ pub(crate) fn show_delete_widget_dialog(
     widget_type: &str,
     on_confirm: impl Fn(bool) + 'static,
 ) {
-    // A generic icon until the dialog has its own artwork.
-    let dialog = build_icon_dialog(parent, "Delete Widget", "edit-delete-symbolic");
+    let dialog = build_icon_dialog(parent, "Delete Widget", DELETE_WIDGET_ARTWORK);
 
     let dont_ask = gtk::CheckButton::with_label("Don't ask again");
     dont_ask.set_valign(gtk::Align::Center);

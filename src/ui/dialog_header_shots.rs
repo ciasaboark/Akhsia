@@ -105,10 +105,10 @@ fn dialog_header_screenshots() {
     let prompts = crate::ui::blueprint::AkhPromptDialogShell::new();
     shoot(prompts.window(), &directory, "report-prompts");
 
-    let align = crate::ui::workspace::page_layout::editor::windows::icon_dialog::build_icon_dialog(
+    let align = crate::ui::icon_dialog::build_icon_dialog(
         None,
         "Align Widget",
-        "format-justify-center-symbolic",
+        crate::ui::icon_dialog::PAGE_ALIGN_ARTWORK,
     );
     let action = gtk::Button::with_label("Align");
     action.add_css_class("suggested-action");
