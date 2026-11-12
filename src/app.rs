@@ -204,29 +204,23 @@ fn report_sql_text_for_review(report: &ReportDefinition) -> String {
         .join("\n\n")
 }
 
-/// Returns the first query connection that is not defined in app settings.
-fn missing_query_connection_for_report(
+/// Returns the connections the report's queries use that are not defined in app settings, each
+/// once, in the order the queries first use them.
+fn missing_connection_names_for_report(
     report: &ReportDefinition,
     connection_profiles: &[ConnectionProfile],
-) -> Option<(String, String)> {
-    report_queries_for_review(report)
-        .into_iter()
-        .find_map(|query| {
-            let connection_name = query.connection_name?;
-            if connection_profiles
-                .iter()
-                .any(|profile| profile.name == connection_name)
-            {
-                return None;
-            }
-
-            let query_name = if query.name.trim().is_empty() {
-                ReportDefinition::DEFAULT_QUERY_NAME.to_string()
-            } else {
-                query.name.trim().to_string()
-            };
-            Some((query_name, connection_name))
-        })
+) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for query in report_queries_for_review(report) {
+        let Some(connection_name) = query.connection_name else {
+            continue;
+        };
+        let defined = connection_profiles.iter().any(|profile| profile.name == connection_name);
+        if !defined && !missing.contains(&connection_name) {
+            missing.push(connection_name);
+        }
+    }
+    missing
 }
 
 /// Returns enabled schema names for the supplied connection profile.
@@ -499,7 +493,7 @@ mod tests {
 
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
-        export_active_report_result, missing_query_connection_for_report,
+        export_active_report_result, missing_connection_names_for_report,
         partition_report_execution_batches, report_definition_for_save, report_sql_text_for_review,
         spawn_export_worker, unsafe_statement_names_for_report,
     };
@@ -669,7 +663,7 @@ mod tests {
 
     /// Checks that open-time missing-connection warnings inspect every query.
     #[test]
-    fn missing_query_connection_for_report_scans_later_queries() {
+    fn missing_connection_names_for_report_scans_later_queries() {
         /*
          * Multi-query files may have a valid first query and an invalid later
          * query. The open warning should catch that before execution rather
@@ -681,9 +675,32 @@ mod tests {
         ]);
 
         assert_eq!(
-            missing_query_connection_for_report(&report, &[test_connection_profile("Local")]),
-            Some((String::from("Archive"), String::from("Missing Warehouse"))),
-            "The first missing connection should identify the specific query that references it."
+            missing_connection_names_for_report(&report, &[test_connection_profile("Local")]),
+            [String::from("Missing Warehouse")],
+            "A later query's missing connection is found, and defined connections are left out."
+        );
+    }
+
+    /// Several queries can use the same missing connection, and several connections can be missing.
+    #[test]
+    fn missing_connection_names_for_report_lists_each_connection_once_in_order() {
+        let report = report_with_queries(vec![
+            connected_report_query("A", "select 1", "Warehouse B"),
+            connected_report_query("B", "select 2", "Local"),
+            connected_report_query("C", "select 3", "Warehouse B"),
+            connected_report_query("D", "select 4", "Warehouse A"),
+        ]);
+        assert_eq!(
+            missing_connection_names_for_report(&report, &[test_connection_profile("Local")]),
+            [String::from("Warehouse B"), String::from("Warehouse A")]
+        );
+        assert!(
+            missing_connection_names_for_report(&report, &[
+                test_connection_profile("Local"),
+                test_connection_profile("Warehouse A"),
+                test_connection_profile("Warehouse B"),
+            ])
+            .is_empty()
         );
     }
 
@@ -3039,13 +3056,12 @@ impl AppModel {
         report_definition: ReportDefinition,
         sender: &ComponentSender<Self>,
     ) {
-        if let Some((query_name, connection_name)) =
-            missing_query_connection_for_report(&report_definition, &self.state.connection_profiles)
-        {
+        let missing_connections =
+            missing_connection_names_for_report(&report_definition, &self.state.connection_profiles);
+        if !missing_connections.is_empty() {
             show_missing_connection_warning_dialog(
                 &self.shell_root_window(),
-                &query_name,
-                &connection_name,
+                &missing_connections,
                 path,
                 report_definition,
                 sender.input_sender().clone(),
@@ -5029,8 +5045,7 @@ fn current_import_timestamp() -> String {
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
     parent: &gtk::ApplicationWindow,
-    query_name: &str,
-    connection_name: &str,
+    connection_names: &[String],
     path: PathBuf,
     report_definition: ReportDefinition,
     input_sender: relm4::Sender<AppInput>,
@@ -5038,9 +5053,7 @@ fn show_missing_connection_warning_dialog(
     crate::ui::missing_connection_dialog::build_missing_connection_dialog(
         Some(parent.upcast_ref()),
         &trc("report_open.missing_connection.title", "Open Report"),
-        &format!(
-            "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
-        ),
+        connection_names,
         &trc("report_open.missing_connection.load_report", "Load Report"),
         move || {
             input_sender.emit(AppInput::OpenImportedReport {

@@ -115,4 +115,22 @@ fn dialog_header_screenshots() {
     align.actions.append(&action);
     align.content.append(&gtk::Label::new(Some("Aligns the widget to the page.")));
     shoot(&align.window, &directory, "align-widget");
+
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    let one = crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        None,
+        "Open Report",
+        &names(&["Snowflake (external)"]),
+        "Load Report",
+        || {},
+    );
+    shoot(&one, &directory, "missing-connection-one");
+    let several = crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        None,
+        "Open Report",
+        &names(&["Snowflake (external)", "Sales DB", "Warehouse & Archive"]),
+        "Load Report",
+        || {},
+    );
+    shoot(&several, &directory, "missing-connection-several");
 }
