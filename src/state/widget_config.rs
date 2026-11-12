@@ -93,9 +93,6 @@ pub(crate) struct LoadedConfig<T> {
     pub(crate) info: WidgetLoadInfoV1,
 }
 
-/// Note shown for a widget saved in the format that kept its settings among the host's fields.
-pub(crate) const LEGACY_FORMAT_NOTE: &str =
-    "This widget was saved in an older file format. Its settings were reset to the defaults.";
 /// Note shown when a config could not be read as an object of settings.
 pub(crate) const UNREADABLE_CONFIG_NOTE: &str = "This widget's saved settings could not be read. They were reset to the defaults.";
 /// Note shown when some saved settings were not valid for the widget.
@@ -103,10 +100,10 @@ pub(crate) const INVALID_SETTINGS_NOTE: &str = "Some of this widget's saved sett
 
 /// Reads a widget's saved config. `raw` is `None` when the widget had no config at all, which is
 /// the case for widgets saved in the older format that stored their settings among the host's.
+/// Those start from their defaults without a note: that format was never released."
 pub(crate) fn load_config<T: WidgetConfig>(raw: Option<&Value>, frame: &PageFrameV1) -> LoadedConfig<T> {
     let mut info = WidgetLoadInfoV1::default();
     let Some(raw) = raw else {
-        info.notes.push(LEGACY_FORMAT_NOTE.to_string());
         return LoadedConfig { config: T::default_config(frame), info };
     };
     let Value::Object(saved) = raw else {
@@ -409,10 +406,11 @@ mod tests {
     // --- Widgets with no config, or one that is not an object ---
 
     #[test]
-    fn a_widget_with_no_config_gets_its_defaults_and_a_note_about_the_older_format() {
+    fn a_widget_with_no_config_gets_its_defaults_without_a_note() {
         let loaded = load_config::<TestWidget>(None, &frame());
         assert_eq!(loaded.config, widget("", 5, None));
-        assert_eq!(loaded.info.notes, [LEGACY_FORMAT_NOTE]);
+        assert!(loaded.info.notes.is_empty());
+        assert!(!loaded.info.has_warnings());
         assert_eq!(loaded.info.newer_version, None);
     }
 
@@ -619,11 +617,11 @@ mod tests {
     }
 
     #[test]
-    fn every_widget_kind_loads_from_nothing_as_its_default_with_the_older_format_note() {
+    fn every_widget_kind_loads_from_nothing_as_its_default_without_a_note() {
         for kind in kinds() {
             let (loaded, info) = PageObjectKindV1::load(kind.type_name(), None, &frame());
             assert_eq!(loaded.type_name(), kind.type_name());
-            assert_eq!(info.notes, [LEGACY_FORMAT_NOTE]);
+            assert!(!info.has_warnings(), "{} resets silently", kind.type_name());
         }
     }
 
@@ -769,11 +767,11 @@ mod tests {
 
     #[test]
     fn load_information_is_never_written() {
-        let object = read_object(object_json(json!({ "kind": "watermark" })));
+        let object = read_object(object_json(json!({ "type": "watermark", "config": 5 })));
         assert!(object.load_info.has_warnings());
         let text = serde_json::to_string(&object).unwrap();
         assert!(!text.contains("load_info") && !text.contains("notes") && !text.contains("newer_version"));
-        assert!(!text.contains(LEGACY_FORMAT_NOTE));
+        assert!(!text.contains(UNREADABLE_CONFIG_NOTE));
     }
 
     #[test]
@@ -787,7 +785,7 @@ mod tests {
         assert_eq!(object.frame.width.value, 30.0);
         let PageObjectKindV1::Watermark(watermark) = &object.kind else { panic!("still a watermark") };
         assert_eq!(*watermark, WatermarkObjectV1::new(), "the old settings are not read");
-        assert_eq!(object.load_info.notes, [LEGACY_FORMAT_NOTE]);
+        assert!(!object.load_info.has_warnings(), "an older file's widgets reset without a word");
     }
 
     #[test]

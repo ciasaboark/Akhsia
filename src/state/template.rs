@@ -913,7 +913,7 @@ mod tests {
         }
         let loaded = template_from_json(&json.to_string()).expect("a version 1 template loads");
         assert_eq!(loaded.page_layout.objects.len(), 2);
-        assert!(loaded.page_layout.objects.iter().all(|o| o.load_info.has_warnings()));
+        assert!(loaded.page_layout.objects.iter().all(|o| !o.load_info.has_warnings()), "the reset is silent");
         assert!(!template_to_json(&loaded).unwrap().contains("legacy_column_name"));
     }
 

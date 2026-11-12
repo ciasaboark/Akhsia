@@ -420,8 +420,8 @@ Reading a widget's config:
   loading.
 
 Format 7 saved a widget's settings among the fields every widget has, with `kind` as the type name.
-Reading a format 7 widget uses `kind` as its type and starts it from its default settings, with a
-note that the settings were reset; the old settings are not read and not written back. The file
+Reading a format 7 widget uses `kind` as its type and starts it from its default settings, without
+a note; the old settings are not read and not written back. The file
 format version still decides whether a file can be read at all: a file with a `format_version`
 above what the build supports is refused.
 

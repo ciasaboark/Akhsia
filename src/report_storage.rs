@@ -1780,8 +1780,8 @@ mod tests {
             page_layout
                 .objects
                 .iter()
-                .all(|object| object.load_info.notes == [crate::state::widget_config::LEGACY_FORMAT_NOTE]),
-            "Every widget of the older format says its settings were reset."
+                .all(|object| !object.load_info.has_warnings()),
+            "The older format's widgets reset without a note."
         );
     }
 
@@ -2847,7 +2847,7 @@ mod tests {
         assert!(objects[1].locked, "the host's own fields are kept");
         let PageObjectKindV1::TextFrame(text) = &objects[1].kind else { panic!("a text frame") };
         assert!(text.runs.is_empty(), "the old settings are not read");
-        assert!(objects.iter().all(|object| object.load_info.has_warnings()));
+        assert!(objects.iter().all(|object| !object.load_info.has_warnings()), "the reset is silent");
     }
 
     #[test]
