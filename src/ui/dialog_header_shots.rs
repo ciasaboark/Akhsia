@@ -133,4 +133,16 @@ fn dialog_header_screenshots() {
         || {},
     );
     shoot(&several, &directory, "missing-connection-several");
+
+    let unsaved = crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        None,
+        "Report 'Ekwa Test Report' has unsaved changes.\n\nSaving will preserve your changes before close the report.",
+        None,
+        "Discard Changes",
+        "Save Changes",
+        || {},
+        || {},
+        || {},
+    );
+    shoot(&unsaved, &directory, "unsaved-changes");
 }
