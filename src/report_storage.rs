@@ -142,7 +142,13 @@ pub(crate) fn save_report(
     let json = serde_json::to_string_pretty(&stored_report)
         .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
     write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
-        .map_err(|error| format!("Unable to write report file {}: {error:?}", path.display()))
+        .map_err(|error| match error {
+            crate::akh_wrapper::WrapperError::Io => format!(
+                "The file could not be written. Check that the folder and file are writable and the disk has free space ({}).",
+                path.display()
+            ),
+            other => format!("Unable to write report file {}: {other:?}", path.display()),
+        })
 }
 
 /// Returns the v5 layout payload to persist for the supplied report definition.
@@ -150,26 +156,18 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
     match report.layout {
         ReportLayout::Table => ReportLayoutV5::Table(TableLayoutV1::default()),
         ReportLayout::Page => {
-            if let Some(page_layout) = report.page_layout.clone() {
+            if let Some(mut page_layout) = report.page_layout.clone() {
+                // Remember which page set was showing so reopening lands on it.
+                if let Some(id) = crate::ui::workspace::page_layout::common::layout_adapter::last_page_set_id()
+                    && page_layout.page_definitions.iter().any(|page| page.id == id)
+                {
+                    page_layout.last_page_set_id = Some(id);
+                }
                 return ReportLayoutV5::Page(page_layout);
             }
 
-            let query_names: Vec<String> = report
-                .queries
-                .iter()
-                .map(|query| query.name.clone())
-                .collect();
-            let query_uuids: Vec<uuid::Uuid> = report
-                .queries
-                .iter()
-                .map(|query| query.query_uuid)
-                .collect();
-
-            // Older in-memory reports may not yet have a concrete page layout.
-            ReportLayoutV5::Page(build_default_page_layout_for_queries(
-                &query_names,
-                &query_uuids,
-            ))
+            // New page-layout reports start with no page sets; the user adds them.
+            ReportLayoutV5::Page(crate::state::PageLayoutV1::default())
         }
     }
 }
@@ -203,6 +201,13 @@ impl<'a> PersistedReportPreview<'a> {
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     let wrapped = read_unversioned_akh(path)
         .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    // The header flag, not the extension, says what the file is.
+    if wrapped.flags & crate::akh_wrapper::AKH_FLAG_TEMPLATE != 0 {
+        return Err(format!(
+            "{} is a page set template, not a report. Add it to a report from the page sets view.",
+            path.display()
+        ));
+    }
     let json = std::str::from_utf8(&wrapped.payload)
         .map_err(|error| format!("Report file {} is not valid UTF-8: {error}", path.display()))?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
@@ -339,7 +344,7 @@ impl From<ReportBodyV6> for ReportBodyV5 {
             layout: v6.layout,
             prompts: v6.prompts,
             assets: v6.assets,
-            attachments: ReportAttachmentsV1::default(),
+            attachments: v6.attachments,
         }
     }
 }
@@ -1046,6 +1051,22 @@ mod tests {
         TextStyleV1, length_to_points,
     };
 
+    /// A template is not a report: the header flag says so, whatever the file is called.
+    #[test]
+    fn a_template_file_is_refused_as_a_report() {
+        let path = std::env::temp_dir().join(format!("akhsia-template-as-report-{}.akh", std::process::id()));
+        crate::akh_wrapper::write_v1_akh_with_flags(
+            &path,
+            br#"{"format_version": 7, "report": {}}"#,
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+            crate::akh_wrapper::AKH_FLAG_TEMPLATE,
+        )
+        .expect("the file is written");
+        let error = super::import_report(&path).expect_err("a template is not a report");
+        assert!(error.contains("page set template"), "{error}");
+        let _ = fs::remove_file(&path);
+    }
+
     /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
     fn saved_report_json_value(path: &std::path::Path) -> serde_json::Value {
         /*
@@ -1355,16 +1376,9 @@ mod tests {
             panic!("Page reports should save a page layout payload.");
         };
 
-        assert_eq!(page_layout.page_definitions.len(), 1);
-        let query_table = page_layout
-            .objects
-            .iter()
-            .find_map(|object| match &object.kind {
-                PageObjectKindV1::QueryTable(query_table) => Some(query_table),
-                _ => None,
-            })
-            .expect("Default page layout should include a query table object.");
-        assert_eq!(query_table.query_name, "sales");
+        // New page-layout reports start empty; the user adds page sets.
+        assert!(page_layout.page_definitions.is_empty());
+        assert!(page_layout.objects.is_empty());
     }
 
     /// Confirms edited page layouts are saved instead of regenerated defaults.
@@ -1378,7 +1392,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("edited-title"),
             String::from("custom-page"),
@@ -1428,6 +1443,96 @@ mod tests {
         assert_eq!(saved_layout.page_definitions[0].id, "custom-page");
         assert_eq!(saved_layout.objects.len(), 1);
         assert_eq!(saved_layout.objects[0].id, "edited-title");
+    }
+
+    /// Confirms page sets keep their own setup and query, and the last viewed page set, across save and open.
+    #[test]
+    fn page_layout_round_trips_page_set_setup_query_and_last_viewed_page_set() {
+        use crate::state::{PageOrientationV1, PaperSizeV1};
+        let mut tabloid = PageDefinitionV1::new_default("page-1".to_string(), "Wide".to_string());
+        tabloid.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::Tabloid,
+            orientation: PageOrientationV1::Landscape,
+            ..PageSetupV1::default()
+        });
+        tabloid.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
+        let mut a4 = PageDefinitionV1::new_default("page-2".to_string(), "A4".to_string());
+        a4.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::A4,
+            ..PageSetupV1::default()
+        });
+        a4.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
+        let page_layout = PageLayoutV1 {
+            page_definitions: vec![tabloid, a4],
+            last_page_set_id: Some("page-2".to_string()),
+            ..PageLayoutV1::default()
+        };
+        let report = ReportDefinition {
+            title: String::from("Round Trip"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(page_layout.clone()),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-roundtrip-{}.akh",
+            std::process::id()
+        ));
+
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(reopened.layout, ReportLayout::Page, "the last view must be restored");
+        let reopened_layout = reopened.page_layout.expect("page layout should be restored");
+        assert_eq!(reopened_layout.page_definitions, page_layout.page_definitions);
+        assert_eq!(reopened_layout.last_page_set_id.as_deref(), Some("page-2"));
+    }
+
+    /// Confirms a table-view report reopens in the table view.
+    #[test]
+    fn table_view_is_restored_when_a_report_is_reopened() {
+        let report = ReportDefinition {
+            title: String::from("Table View"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!("akhsia-table-view-{}.akh", std::process::id()));
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+        assert_eq!(reopened.layout, ReportLayout::Table);
     }
 
     /// Confirms v3 reports are upgraded into one named query.
@@ -1647,10 +1752,10 @@ mod tests {
                 matches!(
                     &object.kind,
                     PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
+                        if query_table.query_id == "sales"
                 )
             }),
-            "The fixture should include a query table bound to the sales query."
+            "The fixture keeps the stored query value as it was written."
         );
         assert!(
             page_layout.objects.iter().any(|object| {
@@ -1733,42 +1838,9 @@ mod tests {
             panic!("A page workspace report should save a page layout payload.");
         };
 
-        assert_eq!(
-            page_layout.page_definitions.len(),
-            1,
-            "The default saved page report should contain one page definition."
-        );
-
-        let object_ids = page_layout
-            .objects
-            .iter()
-            .map(|object| object.id.as_str())
-            .collect::<Vec<_>>();
         assert!(
-            object_ids.contains(&"report-title-1"),
-            "The default saved page layout should include the title frame object."
-        );
-        assert!(
-            object_ids.contains(&"generated-date-1"),
-            "The default saved page layout should include the generated-date frame object."
-        );
-        assert!(
-            object_ids.contains(&"header-divider-1"),
-            "The default saved page layout should include the header divider object."
-        );
-        assert!(
-            object_ids.contains(&"query-table-1-1"),
-            "The default saved page layout should include the query table object."
-        );
-        assert!(
-            page_layout.objects.iter().any(|object| {
-                matches!(
-                    &object.kind,
-                    PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
-                )
-            }),
-            "The saved query table should remain bound to the report's sales query."
+            page_layout.page_definitions.is_empty() && page_layout.objects.is_empty(),
+            "A new saved page report should contain no page sets."
         );
     }
 
@@ -1795,7 +1867,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("saved-edited-title"),
             String::from("edited-page"),
@@ -2256,13 +2329,16 @@ mod tests {
                         ..PageSetupV1::default()
                     },
                     page_definitions: vec![PageDefinitionV1 {
+ setup: None,
+ query_id: None,
                         id: String::from("page-1"),
                         name: String::from("Page 1"),
                         width: 612.0,
                         height: 792.0,
                     }],
                     objects: Vec::new(),
-                }),
+                last_page_set_id: None,
+}),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
                 attachments: ReportAttachmentsV1::default(),
@@ -2362,9 +2438,11 @@ mod tests {
                         background_color: None,
                         opacity_percent: 100,
                         fit_mode: Default::default(),
+                        render: Default::default(),
                     }),
                 )],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2386,6 +2464,36 @@ mod tests {
             1,
             "Only one attachment should remain after cleanup"
         );
+    }
+
+    /// Reopening a version 6 file keeps its embedded attachments, so saving it again still validates.
+    #[test]
+    fn version_six_import_keeps_embedded_attachments() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "logo-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "logo-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "logo-data".to_string(),
+                original_filename: None,
+            },
+        );
+        let mut body = serde_json::json!({
+            "title": "Version Six",
+            "safe_mode": true,
+            "queries": [],
+            "layout": serde_json::to_value(ReportLayoutV5::default()).expect("layout should serialize"),
+        });
+        body["attachments"] = serde_json::to_value(&attachments).expect("attachments should serialize");
+        let body_v6: super::ReportBodyV6 = serde_json::from_value(body).expect("v6 body should decode");
+
+        let converted = super::ReportBodyV5::from(body_v6);
+
+        assert!(converted.attachments.attachments.contains_key("logo-hash"));
     }
 
     #[test]
@@ -2441,6 +2549,7 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                     PageObjectV1::new(
@@ -2460,10 +2569,12 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2536,6 +2647,7 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                     PageObjectV1::new(
@@ -2556,10 +2668,12 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,

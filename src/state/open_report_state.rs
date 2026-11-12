@@ -39,6 +39,25 @@ impl OpenReportQueryState {
     }
 }
 
+/// Where a report stands in getting its data on screen.
+///
+/// The "no data" card is shown only once the user has backed out, so a report that is on its way
+/// to showing data (being checked, asking for prompts, fetching) never flashes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DataLoadStage {
+    /// The report was just loaded and nothing has been decided yet.
+    #[default]
+    NotStarted,
+    /// Checking whether prompt values are needed and whether anything blocks the run.
+    Checking,
+    /// The prompt dialog is open.
+    PromptShowing,
+    /// A fetch has been started.
+    Fetching,
+    /// The prompt was closed without running, or the fetch was cancelled, and there is no data.
+    BackedOut,
+}
+
 /// Stores the runtime state for one report currently opened in the application.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenReportState {
@@ -70,6 +89,8 @@ pub(crate) struct OpenReportState {
     pub(crate) last_refreshed_at: Option<SystemTime>,
     /// Tracks the runtime execution status of the report query.
     pub(crate) execution_state: ExecutionState,
+    /// Tracks how far the report has got in showing its data.
+    pub(crate) data_load_stage: DataLoadStage,
     /// Stores the latest captured screenshot-like preview for this open report.
     pub(crate) preview: Option<ReportPreview>,
     /// Stores runtime prompt values entered during this application session.
@@ -116,6 +137,7 @@ impl OpenReportState {
             runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             last_refreshed_at: None,
             execution_state: ExecutionState::Idle,
+            data_load_stage: DataLoadStage::NotStarted,
             preview: None,
             prompt_values: HashMap::new(),
             prompt_validation,

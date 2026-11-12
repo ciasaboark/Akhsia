@@ -161,9 +161,10 @@ mod tests {
          */
         let result = QueryResult {
             columns: vec![
-                ResultColumn { name: "id".into() },
+                ResultColumn { name: "id".into(), source: None },
                 ResultColumn {
                     name: "name".into(),
+                    source: None,
                 },
             ],
             rows: vec![ResultRow {
@@ -193,6 +194,7 @@ mod tests {
         let result = QueryResult {
             columns: vec![ResultColumn {
                 name: "description".into(),
+                source: None,
             }],
             rows: vec![
                 ResultRow {
@@ -220,6 +222,7 @@ mod tests {
         let result = QueryResult {
             columns: vec![ResultColumn {
                 name: "region".into(),
+                source: None,
             }],
             rows: vec![
                 ResultRow {
@@ -254,6 +257,7 @@ mod tests {
         let result = QueryResult {
             columns: vec![ResultColumn {
                 name: "description".into(),
+                source: None,
             }],
             rows: vec![ResultRow {
                 values: vec![ResultCell::value(

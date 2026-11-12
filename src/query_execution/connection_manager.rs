@@ -575,7 +575,7 @@ impl ConnectionManager {
         });
 
         match connection_profile.connection_type {
-            ConnectionType::Sqlite => match sqlite::connect(connection_profile) {
+            ConnectionType::Sqlite => match sqlite::connect_classified(connection_profile) {
                 Ok(connection) => {
                     let result = sqlite::execute_query_on_connection(
                         &connection,
@@ -592,19 +592,21 @@ impl ConnectionManager {
                             host,
                             message,
                             sqlite::sqlite_failure_policy(),
+                            None,
                         );
                     }
                 }
-                Err(message) => {
+                Err(failure) => {
                     self.send_batch_failure_event(
                         work_item,
                         host,
-                        message,
+                        failure.message,
                         sqlite::sqlite_failure_policy(),
+                        failure.kind,
                     );
                 }
             },
-            ConnectionType::Odbc => match odbc::connect(connection_profile) {
+            ConnectionType::Odbc => match odbc::connect_classified(connection_profile) {
                 Ok(connection) => {
                     let result = odbc::execute_query_on_connection(
                         &connection,
@@ -621,15 +623,17 @@ impl ConnectionManager {
                             host,
                             error.message,
                             error.failure_policy,
+                            error.kind,
                         );
                     }
                 }
-                Err(message) => {
+                Err(failure) => {
                     self.send_batch_failure_event(
                         work_item,
                         host,
-                        message,
+                        failure.message,
                         QueryExecutionFailurePolicyV1::FailBatch,
+                        failure.kind,
                     );
                 }
             },
@@ -643,6 +647,7 @@ impl ConnectionManager {
         host: String,
         message: String,
         failure_policy: QueryExecutionFailurePolicyV1,
+        kind: Option<crate::state::FailureKind>,
     ) {
         let _ = work_item.response_sender.send(ReportExecutionEvent {
             report_id: work_item.report_id,
@@ -653,6 +658,7 @@ impl ConnectionManager {
                 host,
                 message,
                 failure_policy,
+                kind,
             },
         });
     }
@@ -699,6 +705,7 @@ impl ConnectionManager {
                     host: host.clone(),
                     message: message.clone(),
                     failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                    kind: None,
                 },
             });
         }
@@ -733,7 +740,7 @@ fn spawn_connection_worker(
                     if result.is_ok() {
                         consecutive_connect_failures = 0;
                     }
-                    let _ = response_sender.send(result);
+                    let _ = response_sender.send(result.map_err(|failure| failure.message));
                 }
                 ConnectionCommand::Disconnect => {
                     backend.disconnect();
@@ -803,7 +810,7 @@ impl StatefulBackend {
         let started_at = Instant::now();
         let connect_result =
             self.connect_with_retry(connection_profile, consecutive_connect_failures);
-        if let Err(message) = connect_result {
+        if let Err(failure) = connect_result {
             let _ = work_item.response_sender.send(ReportExecutionEvent {
                 report_id: work_item.report_id,
                 execution_token: work_item.execution_token,
@@ -811,8 +818,9 @@ impl StatefulBackend {
                 query_index: work_item.query_index,
                 update: ReportExecutionUpdate::Failed {
                     host,
-                    message,
+                    message: failure.message,
                     failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                    kind: failure.kind,
                 },
             });
             return;
@@ -866,6 +874,7 @@ impl StatefulBackend {
                         host,
                         message,
                         failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+                        kind: None,
                     },
                 });
             }
@@ -877,7 +886,7 @@ impl StatefulBackend {
         &mut self,
         connection_profile: &ConnectionProfile,
         consecutive_connect_failures: &mut u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::ConnectFailure> {
         if self.is_connected() {
             return Ok(());
         }
@@ -905,14 +914,14 @@ impl StatefulBackend {
     }
 
     /// Attempts one backend-specific connection.
-    fn connect_once(&mut self, connection_profile: &ConnectionProfile) -> Result<(), String> {
+    fn connect_once(&mut self, connection_profile: &ConnectionProfile) -> Result<(), super::ConnectFailure> {
         match self {
             StatefulBackend::Sqlite { connection } => {
-                *connection = Some(sqlite::connect(connection_profile)?);
+                *connection = Some(sqlite::connect_classified(connection_profile)?);
                 Ok(())
             }
             StatefulBackend::Odbc { connection } => {
-                *connection = Some(odbc::connect(connection_profile)?);
+                *connection = Some(odbc::connect_classified(connection_profile)?);
                 Ok(())
             }
         }
@@ -1027,6 +1036,7 @@ fn timeout_event(
             host: super::connection_target_label(connection_profile),
             message: String::from("Query timed out before it could complete."),
             failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
+            kind: None,
         },
     }
 }

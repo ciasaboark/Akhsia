@@ -7,12 +7,17 @@ template $AkhPromptDialogShellContent: Window {
     resizable: false;
 
     titlebar: HeaderBar {
-        show-title-buttons: true;
-        decoration-layout: "close:";
+        show-title-buttons: false;
+
+        [start]
+        Button cancel_button {
+            label: _("Cancel");
+        }
 
         title-widget: Label {
             label: _("Report Prompts");
             xalign: 0.5;
+            styles ["title"]
         };
 
         [end]

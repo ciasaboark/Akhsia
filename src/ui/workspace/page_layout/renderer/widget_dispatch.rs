@@ -272,9 +272,14 @@ fn render_legacy_text_frame(
     draw_legacy_widget_bounds(widget, draw_sink);
 
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
         report_title: context.report_title.clone(),
         generated_date: legacy_generated_date_text(),
         page_number: context.page_index + 1,
+            total_pages: context.page_index + 1,
+        sequence_number: context.page_index + 1,
+        total_sequence: context.page_index + 1,
     });
     if text.is_empty() {
         return;
@@ -376,10 +381,10 @@ fn render_legacy_query_table(
 ) -> Result<(), PageRenderError> {
     draw_legacy_widget_bounds(widget, draw_sink);
 
-    let Some(query_result) = context.query_result(&query_table.query_name) else {
+    let Some(query_result) = context.query_result(&query_table.query_key()) else {
         return Err(PageRenderError::new(format!(
             "Query result not found for query table '{}'",
-            query_table.query_name
+            query_table.query_id
         )));
     };
 
@@ -556,15 +561,18 @@ mod tests {
 
     /// Builds a shared render context and slice context for the legacy bridge tests.
     fn legacy_test_context(
-        query_results_by_query_name: HashMap<String, QueryResult>,
+        query_results_by_query_id: HashMap<String, QueryResult>,
     ) -> (PageRenderContextV1, PageRenderWidgetSliceContextV1) {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test Report".to_string(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name,
+            query_results_by_query_id,
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -574,6 +582,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -617,8 +628,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -628,6 +642,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -690,8 +707,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -701,6 +721,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -738,7 +761,6 @@ mod tests {
                 preset: crate::state::WatermarkPresetV1::Confidential,
                 text: Some("Test".to_string()),
                 style: Default::default(),
-                opacity_percent: 50,
                 repeat: false,
             }),
             page_count: 1,
@@ -782,10 +804,12 @@ mod tests {
         let widget = legacy_widget(
             PageRenderWidgetKindV1::QueryTable,
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "missing-query".to_string(),
-                query_uuid: None,
+                query_id: "6246ebab-6896-5c38-a472-52baa6f9492c".to_string(),
                 table: QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+borders: Default::default(), background_color: None,
                     columns: vec![QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-1".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,
@@ -824,8 +848,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -835,6 +862,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -876,7 +906,6 @@ mod tests {
                 preset: crate::state::WatermarkPresetV1::Confidential,
                 text: Some("Test".to_string()),
                 style: Default::default(),
-                opacity_percent: 50,
                 repeat: false,
             }),
             page_count: 1,
@@ -901,8 +930,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -912,6 +944,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -977,8 +1012,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -988,6 +1026,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -1068,7 +1109,6 @@ mod tests {
                 preset: crate::state::WatermarkPresetV1::Confidential,
                 text: Some("Test".to_string()),
                 style: Default::default(),
-                opacity_percent: 50,
                 repeat: false,
             }),
             page_count: 1,
@@ -1110,7 +1150,7 @@ mod tests {
                 TextRunV1::Literal {
                     value: " page ".to_string(),
                 },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
                 TextRunV1::Literal {
                     value: " on ".to_string(),
                 },
@@ -1126,8 +1166,13 @@ mod tests {
             PageObjectKindV1::TextFrame(text_frame.clone()),
         );
         let expected = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
             report_title: context.report_title.clone(),
             generated_date: legacy_generated_date_text(),
+            sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
             page_number: context.page_index + 1,
         });
 
@@ -1190,7 +1235,6 @@ mod tests {
             preset: WatermarkPresetV1::Custom,
             text: Some("Legacy Watermark".to_string()),
             style: Default::default(),
-            opacity_percent: 50,
             repeat: false,
         };
         let widget = legacy_widget(
@@ -1231,6 +1275,7 @@ mod tests {
                 color: "#000000".to_string(),
                 width: LengthV1::points(2.0),
                 dash: Default::default(),
+                dash_length: None,
                 alpha: 255,
             },
         );
@@ -1282,6 +1327,7 @@ mod tests {
             background_color: Some("#ffffff".to_string()),
             opacity_percent: 100,
             fit_mode: ImageFitModeV1::Contain,
+            render: Default::default(),
         };
         let widget = legacy_widget(
             PageRenderWidgetKindV1::ImageFrame,
@@ -1310,16 +1356,18 @@ mod tests {
 
     #[test]
     fn widget_dispatch_legacy_fallback_renders_query_table_content() {
-        let mut query_results_by_query_name = HashMap::new();
-        query_results_by_query_name.insert(
-            "example-query".to_string(),
+        let mut query_results_by_query_id = HashMap::new();
+        query_results_by_query_id.insert(
+            "fa86d855-fc54-596f-8fff-b89821203a66".to_string(),
             QueryResult {
                 columns: vec![
                     ResultColumn {
                         name: "alpha".to_string(),
+                        source: None,
                     },
                     ResultColumn {
                         name: "beta".to_string(),
+                        source: None,
                     },
                 ],
                 rows: vec![
@@ -1339,14 +1387,16 @@ mod tests {
                 row_count: 2,
             },
         );
-        let (context, slice_context) = legacy_test_context(query_results_by_query_name);
+        let (context, slice_context) = legacy_test_context(query_results_by_query_id);
         let registry = PageRenderableWidgetRegistryV1::new();
         let query_table = QueryTableFrameObjectV1 {
-            query_name: "example-query".to_string(),
-            query_uuid: None,
+            query_id: "fa86d855-fc54-596f-8fff-b89821203a66".to_string(),
             table: QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+borders: Default::default(), background_color: None,
                 columns: vec![
                     QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-1".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,
@@ -1363,6 +1413,7 @@ mod tests {
                         width: 80.0,
                     },
                     QueryTableColumnV1 {
+format: Default::default(),
                         id: "col-2".to_string(),
                         source: crate::state::QueryColumnSourceV1::Field {
                             source_id: None,

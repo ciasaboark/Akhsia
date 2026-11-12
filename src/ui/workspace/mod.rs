@@ -11,7 +11,11 @@ use relm4::prelude::*;
 mod common;
 pub(crate) mod page_layout;
 pub(crate) mod query_execution_card;
-mod table;
+pub(crate) mod table;
+pub(crate) mod failed_card;
+pub(crate) mod no_data_card;
+pub(crate) mod split_panel;
+pub(crate) mod zoom_bar;
 
 use self::query_execution_card::build_query_execution_card;
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
@@ -24,7 +28,6 @@ use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
     ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
 };
-use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 use crate::ui::workspace::page_layout::common::runtime::{
     PageSetRefreshReasonV1, ReportRefreshInvalidationV1, publish_report_refresh_invalidation,
 };
@@ -61,6 +64,9 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
      */
     ReportViewActionState {
         can_copy: capabilities.supports_copy && has_loaded_result && state.has_report_selection(),
+        can_copy_with_formatting: capabilities.supports_copy_with_formatting
+            && has_loaded_result
+            && state.has_report_selection(),
         can_cut: capabilities.supports_cut && state.has_report_selection(),
         can_paste: capabilities.supports_paste && state.has_active_report(),
         can_find: capabilities.supports_find && state.has_active_report(),
@@ -110,7 +116,6 @@ pub(crate) struct WorkspaceHostComponent {
     input_sender: relm4::Sender<WorkspaceInput>,
     rendered_report_id: Option<u64>,
     rendered_report_layout: Option<ReportLayout>,
-    rendered_zoom_percent: Option<f64>,
     rendered_null_display: Option<NullDisplayMode>,
     rendered_show_table_minimap: Option<bool>,
     rendered_table_minimap_mode: Option<TableMinimapMode>,
@@ -118,12 +123,17 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_table_minimap_diff_sensitivity: Option<f64>,
     rendered_header_style: Option<TableTextStylePreference>,
     rendered_body_style: Option<TableTextStylePreference>,
+    /// What the report's own settings put on screen: its title, and each query's name, UUID and
+    /// database name. A change rebuilds the view so widgets that show them stay current.
+    rendered_report_texts: Option<ReportTexts>,
+    /// Which static overlay card is on screen. A card that has not changed is left alone, so it
+    /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
+    rendered_overlay_card: Option<OverlayCardKey>,
     rendered_active_query_index: Option<usize>,
     rendered_query_results: Vec<Option<Arc<QueryResult>>>,
     rendered_query_stack: Option<gtk::Stack>,
     rendered_query_tab_bar: Option<gtk::Box>,
     rendered_table_viewports: Vec<Option<TableViewportSnapshot>>,
-    title_label: gtk::Label,
     active_report_host: gtk::Box,
     empty_workspace_frame: gtk::Frame,
     overlay_box: gtk::Box,
@@ -254,14 +264,6 @@ impl SimpleComponent for WorkspaceHostComponent {
     ) -> ComponentParts<Self> {
         install_workspace_css(&root.display());
 
-        let title_label = gtk::Label::new(None);
-        title_label.set_xalign(0.0);
-        title_label.add_css_class("title-3");
-        title_label.set_margin_top(12);
-        title_label.set_margin_start(12);
-        title_label.set_margin_end(12);
-        root.append(&title_label);
-
         let overlay = gtk::Overlay::new();
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
@@ -300,7 +302,6 @@ impl SimpleComponent for WorkspaceHostComponent {
             input_sender: sender.input_sender().clone(),
             rendered_report_id: None,
             rendered_report_layout: None,
-            rendered_zoom_percent: None,
             rendered_null_display: None,
             rendered_show_table_minimap: None,
             rendered_table_minimap_mode: None,
@@ -308,12 +309,13 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_table_minimap_diff_sensitivity: None,
             rendered_header_style: None,
             rendered_body_style: None,
+            rendered_report_texts: None,
+            rendered_overlay_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
             rendered_query_stack: None,
             rendered_query_tab_bar: None,
             rendered_table_viewports: Vec::new(),
-            title_label,
             active_report_host,
             empty_workspace_frame,
             overlay_box,
@@ -487,19 +489,24 @@ impl SimpleComponent for WorkspaceHostComponent {
 impl WorkspaceHostComponent {
     /// Rebuilds the active workspace presentation from the latest application state.
     fn refresh_view(&mut self) {
+        // The alternating row background is a preference; the tables redraw when it changes.
+        table::set_alternate_rows(self.state.settings.view.table_layout.alternate_body_background_enabled);
         let active_report = self.state.active_report();
         let has_active_report = active_report.is_some();
 
-        self.title_label
-            .set_label(active_report.map(|report| report.title()).unwrap_or(""));
-        self.title_label
-            .set_visible(active_report_title_visible(&self.state));
         self.active_report_host.set_visible(has_active_report);
         self.empty_workspace_frame.set_visible(!has_active_report);
         self.overlay_box
-            .set_visible(active_overlay_visible(&self.state));
-        clear_children(&self.overlay_progress_row);
-        if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
+            .set_visible(active_overlay_visible(&self.state) || active_overlay_is_no_data(&self.state));
+        let card_key = overlay_card_key(&self.state);
+        let card_unchanged = card_key.is_some() && card_key == self.rendered_overlay_card;
+        self.rendered_overlay_card = card_key;
+        if !card_unchanged {
+            clear_children(&self.overlay_progress_row);
+        }
+        if card_unchanged {
+            // The same card is already showing; rebuilding it would only make it flicker.
+        } else if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
             let input_sender = self.input_sender.clone();
             self.overlay_progress_row
                 .append(&build_query_execution_card(batch_state, move || {
@@ -507,9 +514,17 @@ impl WorkspaceHostComponent {
                 }));
         } else if active_overlay_is_error(&self.state) {
             let input_sender = self.input_sender.clone();
-            self.overlay_progress_row.append(&AkhErrorOverlayCard::new(
-                overlay_detail(&self.state),
-                overlay_explanation(&self.state),
+            self.overlay_progress_row.append(&failed_card::build_refresh_failed_card(
+                failed_card::FailedCardContent {
+                    message: overlay_detail(&self.state).to_string(),
+                    kind: active_overlay_failure_kind(&self.state),
+                    explanation: overlay_explanation(&self.state).map(str::to_string),
+                    // Only with earlier data to go back to can the card be closed.
+                    has_older_data: self
+                        .state
+                        .active_report()
+                        .is_some_and(|report| report.active_query_result().is_some()),
+                },
                 {
                     let input_sender = input_sender.clone();
                     move || input_sender.emit(WorkspaceInput::CancelActiveReport)
@@ -520,17 +535,22 @@ impl WorkspaceHostComponent {
                 },
                 move || input_sender.emit(WorkspaceInput::RetryActiveReport),
             ));
+        } else if active_overlay_is_no_data(&self.state) {
+            // Refresh asks for the prompts when they have not been answered, or starts the fetch.
+            let input_sender = self.input_sender.clone();
+            self.overlay_progress_row.append(&no_data_card::build_no_data_card(move || {
+                input_sender.emit(WorkspaceInput::RetryActiveReport)
+            }));
         } else {
             self.overlay_progress_row
                 .append(&build_active_overlay_progress_content(&self.state));
         }
         self.overlay_progress_row
-            .set_visible(active_overlay_shows_progress(&self.state));
+            .set_visible(active_overlay_shows_progress(&self.state) || active_overlay_is_no_data(&self.state));
 
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
             self.rendered_report_layout = None;
-            self.rendered_zoom_percent = None;
             self.rendered_null_display = None;
             self.rendered_show_table_minimap = None;
             self.rendered_table_minimap_mode = None;
@@ -538,6 +558,7 @@ impl WorkspaceHostComponent {
             self.rendered_table_minimap_diff_sensitivity = None;
             self.rendered_header_style = None;
             self.rendered_body_style = None;
+            self.rendered_report_texts = None;
             self.rendered_active_query_index = None;
             self.rendered_query_results.clear();
             self.rendered_query_stack = None;
@@ -573,7 +594,6 @@ impl WorkspaceHostComponent {
             query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
-            active_report.normalized_runtime_zoom_percent(),
             self.state.view_table_null_display(),
             self.state.view_table_show_minimap(),
             self.state.view_table_minimap_mode(),
@@ -588,6 +608,7 @@ impl WorkspaceHostComponent {
             active_report.file_path(),
             &query_names,
             &query_uuids,
+            &self.state.database_labels(active_report),
             active_report.report.title.as_str(),
             active_report.active_query_index,
             &table_query_views(active_report),
@@ -596,7 +617,6 @@ impl WorkspaceHostComponent {
         self.active_report_host.append(&content.widget);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
-        self.rendered_zoom_percent = Some(active_report.normalized_runtime_zoom_percent());
         self.rendered_null_display = Some(self.state.view_table_null_display());
         self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
         self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
@@ -605,6 +625,7 @@ impl WorkspaceHostComponent {
             Some(self.state.view_table_minimap_diff_sensitivity());
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
+        self.rendered_report_texts = Some(ReportTexts::of(&self.state, active_report));
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -624,10 +645,6 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_report_layout != Some(active_report.report.layout) {
-            return true;
-        }
-
-        if self.rendered_zoom_percent != Some(active_report.normalized_runtime_zoom_percent()) {
             return true;
         }
 
@@ -659,6 +676,10 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_body_style != Some(self.state.view_table_body_style()) {
+            return true;
+        }
+
+        if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(&self.state, active_report)) {
             return true;
         }
 
@@ -999,16 +1020,16 @@ fn active_overlay_visible(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns whether the report title label should be shown above the active renderer.
-fn active_report_title_visible(state: &AppState) -> bool {
-    let Some(active_report) = state.active_report() else {
-        return false;
-    };
-
-    match active_report.report.layout {
-        ReportLayout::Table => state.view_table_show_report_title(),
-        ReportLayout::Page => false,
-    }
+/// Returns whether a table report has nothing to show because the user backed out of the prompt or
+/// cancelled the fetch, and nothing is running or has failed. A report that is merely on its way
+/// to showing data does not count.
+fn active_overlay_is_no_data(state: &AppState) -> bool {
+    state.active_report().is_some_and(|report| {
+        report.report.layout == ReportLayout::Table
+            && report.data_load_stage == crate::state::DataLoadStage::BackedOut
+            && !report.execution_state.shows_overlay()
+            && report.active_query_result().is_none()
+    })
 }
 
 /// Returns whether the active overlay should show the progress row.
@@ -1115,6 +1136,45 @@ fn active_overlay_shows_spinner_for_legacy_overlay(state: &AppState) -> bool {
     )
 }
 
+/// Identifies an overlay card that does not change while it is shown, so it can be kept as it is
+/// across updates. Cards with progress that moves are not keyed and are rebuilt each time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OverlayCardKey {
+    /// The failed-fetch card for one error.
+    Failed {
+        message: String,
+        kind: Option<crate::state::FailureKind>,
+        has_older_data: bool,
+    },
+    /// The card shown when the user backed out and there is no data.
+    NoData,
+}
+
+/// Returns the key of the static card the overlay should show, if it should show one.
+fn overlay_card_key(state: &AppState) -> Option<OverlayCardKey> {
+    if active_overlay_batch_view_model(state).is_some() {
+        return None;
+    }
+    if active_overlay_is_error(state) {
+        return Some(OverlayCardKey::Failed {
+            message: overlay_detail(state).to_string(),
+            kind: active_overlay_failure_kind(state),
+            has_older_data: state
+                .active_report()
+                .is_some_and(|report| report.active_query_result().is_some()),
+        });
+    }
+    active_overlay_is_no_data(state).then_some(OverlayCardKey::NoData)
+}
+
+/// Returns what the active report's failure is known to be, when its source says so.
+fn active_overlay_failure_kind(state: &AppState) -> Option<crate::state::FailureKind> {
+    match state.active_report().map(|report| &report.execution_state) {
+        Some(ExecutionState::Failed { kind, .. }) => *kind,
+        _ => None,
+    }
+}
+
 /// Returns whether the active overlay should use the error-card styling.
 fn active_overlay_is_error(state: &AppState) -> bool {
     matches!(
@@ -1158,9 +1218,32 @@ fn scaled_preview_dimensions(
 }
 
 /// Builds the widget shown for the active report body.
+/// The report texts the workspace shows: the title and, for each query, its name, UUID and the
+/// database name a widget shows for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReportTexts {
+    title: String,
+    queries: Vec<(String, uuid::Uuid, Option<String>)>,
+}
+
+impl ReportTexts {
+    fn of(state: &crate::state::AppState, report: &crate::state::OpenReportState) -> Self {
+        let labels = state.database_labels(report);
+        Self {
+            title: report.report.title.clone(),
+            queries: report
+                .report
+                .queries_for_storage()
+                .into_iter()
+                .zip(labels)
+                .map(|(query, label)| (query.name, query.query_uuid, label))
+                .collect(),
+        }
+    }
+}
+
 fn build_active_report_widget(
     layout: ReportLayout,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     show_table_minimap: bool,
     table_minimap_mode: TableMinimapMode,
@@ -1175,6 +1258,7 @@ fn build_active_report_widget(
     report_file_path: Option<&Path>,
     query_names: &[String],
     query_uuids: &[uuid::Uuid],
+    database_labels: &[Option<String>],
     report_title: &str,
     active_query_index: usize,
     query_views: &[TableQueryView<'_>],
@@ -1182,10 +1266,11 @@ fn build_active_report_widget(
 ) -> BuiltActiveReportWidget {
     match layout {
         ReportLayout::Table => {
+            // Every table built next belongs to this report, whose zoom they follow.
+            table::begin_report(report_id);
             let query_stack = build_table_query_stack(
                 query_views,
                 active_query_index,
-                zoom_percent,
                 null_display,
                 header_style,
                 body_style,
@@ -1198,6 +1283,7 @@ fn build_active_report_widget(
             build_table_query_tab_widget(
                 query_stack.clone().upcast(),
                 Some(query_stack),
+                report_title,
                 report_id,
                 query_names,
                 active_query_index,
@@ -1218,11 +1304,11 @@ fn build_active_report_widget(
                 report_title,
                 query_names,
                 query_uuids,
+                database_labels,
                 &query_views
                     .iter()
                     .map(|query_view| query_view.result)
                     .collect::<Vec<_>>(),
-                zoom_percent,
                 input_sender,
             ),
             query_stack: None,
@@ -1235,7 +1321,6 @@ fn build_active_report_widget(
 fn build_table_query_stack(
     query_views: &[TableQueryView<'_>],
     active_query_index: usize,
-    zoom_percent: f64,
     null_display: NullDisplayMode,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
@@ -1269,7 +1354,6 @@ fn build_table_query_stack(
         let child = match query_view.result {
             Some(query_result) => table::build_result_widget(
                 query_result,
-                zoom_percent,
                 null_display,
                 header_style,
                 body_style,
@@ -1280,9 +1364,8 @@ fn build_table_query_stack(
                 query_view.selection,
                 input_sender.clone(),
             ),
-            None => {
-                build_placeholder_label("No data has been fetched for this query yet.").upcast()
-            }
+            // The "no data" card covers the table, so there is nothing to build here.
+            None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         };
         stack.add_named(&child, Some(&child_name));
     }
@@ -1301,6 +1384,7 @@ fn table_query_stack_child_name(query_index: usize) -> String {
 fn build_table_query_tab_widget(
     content: gtk::Widget,
     query_stack: Option<gtk::Stack>,
+    report_title: &str,
     report_id: u64,
     query_names: &[String],
     active_query_index: usize,
@@ -1310,6 +1394,8 @@ fn build_table_query_tab_widget(
     root.set_hexpand(true);
     root.set_vexpand(true);
     content.set_vexpand(true);
+    root.append(&table::build_toolbar(report_title));
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&content);
 
     let tab_sender = input_sender.clone();
@@ -1382,18 +1468,6 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
     frame
 }
 
-/// Builds a muted placeholder label used when no result set is available yet.
-fn build_placeholder_label(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.set_margin_top(12);
-    label.set_margin_start(12);
-    label.set_margin_end(12);
-    label.add_css_class("dim-label");
-    label
-}
-
 /// Removes all children from a GTK box before rebuilding its contents.
 fn clear_children(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
@@ -1409,81 +1483,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         box.workspace-unsafe-report {
             background-image: none;
             background-color: #fff0f3;
-        }
-
-        grid.digital-first-grid {
-            background-color: transparent;
-        }
-
-        box.table-header-cell,
-        box.table-empty-cell {
-            background-image: none;
-            background-color: alpha(@theme_fg_color, 0.08);
-            border-bottom: 1px solid alpha(@theme_fg_color, 0.18);
-            border-right: 1px solid alpha(@theme_fg_color, 0.10);
-            min-height: 25px;
-        }
-
-        box.table-header-cell label {
-            background-image: none;
-            font-weight: 700;
-        }
-
-        box.table-result-cell {
-            padding: 0;
-            background-image: none;
-            background-color: transparent;
-            border-width: 0;
-            box-shadow: inset -0.5px -0.5px alpha(@theme_fg_color, 0.14);
-            min-height: 34px;
-        }
-
-        box.table-result-cell label {
-            padding-left: 6px;
-            padding-right: 6px;
-            background-image: none;
-            background-color: transparent;
-        }
-
-        columnview.digital-first-view header button {
-            font-weight: 700;
-        }
-
-        columnview.digital-first-view row:selected,
-        columnview.digital-first-view row:selected:hover {
-            background-image: none;
-            background-color: transparent;
-            color: @theme_fg_color;
-        }
-
-        columnview.digital-first-view row,
-        columnview.digital-first-view cell {
-            padding: 0;
-            margin: 0;
-            border-width: 0;
-            background-image: none;
-        }
-
-        box.table-column-selector-row {
-            background-color: alpha(@theme_fg_color, 0.04);
-        }
-
-        button.table-column-selector {
-            min-height: 14px;
-            padding: 0;
-            border-radius: 0;
-            border-width: 0 1px 1px 0;
-            border-color: alpha(@theme_fg_color, 0.12);
-            background-image: none;
-            background-color: alpha(@theme_fg_color, 0.04);
-        }
-
-        columnview.digital-first-view header button.table-header-clickable {
-            border-top: 6px solid alpha(@theme_fg_color, 0.14);
-        }
-
-        label.table-row-selector-cell {
-            color: alpha(@theme_fg_color, 0.55);
         }
 
         drawingarea.table-minimap {
@@ -1530,6 +1529,35 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         button.page-layout-breadcrumb {
             font-weight: 700;
+        }
+
+        /* The theme's card colour is translucent in dark mode; overlays sit over content. */
+        frame.akh-overlay-card {
+            background-color: @popover_bg_color;
+            background-image: none;
+        }
+
+        /* Drawn controls read the system accent color from the color of a widget with this class. */
+        .akh-accent-swatch {
+            color: @accent_color;
+        }
+
+        flowboxchild {
+            padding: 0;
+            margin: 0;
+            background: none;
+            background-color: transparent;
+            outline: none;
+        }
+
+        flowboxchild:hover,
+        flowboxchild:selected {
+            background: none;
+            background-color: transparent;
+        }
+
+        box.page-set-card:hover {
+            background-color: alpha(@accent_color, 0.06);
         }
 
         box.page-set-card {
@@ -1601,7 +1629,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         button.page-layout-tree-row {
             min-height: 28px;
             padding: 0;
-            border-radius: 6px;
+            border-radius: 0;
             background-image: none;
             background-color: transparent;
             border: none;
@@ -1630,15 +1658,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         label.page-layout-tree-row-label {
             padding: 4px 8px;
-            border-radius: 4px;
-        }
-
-        button.page-layout-tree-row.page-layout-tree-row-hover label.page-layout-tree-row-label {
-            background-color: alpha(@accent_color, 0.08);
-        }
-
-        button.page-layout-tree-row.page-layout-tree-row-selected label.page-layout-tree-row-label {
-            background-color: alpha(@accent_color, 0.18);
         }
 
         label.page-layout-tree-branch {
@@ -1664,43 +1683,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         display,
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-
-    let selection_provider = gtk::CssProvider::new();
-    selection_provider.load_from_data(
-        "
-        box.table-result-cell.selected-report-cell,
-        box.table-result-cell.selected-report-cell label,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell,
-        columnview.digital-first-view.custom-table-body box.table-result-cell.selected-report-cell label,
-        button.selected-report-cell {
-            background-image: none;
-            background-color: #b8eee6;
-            color: #2b2f33;
-        }
-
-        button.selected-report-header-cell,
-        button.selected-report-header-cell label,
-        columnview.digital-first-view header button.selected-report-header-cell,
-        columnview.digital-first-view header button.selected-report-header-cell label,
-        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell,
-        columnview.digital-first-view.custom-table-header header button.selected-report-header-cell label {
-            background-image: none;
-            background-color: #006c66;
-            color: #ffffff;
-        }
-        ",
-    );
-    /*
-     * Runtime table preferences are installed at application priority after
-     * the base workspace CSS. Selection colors must sit above those generated
-     * custom font/background rules, so use GTK's user-priority provider instead
-     * of browser-style !important declarations.
-     */
-    gtk::style_context_add_provider_for_display(
-        display,
-        &selection_provider,
-        gtk::STYLE_PROVIDER_PRIORITY_USER,
     );
 }
 
@@ -1767,7 +1749,6 @@ mod tests {
         ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportQuery,
         ResultColumn,
     };
-    use crate::ui::blueprint::workspace_overlay::AkhErrorOverlayCard;
 
     /// Builds one open report with a batch execution state for overlay assertions.
     fn app_state_with_batch_overlay() -> AppState {
@@ -1872,12 +1853,40 @@ mod tests {
                 ExecutionErrorAction::EditQuery,
                 ExecutionErrorAction::ManagePrompts,
             ],
+            kind: None,
         };
 
         let mut state = AppState::default();
         state.loaded_reports.push(open_report);
         state.active_report_id = Some(1);
         state
+    }
+
+    #[test]
+    fn the_no_data_card_is_due_only_after_the_user_backed_out() {
+        use crate::state::DataLoadStage;
+        let mut state = app_state_with_failed_overlay();
+        state.loaded_reports[0].execution_state = ExecutionState::Idle;
+        for stage in [
+            DataLoadStage::NotStarted,
+            DataLoadStage::Checking,
+            DataLoadStage::PromptShowing,
+            DataLoadStage::Fetching,
+        ] {
+            state.loaded_reports[0].data_load_stage = stage;
+            assert!(!super::active_overlay_is_no_data(&state), "{stage:?} is on the way to showing data");
+        }
+        state.loaded_reports[0].data_load_stage = DataLoadStage::BackedOut;
+        assert!(super::active_overlay_is_no_data(&state), "backed out with no data");
+
+        // A fetch that is running or has failed has its own card.
+        state.loaded_reports[0].execution_state = ExecutionState::Running {
+            headline: String::new(),
+            detail: String::new(),
+        };
+        assert!(!super::active_overlay_is_no_data(&state));
+        // A report that starts out is not backed out.
+        assert_eq!(DataLoadStage::default(), DataLoadStage::NotStarted);
     }
 
     /// Collects label text from one widget tree for overlay-card assertions.
@@ -1939,6 +1948,7 @@ mod tests {
         let existing = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,
@@ -1946,6 +1956,7 @@ mod tests {
         let next = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,
@@ -1968,6 +1979,7 @@ mod tests {
         let result = Arc::new(QueryResult {
             columns: vec![ResultColumn {
                 name: "amount".to_string(),
+                source: None,
             }],
             rows: Vec::new(),
             row_count: 0,
@@ -2013,13 +2025,84 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_static_overlay_card_has_a_key_so_it_is_not_rebuilt_while_nothing_changed() {
+        let mut state = app_state_with_failed_overlay();
+        let first = super::overlay_card_key(&state);
+        assert!(matches!(first, Some(super::OverlayCardKey::Failed { .. })));
+        // The same failure on a later update gives the same key, so the card is left alone.
+        assert_eq!(first, super::overlay_card_key(&state));
+
+        // A different message, or a failure that now has older data to go back to, is a new card.
+        if let ExecutionState::Failed { message, .. } = &mut state.loaded_reports[0].execution_state {
+            message.push_str(" again");
+        }
+        assert_ne!(first, super::overlay_card_key(&state));
+
+        // A running fetch has moving progress, so it has no key and is rebuilt on each update.
+        state.loaded_reports[0].execution_state = ExecutionState::Running {
+            headline: String::new(),
+            detail: String::new(),
+        };
+        assert_eq!(super::overlay_card_key(&state), None);
+    }
+
+    /// Collects the labels of the buttons in one widget tree.
+    fn collect_button_labels(widget: &gtk::Widget, labels: &mut Vec<String>) {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            labels.push(
+                button
+                    .label()
+                    .map(|label| label.to_string())
+                    .or_else(|| button.icon_name().map(|name| name.to_string()))
+                    .unwrap_or_default(),
+            );
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            collect_button_labels(&current, labels);
+            child = current.next_sibling();
+        }
+    }
+
+    /// Confirms the failed card has Edit Report and Retry, never Cancel, and a close button only
+    /// when older data is on screen.
+    #[gtk::test]
+    fn the_failed_card_offers_a_close_button_only_with_older_data() {
+        let buttons = |has_older_data: bool| {
+            let card = super::failed_card::build_refresh_failed_card(
+                super::failed_card::FailedCardContent {
+                    message: String::from("boom"),
+                    kind: None,
+                    explanation: None,
+                    has_older_data,
+                },
+                || {},
+                || {},
+                || {},
+            );
+            let mut labels = Vec::new();
+            collect_button_labels(card.upcast_ref::<gtk::Widget>(), &mut labels);
+            labels
+        };
+        let without = buttons(false);
+        assert!(without.contains(&"Edit Report".to_string()) && without.contains(&"Retry".to_string()));
+        assert!(!without.contains(&"Cancel".to_string()));
+        assert!(!without.contains(&"window-close-symbolic".to_string()), "nothing to go back to");
+        assert!(buttons(true).contains(&"window-close-symbolic".to_string()));
+    }
+
     /// Confirms the overlay body swaps to the error card when execution fails.
     #[gtk::test]
     fn active_overlay_progress_content_uses_error_card_when_execution_fails() {
         let state = app_state_with_failed_overlay();
-        let widget = AkhErrorOverlayCard::new(
-            overlay_detail(&state),
-            Some("Edit the report to resolve the error, then retry."),
+        let widget = super::failed_card::build_refresh_failed_card(
+            super::failed_card::FailedCardContent {
+                message: overlay_detail(&state).to_string(),
+                kind: None,
+                explanation: Some("Edit the report to resolve the error, then retry.".to_string()),
+                has_older_data: false,
+            },
             || {},
             || {},
             || {},

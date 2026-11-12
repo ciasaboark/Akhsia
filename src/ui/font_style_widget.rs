@@ -7,6 +7,7 @@ use relm4::gtk::prelude::*;
 use crate::app_settings::TextStyleConfig;
 use crate::state::TextAlignmentV1;
 
+use super::blueprint::color_setting_row::AkhColorSettingRow;
 use super::font_selector::build_font_family_selector;
 
 /// Describes which text-style controls a reusable widget should expose.
@@ -325,27 +326,26 @@ fn build_color_selector(
     label: &str,
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.set_hexpand(true);
-    let label = gtk::Label::new(Some(label));
-    label.set_xalign(0.0);
-    row.append(&label);
-
-    let button = gtk::ColorButton::new();
-    button.set_rgba(&rgba_from_hex(&selected_style.borrow().text_color));
-    button.connect_rgba_notify({
+) -> AkhColorSettingRow {
+    let row = AkhColorSettingRow::configured(
+        label,
+        true,
+        false,
+        Some(&selected_style.borrow().text_color),
+    );
+    row.connect_hex_changed({
         let selected_style = selected_style.clone();
-        let on_change = on_change.clone();
-        move |button| {
+        move |hex| {
+            let Some(color) = hex else {
+                return;
+            };
             if update_text_style_state(&selected_style, "font color change", move |style| {
-                style.text_color = hex_from_rgba(&button.rgba());
+                style.text_color = color.clone();
             }) {
                 on_change();
             }
         }
     });
-    row.append(&button);
     row
 }
 
@@ -526,21 +526,6 @@ fn normalize_text_style_for_capabilities(
     if !capabilities.alignment {
         style.alignment = TextAlignmentV1::default();
     }
-}
-
-/// Parses a CSS hex color into a GDK color.
-fn rgba_from_hex(value: &str) -> gtk::gdk::RGBA {
-    gtk::gdk::RGBA::parse(value).unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
-}
-
-/// Converts one GDK color into a CSS hex color.
-fn hex_from_rgba(value: &gtk::gdk::RGBA) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (value.red().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (value.green().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (value.blue().clamp(0.0, 1.0) * 255.0).round() as u8
-    )
 }
 
 const DEFAULT_PREVIEW_SIZE_PT: f64 = 12.0;

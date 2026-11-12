@@ -60,7 +60,7 @@ use crate::ui::{
     blueprint::discard_dialog::AkhDiscardDialog, blueprint::error_dialog::AkhErrorDialog,
     show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
-    show_manage_prompts_window, show_new_report_dialog, show_preferences_window,
+    show_new_report_dialog, show_preferences_window,
     show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
@@ -73,7 +73,6 @@ const EXECUTION_START_DELAY_MS: u64 = 250;
 /// Duration that database metadata remains fresh for SQL completion.
 const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
-const MOUSE_ZOOM_SCROLL_THRESHOLD: f64 = 1.0;
 
 /// Returns a stable path used when deciding whether a report file is already open.
 fn comparable_report_path(path: &Path) -> PathBuf {
@@ -278,7 +277,6 @@ pub(crate) struct AppModel {
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
-    mouse_zoom_scroll_accumulator: f64,
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
     inflight_query_indices: HashMap<(u64, u64), usize>,
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
@@ -316,11 +314,6 @@ pub(crate) enum AppInput {
         report_id: u64,
         draft: EditReportDraft,
     },
-    /// Applies prompt edits made in the prompt manager window.
-    UpdateReportPrompts {
-        report_id: u64,
-        prompts: Vec<ReportPrompt>,
-    },
     /// Opens the report file chosen from an Open dialog.
     OpenReport { path: PathBuf },
     /// Finishes opening a report after the user accepts a missing-connection warning.
@@ -354,6 +347,8 @@ pub(crate) enum AppInput {
         report_id: u64,
         values: HashMap<String, String>,
     },
+    /// The prompt dialog was closed without running the report.
+    PromptDismissed { report_id: u64 },
     /// Applies the result of a manual footer connection attempt.
     ConnectionConnectFinished {
         connection_name: String,
@@ -366,7 +361,6 @@ pub(crate) enum AppInput {
     /// Selects every data cell in the active table-view report.
     SelectAllReportData,
     /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
-    MouseWheelZoom { delta_y: f64 },
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
     /// Installs the optional AppImage desktop integration.
@@ -388,6 +382,7 @@ struct AppAccelerators {
     redo_action: gio::SimpleAction,
     cut_action: gio::SimpleAction,
     copy_action: gio::SimpleAction,
+    copy_with_formatting_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
     preferences_action: gio::SimpleAction,
@@ -396,6 +391,8 @@ struct AppAccelerators {
     refresh_data_action: gio::SimpleAction,
     about_action: gio::SimpleAction,
     cycle_next_report_action: gio::SimpleAction,
+    table_layout_action: gio::SimpleAction,
+    page_layout_action: gio::SimpleAction,
 }
 
 /// Describes the user choice made when closing one dirty report.
@@ -553,9 +550,11 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: String::from("id"),
+                    source: None,
                 },
                 ResultColumn {
                     name: String::from("name"),
+                    source: None,
                 },
             ],
             rows: vec![ResultRow {
@@ -793,6 +792,14 @@ mod tests {
     }
 
     /// Checks that saving preserves embedded attachments from the open report state.
+    #[test]
+    fn save_failure_message_names_the_report_path_and_error() {
+        assert_eq!(
+            super::save_failed_message("Sales", std::path::Path::new("/tmp/sales.akh"), "disk full"),
+            "Unable to save report Sales as /tmp/sales.akh.\n\nError: disk full"
+        );
+    }
+
     #[test]
     fn report_definition_for_save_preserves_attachments() {
         /*
@@ -1417,6 +1424,15 @@ impl SimpleComponent for AppModel {
             .max()
             .unwrap_or(0)
             + 1;
+        // The menu and the tables read the saved choice from here.
+        crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
+        crate::ui::workspace::table::set_show_row_numbers(state.settings.view.table_layout.show_row_numbers);
+        crate::ui::workspace::page_layout::set_confirm_widget_delete(state.settings.view.page_editor.confirm_widget_delete);
+        // The color picker reads its saved colors from here and sends changes back to be saved.
+        crate::ui::color_picker::install(state.settings.colors.clone(), {
+            let input_sender = sender.input_sender().clone();
+            move |colors| input_sender.emit(AppInput::Command(ShellCommand::SetColorSettings(colors)))
+        });
         let shell = ShellComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
@@ -1434,7 +1450,6 @@ impl SimpleComponent for AppModel {
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
-            mouse_zoom_scroll_accumulator: 0.0,
             inflight_results: HashMap::new(),
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
@@ -1459,7 +1474,6 @@ impl SimpleComponent for AppModel {
         }
         install_main_window_keyboard_handler(&root, sender.input_sender().clone());
         install_main_window_scroll_zoom_handler(&root, sender.input_sender().clone());
-
         if should_offer_desktop_integration(&model.state.settings) {
             let prompt_parent = root.clone();
             let prompt_settings = model.state.settings.clone();
@@ -1543,7 +1557,8 @@ impl SimpleComponent for AppModel {
                         .iter_mut()
                         .find(|report| report.id == report_id)
                     {
-                        report.report.attachments = attachments;
+                        // Each page set editor reports only what it has seen, so add to the report's set.
+                        report.report.attachments.merge_from(attachments);
                         self.sync_shell_state();
                     }
                 }
@@ -1589,26 +1604,6 @@ impl SimpleComponent for AppModel {
             }
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
-            }
-            AppInput::UpdateReportPrompts { report_id, prompts } => {
-                if let Some(report) = self
-                    .state
-                    .loaded_reports
-                    .iter_mut()
-                    .find(|report| report.id == report_id)
-                {
-                    let prompt_names = prompts
-                        .iter()
-                        .map(|prompt| prompt.variable_name.clone())
-                        .collect::<HashSet<_>>();
-                    report
-                        .prompt_values
-                        .retain(|name, _| prompt_names.contains(name));
-                    report.report.prompts = prompts;
-                    report.prompt_validation = validate_report_prompts(&report.report).prompts;
-                    report.mark_model_dirty();
-                    self.sync_shell_state();
-                }
             }
             AppInput::OpenReport { path } => {
                 self.open_report(path, &sender);
@@ -1661,6 +1656,16 @@ impl SimpleComponent for AppModel {
             AppInput::PromptValuesSubmitted { report_id, values } => {
                 self.apply_prompt_values_and_run(report_id, values, &sender);
             }
+            AppInput::PromptDismissed { report_id } => {
+                // Backing out of the prompt with no data to show is when the "no data" card is due.
+                if let Some(report) = self.state.loaded_reports.iter_mut().find(|report| report.id == report_id)
+                    && report.active_query_result().is_none()
+                    && !report.execution_state.shows_overlay()
+                {
+                    report.data_load_stage = crate::state::DataLoadStage::BackedOut;
+                    self.sync_shell_state();
+                }
+            }
             AppInput::ConnectionConnectFinished {
                 connection_name,
                 result,
@@ -1672,7 +1677,8 @@ impl SimpleComponent for AppModel {
             }
             AppInput::ClearReportSelection => {
                 if self.state.has_report_selection() {
-                    self.state.selected_report_elements.clear();
+                    // The query tab's own copy is what the rebuilt view reads.
+                    self.apply_active_report_selection(Vec::new());
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
                     self.sync_accelerators();
@@ -1680,15 +1686,12 @@ impl SimpleComponent for AppModel {
             }
             AppInput::SelectAllReportData => {
                 if self.active_table_data_can_select_all() {
-                    self.state.selected_report_elements =
-                        vec![next_select_all_target(&self.state.selected_report_elements)];
+                    let selection = vec![next_select_all_target(&self.state.selected_report_elements)];
+                    self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
                     self.sync_accelerators();
                 }
-            }
-            AppInput::MouseWheelZoom { delta_y } => {
-                self.apply_mouse_wheel_zoom(delta_y);
             }
             AppInput::PreferenceChanged { key, value } => {
                 if let Err(error) = self.preference_store.set(&key, value) {
@@ -1912,6 +1915,9 @@ impl AppModel {
             .copy_action
             .set_enabled(view_action_state.can_copy);
         self.accelerators
+            .copy_with_formatting_action
+            .set_enabled(view_action_state.can_copy_with_formatting);
+        self.accelerators
             .paste_action
             .set_enabled(view_action_state.can_paste);
         self.accelerators
@@ -1931,6 +1937,8 @@ impl AppModel {
         self.accelerators
             .cycle_next_report_action
             .set_enabled(has_loaded_report);
+        self.accelerators.table_layout_action.set_enabled(has_loaded_report);
+        self.accelerators.page_layout_action.set_enabled(has_loaded_report);
     }
 
     /// Applies a shell or accelerator command to the running application state.
@@ -1966,11 +1974,39 @@ impl AppModel {
                     self.cancel_report_execution(report_id);
                 }
             }
-            ShellCommand::ApplyZoomPercent(raw_value) => {
-                if let Some(zoom_percent) = parse_zoom_percent(&raw_value) {
-                    self.state.set_active_report_zoom_percent(zoom_percent);
+            ShellCommand::SetFreezeHeader(enabled) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set("view.table_layout.freeze_header", PreferenceValue::Bool(enabled))
+                {
+                    eprintln!("{error}");
                 }
-                self.sync_shell_state();
+                self.state.settings = self.preference_store.settings().clone();
+            }
+            ShellCommand::SetConfirmWidgetDelete(enabled) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set("view.page_editor.confirm_widget_delete", PreferenceValue::Bool(enabled))
+                {
+                    eprintln!("{error}");
+                }
+                self.state.settings = self.preference_store.settings().clone();
+                crate::ui::workspace::page_layout::set_confirm_widget_delete(enabled);
+            }
+            ShellCommand::SetColorSettings(colors) => {
+                if let Err(error) = self.preference_store.set_color_settings(colors) {
+                    eprintln!("{error}");
+                }
+                self.state.settings = self.preference_store.settings().clone();
+            }
+            ShellCommand::SetShowRowNumbers(enabled) => {
+                if let Err(error) = self
+                    .preference_store
+                    .set("view.table_layout.show_row_numbers", PreferenceValue::Bool(enabled))
+                {
+                    eprintln!("{error}");
+                }
+                self.state.settings = self.preference_store.settings().clone();
             }
             ShellCommand::SetReportLayout(layout) => {
                 self.state.set_active_report_layout(layout);
@@ -1998,15 +2034,6 @@ impl AppModel {
             }
             ShellCommand::EditQueryAtTab(initial_tab) => {
                 self.show_edit_report_dialog(sender, initial_tab);
-            }
-            ShellCommand::Zoom => {
-                if self.state.has_active_report() {
-                    show_zoom_dialog(
-                        &self.shell_root_window(),
-                        self.state.active_zoom_percent(),
-                        sender.input_sender().clone(),
-                    );
-                }
             }
             ShellCommand::Open => {
                 let initial_dir = configured_dialog_dir(
@@ -2065,21 +2092,8 @@ impl AppModel {
                 );
             }
             ShellCommand::ManagePrompts => {
-                let Some(active_report) = self.state.active_report() else {
-                    return;
-                };
-                let report_id = active_report.id;
-                let prompts = active_report.report.prompts.clone();
-                let validation = active_report.prompt_validation.clone();
-                let input_sender = sender.input_sender().clone();
-                show_manage_prompts_window(
-                    &self.shell_root_window(),
-                    prompts,
-                    validation,
-                    move |prompts| {
-                        input_sender.emit(AppInput::UpdateReportPrompts { report_id, prompts });
-                    },
-                );
+                // Prompts are managed on the Prompts tab of the report editor.
+                self.show_edit_report_dialog(sender, ReportDialogInitialTab::Prompts);
             }
             ShellCommand::ShowPrompt => {
                 if let Some(report_id) = self.state.active_report_id {
@@ -2117,6 +2131,12 @@ impl AppModel {
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
                     if let Err(error) = save_report(&file_path, &report_definition, preview) {
                         eprintln!("{error}");
+                        show_save_failed_dialog(
+                            &self.shell_root_window(),
+                            &report_definition.title,
+                            &file_path,
+                            &error,
+                        );
                         return;
                     }
 
@@ -2147,6 +2167,24 @@ impl AppModel {
                     );
                 }
             }
+            ShellCommand::Print => {
+                if let Some(active_report) = self.state.active_report()
+                    && active_report.report.layout == ReportLayout::Page
+                {
+                    let window = self.shell_root_window();
+                    match crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                        &self.state,
+                        active_report,
+                    ) {
+                        Some(plan) => crate::ui::workspace::page_layout::renderer::output::print_plan(
+                            &window,
+                            plan,
+                            active_report.title(),
+                        ),
+                        None => crate::ui::workspace::page_layout::renderer::output::show_nothing_to_output(&window),
+                    }
+                }
+            }
             ShellCommand::Export => {
                 if let Some(active_report) = self.state.active_report()
                     && active_report.active_query_result().is_some()
@@ -2156,6 +2194,9 @@ impl AppModel {
                         &self.shell_root_window(),
                         active_report.title(),
                         active_report.report.queries.len() > 1,
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(&self.state, active_report)
+                            .map(|plan| plan.page_sets()),
+                        active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
                         move |path, request, export_settings, result_sender| {
                             input_sender.emit(AppInput::ExportReport {
@@ -2193,6 +2234,9 @@ impl AppModel {
             }
             ShellCommand::Copy => {
                 self.copy_active_report_selection_to_clipboard();
+            }
+            ShellCommand::CopyWithFormatting => {
+                crate::ui::workspace::table::copy_selection(true);
             }
             ShellCommand::Undo => {
                 self.shell
@@ -2386,6 +2430,10 @@ impl AppModel {
 
     /// Copies the selected table-view cells for the active report to the clipboard.
     fn copy_active_report_selection_to_clipboard(&self) {
+        // The table view copies a slice at a time and shows its progress when it is slow.
+        if crate::ui::workspace::table::copy_selection(false) {
+            return;
+        }
         let Some(active_report) = self.state.active_report() else {
             return;
         };
@@ -2415,27 +2463,6 @@ impl AppModel {
     }
 
     /// Applies Ctrl-wheel zoom after accumulating smooth-scroll deltas.
-    fn apply_mouse_wheel_zoom(&mut self, delta_y: f64) {
-        if !self.state.has_active_report() || !delta_y.is_finite() {
-            return;
-        }
-
-        self.mouse_zoom_scroll_accumulator += delta_y;
-        if self.mouse_zoom_scroll_accumulator.abs() < MOUSE_ZOOM_SCROLL_THRESHOLD {
-            return;
-        }
-
-        let zoom_delta = if self.mouse_zoom_scroll_accumulator > 0.0 {
-            10.0
-        } else {
-            -10.0
-        };
-        self.mouse_zoom_scroll_accumulator = 0.0;
-        self.state
-            .set_active_report_zoom_percent(self.state.active_zoom_percent() + zoom_delta);
-        self.sync_shell_state();
-    }
-
     /// Forces the workspace to re-bind recycled table cells after external selection changes.
     fn force_active_report_view_rebind(&mut self) {
         let Some(active_report) = self.state.active_report_mut() else {
@@ -2739,7 +2766,9 @@ impl AppModel {
                         new_queries.iter().map(|q| q.name.clone()).collect();
                     let query_uuids: Vec<uuid::Uuid> =
                         new_queries.iter().map(|query| query.query_uuid).collect();
-                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_names, &[]);
+                    let query_ids: Vec<String> =
+                        query_uuids.iter().map(|uuid| layout_adapter::query_key(*uuid)).collect();
+                    let runtime = PageLayoutQueryRuntime::from_query_results(&query_ids, &[]);
                     layout_adapter::page_sets_from_layout(
                         layout,
                         &query_names,
@@ -2757,8 +2786,6 @@ impl AppModel {
         // Reconcile page sets with the query diff
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            old_queries,
-            new_queries,
             diff,
             assets,
             attachments,
@@ -2840,6 +2867,8 @@ impl AppModel {
                 duration_ms: 0,
             }
         } else {
+            // Cancelling a fetch that produced nothing leaves the report with no data to show.
+            report.data_load_stage = crate::state::DataLoadStage::BackedOut;
             ExecutionState::Idle
         };
 
@@ -2975,9 +3004,18 @@ impl AppModel {
     /// Persists a report to the chosen Save As path and updates its in-memory path.
     fn save_report_as(&mut self, report_id: u64, path: PathBuf, sender: &ComponentSender<Self>) {
         let path = normalize_report_path(&path);
+        let report_title = self
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+            .map(|report| report.title().to_string())
+            .unwrap_or_default();
         if self
-            .persist_report_to_path(report_id, path)
-            .map_err(|error| show_error_dialog(&self.shell_root_window(), "Save Report", &error))
+            .persist_report_to_path(report_id, path.clone())
+            .map_err(|error| {
+                show_save_failed_dialog(&self.shell_root_window(), &report_title, &path, &error)
+            })
             .is_err()
         {
             self.pending_save_flow = None;
@@ -3170,9 +3208,14 @@ impl AppModel {
             }
 
             if let Some(existing_path) = report.file_path().map(|path| path.to_path_buf()) {
-                if let Err(error) = self.persist_report_to_path(report_id, existing_path) {
+                if let Err(error) = self.persist_report_to_path(report_id, existing_path.clone()) {
                     self.pending_save_flow = None;
-                    show_error_dialog(&self.shell_root_window(), "Save Report", &error);
+                    show_save_failed_dialog(
+                        &self.shell_root_window(),
+                        report.title(),
+                        &existing_path,
+                        &error,
+                    );
                     return;
                 }
                 continue;
@@ -3348,6 +3391,9 @@ impl AppModel {
             return;
         };
 
+        // Whatever the report was waiting on, it is being checked again now.
+        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Checking;
+
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
             self.sync_shell_state();
@@ -3363,6 +3409,9 @@ impl AppModel {
         }
 
         if self.report_needs_prompt_values(report_index) {
+            self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::PromptShowing;
+            // A card from an earlier back-out goes away while the prompt is up.
+            self.sync_shell_state();
             self.show_report_prompt_window(report_id, sender);
             return;
         }
@@ -3418,6 +3467,7 @@ impl AppModel {
         }
 
         self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
+        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Fetching;
         self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
             headline: String::from("Fetching Data"),
             detail: String::from("Preparing query batch"),
@@ -3612,6 +3662,7 @@ impl AppModel {
             headline: String::from("Error Fetching Data"),
             message: format!("Query \"{query_name}\": {message}"),
             actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
+            kind: None,
         };
     }
 
@@ -3662,6 +3713,7 @@ impl AppModel {
             headline: String::from("Prompt Error"),
             message: blocker.message(),
             actions,
+            kind: None,
         };
     }
 
@@ -3676,6 +3728,7 @@ impl AppModel {
                 ExecutionErrorAction::EditQuery,
                 ExecutionErrorAction::ManageConnections,
             ],
+            kind: None,
         };
     }
 
@@ -3700,9 +3753,13 @@ impl AppModel {
             &self.shell_root_window(),
             prompts,
             current_values,
-            move |values| {
-                input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+            {
+                let input_sender = input_sender.clone();
+                move |values| {
+                    input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+                }
             },
+            move || input_sender.emit(AppInput::PromptDismissed { report_id }),
         );
     }
 
@@ -3889,6 +3946,7 @@ impl AppModel {
             ReportExecutionUpdate::Failed {
                 message,
                 failure_policy,
+                kind,
                 ..
             } => {
                 self.inflight_results.remove(&result_key);
@@ -3909,6 +3967,7 @@ impl AppModel {
                     headline: String::from("Error Fetching Data"),
                     message: format!("Query \"{query_name}\": Error: {message}"),
                     actions: vec![ExecutionErrorAction::EditQuery, ExecutionErrorAction::Retry],
+                    kind,
                 };
                 if has_pending_batches {
                     report.execution_state = ExecutionState::Running {
@@ -4603,21 +4662,16 @@ fn show_import_confirmation_dialog(
     sql_scroller.set_vexpand(true);
     sql_scroller.set_child(Some(&sql_view));
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label(&trc("import.confirm.cancel", "Cancel"));
     let import_button = gtk::Button::with_label(&trc("import.confirm.import", "Import"));
     import_button.add_css_class("suggested-action");
-    footer.append(&cancel_button);
-    footer.append(&import_button);
 
     root.append(&title_label);
     root.append(&description_label);
     root.append(&warning_label);
     root.append(&sql_scroller);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
     dialog.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&dialog, &cancel_button, &import_button);
     install_escape_to_close_window(&dialog);
 
     {
@@ -4702,14 +4756,15 @@ fn install_main_window_scroll_zoom_handler(
             return glib::Propagation::Proceed;
         }
 
-        /*
-         * GTK reports deltas in the effective scroll direction after platform
-         * natural-scroll settings are applied. Positive vertical deltas are
-         * the direction that advances the viewport downward, moving content
-         * upward in the pane; that is the direction we map to zoom in.
-         */
-        input_sender.emit(AppInput::MouseWheelZoom { delta_y });
-        glib::Propagation::Stop
+        // The page layout viewer zooms itself; only other views use the application's zoom.
+        if crate::ui::workspace::page_layout::renderer::grid_viewer::zoom_with_wheel(delta_y) {
+            return glib::Propagation::Stop;
+        }
+        if crate::ui::workspace::table::zoom_with_wheel(delta_y) {
+            return glib::Propagation::Stop;
+        }
+
+        glib::Propagation::Proceed
     });
     window.add_controller(scroll_controller);
 }
@@ -4949,16 +5004,10 @@ fn build_unsafe_report_dialog(
     sql_scroller.set_vexpand(true);
     sql_scroller.set_child(Some(&sql_view));
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::Fill);
-    footer.set_hexpand(true);
-
     let risk_check = gtk::CheckButton::with_label(&trc(
         "unsafe_report.warning.accept_risk_checkbox",
         "I understand the risks",
     ));
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label(&trc("unsafe_report.warning.cancel", "Cancel"));
     let accept_button = gtk::Button::with_label(accept_label);
     accept_button.set_sensitive(false);
@@ -4970,17 +5019,13 @@ fn build_unsafe_report_dialog(
         });
     }
 
-    footer.append(&risk_check);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&accept_button);
-
+    // The checkbox stays under the SQL; Cancel and the action are in the header.
     root.append(&headline_label);
     root.append(&message_label);
     root.append(&sql_scroller);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
+    root.append(&risk_check);
     window.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&window, &cancel_button, &accept_button);
 
     UnsafeReportDialog {
         window,
@@ -5038,6 +5083,28 @@ fn unsafe_statement_text_or_examples(unsafe_statements: &[String]) -> String {
 }
 
 /// Shows a simple error dialog for report-open failures.
+/// Tells the user a save failed, naming the report, the path it was saved to, and why it failed.
+fn show_save_failed_dialog(
+    parent: &gtk::ApplicationWindow,
+    report_title: &str,
+    path: &Path,
+    error: &str,
+) {
+    show_error_dialog(
+        parent,
+        "Save Report",
+        &save_failed_message(report_title, path, error),
+    );
+}
+
+/// Builds the text of the save failure alert.
+fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
+    format!(
+        "Unable to save report {report_title} as {}.\n\nError: {error}",
+        path.display()
+    )
+}
+
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
     AkhErrorDialog::new(message)
         .with_title(title)
@@ -5064,6 +5131,26 @@ fn export_active_report_result(
 
             export_query_result_to_csv(path, query_result, options)
         }
+        ExportRequest::Pdf { pages } => {
+            let Some(active_report) = state.active_report() else {
+                return Err(String::from("No active report is available to export."));
+            };
+            let plan = crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                state,
+                active_report,
+            )
+            .ok_or_else(|| String::from("This report has no page layout to export."))?;
+            // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
+            let sheet_indexes = pages
+                .as_ref()
+                .map(|rows| plan.page_indexes_for_rows(rows));
+            let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(
+                &plan,
+                sheet_indexes.as_deref(),
+            )
+            .map_err(|error| format!("{error:?}"))?;
+            std::fs::write(path, bytes).map_err(|error| error.to_string())
+        }
         ExportRequest::Xlsx => {
             let Some(active_report) = state.active_report() else {
                 return Err(String::from("No active report is available to export."));
@@ -5089,119 +5176,6 @@ fn spawn_export_worker(
     });
 
     worker_receiver
-}
-
-/// Opens the preset/custom zoom dialog used by the View menu.
-fn show_zoom_dialog(
-    parent: &gtk::ApplicationWindow,
-    current_zoom_percent: f64,
-    input_sender: relm4::Sender<AppInput>,
-) {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(trc("zoom.dialog.title", "Zoom"))
-        .default_width(320)
-        .default_height(360)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-
-    let level_list = gtk::ListBox::new();
-    level_list.set_selection_mode(gtk::SelectionMode::Single);
-
-    let custom_row = gtk::ListBoxRow::new();
-    let custom_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let custom_label = gtk::Label::new(Some(&trc("zoom.dialog.custom", "Custom")));
-    custom_label.set_xalign(0.0);
-    custom_label.set_hexpand(true);
-    let custom_entry = gtk::Entry::new();
-    custom_entry.set_width_chars(7);
-    custom_entry.set_text(&format_zoom_percent(current_zoom_percent));
-    custom_box.append(&custom_label);
-    custom_box.append(&custom_entry);
-    custom_row.set_child(Some(&custom_box));
-
-    let preset_levels = [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 175.0, 200.0];
-    let mut selected_row_index = None;
-    for (index, preset_level) in preset_levels.iter().enumerate() {
-        let row = gtk::ListBoxRow::new();
-        let label = gtk::Label::new(Some(&format!("{preset_level:.0}%")));
-        label.set_xalign(0.0);
-        label.set_margin_top(6);
-        label.set_margin_bottom(6);
-        label.set_margin_start(6);
-        label.set_margin_end(6);
-        row.set_child(Some(&label));
-        level_list.append(&row);
-
-        if (current_zoom_percent - *preset_level).abs() < f64::EPSILON {
-            selected_row_index = Some(index as i32);
-        }
-    }
-    level_list.append(&custom_row);
-
-    if let Some(index) = selected_row_index {
-        if let Some(row) = level_list.row_at_index(index) {
-            level_list.select_row(Some(&row));
-        }
-    } else {
-        level_list.select_row(Some(&custom_row));
-    }
-
-    let button_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    button_bar.set_halign(gtk::Align::End);
-    let cancel_button = gtk::Button::with_label(&trc("zoom.dialog.cancel", "Cancel"));
-    let apply_button = gtk::Button::with_label(&trc("zoom.dialog.apply", "Apply"));
-
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
-    }
-
-    {
-        let dialog = dialog.clone();
-        let level_list = level_list.clone();
-        let custom_entry = custom_entry.clone();
-        let input_sender = input_sender.clone();
-        apply_button.connect_clicked(move |_| {
-            let zoom_value = selected_zoom_value(&level_list, &custom_entry, &preset_levels);
-            input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(
-                zoom_value,
-            )));
-            dialog.close();
-        });
-    }
-
-    {
-        let dialog = dialog.clone();
-        let level_list = level_list.clone();
-        custom_entry.connect_activate(move |entry| {
-            let zoom_value = selected_zoom_value(&level_list, entry, &preset_levels);
-            input_sender.emit(AppInput::Command(ShellCommand::ApplyZoomPercent(
-                zoom_value,
-            )));
-            dialog.close();
-        });
-    }
-
-    button_bar.append(&cancel_button);
-    button_bar.append(&apply_button);
-
-    root.append(&gtk::Label::new(Some(&trc(
-        "zoom.dialog.select_zoom_level",
-        "Select a zoom level:",
-    ))));
-    root.append(&level_list);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&button_bar);
-    dialog.set_child(Some(&root));
-    dialog.present();
 }
 
 /// Opens the Save As dialog for the currently active report.
@@ -5370,39 +5344,6 @@ fn report_file_filter() -> gtk::FileFilter {
     filter
 }
 
-/// Parses a user-entered zoom string and returns a numeric percentage.
-fn parse_zoom_percent(raw_value: &str) -> Option<f64> {
-    let normalized = raw_value.trim().trim_end_matches('%').trim();
-    normalized.parse::<f64>().ok()
-}
-
-/// Returns the raw zoom value selected in the zoom dialog.
-fn selected_zoom_value(
-    level_list: &gtk::ListBox,
-    custom_entry: &gtk::Entry,
-    preset_levels: &[f64],
-) -> String {
-    let Some(selected_row) = level_list.selected_row() else {
-        return custom_entry.text().to_string();
-    };
-
-    let selected_index = selected_row.index();
-    if selected_index >= 0 && (selected_index as usize) < preset_levels.len() {
-        format!("{:.0}%", preset_levels[selected_index as usize])
-    } else {
-        custom_entry.text().to_string()
-    }
-}
-
-/// Formats one zoom value for editable UI controls.
-fn format_zoom_percent(zoom_percent: f64) -> String {
-    if (zoom_percent.fract()).abs() < f64::EPSILON {
-        format!("{:.0}%", zoom_percent)
-    } else {
-        format!("{:.2}%", zoom_percent)
-    }
-}
-
 /// Registers cross-platform command accelerators against the main window action group.
 fn register_accelerators(_window: &gtk::ApplicationWindow) {
     /*
@@ -5422,6 +5363,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-redo", &["<Primary><Shift>z"]);
     application.set_accels_for_action("app.accel-cut", &["<Primary>x"]);
     application.set_accels_for_action("app.accel-copy", &["<Primary>c"]);
+    application.set_accels_for_action("app.accel-copy-with-formatting", &["<Primary><Shift>c"]);
     application.set_accels_for_action("app.accel-paste", &["<Primary>v"]);
     application.set_accels_for_action("app.accel-find", &["<Primary>f"]);
     application.set_accels_for_action("app.accel-preferences", &["<Primary>comma"]);
@@ -5430,6 +5372,8 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
+    application.set_accels_for_action("app.accel-table-layout", &["<Alt>1"]);
+    application.set_accels_for_action("app.accel-page-layout", &["<Alt>2"]);
 }
 
 /// Installs application-level accelerator actions which remain reachable even
@@ -5507,6 +5451,12 @@ fn install_accelerators(
             input_sender.clone(),
             ShellCommand::Copy,
         ),
+        copy_with_formatting_action: install_accelerator_action(
+            &application,
+            "accel-copy-with-formatting",
+            input_sender.clone(),
+            ShellCommand::CopyWithFormatting,
+        ),
         paste_action: install_accelerator_action(
             &application,
             "accel-paste",
@@ -5542,6 +5492,18 @@ fn install_accelerators(
             "accel-refresh-data",
             input_sender.clone(),
             ShellCommand::RefreshData,
+        ),
+        table_layout_action: install_accelerator_action(
+            &application,
+            "accel-table-layout",
+            input_sender.clone(),
+            ShellCommand::SetReportLayout(ReportLayout::Table),
+        ),
+        page_layout_action: install_accelerator_action(
+            &application,
+            "accel-page-layout",
+            input_sender.clone(),
+            ShellCommand::SetReportLayout(ReportLayout::Page),
         ),
         about_action: install_accelerator_action(
             &application,

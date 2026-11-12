@@ -75,7 +75,7 @@ pub(crate) fn validate_page_layout(layout: &PageLayoutV1) -> Vec<PageLayoutValid
 pub(crate) fn validate_page_layout_with_references(
     layout: &PageLayoutV1,
     assets: &ReportAssetsV1,
-    query_names: &[String],
+    query_uuids: &[uuid::Uuid],
 ) -> Vec<PageLayoutValidationError> {
     let mut errors = validate_page_layout(layout);
 
@@ -99,13 +99,15 @@ pub(crate) fn validate_page_layout_with_references(
                 });
             }
         } else if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
-            let query_name = query_table.query_name.trim();
-            if query_name.is_empty() {
+            if query_table.query_id.trim().is_empty() {
                 errors.push(PageLayoutValidationError {
                     field: "objects.query_table.query_name".to_string(),
-                    message: "query name is required".to_string(),
+                    message: "query is required".to_string(),
                 });
-            } else if !query_names.iter().any(|name| name == query_name) {
+            } else if !query_table
+                .query_uuid()
+                .is_some_and(|query_uuid| query_uuids.contains(&query_uuid))
+            {
                 errors.push(PageLayoutValidationError {
                     field: "objects.query_table.query_name".to_string(),
                     message: "missing query".to_string(),
@@ -251,6 +253,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -291,6 +294,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
         let assets = ReportAssetsV1::default();
@@ -321,15 +325,12 @@ mod tests {
                 LengthV1::points(50.0),
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "sales".to_string(),
-                query_uuid: None,
+                query_id: uuid::Uuid::new_v4().to_string(),
                 table: QueryTableObjectV1::new(),
             }),
         ));
         let assets = ReportAssetsV1::default();
-        let query_names: Vec<String> = Vec::new();
-
-        let errors = validate_page_layout_with_references(&layout, &assets, &query_names);
+        let errors = validate_page_layout_with_references(&layout, &assets, &[]);
 
         let error = errors
             .iter()
@@ -398,6 +399,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -415,6 +417,33 @@ mod tests {
                 .contains("Missing embedded attachment reference")
         );
         assert!(error.message.contains("missing-hash"));
+    }
+
+    #[test]
+    fn validate_image_attachment_references_accepts_an_image_widget_without_a_file() {
+        let mut layout = PageLayoutV1::default();
+        layout.objects.push(PageObjectV1::new(
+            "image-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(1.0),
+                LengthV1::points(2.0),
+                LengthV1::points(100.0),
+                LengthV1::points(50.0),
+            ),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded {
+                    attachment_hash: String::new(),
+                },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+                render: Default::default(),
+            }),
+        ));
+        let errors = validate_image_attachment_references(&layout.objects, &ReportAttachmentsV1::default());
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -441,6 +470,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         ));
 
@@ -542,9 +572,11 @@ mod tests {
                     background_color: None,
                     opacity_percent: 100,
                     fit_mode: Default::default(),
+                    render: Default::default(),
                 }),
             )],
-        });
+        last_page_set_id: None,
+});
 
         let attachments = ReportAttachmentsV1::default();
 
@@ -587,9 +619,11 @@ mod tests {
                     background_color: None,
                     opacity_percent: 100,
                     fit_mode: Default::default(),
+                    render: Default::default(),
                 }),
             )],
-        });
+        last_page_set_id: None,
+});
 
         let mut attachments = ReportAttachmentsV1::default();
         attachments.attachments.insert(
@@ -639,6 +673,10 @@ pub(crate) fn validate_image_attachment_references(
     let mut seen_hashes = HashSet::new();
 
     for hash in referenced_hashes {
+        // An image widget with no file chosen yet has an empty reference and nothing to embed.
+        if hash.is_empty() {
+            continue;
+        }
         if !seen_hashes.insert(hash.clone()) {
             // Already reported, skip duplicate validation
             continue;

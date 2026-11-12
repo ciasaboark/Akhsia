@@ -1,5 +1,5 @@
 use crate::akh_wrapper::{
-    AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
+    AKH_KNOWN_FLAGS, AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
     AKH_V1_HEADER_RECOVERY_BLOCK_SIZE, ReadStatus, RecoveryConfigV1, WrappedReadResult,
     WrapperError, blake3_hash, calculate_v1_file_layout, decode_checksum_table, decode_footer_v1,
     decode_header_v1, hash_footer_v1, hash_header_v1, reassemble_payload, reconstruct_shards,
@@ -138,6 +138,7 @@ pub fn read_unversioned_akh(path: &std::path::Path) -> Result<WrappedReadResult,
             repaired_groups: Vec::new(),
             repaired_shards: Vec::new(),
             warnings: Vec::new(),
+            flags: 0,
         });
     }
 
@@ -296,18 +297,29 @@ pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperE
         return Err(WrapperError::PayloadHashMismatch);
     };
 
+    // Bits this version does not know are ignored, but not silently.
+    let unknown_flags = header.flags & !AKH_KNOWN_FLAGS;
+    if unknown_flags != 0 {
+        eprintln!(
+            "{}: the file sets header flag bits this version does not know (0x{unknown_flags:08x}); they are ignored.",
+            path.display()
+        );
+    }
+
     Ok(WrappedReadResult {
         payload,
         status,
         repaired_groups,
         repaired_shards,
         warnings,
+        flags: header.flags,
     })
 }
 
 #[cfg(test)]
 mod read_tests {
     use super::*;
+    use crate::akh_wrapper::AKH_FLAG_TEMPLATE;
 
     fn temp_akh_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(name)
@@ -339,6 +351,73 @@ mod read_tests {
             read_back.payload, payload,
             "The payload must survive a clean round trip unchanged."
         );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_report_has_no_flags_and_a_template_has_the_template_bit() {
+        let payload = b"flag round trip payload".to_vec();
+        let report_path = temp_akh_path("akhsia_wrapper_flags_report.akh");
+        let template_path = temp_akh_path("akhsia_wrapper_flags_template.akt");
+        crate::akh_wrapper::write_v1_akh(&report_path, &payload, RecoveryConfigV1::default())
+            .expect("report write should succeed");
+        crate::akh_wrapper::write_v1_akh_with_flags(
+            &template_path,
+            &payload,
+            RecoveryConfigV1::default(),
+            AKH_FLAG_TEMPLATE,
+        )
+        .expect("template write should succeed");
+
+        let report = super::read_unversioned_akh(&report_path).expect("report reads");
+        let template = super::read_unversioned_akh(&template_path).expect("template reads");
+        assert_eq!(report.flags, 0);
+        assert_eq!(template.flags, AKH_FLAG_TEMPLATE);
+        assert_eq!(template.payload, payload);
+        assert_eq!(template.status, ReadStatus::Clean);
+
+        let _ = std::fs::remove_file(&report_path);
+        let _ = std::fs::remove_file(&template_path);
+    }
+
+    #[test]
+    fn unknown_flag_bits_are_accepted_and_kept() {
+        // Version 1 files allow header flags: bits this version does not know are ignored.
+        let payload = b"unknown flag payload".to_vec();
+        let path = temp_akh_path("akhsia_wrapper_flags_unknown.akt");
+        let flags = AKH_FLAG_TEMPLATE | (1 << 20);
+        crate::akh_wrapper::write_v1_akh_with_flags(&path, &payload, RecoveryConfigV1::default(), flags)
+            .expect("write should succeed");
+
+        let read_back = super::read_unversioned_akh(&path).expect("a file with unknown flags reads");
+        assert_eq!(read_back.flags, flags);
+        assert_eq!(read_back.flags & AKH_KNOWN_FLAGS, AKH_FLAG_TEMPLATE);
+        assert_eq!(read_back.payload, payload);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn header_recovery_keeps_the_flags() {
+        let payload = b"flags survive header recovery".to_vec();
+        let path = temp_akh_path("akhsia_wrapper_flags_recovery.akt");
+        crate::akh_wrapper::write_v1_akh_with_flags(
+            &path,
+            &payload,
+            RecoveryConfigV1::default(),
+            AKH_FLAG_TEMPLATE,
+        )
+        .expect("write should succeed");
+
+        let mut bytes = std::fs::read(&path).expect("saved file is readable");
+        bytes[0x68] = 0xFF;
+        std::fs::write(&path, &bytes).expect("damaged bytes are written back");
+
+        let recovered = super::read_unversioned_akh(&path).expect("the header is recovered");
+        assert_eq!(recovered.status, ReadStatus::Recovered);
+        assert_eq!(recovered.flags, AKH_FLAG_TEMPLATE);
+        assert_eq!(recovered.payload, payload);
 
         let _ = std::fs::remove_file(&path);
     }

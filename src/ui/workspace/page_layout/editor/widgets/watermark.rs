@@ -10,11 +10,11 @@ use crate::state::{
     EditHistory, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, TextStyleV1,
     WatermarkObjectV1, WatermarkPresetV1,
 };
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, rgba_from_hex};
+use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label,
+    build_delete_object_button, pinned_footer, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
@@ -60,7 +60,7 @@ pub(crate) fn build_watermark_inspector(
     let geometry_history_changed = history_changed.clone();
     let geometry_objects_changed = objects_changed.clone();
     let geometry_canvas = canvas.clone();
-    root.append(&geometry_controls::build(
+    let alignment = geometry_controls::build(
         &object_frame,
         MIN_OBJECT_SIZE_PT,
         move |frame| {
@@ -74,7 +74,7 @@ pub(crate) fn build_watermark_inspector(
             );
             geometry_canvas.queue_draw();
         },
-    ));
+    );
 
     let preset_row = inspector_setting_row("Watermark Text");
     let preset = gtk::ComboBoxText::new();
@@ -167,16 +167,6 @@ pub(crate) fn build_watermark_inspector(
         canvas.clone(),
         |frame, value| frame.style.color = value,
     );
-    append_watermark_opacity_row(
-        &root,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        watermark.opacity_percent,
-        canvas.clone(),
-    );
     append_watermark_repeat_row(
         &root,
         objects.clone(),
@@ -189,7 +179,10 @@ pub(crate) fn build_watermark_inspector(
     );
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    root.append(&alignment);
+
+    let footer = pinned_footer();
+    footer.append(&build_delete_object_button(
         state,
         objects,
         selection_state,
@@ -199,6 +192,7 @@ pub(crate) fn build_watermark_inspector(
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
 }
 
@@ -354,11 +348,12 @@ fn append_watermark_color_row<F>(
 ) where
     F: Fn(&mut WatermarkObjectV1, String) + 'static,
 {
-    let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
-    button.set_rgba(&rgba_from_hex(value));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
+    // The color's alpha is the watermark's opacity, so the row allows transparency.
+    let row = AkhColorSettingRow::configured(label, true, false, Some(value));
+    row.connect_hex_changed(move |hex| {
+        let Some(value) = hex else {
+            return;
+        };
         update_watermark_object(
             &objects,
             &history,
@@ -369,39 +364,7 @@ fn append_watermark_color_row<F>(
         );
         canvas.queue_draw();
     });
-    row.append(&button);
     root.append(&row);
-}
-
-/// Appends the opacity slider for watermark widgets.
-fn append_watermark_opacity_row(
-    root: &gtk::Box,
-    objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
-    history_changed: Rc<dyn Fn(bool, bool, bool)>,
-    objects_changed: Rc<dyn Fn()>,
-    object_id: String,
-    opacity_percent: u8,
-    canvas: gtk::DrawingArea,
-) {
-    root.append(&field_label("Opacity (%)"));
-    let opacity = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
-    opacity.set_draw_value(true);
-    opacity.set_value(f64::from(opacity_percent.min(100)));
-    opacity.connect_value_changed(move |scale| {
-        update_watermark_object(
-            &objects,
-            &history,
-            &history_changed,
-            &objects_changed,
-            &object_id,
-            |frame| {
-                frame.opacity_percent = scale.value().round().clamp(0.0, 100.0) as u8;
-            },
-        );
-        canvas.queue_draw();
-    });
-    root.append(&opacity);
 }
 
 /// Appends the repeat toggle for watermark widgets.

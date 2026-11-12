@@ -1,7 +1,11 @@
 mod about_window;
 pub(crate) mod blueprint;
 mod blueprint_smoke_test;
+pub(crate) mod color_picker;
 mod desktop_integration;
+pub(crate) mod dialog_header;
+#[cfg(test)]
+mod dialog_header_shots;
 mod error_dialog;
 mod font_selector;
 mod font_style_widget;
@@ -16,6 +20,7 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
+pub(crate) mod templates_window;
 pub(crate) mod workspace;
 
 use crate::state::ReportLayout;
@@ -25,7 +30,6 @@ pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use error_dialog::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
-pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
 #[cfg(test)]
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;
@@ -60,10 +64,10 @@ pub(crate) enum ShellCommand {
     Redo,
     Cut,
     Copy,
+    CopyWithFormatting,
     Paste,
     Find,
     Preferences,
-    Zoom,
     EditQuery,
     EditQueryAtTab(ReportDialogInitialTab),
     RefreshData,
@@ -76,10 +80,16 @@ pub(crate) enum ShellCommand {
     ConnectionInfo,
     Manual,
     About,
-    ApplyZoomPercent(String),
     ActivateWindow(u64),
     SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
+    /// Saves whether table headers stay in view while rows scroll.
+    SetFreezeHeader(bool),
+    SetShowRowNumbers(bool),
+    /// Saves whether deleting a widget from the page editor's menu asks for confirmation.
+    SetConfirmWidgetDelete(bool),
+    /// Saves the colors the color picker remembers: saved and recent colors, tab and color space.
+    SetColorSettings(crate::app_settings::ColorSettings),
     CycleNextReport,
     CancelRefresh,
 }

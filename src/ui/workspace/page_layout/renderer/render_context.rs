@@ -33,7 +33,7 @@ pub struct PageRenderContextV1 {
     /// Embedded attachments available to image widgets during rendering.
     pub(crate) attachments: ReportAttachmentsV1,
     /// Live query results keyed by query name for query-table body rendering.
-    pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    pub(crate) query_results_by_query_id: HashMap<String, QueryResult>,
     /// Stable page definition ID.
     pub(crate) page_id: String,
     /// Zero-based page index in the derived plan.
@@ -66,7 +66,7 @@ impl PageRenderContextV1 {
             report_file_path: plan.report_file_path.clone(),
             assets: plan.assets.clone(),
             attachments: plan.attachments.clone(),
-            query_results_by_query_name: plan.query_results_by_query_name.clone(),
+            query_results_by_query_id: plan.query_results_by_query_id.clone(),
             page_id: page.page_id.clone(),
             page_index: page.page_index,
             page_role: page.role,
@@ -143,7 +143,7 @@ impl PageRenderContextV1 {
 
     /// Returns the query result for the given query name, if it exists.
     pub fn query_result(&self, query_name: &str) -> Option<&QueryResult> {
-        self.query_results_by_query_name.get(query_name)
+        self.query_results_by_query_id.get(query_name)
     }
 }
 
@@ -159,11 +159,14 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: Some(std::path::PathBuf::from("/test/report.pdf")),
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: Vec::new(),
         };
 
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -190,8 +193,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -205,6 +211,9 @@ mod tests {
         page_setup.orientation = PageOrientationV1::Portrait;
 
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -230,8 +239,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -241,6 +253,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -265,8 +280,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation,
@@ -276,6 +294,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 1,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation,
@@ -302,8 +323,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: Some(std::path::PathBuf::from("/test/report.pdf")),
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -313,6 +337,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -334,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn page_render_context_returns_query_results_by_query_name() {
+    fn page_render_context_returns_query_results_by_query_id() {
         let mut query_results = HashMap::new();
         let result = QueryResult {
             columns: Vec::new(),
@@ -348,8 +375,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: query_results,
+            query_results_by_query_id: query_results,
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -359,6 +389,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -381,8 +414,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: HashMap::new(),
+            query_results_by_query_id: HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -392,6 +428,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,

@@ -22,10 +22,10 @@ pub use reed_solomon::{
     generate_parity_shards, reassemble_payload, reconstruct_shards, split_into_data_shards,
 };
 pub use types::{
-    AKH_V1_CHECKSUM_ENTRY_SIZE, AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
+    AKH_FLAG_TEMPLATE, AKH_KNOWN_FLAGS, AKH_V1_CHECKSUM_ENTRY_SIZE, AKH_V1_FOOTER_MAGIC, AKH_V1_FOOTER_SIZE, AKH_V1_HEADER_MAGIC,
     AKH_V1_HEADER_RECOVERY_BLOCK_SIZE, AKH_V1_HEADER_SIZE, AKH_V1_WRAPPER_VERSION,
 };
 pub use types::{
     AkhFooterV1, AkhHeaderV1, ReadStatus, RecoveryConfigV1, ShardChecksumEntryV1, WrappedReadResult,
 };
-pub use write::write_v1_akh;
+pub use write::{write_v1_akh, write_v1_akh_with_flags};

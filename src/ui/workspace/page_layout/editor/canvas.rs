@@ -33,8 +33,12 @@ use crate::ui::workspace::page_layout::editor::widgets::query_table::{
 };
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
 
+/// Smallest canvas size the editor requests from its parent.
+const MIN_EDITOR_CANVAS_WIDTH_PX: i32 = 320;
+/// Smallest canvas height the editor requests from its parent.
+const MIN_EDITOR_CANVAS_HEIGHT_PX: i32 = 240;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
-const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
+pub(crate) const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const MIN_ZOOM: f64 = 0.10;
 
 /// Draws the current page shell, page contents, and selected-object outline in editor coordinates.
@@ -46,21 +50,24 @@ pub(crate) fn draw_page(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
+    selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
+    page_set_name: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
     page_count: usize,
     pango_context: &gtk::pango::Context,
 ) {
-    draw_page_shell(context, page_width, page_height);
     draw_page_objects(
         context,
         objects,
         attachments,
         report_file_path,
         selected_object_id,
+        selected_cells,
         report_title,
+        page_set_name,
         query_result,
         zoom,
         page_index,
@@ -88,6 +95,32 @@ pub(crate) fn draw_page_shell(context: &gtk::cairo::Context, page_width: f64, pa
     let _ = context.stroke();
 }
 
+/// Returns the long page number a page number widget previews in the editor, so its fit is visible.
+fn sample_page_number(object: &PageObjectV1) -> usize {
+    match &object.kind {
+        PageObjectKindV1::TextFrame(frame) => frame
+            .runs
+            .iter()
+            .find_map(|run| match run {
+                crate::state::TextRunV1::PageNumber { format, .. } => Some(format.sample_number()),
+                _ => None,
+            })
+            .unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// Returns column letters as wide as the farthest page of a table that spans `page_count` pages.
+fn sample_page_letters(page_count: usize) -> String {
+    if page_count <= 1 {
+        return String::new();
+    }
+    let width = crate::ui::workspace::page_layout::renderer::render_plan::column_letters(page_count - 1)
+        .chars()
+        .count();
+    "A".repeat(width)
+}
+
 /// Draws visible page objects and their editor selection outline.
 pub(crate) fn draw_page_objects(
     context: &gtk::cairo::Context,
@@ -95,30 +128,73 @@ pub(crate) fn draw_page_objects(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
     selected_object_id: Option<&str>,
+    selected_cells: Option<&super::column_drag::SelectedCells>,
     report_title: &str,
+    page_set_name: &str,
     query_result: Option<&QueryResult>,
     zoom: f64,
     page_index: usize,
     page_count: usize,
     pango_context: &gtk::pango::Context,
 ) {
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let database_labels = crate::ui::workspace::page_layout::common::layout_adapter::available_database_labels();
     for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = object.top_left_rect();
-        if let PageObjectKindV1::TextFrame(text_frame) = &object.kind {
-            draw_text_frame(context, &rect, text_frame, report_title, pango_context);
-        } else if let PageObjectKindV1::CurrentDate(current_date) = &object.kind {
-            draw_current_date(context, &rect, current_date, pango_context);
-        } else if let PageObjectKindV1::Watermark(watermark) = &object.kind {
-            draw_watermark(context, &rect, watermark, pango_context);
+        // A database name widget shows its connection's name, or a hint while it has none.
+        let drawn_object;
+        let object = match &object.kind {
+            PageObjectKindV1::TextFrame(frame) if frame.is_database_name() => {
+                let mut resolved = object.clone();
+                resolved.resolve_database_label(&database_labels);
+                if let PageObjectKindV1::TextFrame(frame) = &mut resolved.kind {
+                    for run in &mut frame.runs {
+                        // Only a widget with no query shows the hint. One whose query was deleted
+                        // shows nothing, as it does everywhere else.
+                        if let crate::state::TextRunV1::DatabaseName { query_id, label } = run
+                            && label.is_none()
+                            && query_id.trim().is_empty()
+                        {
+                            *label = Some("Database name".to_string());
+                        }
+                    }
+                }
+                drawn_object = resolved;
+                &drawn_object
+            }
+            _ => object,
+        };
+        if crate::ui::workspace::page_layout::renderer::cairo_draw::draw_simple_object_for_editor(
+            context,
+            object,
+            // The editor previews the widest number and the widest total a page can show.
+            crate::ui::workspace::page_layout::renderer::cairo_draw::PageNumbering {
+                row: sample_page_number(object),
+                total_rows: sample_page_number(object),
+                sequence: sample_page_number(object),
+                total_sequence: sample_page_number(object),
+            },
+            // The editor shows the widest label a page can have: one letter per digit of the last column.
+            Some(&sample_page_letters(page_count)),
+            page_set_name,
+            report_title,
+        ) {
+            // Drawn by the shared renderer, so it matches the preview and PDF.
         } else if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
             draw_image_frame(context, &rect, image_frame, attachments, report_file_path);
         }
 
         let selected = selected_object_id == Some(object.id.as_str());
+        // A selected line shows itself in the selection color with a handle on each end, not a box.
+        if selected && let PageObjectKindV1::Line(line) = &object.kind {
+            draw_line_selection(context, line, zoom);
+            continue;
+        }
+        // Unselected frames are outline-only so the design shows its real colors.
         if selected {
-            context.set_source_rgba(0.20, 0.72, 1.0, 0.22);
+            context.set_source_rgba(0.20, 0.72, 1.0, 0.10);
         } else {
-            context.set_source_rgba(0.55, 0.55, 0.55, 0.16);
+            context.set_source_rgba(0.55, 0.55, 0.55, 0.0);
         }
         context.rectangle(
             length_to_points(rect.x),
@@ -131,23 +207,43 @@ pub(crate) fn draw_page_objects(
             context.set_source_rgb(0.10, 0.65, 1.0);
             context.set_line_width(2.2);
         } else {
-            context.set_source_rgb(0.45, 0.45, 0.45);
-            context.set_line_width(1.5);
+            context.set_source_rgba(0.45, 0.45, 0.45, 0.7);
+            context.set_line_width(1.0);
+            context.set_dash(&[4.0, 3.0], 0.0);
         }
         let _ = context.stroke();
-        if selected {
+        context.set_dash(&[], 0.0);
+        // Selected cells show their own handles instead of the whole widget's.
+        let cells_for_object = selected_cells.filter(|cells| cells.object_id == object.id);
+        if selected && cells_for_object.is_none() {
             draw_resize_handles(context, &rect, zoom);
         }
         if let PageObjectKindV1::QueryTable(query_table) = &object.kind {
+            // A table may be bound to any report query, not just the page set's own.
+            let bound = queries
+                .iter()
+                .find(|query| Some(query.uuid) == query_table.query_uuid());
+            // With no matching query the table has no data; the page set's own result is not a
+            // substitute. Only when no queries are known at all does that result stand in.
+            let unassigned = bound.is_none() && !queries.is_empty();
+            let table_result = match bound {
+                Some(query) => query.result.as_deref(),
+                None if queries.is_empty() => query_result,
+                None => None,
+            };
             draw_query_table_widget(
                 context,
                 object,
                 query_table,
-                query_result,
+                table_result,
+                unassigned,
                 page_index,
                 page_count,
                 pango_context,
             );
+            if let Some(cells) = cells_for_object {
+                super::column_drag::draw_cell_selection(context, object, cells, page_index, zoom);
+            }
         }
     }
 }
@@ -155,15 +251,17 @@ pub(crate) fn draw_page_objects(
 /// Updates the drawing area size so continuation pages remain reachable by scrolling.
 pub(crate) fn update_editor_canvas_extent(
     area: &gtk::DrawingArea,
-    page_width: f64,
-    page_height: f64,
-    objects: &[PageObjectV1],
+    _page_width: f64,
+    _page_height: f64,
+    _objects: &[PageObjectV1],
 ) {
-    let continuation_pages = page_continuation_count(objects, page_width);
-    let content_width = (page_width + CONTINUATION_PAGE_GAP_PX) * continuation_pages as f64;
-    let content_height = page_height + PAGE_SHADOW_OFFSET_PX;
-    area.set_content_width(content_width.ceil() as i32);
-    area.set_content_height(content_height.ceil() as i32);
+    /*
+     * The canvas pans and zooms inside its own viewport, so it must not ask
+     * for the full width of every continuation page. Doing that made the
+     * window grow wider than the screen and pushed the sidebars off-screen.
+     */
+    area.set_content_width(MIN_EDITOR_CANVAS_WIDTH_PX);
+    area.set_content_height(MIN_EDITOR_CANVAS_HEIGHT_PX);
 }
 
 /// Draws the editor page, object frames, and current selection using viewport state.
@@ -182,6 +280,7 @@ pub(crate) fn draw_editor_view(
 ) {
     let mut state = state.borrow_mut();
     state.fit_page_if_needed(f64::from(width), f64::from(height));
+    state.follow_viewport_resize(f64::from(width), f64::from(height));
     let zoom = state.zoom;
     let pan_x = state.pan_x;
     let pan_y = state.pan_y;
@@ -189,7 +288,11 @@ pub(crate) fn draw_editor_view(
     let page_height = state.page_height;
     let page_setup = state.page_setup.clone();
     let selected_object_id = state.selected_object_id.clone();
+    let selected_cells = state.selected_cells.clone();
     let drag_snap_point = state.drag_snap_point;
+    let column_drop = state.column_drop;
+    let column_ghost = state.column_ghost.clone();
+    let page_set_name = state.page_set_name.clone();
     let selected_origin_point =
         selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
@@ -199,12 +302,16 @@ pub(crate) fn draw_editor_view(
     let page_stride = page_width + CONTINUATION_PAGE_GAP_PX;
     for page_index in 0..continuation_pages {
         let _ = context.save();
-        context.translate(pan_x + page_stride * page_index as f64, pan_y);
+        context.translate(pan_x + page_stride * zoom * page_index as f64, pan_y);
         context.scale(zoom, zoom);
+        // The paper goes down first so the grid and margin marks sit on top of it.
+        draw_page_shell(context, page_width, page_height);
         if behavior_state.show_grid_overlay {
             draw_grid_overlay(context, page_width, page_height, &page_setup);
         }
-        draw_margin_guides(context, page_width, page_height, &page_setup);
+        if behavior_state.show_margins {
+            draw_margin_guides(context, page_width, page_height, &page_setup);
+        }
         draw_page(
             context,
             page_width,
@@ -213,13 +320,18 @@ pub(crate) fn draw_editor_view(
             attachments,
             report_file_path,
             selected_object_id.as_deref(),
+            selected_cells.as_ref(),
             report_title,
+            &page_set_name,
             query_result,
             zoom,
             page_index,
             continuation_pages,
             &pango_context,
         );
+        if let Some(ghost) = &column_ghost {
+            draw_column_ghost(context, objects, ghost, query_result, page_index, continuation_pages, &pango_context);
+        }
         if page_index == 0 {
             if let Some((snap_x, snap_y)) = drag_snap_point {
                 draw_crosshair(context, snap_x, snap_y, zoom);
@@ -227,12 +339,104 @@ pub(crate) fn draw_editor_view(
                 draw_crosshair(context, origin_x, origin_y, zoom);
             }
         }
+        if let Some(indicator) = column_drop
+            && indicator.page_index == page_index
+        {
+            context.set_source_rgb(0.10, 0.45, 0.95);
+            context.set_line_width(2.5 / zoom);
+            context.move_to(indicator.x, indicator.y);
+            context.line_to(indicator.x, indicator.y + indicator.height);
+            let _ = context.stroke();
+        }
         if page_index > 0 {
             context.set_source_rgba(1.0, 1.0, 1.0, 0.26);
             context.rectangle(0.0, 0.0, page_width, page_height);
             let _ = context.fill();
         }
         let _ = context.restore();
+    }
+}
+
+/// Draws the column being dragged: the place it was picked up from is dimmed, and a
+/// half-transparent copy of its header and first rows follows the pointer.
+fn draw_column_ghost(
+    context: &gtk::cairo::Context,
+    objects: &[PageObjectV1],
+    ghost: &super::column_drag::ColumnGhost,
+    query_result: Option<&QueryResult>,
+    page_index: usize,
+    page_count: usize,
+    pango_context: &gtk::pango::Context,
+) {
+    let Some(object) = objects.iter().find(|object| object.id == ghost.object_id) else {
+        return;
+    };
+    let Some((_, table_y, table_width, table)) = super::column_drag::table_geometry(object) else {
+        return;
+    };
+    let width = ghost.source_right - ghost.source_left;
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let bound = queries.iter().find(|query| Some(query.uuid) == table.query_uuid());
+    let unassigned = bound.is_none() && !queries.is_empty();
+    let table_result = match bound {
+        Some(query) => query.result.as_deref(),
+        None if queries.is_empty() => query_result,
+        None => None,
+    };
+    let table_height = length_to_points(object.top_left_rect().height);
+    // The copy is as tall as the real column: the header and every row it has on its page.
+    let height = super::column_drag::ghost_height(
+        table,
+        table_height,
+        super::column_drag::rows_on_page(table, table_width, table_height, table_result, ghost.source_page),
+    );
+    if page_index == ghost.source_page {
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.55);
+        context.rectangle(ghost.source_left, table_y, width, height);
+        let _ = context.fill();
+    }
+    if page_index != ghost.page_index {
+        return;
+    }
+    let _ = context.save();
+    context.push_group();
+    context.translate(ghost.left - ghost.source_left, 0.0);
+    context.rectangle(ghost.source_left, table_y, width, height);
+    context.clip();
+    draw_query_table_widget(context, object, table, table_result, unassigned, ghost.source_page, page_count, pango_context);
+    let _ = context.pop_group_to_source();
+    let _ = context.paint_with_alpha(0.6);
+    // A thin outline lifts the copy off the page.
+    context.set_source_rgba(0.10, 0.45, 0.95, 0.8);
+    context.set_line_width(1.0);
+    context.rectangle(ghost.left, table_y, width, height);
+    let _ = context.stroke();
+    let _ = context.restore();
+}
+
+/// Draws a selected line in the selection color, with a square drag handle on each end.
+fn draw_line_selection(context: &gtk::cairo::Context, line: &crate::state::LineObjectV1, zoom: f64) {
+    let (start_x, start_y) = (length_to_points(line.start.x), length_to_points(line.start.y));
+    let (end_x, end_y) = (length_to_points(line.end.x), length_to_points(line.end.y));
+    let _ = context.save();
+    context.set_source_rgb(0.10, 0.65, 1.0);
+    // Never thinner than the box outline, so the selected line is easy to see.
+    context.set_line_width(length_to_points(line.stroke.width).max(2.2 / zoom.max(MIN_ZOOM)));
+    context.move_to(start_x, start_y);
+    context.line_to(end_x, end_y);
+    let _ = context.stroke();
+    let _ = context.restore();
+    let handle_size = handle_size_points(zoom);
+    let mut handles = vec![(start_x, start_y), (end_x, end_y)];
+    // A long enough line also has a handle in the middle that moves all of it.
+    handles.extend(super::interaction::line_middle_handle(line, zoom));
+    for (x, y) in handles {
+        context.set_source_rgb(1.0, 1.0, 1.0);
+        context.rectangle(x - handle_size / 2.0, y - handle_size / 2.0, handle_size, handle_size);
+        let _ = context.fill_preserve();
+        context.set_source_rgb(0.10, 0.65, 1.0);
+        context.set_line_width(1.0 / zoom.max(MIN_ZOOM));
+        let _ = context.stroke();
     }
 }
 
@@ -262,9 +466,14 @@ fn text_frame_layout<'a>(
     pango_context: &gtk::pango::Context,
 ) -> gtk::pango::Layout {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
+            total_pages: 1,
+        sequence_number: 1,
+        total_sequence: 1,
     });
 
     let spec = PangoTextLayoutSpec {
@@ -461,10 +670,9 @@ fn draw_watermark(
     let center_y = length_to_points(rect.y) + (length_to_points(rect.height) / 2.0);
     context.translate(center_x, center_y);
     context.rotate((-45.0_f64).to_radians());
-    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
     let (red, green, blue, alpha) =
         parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
-    context.set_source_rgba(red, green, blue, alpha * opacity);
+    context.set_source_rgba(red, green, blue, alpha);
     let font_size = length_to_points(watermark.style.font_size);
     let (step_x, step_y) = watermark_repeat_step(f64::from(layout_width), font_size);
     for tile in watermark_tile_positions(
@@ -493,9 +701,9 @@ fn draw_image_frame(
     report_file_path: Option<&Path>,
 ) {
     if let Some(color) = &image_frame.background_color
-        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+        && let Some((red, green, blue, alpha)) = parse_hex_color(color)
     {
-        context.set_source_rgb(red, green, blue);
+        context.set_source_rgba(red, green, blue, alpha);
         context.rectangle(
             length_to_points(rect.x),
             length_to_points(rect.y),
@@ -505,20 +713,25 @@ fn draw_image_frame(
         let _ = context.fill();
     }
 
-    let Ok(decoded) = resolve_image_source(&image_frame.source, attachments, report_file_path)
+    if image_frame.source.is_unset() {
+        return;
+    }
+    let Ok(cached) = crate::image_support::cached_image(&image_frame.source, attachments, report_file_path)
     else {
+        // The reference cannot be loaded; show a stand-in until a broken-link icon exists.
+        context.set_source_rgb(0.35, 0.35, 0.35);
+        context.set_font_size(10.0);
+        context.move_to(length_to_points(rect.x) + 4.0, length_to_points(rect.y) + 14.0);
+        let _ = context.show_text("broken link");
         return;
     };
-    let Ok(surface) = decoded_image_to_cairo_surface(&decoded) else {
-        return;
-    };
-
+    let surface = &cached.surface;
     let placement = fit_image_to_frame(
         image_frame.fit_mode,
         length_to_points(rect.width),
         length_to_points(rect.height),
-        decoded.width,
-        decoded.height,
+        cached.width,
+        cached.height,
     );
     if placement.width <= 0.0 || placement.height <= 0.0 {
         return;
@@ -538,10 +751,10 @@ fn draw_image_frame(
         length_to_points(rect.y) + placement.y,
     );
     context.scale(
-        placement.width / decoded.width.max(1) as f64,
-        placement.height / decoded.height.max(1) as f64,
+        placement.width / f64::from(surface.width().max(1)),
+        placement.height / f64::from(surface.height().max(1)),
     );
-    let _ = context.set_source_surface(&surface, 0.0, 0.0);
+    let _ = context.set_source_surface(surface, 0.0, 0.0);
     let _ = context.paint_with_alpha(opacity);
     let _ = context.restore();
 
@@ -738,7 +951,7 @@ fn draw_grid_overlay(
     }
     let origin_x = length_to_points(setup.margins.left);
     let origin_y = length_to_points(setup.margins.top);
-    let line_color = (0.93, 0.94, 0.95, 1.0);
+    let line_color = (0.30, 0.50, 0.85, 0.22);
     let _ = context.save();
     context.set_source_rgba(line_color.0, line_color.1, line_color.2, line_color.3);
     context.set_line_width(0.5);
@@ -859,9 +1072,14 @@ fn text_frame_layout_spec(
     report_title: &str,
 ) -> PangoTextLayoutSpec {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
-        page_number: 1,
+        sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
+            page_number: 1,
     });
 
     PangoTextLayoutSpec {
@@ -1059,7 +1277,6 @@ mod tests {
                 alignment: TextAlignmentV1::Center,
                 color: "#000000".to_string(),
             },
-            opacity_percent: 50,
             repeat: false,
         };
 
@@ -1093,7 +1310,6 @@ mod tests {
                 alignment: TextAlignmentV1::Right,
                 color: "#ff0000".to_string(),
             },
-            opacity_percent: 50,
             repeat: false,
         };
 

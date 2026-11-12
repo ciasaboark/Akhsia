@@ -202,11 +202,13 @@ mod tests {
                     name: String::from("public"),
                     enabled: true,
                     source: ConnectionSchemaSource::User,
+                    alias: None,
                 },
                 ConnectionSchema {
                     name: String::from("audit"),
                     enabled: true,
                     source: ConnectionSchemaSource::Found,
+                    alias: None,
                 },
             ],
             schemas_fetched: true,

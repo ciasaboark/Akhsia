@@ -33,6 +33,44 @@ pub(crate) struct AppState {
     pub(crate) selected_report_elements: Vec<ReportSelection>,
 }
 
+/// Returns the picker choices for a connection's schemas: the enabled ones, once each, labelled
+/// with their alias when they have one and sorted by the label.
+///
+/// When two choices would read the same, the real name follows in brackets so they can be told
+/// apart.
+fn footer_schema_choices_for(schemas: &[crate::state::ConnectionSchema]) -> Vec<FooterSchemaChoice> {
+    let mut choices: Vec<FooterSchemaChoice> = schemas
+        .iter()
+        .filter(|schema| schema.enabled)
+        .fold(Vec::new(), |mut choices, schema| {
+            if !choices.iter().any(|existing| existing.name == schema.name) {
+                choices.push(FooterSchemaChoice {
+                    name: schema.name.clone(),
+                    label: schema.display_name().to_string(),
+                });
+            }
+            choices
+        });
+    let labels: Vec<String> = choices.iter().map(|choice| choice.label.clone()).collect();
+    for choice in &mut choices {
+        if labels.iter().filter(|label| **label == choice.label).count() > 1 {
+            choice.label = format!("{} ({})", choice.label, choice.name);
+        }
+    }
+    // Sorted by what is shown, ignoring case, so the list reads alphabetically.
+    choices.sort_by_cached_key(|choice| (choice.label.to_lowercase(), choice.name.clone()));
+    choices
+}
+
+/// One schema offered by the footer picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FooterSchemaChoice {
+    /// The schema's real name, which queries and reports use.
+    pub(crate) name: String,
+    /// What the picker shows: the alias when there is one.
+    pub(crate) label: String,
+}
+
 impl AppState {
     /// Lowest allowed zoom percentage.
     pub(crate) const MIN_ZOOM_PERCENT: f64 = 5.0;
@@ -234,11 +272,6 @@ impl AppState {
         self.settings.view.table_layout.null_display
     }
 
-    /// Returns whether the table renderer should show the report title above the table.
-    pub(crate) fn view_table_show_report_title(&self) -> bool {
-        self.settings.view.table_layout.show_report_title
-    }
-
     /// Returns whether the table renderer should show the minimap rail.
     pub(crate) fn view_table_show_minimap(&self) -> bool {
         self.settings.view.table_layout.show_minimap
@@ -308,8 +341,36 @@ impl AppState {
             })
     }
 
+    /// Returns what a database name widget shows for each query of a report, in query order: the
+    /// connection's name, with the schema's alias (or its name when it has none) in square
+    /// brackets when the query uses the selected schema.
+    pub(crate) fn database_labels(&self, report: &OpenReportState) -> Vec<Option<String>> {
+        let schema = report.active_schema_name.as_deref().or(report.report.selected_schema.as_deref());
+        report
+            .report
+            .queries_for_storage()
+            .iter()
+            .map(|query| {
+                let alias = schema.and_then(|real| {
+                    self.connection_profile_by_name(query.connection_name.as_deref()?)?
+                        .schemas
+                        .iter()
+                        .find(|candidate| candidate.name == real)
+                        .map(|candidate| candidate.display_name().to_string())
+                });
+                query.database_label(alias.as_deref().or(schema))
+            })
+            .collect()
+    }
+
     /// Returns enabled schema names for the footer-selected connection.
     pub(crate) fn footer_enabled_schema_names(&self) -> Vec<String> {
+        self.footer_schema_choices().into_iter().map(|choice| choice.name).collect()
+    }
+
+    /// Returns the schemas the footer picker offers: each real name with the label to show for it,
+    /// sorted by that label.
+    pub(crate) fn footer_schema_choices(&self) -> Vec<FooterSchemaChoice> {
         let Some(active_report) = self.active_report() else {
             return Vec::new();
         };
@@ -331,17 +392,7 @@ impl AppState {
             return Vec::new();
         }
 
-        profile
-            .schemas
-            .iter()
-            .filter(|schema| schema.enabled)
-            .map(|schema| schema.name.clone())
-            .fold(Vec::new(), |mut names, name| {
-                if !names.iter().any(|existing| existing == &name) {
-                    names.push(name);
-                }
-                names
-            })
+        footer_schema_choices_for(&profile.schemas)
     }
 
     /// Returns whether the footer should show the schema selector.
@@ -437,5 +488,43 @@ fn format_zoom_percent(zoom_percent: f64) -> String {
         format!("{:.0}%", zoom_percent)
     } else {
         format!("{:.2}%", zoom_percent)
+    }
+}
+
+#[cfg(test)]
+mod footer_schema_choice_tests {
+    use super::footer_schema_choices_for;
+    use crate::state::{ConnectionSchema, ConnectionSchemaSource};
+
+    fn schema(name: &str, alias: Option<&str>, enabled: bool) -> ConnectionSchema {
+        ConnectionSchema {
+            name: name.to_string(),
+            enabled,
+            source: ConnectionSchemaSource::User,
+            alias: alias.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn footer_choices_are_sorted_by_display_name_and_keep_their_real_names() {
+        let choices = footer_schema_choices_for(&[
+            schema("ZED_SCHEMA", Some("Alpha"), true),
+            schema("beta", None, true),
+            schema("HIDDEN", Some("Aardvark"), false),
+            schema("CHARLIE", Some("  "), true),
+            schema("beta", None, true),
+        ]);
+        let shown: Vec<(&str, &str)> = choices.iter().map(|c| (c.label.as_str(), c.name.as_str())).collect();
+        assert_eq!(shown, vec![("Alpha", "ZED_SCHEMA"), ("beta", "beta"), ("CHARLIE", "CHARLIE")]);
+    }
+
+    #[test]
+    fn choices_that_would_read_the_same_show_their_real_names_too() {
+        let choices = footer_schema_choices_for(&[
+            schema("SALES_2024", Some("Sales"), true),
+            schema("SALES_2023", Some("Sales"), true),
+        ]);
+        let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["Sales (SALES_2023)", "Sales (SALES_2024)"]);
     }
 }

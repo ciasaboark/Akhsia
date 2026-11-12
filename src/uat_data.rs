@@ -1,0 +1,250 @@
+//! Writes the files the template UAT runs on: a sample report with two page sets, the images it
+//! uses, and a connection profile for the sample database. It is ignored by default. Run it by
+//! hand with the work folder and the profile's folders in the environment:
+//!
+//! ```text
+//! UAT_WORK=/tmp/claude-akt-templates \
+//! XDG_CONFIG_HOME=$UAT_WORK/profile/config XDG_DATA_HOME=$UAT_WORK/profile/data \
+//! cargo test write_template_uat_data -- --ignored
+//! ```
+
+use std::path::PathBuf;
+
+use crate::app_settings::PreferenceStore;
+use crate::image_support::{encode_webp, image_source_hash};
+use crate::report_storage::save_report;
+use crate::state::{
+    ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType,
+    ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1, LengthV1, PageDefinitionV1, PageLayoutV1,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryPart, QueryTableColumnV1, QueryTableFrameObjectV1,
+    QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportQuery, TextFrameObjectV1, TextRunV1, WatermarkObjectV1,
+};
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> RectV1 {
+    RectV1::new(LengthV1::points(x), LengthV1::points(y), LengthV1::points(width), LengthV1::points(height))
+}
+
+fn literal(text: &str) -> TextFrameObjectV1 {
+    TextFrameObjectV1 { runs: vec![TextRunV1::Literal { value: text.to_string() }], ..Default::default() }
+}
+
+fn gradient(width: u32, height: u32, hue: u8) -> image::RgbaImage {
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba([hue.wrapping_add((x * 255 / width) as u8), (y * 255 / height) as u8, 160, 255])
+    })
+}
+
+/// Writes two more templates, of other page sizes, into the templates folder of the profile, for
+/// trying the sort and the page size filter of the Manage Templates window.
+#[test]
+#[ignore]
+fn write_extra_uat_templates() {
+    use crate::state::template::{TemplateExportOptions, build_template};
+    use crate::state::{PageOrientationV1, PaperSizeV1};
+    use crate::template_storage::{templates_dir, write_template};
+    use crate::ui::workspace::page_layout::template_preview::make_thumbnail;
+
+    let make = |title: &str, description: &str, paper_size: PaperSizeV1, orientation: PageOrientationV1, updated_ms: u64| {
+        let mut layout = PageLayoutV1::default();
+        let mut setup = PageSetupV1::default_letter_portrait();
+        setup.paper_size = paper_size;
+        setup.orientation = orientation;
+        layout.page_setup = setup.clone();
+        let mut page = PageDefinitionV1::new_default(String::from("set"), title.to_string());
+        page.setup = Some(setup);
+        layout.page_definitions = vec![page];
+        layout.objects = vec![
+            PageObjectV1::new(String::from("heading"), String::from("set"), rect(36.0, 36.0, 400.0, 30.0),
+                PageObjectKindV1::TextFrame(literal(title))),
+            PageObjectV1::new(String::from("table"), String::from("set"), rect(36.0, 90.0, 420.0, 300.0),
+                PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
+                    query_id: String::from("q"),
+                    table: QueryTableObjectV1::new(),
+                })),
+        ];
+        let (mut file, _) = build_template(
+            &layout,
+            &ReportAttachmentsV1::default(),
+            "set",
+            title,
+            description,
+            Some("Ravi Patel"),
+            &TemplateExportOptions::default(),
+            updated_ms,
+            None,
+        )
+        .expect("the template is built");
+        file.thumbnail = Some(make_thumbnail(&file).expect("a thumbnail"));
+        write_template(&templates_dir().expect("a templates folder"), &file).expect("the template is written");
+    };
+    make("A4 Brochure", "Landscape A4 for brochures", PaperSizeV1::A4, PageOrientationV1::Landscape, 1_700_000_000_000);
+    make("Tabloid Poster", "Large format, portrait", PaperSizeV1::Tabloid, PageOrientationV1::Portrait, 1_900_000_000_000);
+}
+
+#[test]
+#[ignore]
+fn write_template_uat_data() {
+    let work = PathBuf::from(std::env::var("UAT_WORK").expect("UAT_WORK names the work folder"));
+    let images = work.join("akh/images");
+    std::fs::create_dir_all(&images).unwrap();
+    std::fs::create_dir_all(work.join("akh/reports")).unwrap();
+
+    // Images: a logo on disk (linked from the report), and a banner embedded in it.
+    let logo = images.join("logo.png");
+    gradient(160, 48, 20).save(&logo).unwrap();
+    let banner = gradient(96, 32, 120);
+    let banner_bytes = encode_webp(banner.as_raw(), 96, 32, None).unwrap();
+    let banner_hash = image_source_hash(&banner_bytes);
+    let mut attachments = ReportAttachmentsV1::default();
+    attachments.attachments.insert(
+        banner_hash.clone(),
+        ReportAttachmentV1 {
+            source_hash: banner_hash.clone(),
+            kind: ReportAttachmentKindV1::Image,
+            mime_type: String::from("image/webp"),
+            width: Some(96),
+            height: Some(32),
+            data_base64: relm4::gtk::glib::base64_encode(&banner_bytes).to_string(),
+            original_filename: Some(String::from("C:/Users/jane/Pictures/banner.webp")),
+        },
+    );
+    // An image no widget uses: it must not end up in a template.
+    let spare = gradient(16, 16, 200);
+    let spare_bytes = encode_webp(spare.as_raw(), 16, 16, None).unwrap();
+    let spare_hash = image_source_hash(&spare_bytes);
+    attachments.attachments.insert(
+        spare_hash.clone(),
+        ReportAttachmentV1 {
+            source_hash: spare_hash,
+            kind: ReportAttachmentKindV1::Image,
+            mime_type: String::from("image/webp"),
+            width: Some(16),
+            height: Some(16),
+            data_base64: relm4::gtk::glib::base64_encode(&spare_bytes).to_string(),
+            original_filename: Some(String::from("unused.webp")),
+        },
+    );
+
+    // The connection profile, in the profile's own preferences file.
+    let database = work.join("db/sales.sqlite");
+    let profile = ConnectionProfile {
+        id: 1,
+        name: String::from("Sales DB"),
+        description: Some(String::from("Sample sales database for the template UAT")),
+        connection_type: ConnectionType::Sqlite,
+        driver_name: String::from("SQLite"),
+        fields: vec![ConnectionFieldValue {
+            key: String::from("database_file"),
+            label: String::from("Database File"),
+            value: database.to_string_lossy().into_owned(),
+            required: true,
+            mask_in_ui: false,
+            exclude_from_export: false,
+        }],
+        supports_schemas: false,
+        schemas: vec![ConnectionSchema {
+            name: String::from("main"),
+            enabled: true,
+            source: ConnectionSchemaSource::User,
+            alias: None,
+        }],
+        schemas_fetched: false,
+    };
+    PreferenceStore::open()
+        .expect("the profile's preferences open")
+        .set_connection_profiles(vec![profile])
+        .expect("the connection profile is saved");
+
+    // The report: one query, two page sets.
+    let sql = "SELECT o.id, c.name AS customer, p.name AS product, o.quantity, o.ordered_on, o.status \
+               FROM orders o JOIN customers c ON c.id = o.customer_id JOIN products p ON p.id = o.product_id \
+               ORDER BY o.id";
+    let query = ReportQuery {
+        query_uuid: ReportQuery::new_uuid(),
+        name: String::from("Orders"),
+        sql_variant: String::from("Generic SQL"),
+        query_text: sql.to_string(),
+        query_parts: QueryPart::from_query_text(sql.to_string()),
+        connection_name: Some(String::from("Sales DB")),
+    };
+    let query_id = query.query_uuid.to_string();
+
+    let mut layout = PageLayoutV1::default();
+    let mut summary = PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales Summary"));
+    summary.query_id = Some(query_id.clone());
+    summary.setup = Some(PageSetupV1::default_letter_portrait());
+    let mut notes = PageDefinitionV1::new_default(String::from("set-b"), String::from("Customer Notes"));
+    notes.setup = Some(PageSetupV1::default_letter_portrait());
+    layout.page_definitions = vec![summary, notes];
+
+    let mut table = QueryTableObjectV1::new();
+    for (index, name) in ["id", "customer", "product", "quantity", "ordered_on", "status"].into_iter().enumerate() {
+        let mut column = QueryTableColumnV1::field(format!("col-{index}"), name.to_string(), name.to_string());
+        column.width = if name == "id" { 36.0 } else { 88.0 };
+        table.columns.push(column);
+    }
+    let mut database_name = TextFrameObjectV1::database_name_widget();
+    for run in &mut database_name.runs {
+        if let TextRunV1::DatabaseName { query_id: id, .. } = run {
+            *id = query_id.clone();
+        }
+    }
+    let image = |source| {
+        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+            asset_id: None,
+            source,
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
+            render: Default::default(),
+        })
+    };
+    let watermark = WatermarkObjectV1::new();
+    layout.objects = vec![
+        PageObjectV1::new(String::from("title"), String::from("set-a"), rect(36.0, 30.0, 360.0, 28.0),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::report_title_widget())),
+        PageObjectV1::new(String::from("dbname"), String::from("set-a"), rect(36.0, 62.0, 300.0, 18.0),
+            PageObjectKindV1::TextFrame(database_name)),
+        PageObjectV1::new(String::from("note"), String::from("set-a"), rect(36.0, 86.0, 300.0, 18.0),
+            PageObjectKindV1::TextFrame(literal("Confidential \u{2013} for internal use only"))),
+        PageObjectV1::new(String::from("table"), String::from("set-a"), rect(36.0, 120.0, 540.0, 520.0),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: query_id.clone(), table })),
+        PageObjectV1::new(String::from("logo-abs"), String::from("set-a"), rect(420.0, 24.0, 150.0, 45.0),
+            image(ImageSourceV1::Linked {
+                path: logo.to_string_lossy().into_owned(),
+                path_kind: ImageLinkPathKindV1::Absolute,
+            })),
+        PageObjectV1::new(String::from("logo-rel"), String::from("set-a"), rect(420.0, 72.0, 150.0, 45.0),
+            image(ImageSourceV1::Linked {
+                path: String::from("../images/logo.png"),
+                path_kind: ImageLinkPathKindV1::Relative,
+            })),
+        PageObjectV1::new(String::from("banner"), String::from("set-a"), rect(36.0, 660.0, 180.0, 60.0),
+            image(ImageSourceV1::Embedded { attachment_hash: banner_hash })),
+        PageObjectV1::new(String::from("mark"), String::from("set-a"), rect(0.0, 0.0, 612.0, 792.0),
+            PageObjectKindV1::Watermark(watermark)),
+        PageObjectV1::new(String::from("notes-text"), String::from("set-b"), rect(36.0, 36.0, 400.0, 60.0),
+            PageObjectKindV1::TextFrame(literal("Customer notes go here."))),
+    ];
+
+    let report = ReportDefinition {
+        title: String::from("Quarterly Sales Report"),
+        description: Some(String::from("Sample report for the template UAT")),
+        author: Some(String::from("Jane Tester")),
+        sql_variant: query.sql_variant.clone(),
+        query_text: query.query_text.clone(),
+        query_parts: query.query_parts.clone(),
+        safe_mode: true,
+        connection_name: Some(String::from("Sales DB")),
+        queries: vec![query],
+        selected_schema: None,
+        layout: ReportLayout::Page,
+        page_layout: Some(layout),
+        assets: ReportAssetsV1::default(),
+        attachments,
+        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+        prompts: Vec::new(),
+    };
+    save_report(&work.join("akh/reports/sales.akh"), &report, None).expect("the sample report is saved");
+}

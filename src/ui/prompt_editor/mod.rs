@@ -209,13 +209,6 @@ fn show_prompt_editor_window(
     validation_label.add_css_class("error");
     content.append(&validation_label);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(8);
-    footer.set_margin_bottom(8);
-    footer.set_margin_start(8);
-    footer.set_margin_end(8);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(if is_edit {
         "Save Prompt"
@@ -224,13 +217,10 @@ fn show_prompt_editor_window(
     });
     create_button.add_css_class("suggested-action");
     create_button.set_sensitive(false);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&create_button);
 
     root.append(&content);
-    root.append(&footer);
     window.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&window, &cancel_button, &create_button);
 
     let update_validation = build_validation_updater(
         variable_name_entry.clone(),

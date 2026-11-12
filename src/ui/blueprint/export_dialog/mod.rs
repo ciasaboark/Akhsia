@@ -15,10 +15,12 @@ use crate::export::format::ExportFormat;
 use crate::i18n::trc;
 
 pub(crate) mod csv_export_config_panel;
+pub(crate) mod pdf_export_config_panel;
 pub(crate) mod xlsx_export_config_panel;
 
 const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
 const DOCUMENT_XLSX_BYTES: &[u8] = include_bytes!("../../../../assets/document_xlsx.png");
+const DOCUMENT_PDF_BYTES: &[u8] = include_bytes!("../../../../assets/document_pdf.png");
 const MAX_EXPORT_FILENAME_BYTES: usize = 255;
 
 /// Describes the severity used when rendering validation feedback inline.
@@ -59,6 +61,10 @@ mod imp {
         #[template_child]
         pub xlsx_format_icon_image: TemplateChild<gtk::Image>,
         #[template_child]
+        pub pdf_format_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub pdf_format_icon_image: TemplateChild<gtk::Image>,
+        #[template_child]
         pub info_title_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub info_icon_image: TemplateChild<gtk::Image>,
@@ -82,6 +88,8 @@ mod imp {
         pub export_spinner: TemplateChild<gtk::Spinner>,
         #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -99,6 +107,8 @@ mod imp {
             let widget = unsafe { obj.as_ref() };
             let imp = widget.imp();
             imp.xlsx_format_button
+                .set_group(Some(&*imp.csv_format_button));
+            imp.pdf_format_button
                 .set_group(Some(&*imp.csv_format_button));
         }
     }
@@ -145,6 +155,16 @@ impl AkhExportDialogContent {
     }
 
     /// Returns the XLSX format button.
+    pub(crate) fn pdf_format_button(&self) -> &gtk::ToggleButton {
+        &self.imp().pdf_format_button
+    }
+
+    /// Returns the PDF format selector icon image.
+    pub(crate) fn pdf_format_icon_image(&self) -> &gtk::Image {
+        &self.imp().pdf_format_icon_image
+    }
+
+    /// Returns the XLSX format toggle.
     pub(crate) fn xlsx_format_button(&self) -> &gtk::ToggleButton {
         &self.imp().xlsx_format_button
     }
@@ -234,6 +254,8 @@ impl AkhExportDialogContent {
         self.dialog_body().set_sensitive(!busy);
         self.titlebar_action_box().set_sensitive(!busy);
         self.export_button().set_sensitive(!busy);
+        // Like Escape, Cancel waits until the export is done.
+        self.imp().cancel_button.set_sensitive(!busy);
 
         if busy {
             self.export_spinner().set_visible(true);
@@ -282,6 +304,12 @@ impl AkhExportDialogContent {
                     "CSV is the standard export format for spreadsheet data. It supports delimiters, headers, and quote styles.",
                 );
             }
+            ExportFormat::Pdf => {
+                self.info_title_label().set_text("About PDF Export");
+                self.info_description_label().set_text(
+                    "PDF writes the report's page layout as printable pages. Choose which page sets to include and, for each, all pages or a selection such as 1, 3, 5-10.",
+                );
+            }
             ExportFormat::Xlsx => {
                 self.info_title_label().set_text("About XLSX Export");
                 self.info_description_label().set_text(
@@ -299,6 +327,11 @@ impl AkhExportDialogContent {
     /// Sets the XLSX selector artwork.
     pub(crate) fn set_xlsx_format_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
         self.xlsx_format_icon_image().set_paintable(texture);
+    }
+
+    /// Sets the PDF selector artwork.
+    pub(crate) fn set_pdf_format_icon_texture(&self, texture: Option<&gtk::gdk::Texture>) {
+        self.pdf_format_icon_image().set_paintable(texture);
     }
 
     /// Sets the info card artwork.
@@ -374,8 +407,10 @@ pub(crate) struct AkhExportDialog {
     content: AkhExportDialogContent,
     csv_panel: csv_export_config_panel::AkhCsvExportConfigPanel,
     xlsx_panel: xlsx_export_config_panel::AkhXlsxExportConfigPanel,
+    pdf_panel: pdf_export_config_panel::AkhPdfExportConfigPanel,
     csv_artwork: gtk::gdk::Texture,
     xlsx_artwork: gtk::gdk::Texture,
+    pdf_artwork: gtk::gdk::Texture,
     export_settings: Rc<RefCell<ExportDialogSettings>>,
     busy: Rc<Cell<bool>>,
     export_path_valid: Rc<Cell<bool>>,
@@ -396,12 +431,15 @@ impl AkhExportDialog {
 
         let csv_panel = csv_export_config_panel::AkhCsvExportConfigPanel::new();
         let xlsx_panel = xlsx_export_config_panel::AkhXlsxExportConfigPanel::new();
+        let pdf_panel = pdf_export_config_panel::AkhPdfExportConfigPanel::new();
         let csv_artwork = load_export_texture(DOCUMENT_CSV_BYTES);
         let xlsx_artwork = load_export_texture(DOCUMENT_XLSX_BYTES);
+        let pdf_artwork = load_export_texture(DOCUMENT_PDF_BYTES);
         let export_settings = Rc::new(RefCell::new(ExportDialogSettings::default()));
 
         content.set_csv_format_icon_texture(Some(&csv_artwork));
         content.set_xlsx_format_icon_texture(Some(&xlsx_artwork));
+        content.set_pdf_format_icon_texture(Some(&pdf_artwork));
 
         content.set_config_panel(csv_panel.widget());
         content.csv_format_button().set_active(true);
@@ -413,8 +451,10 @@ impl AkhExportDialog {
             content,
             csv_panel,
             xlsx_panel,
+            pdf_panel,
             csv_artwork,
             xlsx_artwork,
+            pdf_artwork,
             export_settings,
             busy: Rc::new(Cell::new(false)),
             export_path_valid: Rc::new(Cell::new(false)),
@@ -424,6 +464,8 @@ impl AkhExportDialog {
         dialog.install_validity_handlers();
         dialog.install_suffix_handlers();
         dialog.install_format_handlers();
+        dialog.install_pdf_format_handler();
+        dialog.install_escape_to_close();
         dialog.options_valid.set(dialog.csv_panel.is_valid());
         dialog.sync_export_button_state();
         dialog
@@ -449,10 +491,13 @@ impl AkhExportDialog {
         match settings.last_format {
             ExportFormat::Csv => self.content.csv_format_button().set_active(true),
             ExportFormat::Xlsx => self.content.xlsx_format_button().set_active(true),
+            ExportFormat::Pdf => self.content.pdf_format_button().set_active(true),
         }
 
         if self.is_csv_format_active() {
             self.csv_panel.emit_validity_changed();
+        } else if self.is_pdf_format_active() {
+            self.pdf_panel.emit_validity_changed();
         } else {
             self.xlsx_panel.emit_validity_changed();
         }
@@ -542,6 +587,14 @@ impl AkhExportDialog {
             dialog.sync_export_button_state();
             dialog.content.queue_resize_to_content();
         });
+
+        let dialog = self.clone();
+        self.pdf_panel.connect_validity_changed(move |is_valid| {
+            if dialog.is_pdf_format_active() {
+                dialog.options_valid.set(is_valid);
+                dialog.sync_export_button_state();
+            }
+        });
     }
 
     /// Returns the underlying GTK window.
@@ -601,12 +654,34 @@ impl AkhExportDialog {
         self.content.xlsx_format_button().is_active()
     }
 
+    /// Returns whether the PDF format is currently selected.
+    pub(crate) fn is_pdf_format_active(&self) -> bool {
+        self.content.pdf_format_button().is_active()
+    }
+
+    /// Returns the PDF panel so callers can set the page count and read the selection.
+    pub(crate) fn pdf_panel(&self) -> &pdf_export_config_panel::AkhPdfExportConfigPanel {
+        &self.pdf_panel
+    }
+
     /// Emits the active panel's suffix so the filename entry stays in sync.
     pub(crate) fn refresh_filename_suffix(&self) {
         if self.is_csv_format_active() {
             self.csv_panel.emit_suffix_changed();
+        } else if self.is_pdf_format_active() {
+            self.apply_pdf_suffix();
         } else {
             self.xlsx_panel.emit_suffix_changed();
+        }
+    }
+
+    /// Points the filename entry at a `.pdf` extension.
+    fn apply_pdf_suffix(&self) {
+        let entry = self.content.filename_entry();
+        let current = entry.text().to_string();
+        let updated = replace_tail_extension(&current, ".pdf");
+        if updated != current {
+            entry.set_text(&updated);
         }
     }
 
@@ -747,6 +822,46 @@ impl AkhExportDialog {
                 xlsx_panel.emit_suffix_changed();
                 content.queue_resize_to_content();
                 xlsx_dialog.sync_export_button_state();
+            });
+    }
+
+    /// Closes the dialog when Escape is pressed, unless an export is under way.
+    ///
+    /// A control that uses Escape itself, such as an open popup, handles it first.
+    fn install_escape_to_close(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let (window, busy) = (self.window.clone(), self.busy.clone());
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape && !busy.get() {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
+
+        // The Cancel button in the header does what Escape does.
+        let window = self.window.clone();
+        self.content.imp().cancel_button.connect_clicked(move |_| window.close());
+    }
+
+    /// Installs the PDF toggle that swaps in its panel and info card.
+    fn install_pdf_format_handler(&self) {
+        let dialog = self.clone();
+        self.content
+            .pdf_format_button()
+            .connect_toggled(move |button| {
+                if !button.is_active() {
+                    return;
+                }
+                dialog.export_settings.borrow_mut().last_format = ExportFormat::Pdf;
+                dialog.options_valid.set(dialog.pdf_panel.is_valid());
+                dialog.content.set_config_panel(dialog.pdf_panel.widget());
+                dialog.content.set_format_info(ExportFormat::Pdf);
+                dialog.content.set_info_icon_texture(Some(&dialog.pdf_artwork));
+                dialog.apply_pdf_suffix();
+                dialog.content.queue_resize_to_content();
+                dialog.sync_export_button_state();
             });
     }
 
@@ -1001,6 +1116,10 @@ mod tests {
                 .paintable()
                 .is_some(),
             "The XLSX selector icon should use the bundled artwork."
+        );
+        assert!(
+            dialog.content().pdf_format_icon_image().paintable().is_some(),
+            "The PDF selector icon should use the bundled artwork like CSV and XLSX."
         );
         assert!(
             dialog.content().info_icon_image().paintable().is_some(),

@@ -49,7 +49,7 @@ The header is exactly 256 bytes and begins at file offset `0x0000`.
 | `0x00` | `magic` | 8 | ASCII bytes | Must equal `AKHWRAP1` |
 | `0x08` | `wrapper_version` | 2 | LE `u16` | Must equal `1` |
 | `0x0A` | `header_size` | 2 | LE `u16` | Must equal `256` |
-| `0x0C` | `flags` | 4 | LE `u32` | Reserved, must be `0` in v1 |
+| `0x0C` | `flags` | 4 | LE `u32` | Bit flags; see "Header flags" below |
 | `0x10` | `payload_offset` | 8 | LE `u64` | Absolute payload start offset |
 | `0x18` | `payload_length` | 8 | LE `u64` | Exact payload length in bytes |
 | `0x20` | `header_recovery_offset` | 8 | LE `u64` | Absolute header recovery block offset |
@@ -72,6 +72,24 @@ The header is exactly 256 bytes and begins at file offset `0x0000`.
 | `0xBC` | `header_recovery_hash` | 32 | Raw bytes | BLAKE3-256 of the header recovery block |
 | `0xDC` | `header_hash` | 32 | Raw bytes | BLAKE3-256 of the header with this field zeroed |
 | `0xFC` | `reserved` | 4 | Zero bytes | Must be zero in v1 |
+
+### Header flags
+
+Version 1 files may set bits in `flags`. The header hash and the header recovery
+block cover them like every other header field.
+
+| Bit | Name | Meaning |
+|---:|---|---|
+| 0 | `template` | The payload is a page set template (`.akt`). When clear, the payload is a report (`.akh`). |
+
+- Readers use only the bits they know. Any other bit is ignored, and a reader
+  should report it once (Akhsia prints a message to stderr) rather than refuse the file.
+- Writers of reports write `0`. Writers of templates write bit 0.
+- The flag is the authority on what a file is. The extension is only a hint, and a
+  reader must not open a template as a report or a report as a template.
+- Bits 16 to 31 are reserved for flags a reader must understand. Ignoring such a
+  bit would misread the payload, so none is defined yet; a future version that
+  defines one will say so here.
 
 ## Header Recovery Block
 

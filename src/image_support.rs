@@ -250,6 +250,78 @@ fn dynamic_image_to_decoded_image(image: DynamicImage) -> DecodedImageV1 {
     }
 }
 
+/// The MIME type of an embedded image that was re-encoded by `encode_webp`.
+pub(crate) const WEBP_MIME_TYPE: &str = "image/webp";
+
+/// The quality a lossy re-encode starts at, on a scale of 1 to 100.
+pub(crate) const DEFAULT_LOSSY_QUALITY: u8 = 80;
+
+/// Whether any pixel of RGBA data is not fully opaque.
+pub(crate) fn has_transparency(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)
+}
+
+/// Encodes RGBA pixels as WebP. `lossy_quality` of `Some(1..=100)` writes lossy WebP at that
+/// quality; `None` writes lossless WebP. The alpha channel is kept in both, and left out of the
+/// file when every pixel is opaque.
+pub(crate) fn encode_webp(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    lossy_quality: Option<u8>,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+        return Err(String::from("The image has no pixels to encode."));
+    }
+    let encoder = if has_transparency(rgba) {
+        webp::Encoder::from_rgba(rgba, width, height)
+    } else {
+        // Without alpha the file is smaller as plain RGB.
+        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+        let encoded = match lossy_quality {
+            Some(quality) => webp::Encoder::from_rgb(&rgb, width, height).encode(f32::from(quality.clamp(1, 100))),
+            None => webp::Encoder::from_rgb(&rgb, width, height).encode_lossless(),
+        };
+        return Ok(encoded.to_vec());
+    };
+    let encoded = match lossy_quality {
+        Some(quality) => encoder.encode(f32::from(quality.clamp(1, 100))),
+        None => encoder.encode_lossless(),
+    };
+    Ok(encoded.to_vec())
+}
+
+/// Whether a WebP file holds lossy (VP8) image data, as opposed to lossless (VP8L). Anything that
+/// is not a readable WebP file is reported as not lossy.
+pub(crate) fn webp_is_lossy(bytes: &[u8]) -> bool {
+    if bytes.len() < 16 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    // The chunks follow the 12-byte header: a four-letter name, a little-endian size, the data.
+    let mut offset = 12;
+    while offset + 8 <= bytes.len() {
+        let name = &bytes[offset..offset + 4];
+        match name {
+            b"VP8 " => return true,
+            b"VP8L" => return false,
+            _ => {}
+        }
+        let size = u32::from_le_bytes([bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]])
+            as usize;
+        // Chunks are padded to an even length.
+        offset = offset.saturating_add(8).saturating_add(size).saturating_add(size & 1);
+    }
+    false
+}
+
+/// Whether the source of an image was lossy: JPEG, or WebP with lossy data. Re-encoding such an
+/// image losslessly would make it much larger, so the lossy option starts on for it.
+pub(crate) fn source_is_lossy(mime_type: &str, bytes: &[u8]) -> bool {
+    let mime_type = mime_type.to_ascii_lowercase();
+    mime_type.contains("jpeg") || mime_type.contains("jpg") || (mime_type.contains("webp") && webp_is_lossy(bytes))
+        || (mime_type.is_empty() && matches!(image::guess_format(bytes), Ok(ImageFormat::Jpeg)))
+}
+
 /// Converts a decoded image into PNG bytes for fallback integrations.
 pub(crate) fn decoded_image_to_png_bytes(decoded: &DecodedImageV1) -> Result<Vec<u8>, String> {
     let Some(image) = decoded.as_rgba_image() else {
@@ -541,6 +613,92 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// A smooth test picture, optionally with a see-through gradient in its alpha channel. Alpha
+    /// never reaches zero, where WebP is allowed to change the color of the hidden pixel.
+    fn test_picture(width: u32, height: u32, with_alpha: bool) -> Vec<u8> {
+        let mut rgba = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let alpha = if with_alpha { 40 + (x * 3 % 200) as u8 } else { 255 };
+                rgba.extend_from_slice(&[(x * 2 % 256) as u8, (y * 2 % 256) as u8, ((x + y) % 256) as u8, alpha]);
+            }
+        }
+        rgba
+    }
+
+    /// Confirms lossless WebP gives back exactly the pixels it was given, alpha included.
+    #[test]
+    fn lossless_webp_round_trips_pixels_and_alpha() {
+        let rgba = test_picture(64, 48, true);
+        let bytes = encode_webp(&rgba, 64, 48, None).expect("encodes");
+        let decoded = decode_image_bytes(&bytes, WEBP_MIME_TYPE, None).expect("decodes");
+        assert_eq!((decoded.width, decoded.height), (64, 48));
+        assert_eq!(decoded.rgba, rgba);
+        assert!(!webp_is_lossy(&bytes));
+    }
+
+    /// Confirms lossy WebP keeps the alpha channel, and the colors close to the original.
+    #[test]
+    fn lossy_webp_keeps_the_alpha_channel() {
+        let rgba = test_picture(64, 48, true);
+        let bytes = encode_webp(&rgba, 64, 48, Some(80)).expect("encodes");
+        let decoded = decode_image_bytes(&bytes, WEBP_MIME_TYPE, None).expect("decodes");
+        assert!(webp_is_lossy(&bytes));
+        for (before, after) in rgba.chunks_exact(4).zip(decoded.rgba.chunks_exact(4)) {
+            assert_eq!(before[3], after[3], "the alpha is stored without loss");
+            for channel in 0..3 {
+                assert!(before[channel].abs_diff(after[channel]) < 40, "colors stay close");
+            }
+        }
+    }
+
+    /// Confirms an image with no transparency is written without an alpha channel.
+    #[test]
+    fn an_opaque_image_has_no_transparency_and_round_trips() {
+        let rgba = test_picture(32, 32, false);
+        assert!(!has_transparency(&rgba));
+        assert!(has_transparency(&test_picture(32, 32, true)));
+        let bytes = encode_webp(&rgba, 32, 32, None).expect("encodes");
+        let decoded = decode_image_bytes(&bytes, WEBP_MIME_TYPE, None).expect("decodes");
+        assert_eq!(decoded.rgba, rgba);
+    }
+
+    /// Confirms lossy WebP of a busy picture is smaller than lossless, and lower quality is smaller still.
+    #[test]
+    fn lossy_webp_is_smaller_than_lossless_and_shrinks_with_quality() {
+        let mut rgba = Vec::new();
+        let mut seed = 12345u32;
+        for _ in 0..(128 * 128) {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 24) as u8;
+            rgba.extend_from_slice(&[noise, noise.wrapping_add(40), noise / 2, 255]);
+        }
+        let lossless = encode_webp(&rgba, 128, 128, None).unwrap().len();
+        let high = encode_webp(&rgba, 128, 128, Some(90)).unwrap().len();
+        let low = encode_webp(&rgba, 128, 128, Some(30)).unwrap().len();
+        assert!(high < lossless, "{high} < {lossless}");
+        assert!(low < high, "{low} < {high}");
+    }
+
+    /// Confirms lossy sources are told from lossless ones by their bytes.
+    #[test]
+    fn lossy_sources_are_detected() {
+        let rgba = test_picture(16, 16, false);
+        let image = RgbaImage::from_raw(16, 16, rgba.clone()).unwrap();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(image.clone()).to_rgb8())
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image).write_to(&mut png, ImageFormat::Png).unwrap();
+
+        assert!(source_is_lossy("image/jpeg", &jpeg.into_inner()));
+        assert!(!source_is_lossy("image/png", &png.into_inner()));
+        assert!(source_is_lossy(WEBP_MIME_TYPE, &encode_webp(&rgba, 16, 16, Some(70)).unwrap()));
+        assert!(!source_is_lossy(WEBP_MIME_TYPE, &encode_webp(&rgba, 16, 16, None).unwrap()));
+        assert!(!webp_is_lossy(b"not a webp file at all"));
+    }
+
     /// Confirms raster image sanitization returns PNG bytes with same dimensions.
     #[test]
     fn raster_image_sanitization_returns_png_bytes_with_same_dimensions() {
@@ -713,4 +871,98 @@ pub(crate) fn resolve_image_source(
             decode_image_bytes(&bytes, "", filename)
         }
     }
+}
+
+/// An image decoded once and kept as a ready-to-paint Cairo surface.
+pub(crate) struct CachedImage {
+    /// Original pixel width, used for fit calculations.
+    pub(crate) width: u32,
+    /// Original pixel height, used for fit calculations.
+    pub(crate) height: u32,
+    /// Surface for painting; downscaled when the original is very large.
+    pub(crate) surface: gtk::cairo::ImageSurface,
+}
+
+/// Longest side kept for painting; larger photos are scaled down once.
+const CACHED_IMAGE_MAX_SIDE: u32 = 3000;
+/// Number of prepared images kept in memory.
+const IMAGE_CACHE_LIMIT: usize = 12;
+
+thread_local! {
+    static IMAGE_CACHE: std::cell::RefCell<Vec<(String, std::rc::Rc<CachedImage>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns a key that changes when the image source or a linked file changes.
+pub(crate) fn image_cache_key(source: &ImageSourceV1, base_path: Option<&Path>) -> String {
+    let mut key = format!("{source:?}");
+    if let ImageSourceV1::Linked { path, .. } = source {
+        let candidate = Path::new(path);
+        let resolved = if candidate.is_absolute() {
+            Some(candidate.to_path_buf())
+        } else {
+            base_path.and_then(Path::parent).map(|dir| dir.join(path))
+        };
+        if let Some(modified) = resolved
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|meta| meta.modified().ok())
+        {
+            key.push_str(&format!("@{modified:?}"));
+        }
+    }
+    key
+}
+
+/// Resolves an image and returns its prepared surface, decoding and converting only once.
+pub(crate) fn cached_image(
+    source: &ImageSourceV1,
+    attachments: &ReportAttachmentsV1,
+    base_path: Option<&Path>,
+) -> Result<std::rc::Rc<CachedImage>, String> {
+    let key = image_cache_key(source, base_path);
+    if let Some(hit) = IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, image)| image.clone())
+    }) {
+        return Ok(hit);
+    }
+    let decoded = resolve_image_source(source, attachments, base_path)?;
+    if decoded.width == 0 || decoded.height == 0 {
+        return Err(String::from("Decoded image is empty."));
+    }
+    let (width, height) = (decoded.width, decoded.height);
+    let longest = width.max(height);
+    let prepared = if longest > CACHED_IMAGE_MAX_SIDE {
+        let scale = f64::from(CACHED_IMAGE_MAX_SIDE) / f64::from(longest);
+        let new_width = ((f64::from(width) * scale).round() as u32).max(1);
+        let new_height = ((f64::from(height) * scale).round() as u32).max(1);
+        let source_image = RgbaImage::from_raw(width, height, decoded.rgba)
+            .ok_or_else(|| String::from("Decoded image has inconsistent pixel data."))?;
+        let resized = image::imageops::resize(
+            &source_image,
+            new_width,
+            new_height,
+            image::imageops::FilterType::Triangle,
+        );
+        DecodedImageV1 {
+            width: new_width,
+            height: new_height,
+            rgba: resized.into_raw(),
+        }
+    } else {
+        decoded
+    };
+    let surface = decoded_image_to_cairo_surface(&prepared)?;
+    let image = std::rc::Rc::new(CachedImage { width, height, surface });
+    IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= IMAGE_CACHE_LIMIT {
+            cache.remove(0);
+        }
+        cache.push((key, image.clone()));
+    });
+    Ok(image)
 }

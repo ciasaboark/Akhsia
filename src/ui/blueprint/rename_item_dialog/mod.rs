@@ -228,6 +228,11 @@ impl AkhRenameItemDialog {
             .add_css_class("suggested-action");
 
         window.set_child(Some(&content));
+        crate::ui::dialog_header::move_buttons_to_header(
+            &window,
+            &content.imp().cancel_button,
+            &content.imp().rename_button,
+        );
 
         let dialog = Self { window, content };
         dialog.install_close_handler();

@@ -6,6 +6,9 @@ mod build_info;
 mod connection_storage;
 mod export;
 mod i18n;
+mod icons;
+mod locale_format;
+mod image_render;
 mod image_support;
 mod import;
 mod prompt_validation;
@@ -13,7 +16,10 @@ mod query_execution;
 mod report_storage;
 mod sql_completion;
 mod state;
+mod template_storage;
 mod ui;
+#[cfg(test)]
+mod uat_data;
 
 use app::AppModel;
 use relm4::RelmApp;
@@ -35,5 +41,6 @@ fn main() {
      * user session back to the existing application instance where supported.
      */
     let application = RelmApp::new("com.akhsia.desktop");
+    icons::register();
     application.run::<AppModel>(());
 }

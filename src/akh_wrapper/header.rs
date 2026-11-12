@@ -186,16 +186,14 @@ pub fn decode_header_v1(
     }
     offset += 2;
 
-    // flags: u32 (LE) - must be zero in v1
+    // flags: u32 (LE). Any value is accepted: the reader looks only at the bits it knows
+    // (`AKH_KNOWN_FLAGS`) and reports the others.
     let flags = u32::from_le_bytes([
         bytes[offset],
         bytes[offset + 1],
         bytes[offset + 2],
         bytes[offset + 3],
     ]);
-    if flags != 0 {
-        return Err(crate::akh_wrapper::WrapperError::InvalidHeader);
-    }
     offset += 4;
 
     // payload_offset: u64 (LE)

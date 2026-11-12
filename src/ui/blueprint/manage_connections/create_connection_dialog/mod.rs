@@ -385,6 +385,7 @@ impl AkhCreateConnectionDialog {
             .build();
         let content = AkhCreateConnectionDialogContent::new(&window, initial_driver);
         window.set_child(Some(&content));
+        crate::ui::dialog_header::move_buttons_to_header(&window, content.cancel_button(), content.create_button());
         install_escape_to_close(&window);
         Self { window, content }
     }
@@ -600,8 +601,13 @@ mod tests {
         let dialog = AkhCreateConnectionDialog::new(&parent, None);
 
         assert!(
-            dialog.window().titlebar().is_none(),
-            "The add dialog should use normal window chrome instead of a custom titlebar."
+            dialog.window().titlebar().is_some(),
+            "The add dialog has a header with Cancel and the action."
+        );
+        assert!(
+            dialog.content().cancel_button().ancestor(gtk::HeaderBar::static_type()).is_some()
+                && dialog.content().create_button().ancestor(gtk::HeaderBar::static_type()).is_some(),
+            "Cancel and Create Connection are in the header, not along the bottom."
         );
 
         let notebook = dialog.content().notebook();

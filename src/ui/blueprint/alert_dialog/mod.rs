@@ -230,7 +230,7 @@ impl AkhAlertDialogContent {
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_halign(gtk::Align::Fill);
-        label.set_selectable(true);
+        label.set_selectable(false);
         self.imp().body_host.append(&label);
     }
 
@@ -244,7 +244,7 @@ impl AkhAlertDialogContent {
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_halign(gtk::Align::Fill);
-        label.set_selectable(true);
+        label.set_selectable(false);
         self.imp().body_host.append(&label);
     }
 

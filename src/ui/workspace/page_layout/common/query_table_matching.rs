@@ -125,11 +125,27 @@ pub(crate) fn match_query_column(
     QueryColumnMatchV1::Missing
 }
 
+/// Returns the style shared by every column, or `None` when the columns differ or are empty.
+fn uniform_style(
+    columns: &[QueryTableColumnV1],
+    select: impl Fn(&QueryTableColumnV1) -> &crate::app_settings::TableTextStylePreference,
+) -> Option<crate::app_settings::TableTextStylePreference> {
+    let first = select(columns.first()?);
+    columns
+        .iter()
+        .all(|column| select(column) == first)
+        .then(|| first.clone())
+}
+
 /// Adds currently returned query columns that are not represented by saved table columns.
 pub(crate) fn refresh_query_table_columns(
     saved_columns: &mut Vec<QueryTableColumnV1>,
     current_columns: &[CurrentQueryColumnV1],
 ) {
+    // A new column looks like the existing ones when they all share one style.
+    let uniform_header = uniform_style(saved_columns, |column| &column.header_style);
+    let uniform_body = uniform_style(saved_columns, |column| &column.body_style);
+
     for saved in saved_columns.iter_mut() {
         if let Some(current_index) = matched_current_index(saved, current_columns) {
             saved.last_seen_index = Some(current_index);
@@ -148,18 +164,122 @@ pub(crate) fn refresh_query_table_columns(
         });
 
         if !has_saved_match {
-            saved_columns.push(saved_query_table_column_from_current(current));
+            let mut added = saved_query_table_column_from_current(current);
+            if let Some(style) = &uniform_header {
+                added.header_style = style.clone();
+            }
+            if let Some(style) = &uniform_body {
+                added.body_style = style.clone();
+            }
+            saved_columns.push(added);
         }
     }
 }
 
+/// Returns whether the saved and current columns read the same SELECT expression.
+fn source_id_match(saved: &QueryTableColumnV1, current: &CurrentQueryColumnV1) -> bool {
+    matches!(&saved.source, QueryColumnSourceV1::Field { source_id: Some(id), .. }
+        if current.source_id.as_deref() == Some(id.as_str()))
+}
+
+/// Returns whether a saved field column clearly refers to a current result column.
+fn exact_column_match(saved: &QueryTableColumnV1, current: &CurrentQueryColumnV1) -> bool {
+    if stable_query_column_key(current) == saved.id {
+        return true;
+    }
+    match &saved.source {
+        QueryColumnSourceV1::Field { source_id, name } => {
+            (source_id.is_some() && source_id == &current.source_id) || *name == current.name
+        }
+        QueryColumnSourceV1::Expression { .. } => false,
+    }
+}
+
 /// Returns a reconciled copy of the saved and current query-table columns.
+///
+/// Each current result column is claimed by at most one saved column: exact
+/// matches first, then a saved column whose old position still holds an
+/// unclaimed column (a renamed field). Saved field columns that match nothing
+/// are dropped so a removed SQL column leaves no gap or stale data, and any
+/// result column nobody claimed is appended with the shared style.
 pub(crate) fn reconcile_query_table_columns(
     saved_columns: &[QueryTableColumnV1],
     current_columns: &[CurrentQueryColumnV1],
 ) -> Vec<QueryTableColumnV1> {
     let mut reconciled_columns = saved_columns.to_vec();
-    refresh_query_table_columns(&mut reconciled_columns, current_columns);
+    if !current_columns.is_empty() {
+        let mut claimed = vec![false; current_columns.len()];
+        let mut assignment: Vec<Option<usize>> = vec![None; reconciled_columns.len()];
+        // The underlying SELECT expression survives alias edits and reordering, so it wins;
+        // plain names are the next best identity.
+        for by_source in [true, false] {
+            for (saved_index, saved) in reconciled_columns.iter().enumerate() {
+                if assignment[saved_index].is_some() {
+                    continue;
+                }
+                if let Some(position) = current_columns.iter().enumerate().position(
+                    |(position, current)| {
+                        !claimed[position]
+                            && if by_source {
+                                source_id_match(saved, current)
+                            } else {
+                                exact_column_match(saved, current)
+                            }
+                    },
+                ) {
+                    claimed[position] = true;
+                    assignment[saved_index] = Some(position);
+                }
+            }
+        }
+        for (saved_index, saved) in reconciled_columns.iter().enumerate() {
+            if assignment[saved_index].is_some()
+                || !matches!(saved.source, QueryColumnSourceV1::Field { .. })
+            {
+                continue;
+            }
+            if let Some(last_index) = saved.last_seen_index
+                && let Some(position) = current_columns
+                    .iter()
+                    .position(|current| current.index == last_index)
+                && !claimed[position]
+            {
+                claimed[position] = true;
+                assignment[saved_index] = Some(position);
+            }
+        }
+        let mut kept = Vec::new();
+        for (saved, assigned) in reconciled_columns.into_iter().zip(assignment) {
+            match assigned {
+                Some(position) => {
+                    let mut saved = saved;
+                    reconcile_saved_query_table_column(&mut saved, &current_columns[position]);
+                    kept.push(saved);
+                }
+                None if matches!(saved.source, QueryColumnSourceV1::Expression { .. }) => {
+                    kept.push(saved)
+                }
+                None => {}
+            }
+        }
+        // Columns nobody claimed are new; they look like the existing columns when those agree.
+        let uniform_header = uniform_style(saved_columns, |column| &column.header_style);
+        let uniform_body = uniform_style(saved_columns, |column| &column.body_style);
+        for (position, current) in current_columns.iter().enumerate() {
+            if claimed[position] {
+                continue;
+            }
+            let mut added = saved_query_table_column_from_current(current);
+            if let Some(style) = &uniform_header {
+                added.header_style = style.clone();
+            }
+            if let Some(style) = &uniform_body {
+                added.body_style = style.clone();
+            }
+            kept.push(added);
+        }
+        reconciled_columns = kept;
+    }
     reconciled_columns
 }
 
@@ -191,6 +311,10 @@ fn reconcile_saved_query_table_column(
         source_id: current.source_id.clone(),
         name: current.name.clone(),
     };
+    // A label the user never changed keeps following the column's name.
+    if saved.last_seen_name.as_deref() == Some(saved.label.as_str()) {
+        saved.label = current.name.clone();
+    }
     saved.last_seen_name = Some(current.name.clone());
     saved.last_seen_index = Some(current.index);
 }
@@ -321,6 +445,108 @@ mod tests {
         assert_eq!(reconciled[0].id, "source:stable-1");
         assert_eq!(reconciled[1].label, "second");
         assert_eq!(reconciled[2].label, "third");
+    }
+
+    fn text_columns(names: &[&str]) -> Vec<CurrentQueryColumnV1> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                CurrentQueryColumnV1::new(None, name.to_string(), index, ColumnValueTypeV1::Text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn removing_a_sql_column_drops_it_and_keeps_the_others_aligned() {
+        let initial = reconcile_query_table_columns(&[], &text_columns(&["a", "b", "c"]));
+        let mut initial = initial;
+        initial[2].width = 77.0;
+        let reconciled = reconcile_query_table_columns(&initial, &text_columns(&["a", "c"]));
+        let labels: Vec<&str> = reconciled.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["a", "c"]);
+        assert_eq!(reconciled[1].width, 77.0);
+        assert_eq!(reconciled[1].last_seen_index, Some(1));
+    }
+
+    #[test]
+    fn source_expressions_follow_columns_through_alias_changes_and_reordering() {
+        let mut before = text_columns(&["a", "b", "c"]);
+        for (column, source) in before.iter_mut().zip(["expr:a", "expr:b", "expr:c"]) {
+            column.source_id = Some(source.to_string());
+        }
+        let mut initial = reconcile_query_table_columns(&[], &before);
+        initial[1].width = 42.0;
+        // Reorder and alias b -> total at once.
+        let mut after = text_columns(&["c", "total", "a"]);
+        for (column, source) in after.iter_mut().zip(["expr:c", "expr:b", "expr:a"]) {
+            column.source_id = Some(source.to_string());
+        }
+        let reconciled = reconcile_query_table_columns(&initial, &after);
+        let labels: Vec<&str> = reconciled.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["a", "total", "c"]);
+        assert_eq!(reconciled[1].width, 42.0);
+        assert_eq!(reconciled[1].last_seen_index, Some(1));
+    }
+
+    #[test]
+    fn a_renamed_sql_column_keeps_its_slot_and_style() {
+        let mut initial = reconcile_query_table_columns(&[], &text_columns(&["a", "b", "c"]));
+        initial[1].width = 55.0;
+        let reconciled = reconcile_query_table_columns(&initial, &text_columns(&["a", "beta", "c"]));
+        assert_eq!(reconciled.len(), 3);
+        assert_eq!(reconciled[1].width, 55.0);
+        assert_eq!(reconciled[1].last_seen_name.as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn reordered_sql_columns_keep_the_saved_order_and_adding_one_appends_it() {
+        let initial = reconcile_query_table_columns(&[], &text_columns(&["a", "b"]));
+        let reconciled = reconcile_query_table_columns(&initial, &text_columns(&["b", "a", "z"]));
+        let labels: Vec<&str> = reconciled.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["a", "b", "z"]);
+        assert_eq!(reconciled[0].last_seen_index, Some(1));
+        assert_eq!(reconciled[2].last_seen_index, Some(2));
+    }
+
+    #[test]
+    fn duplicate_column_names_claim_distinct_result_columns() {
+        let initial = reconcile_query_table_columns(&[], &text_columns(&["x", "x"]));
+        let reconciled = reconcile_query_table_columns(&initial, &text_columns(&["x", "x"]));
+        assert_eq!(reconciled.len(), 2);
+        assert_ne!(reconciled[0].last_seen_index, reconciled[1].last_seen_index);
+    }
+
+    #[test]
+    fn new_columns_inherit_a_uniform_header_and_body_style() {
+        let mut styled = crate::app_settings::TableTextStylePreference::default();
+        styled.enabled = true;
+        styled.style.bold = true;
+        let mut saved = Vec::new();
+        for (index, name) in ["a", "b"].iter().enumerate() {
+            let mut column = saved_query_table_column_from_current(&CurrentQueryColumnV1::new(
+                None,
+                name.to_string(),
+                index,
+                ColumnValueTypeV1::Text,
+            ));
+            column.header_style = styled.clone();
+            saved.push(column);
+        }
+        let current = vec![
+            CurrentQueryColumnV1::new(None, "a".to_string(), 0, ColumnValueTypeV1::Text),
+            CurrentQueryColumnV1::new(None, "b".to_string(), 1, ColumnValueTypeV1::Text),
+            CurrentQueryColumnV1::new(None, "c".to_string(), 2, ColumnValueTypeV1::Text),
+        ];
+        let reconciled = reconcile_query_table_columns(&saved, &current);
+        assert_eq!(reconciled[2].header_style, styled);
+        // Body styles were uniform (default) so the new column keeps the same default.
+        assert_eq!(reconciled[2].body_style, reconciled[0].body_style);
+
+        // Mixed header styles are not inherited.
+        saved[1].header_style = crate::app_settings::TableTextStylePreference::default();
+        let reconciled = reconcile_query_table_columns(&saved, &current);
+        assert_ne!(reconciled[2].header_style, styled);
     }
 
     #[test]

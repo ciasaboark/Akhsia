@@ -98,13 +98,6 @@ fn build_layouts_page(
 ) -> gtk::ScrolledWindow {
     let page = preferences_page();
     page.append(&section_header("Table Layout"));
-    page.append(&bool_preference_row(
-        "Show report title",
-        "view.table_layout.show_report_title",
-        settings.view.table_layout.show_report_title,
-        on_change.clone(),
-    ));
-
     page.append(&subsection_header("Header Style"));
     page.append(&text_style_preference_row(
         "Custom Header Font",
@@ -361,7 +354,7 @@ fn color_preference_row(
     label.set_xalign(0.0);
     row.append(&label);
 
-    let button = gtk::ColorButton::new();
+    let button = crate::ui::workspace::page_layout::common::color::new_color_button(false);
     button.set_rgba(&rgba_from_hex(&current));
     button.connect_rgba_notify(move |button| {
         on_change(hex_from_rgba(&button.rgba()));

@@ -20,15 +20,13 @@ odbc-api = "7"
 regex = "1"
 relm4 = { version = "0.10", features = ["macros", "libadwaita"] }
 relm4-macros = "0.10"
-adw = { package = "libadwaita", version = "0.8.1", features = ["v1_4"] }
-gtk4 = { version = "0.10", features = ["blueprint"] }
-pdf-writer = "0.12"
-pdfium-render = "0.8"
+adw = { package = "libadwaita", version = "0.8.1", features = ["v1_7"] }
+gtk4 = { version = "0.10", features = ["blueprint", "v4_14"] }
 image = "0.25"
 resvg = "0.47"
 usvg = "0.47"
 rust_xlsxwriter = "0.92"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "column_metadata"] }
 reed-solomon-erasure = "6"
 uuid = { version = "1.23.1", features = ["serde", "v4"] }
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +35,10 @@ showfile = { version = "0.1.1", default-features = false, features = ["gio"] }
 sqlparser = "0.62"
 sourceview5 = "0.10"
 pangocairo = "0.21"
+cairo-rs = { version = "0.21", features = ["pdf"] }
+num-format = { version = "0.4.4", features = ["with-system-locale"] }
+webp = "0.3.1"
+unicode-normalization = "0.1.26"
 
 [build-dependencies]
 serde_json = "1"

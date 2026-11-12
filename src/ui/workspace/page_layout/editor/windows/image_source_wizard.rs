@@ -1,16 +1,15 @@
 use std::cell::{Cell, RefCell};
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use image::{DynamicImage, ImageFormat, RgbaImage, imageops::FilterType};
+use image::{DynamicImage, RgbaImage, imageops::FilterType};
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::image_support::{
     decode_image_bytes, decoded_image_to_cairo_surface, get_available_standard_sizes,
-    get_default_resize_preset, get_image_dimensions, get_image_display_path, get_preset_dimensions,
+    get_default_resize_preset, get_image_display_path, get_preset_dimensions,
 };
 use crate::state::{
     ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentKindV1, ReportAttachmentV1,
@@ -133,7 +132,9 @@ pub(crate) fn prompt_image_source_choice_dialog(
         })
     };
 
+    let encoding = Rc::new(EmbedEncoding::for_source(&mime_type, &bytes));
     let finalize_embedded_selection: Rc<dyn Fn()> = {
+        let encoding = encoding.clone();
         let attachments = attachments.clone();
         let apply_selection = apply_selection.clone();
         let selected_resize_preset = selected_resize_preset.clone();
@@ -145,37 +146,40 @@ pub(crate) fn prompt_image_source_choice_dialog(
         let decoded = decoded.clone();
         Rc::new(move || {
             let preset = selected_resize_preset.borrow().clone();
-            let (attachment_bytes, attachment_mime_type, width, height) =
-                if preset == "Use original size" {
-                    let (width, height) = get_image_dimensions(&bytes)
-                        .ok()
-                        .map(|(width, height)| (Some(width), Some(height)))
-                        .unwrap_or((None, None));
-                    (
-                        bytes.clone(),
-                        mime_type.clone(),
-                        width.unwrap_or(decoded.width),
-                        height.unwrap_or(decoded.height),
-                    )
+            // A vector image is kept as it is. Everything else is re-encoded as WebP, lossless
+            // unless the lossy option is on, at the chosen size.
+            let is_svg = mime_type.to_ascii_lowercase().contains("svg")
+                || original_filename
+                    .as_deref()
+                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"));
+            let (attachment_bytes, attachment_mime_type, width, height) = if is_svg {
+                (bytes.clone(), mime_type.clone(), decoded.width, decoded.height)
+            } else {
+                let (target_width, target_height) = if preset == "Use original size" {
+                    (decoded.width, decoded.height)
                 } else {
-                    let (target_width, target_height) = resize_target_dimensions(
+                    resize_target_dimensions(
                         &preset,
                         decoded.width,
                         decoded.height,
                         selected_custom_dimensions.get(),
-                    );
-                    let Ok(resized_bytes) =
-                        resize_decoded_image_to_png_bytes(&decoded, target_width, target_height)
-                    else {
-                        return;
-                    };
-                    (
-                        resized_bytes,
-                        String::from("image/png"),
-                        target_width,
-                        target_height,
                     )
                 };
+                let Ok(encoded) = embedded_image_bytes(
+                    &decoded,
+                    target_width,
+                    target_height,
+                    encoding.lossy_quality(),
+                ) else {
+                    return;
+                };
+                (
+                    encoded,
+                    String::from(crate::image_support::WEBP_MIME_TYPE),
+                    target_width,
+                    target_height,
+                )
+            };
 
             let attachment = {
                 let mut attachments = attachments.borrow_mut();
@@ -208,7 +212,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
     };
 
     let step_stack = stack.clone();
-    let source_page = build_image_source_choice_page(
+    let (source_page, source_cancel, source_primary) = build_image_source_choice_page(
         &selected_choice,
         &selected_path_kind,
         &selected_link_source_path,
@@ -216,7 +220,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
         &step_stack,
         apply_link_selection.clone(),
     );
-    let resize_page = build_image_resize_page(
+    let (resize_page, resize_back, resize_cancel, resize_add) = build_image_resize_page(
         &decoded,
         bytes.len(),
         selected_path
@@ -225,12 +229,37 @@ pub(crate) fn prompt_image_source_choice_dialog(
             .or_else(|| original_filename.clone()),
         &selected_resize_preset,
         &selected_custom_dimensions,
+        &encoding,
         &step_stack,
         finalize_embedded_selection.clone(),
     );
     stack.add_named(&source_page, Some("source"));
     stack.add_named(&resize_page, Some("resize"));
     stack.set_visible_child_name("source");
+
+    // The buttons are in the header: `[Cancel] Image Source [Next]` on the first step, and
+    // `[Cancel] [Back] Image Source [Add Image]` on the second. Each step's buttons show with it.
+    let header = gtk::HeaderBar::new();
+    header.set_show_title_buttons(false);
+    header.pack_start(&source_cancel);
+    header.pack_start(&resize_cancel);
+    header.pack_start(&resize_back);
+    header.pack_end(&source_primary);
+    header.pack_end(&resize_add);
+    window.set_titlebar(Some(&header));
+    let show_step = {
+        let stack = stack.clone();
+        move || {
+            let on_resize = stack.visible_child_name().as_deref() == Some("resize");
+            source_cancel.set_visible(!on_resize);
+            source_primary.set_visible(!on_resize);
+            resize_cancel.set_visible(on_resize);
+            resize_back.set_visible(on_resize);
+            resize_add.set_visible(on_resize);
+        }
+    };
+    show_step();
+    stack.connect_visible_child_name_notify(move |_| show_step());
 
     window.present();
 }
@@ -243,7 +272,7 @@ fn build_image_source_choice_page(
     report_file_path: Option<&Path>,
     stack: &gtk::Stack,
     apply_link_selection: Rc<dyn Fn()>,
-) -> gtk::Box {
+) -> (gtk::Box, gtk::Button, gtk::Button) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(18);
     page.set_margin_bottom(18);
@@ -472,15 +501,8 @@ fn build_image_source_choice_page(
 
     page.append(&options);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(4);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
+    // Cancel and the primary action go in the window's header, which the caller builds.
     let cancel_button = gtk::Button::with_label("Cancel");
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&primary_button);
-    page.append(&footer);
 
     {
         let stack = stack.clone();
@@ -518,7 +540,7 @@ fn build_image_source_choice_page(
     apply_choice_ui(initial_choice);
     update_link_preview();
 
-    page
+    (page, cancel_button, primary_button)
 }
 
 /// Builds the resize-and-preview page of the image source wizard.
@@ -528,9 +550,10 @@ fn build_image_resize_page(
     source_file_name: Option<String>,
     selected_resize_preset: &Rc<RefCell<String>>,
     selected_custom_dimensions: &Rc<Cell<(u32, u32)>>,
+    encoding: &Rc<EmbedEncoding>,
     stack: &gtk::Stack,
     finalize_embedded_selection: Rc<dyn Fn()>,
-) -> gtk::Box {
+) -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(18);
     page.set_margin_bottom(18);
@@ -681,6 +704,27 @@ fn build_image_resize_page(
     dimensions_row.append(&height_spin);
     control_panel.append(&dimensions_row);
 
+    // Embedded copies are WebP. Lossless is the default; lossy is smaller, with some loss of
+    // quality, and starts on for a source that was lossy already. Transparency is kept either way.
+    let lossy_check = gtk::CheckButton::with_label("Use lossy compression");
+    lossy_check.set_active(encoding.lossy.get());
+    lossy_check.set_tooltip_text(Some(
+        "Makes the embedded copy smaller, with some loss of image quality. Transparency is kept.",
+    ));
+    control_panel.append(&lossy_check);
+    let quality_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let quality_label = gtk::Label::new(Some("Quality"));
+    quality_label.set_xalign(0.0);
+    let quality_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, 100.0, 1.0);
+    quality_scale.set_digits(0);
+    quality_scale.set_draw_value(true);
+    quality_scale.set_hexpand(true);
+    quality_scale.set_value(f64::from(encoding.quality.get()));
+    quality_row.append(&quality_label);
+    quality_row.append(&quality_scale);
+    quality_row.set_visible(encoding.lossy.get());
+    control_panel.append(&quality_row);
+
     let size_change_label = gtk::Label::new(None);
     size_change_label.set_xalign(0.0);
     size_change_label.set_wrap(true);
@@ -688,12 +732,22 @@ fn build_image_resize_page(
     size_change_label.set_margin_top(8);
     control_panel.append(&size_change_label);
 
+    // The embedded size is found by encoding the image, which can take a moment, so it is done
+    // off the main thread, a little after the last change. A newer change makes an older answer
+    // stale, and stale answers are dropped.
+    let size_estimate_generation = Rc::new(Cell::new(0u64));
+    let decoded_for_estimate = Arc::new(decoded.clone());
+    let is_vector_source = source_file_name
+        .as_deref()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"));
     let update_size_text: Rc<dyn Fn()> = {
         let selected_resize_preset = selected_resize_preset.clone();
         let custom_dimensions = custom_dimensions.clone();
         let summary_label = summary_label.clone();
         let size_change_label = size_change_label.clone();
         let decoded_for_size = decoded.clone();
+        let encoding = encoding.clone();
+        let generation = size_estimate_generation.clone();
         Rc::new(move || {
             let preset = selected_resize_preset.borrow().clone();
             let (target_width, target_height) = resize_target_dimensions(
@@ -703,14 +757,63 @@ fn build_image_resize_page(
                 custom_dimensions.get(),
             );
             summary_label.set_label(&resize_preset_summary_text(&preset));
-            let estimated_bytes =
-                estimate_embedded_png_bytes_from_dimensions(target_width, target_height);
-            size_change_label.set_label(&format!(
-                "Embedded images are stored as PNG images. Embedding this image will increase the file size by approximately {}.",
-                format_decimal_bytes(estimated_bytes)
-            ));
+            if is_vector_source {
+                size_change_label.set_label(&format!(
+                    "A vector image is embedded as it is. Embedding this image will increase the file size by approximately {}.",
+                    format_decimal_bytes(file_size)
+                ));
+                return;
+            }
+            let quality = encoding.lossy_quality();
+            size_change_label.set_label("Estimating the size of the embedded image\u{2026}");
+            let current = generation.get() + 1;
+            generation.set(current);
+            let (generation, label, image) =
+                (generation.clone(), size_change_label.clone(), decoded_for_estimate.clone());
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                if generation.get() != current {
+                    return;
+                }
+                gtk::glib::spawn_future_local(async move {
+                    let encoded_size = gtk::gio::spawn_blocking(move || {
+                        embedded_image_bytes(&image, target_width, target_height, quality).map(|bytes| bytes.len())
+                    })
+                    .await;
+                    if generation.get() != current {
+                        return;
+                    }
+                    let kind = match quality {
+                        Some(quality) => format!("lossy WebP at quality {quality}"),
+                        None => String::from("lossless WebP"),
+                    };
+                    match encoded_size {
+                        Ok(Ok(size)) => label.set_label(&format!(
+                            "Embedded images are stored as {kind}. Embedding this image will increase the file size by approximately {}.",
+                            format_decimal_bytes(size)
+                        )),
+                        _ => label.set_label("The size of the embedded image could not be worked out."),
+                    }
+                });
+            });
         })
     };
+
+    {
+        let (encoding, update_size_text, quality_row) =
+            (encoding.clone(), update_size_text.clone(), quality_row.clone());
+        lossy_check.connect_toggled(move |check| {
+            encoding.lossy.set(check.is_active());
+            quality_row.set_visible(check.is_active());
+            update_size_text();
+        });
+    }
+    {
+        let (encoding, update_size_text) = (encoding.clone(), update_size_text.clone());
+        quality_scale.connect_value_changed(move |scale| {
+            encoding.quality.set(scale.value().round().clamp(1.0, 100.0) as u8);
+            update_size_text();
+        });
+    }
 
     let sync_resize_controls: Rc<dyn Fn()> = {
         let selected_resize_preset = selected_resize_preset.clone();
@@ -856,19 +959,11 @@ fn build_image_resize_page(
     content.attach(&control_panel, 1, 0, 1, 1);
     page.append(&content_overlay);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(4);
+    // Back, Cancel and the action go in the window's header, which the caller builds.
     let back_button = gtk::Button::with_label("Back");
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label("Cancel");
     let add_button = gtk::Button::with_label("Add Image");
     add_button.add_css_class("suggested-action");
-    footer.append(&back_button);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&add_button);
-    page.append(&footer);
 
     {
         let stack = stack.clone();
@@ -900,7 +995,7 @@ fn build_image_resize_page(
         });
     }
 
-    page
+    (page, back_button, cancel_button, add_button)
 }
 
 /// Draws the preview image inside the embed resize wizard.
@@ -1043,20 +1138,44 @@ pub(crate) fn estimate_embedded_png_bytes_from_dimensions(width: u32, height: u3
 }
 
 /// Encodes one decoded image into resized PNG bytes.
-fn resize_decoded_image_to_png_bytes(
+fn embedded_image_bytes(
     decoded: &crate::image_support::DecodedImageV1,
     target_width: u32,
     target_height: u32,
+    lossy_quality: Option<u8>,
 ) -> Result<Vec<u8>, String> {
+    if (target_width, target_height) == (decoded.width, decoded.height) {
+        return crate::image_support::encode_webp(&decoded.rgba, target_width, target_height, lossy_quality);
+    }
     let rgba = RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba.clone())
         .ok_or_else(|| String::from("Failed to create RGBA image for resizing."))?;
-    let dynamic_image = DynamicImage::ImageRgba8(rgba);
-    let resized = dynamic_image.resize_exact(target_width, target_height, FilterType::Lanczos3);
-    let mut cursor = Cursor::new(Vec::new());
-    resized
-        .write_to(&mut cursor, ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode resized image as PNG: {error}"))?;
-    Ok(cursor.into_inner())
+    let resized = DynamicImage::ImageRgba8(rgba)
+        .resize_exact(target_width, target_height, FilterType::Lanczos3)
+        .to_rgba8();
+    crate::image_support::encode_webp(resized.as_raw(), target_width, target_height, lossy_quality)
+}
+
+/// How the embedded copy of an image is encoded: lossless WebP, or lossy WebP at a quality.
+struct EmbedEncoding {
+    lossy: Cell<bool>,
+    /// 1 to 100, used while `lossy` is on.
+    quality: Cell<u8>,
+}
+
+impl EmbedEncoding {
+    /// Lossy starts on when the source was lossy already (a JPEG, or lossy WebP), because encoding
+    /// such an image losslessly would make it much larger.
+    fn for_source(mime_type: &str, bytes: &[u8]) -> Self {
+        Self {
+            lossy: Cell::new(crate::image_support::source_is_lossy(mime_type, bytes)),
+            quality: Cell::new(crate::image_support::DEFAULT_LOSSY_QUALITY),
+        }
+    }
+
+    /// The quality to encode at, or `None` for lossless.
+    fn lossy_quality(&self) -> Option<u8> {
+        self.lossy.get().then(|| self.quality.get())
+    }
 }
 
 /// Returns the path to store for a linked image selection.

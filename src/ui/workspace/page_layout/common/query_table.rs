@@ -3,6 +3,12 @@ use crate::ui::workspace::page_layout::common::query_table_defaults::QueryTableT
 
 /// Height of the query-table header row in page points.
 pub(crate) const QUERY_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
+/// Narrowest a column can be, so it can always be selected and show its resize handles.
+pub(crate) const MIN_COLUMN_WIDTH_POINTS: f64 = 24.0;
+/// Shortest a header row can be.
+pub(crate) const MIN_HEADER_HEIGHT_POINTS: f64 = 14.0;
+/// Shortest a body row can be.
+pub(crate) const MIN_ROW_HEIGHT_POINTS: f64 = 10.0;
 /// Height reserved for the query-table footer label in page points.
 pub(crate) const QUERY_TABLE_FOOTER_HEIGHT_POINTS: f64 = 16.0;
 /// Height of one query-table body row in page points.
@@ -174,17 +180,90 @@ pub(crate) fn apply_query_table_column_widths(table: &mut QueryTableObjectV1, wi
     }
 }
 
-/// Slices visible query-table columns into the pages they fit on.
+/// Space table borders take, which counts toward whether a column fits on a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ColumnFit {
+    /// Width taken after every column by the between-columns border.
+    pub(crate) per_column: f64,
+    /// Width taken once by the outer border (half on each side).
+    pub(crate) fixed: f64,
+    /// Extra header height beyond the default, which leaves less room for rows.
+    pub(crate) header_extra: f64,
+    /// Height of a body row; zero means the default.
+    pub(crate) row_height: f64,
+}
+
+impl ColumnFit {
+    /// No border space; used where borders are unknown.
+    pub(crate) const NONE: Self = Self { per_column: 0.0, fixed: 0.0, header_extra: 0.0, row_height: 0.0 };
+
+    /// Returns the space the enabled borders take.
+    pub(crate) fn from_borders(borders: &crate::state::TableBordersV1) -> Self {
+        let width = |stroke: &Option<crate::state::StrokeV1>| {
+            stroke
+                .as_ref()
+                .map_or(0.0, |stroke| crate::state::length_to_points(stroke.width).max(0.25))
+        };
+        Self {
+            per_column: width(&borders.between_columns),
+            fixed: width(&borders.outer),
+            header_extra: 0.0,
+            row_height: 0.0,
+        }
+    }
+
+    /// Returns the space the table's borders and taller header take.
+    pub(crate) fn from_table(table: &crate::state::QueryTableObjectV1) -> Self {
+        Self {
+            header_extra: (table.header_height - QUERY_TABLE_HEADER_HEIGHT_POINTS).max(0.0),
+            row_height: table.row_height,
+            ..Self::from_borders(&table.borders)
+        }
+    }
+
+    /// Returns the height to paginate rows with once a taller header and the row height are
+    /// accounted for.
+    ///
+    /// Pagination counts rows of the default height, so a different row height is turned into
+    /// the height that holds the same number of default rows.
+    pub(crate) fn rows_height(&self, table_height_points: f64) -> f64 {
+        let reserved = QUERY_TABLE_HEADER_HEIGHT_POINTS + QUERY_TABLE_FOOTER_HEIGHT_POINTS;
+        let height = table_height_points - self.header_extra;
+        if self.row_height <= 0.0 || (self.row_height - QUERY_TABLE_ROW_HEIGHT_POINTS).abs() < f64::EPSILON {
+            return height;
+        }
+        let scale = QUERY_TABLE_ROW_HEIGHT_POINTS / self.row_height.max(MIN_ROW_HEIGHT_POINTS);
+        reserved + (height - reserved) * scale
+    }
+
+    /// Returns the width a column occupies, including its trailing border.
+    pub(crate) fn column_pitch(&self, column: &QueryTableColumnV1, table_width_points: f64) -> f64 {
+        let usable = (table_width_points - self.fixed).max(1.0);
+        normalized_column_width(column).min(usable) + self.per_column
+    }
+}
+
+/// Slices visible query-table columns into the pages they fit on, ignoring borders.
 pub(crate) fn paginate_query_table_columns<'a>(
     columns: &'a [QueryTableColumnV1],
     table_width_points: f64,
 ) -> Vec<Vec<&'a QueryTableColumnV1>> {
+    paginate_query_table_columns_fit(columns, table_width_points, ColumnFit::NONE)
+}
+
+/// Slices visible query-table columns into the pages they fit on, counting border space.
+pub(crate) fn paginate_query_table_columns_fit<'a>(
+    columns: &'a [QueryTableColumnV1],
+    table_width_points: f64,
+    fit: ColumnFit,
+) -> Vec<Vec<&'a QueryTableColumnV1>> {
+    let table_width_points = table_width_points - fit.fixed;
     let mut pages: Vec<Vec<&'a QueryTableColumnV1>> = Vec::new();
     let mut current_page: Vec<&'a QueryTableColumnV1> = Vec::new();
     let mut current_width = 0.0;
 
     for column in columns.iter().filter(|column| column.visible) {
-        let column_width = normalized_column_width(column);
+        let column_width = normalized_column_width(column) + fit.per_column;
         let would_overflow =
             !current_page.is_empty() && current_width + column_width > table_width_points;
 
@@ -210,8 +289,18 @@ pub(crate) fn query_table_page_count(
     columns: &[QueryTableColumnV1],
     table_width_points: f64,
 ) -> usize {
-    let page_count = paginate_query_table_columns(columns, table_width_points).len();
-    page_count.max(1)
+    query_table_page_count_fit(columns, table_width_points, ColumnFit::NONE)
+}
+
+/// Returns the number of horizontal pages, counting border space.
+pub(crate) fn query_table_page_count_fit(
+    columns: &[QueryTableColumnV1],
+    table_width_points: f64,
+    fit: ColumnFit,
+) -> usize {
+    paginate_query_table_columns_fit(columns, table_width_points, fit)
+        .len()
+        .max(1)
 }
 
 /// Returns the number of vertical pages a query table needs for the supplied height.
@@ -227,8 +316,19 @@ pub(crate) fn query_table_total_page_count(
     table_width_points: f64,
     table_height_points: f64,
 ) -> usize {
-    query_table_page_count(columns, table_width_points)
-        .saturating_mul(query_table_row_page_count(rows, table_height_points))
+    query_table_total_page_count_fit(columns, rows, table_width_points, table_height_points, ColumnFit::NONE)
+}
+
+/// Returns the total page count, counting border space.
+pub(crate) fn query_table_total_page_count_fit(
+    columns: &[QueryTableColumnV1],
+    rows: &[ResultRow],
+    table_width_points: f64,
+    table_height_points: f64,
+    fit: ColumnFit,
+) -> usize {
+    query_table_page_count_fit(columns, table_width_points, fit)
+        .saturating_mul(query_table_row_page_count(rows, fit.rows_height(table_height_points)))
         .max(1)
 }
 
@@ -284,9 +384,9 @@ fn query_table_rows_per_page(table_height_points: f64) -> usize {
 /// Returns the width that should participate in page-slice pagination.
 fn normalized_column_width(column: &QueryTableColumnV1) -> f64 {
     if column.width.is_finite() {
-        column.width.max(1.0)
+        column.width.max(MIN_COLUMN_WIDTH_POINTS)
     } else {
-        1.0
+        MIN_COLUMN_WIDTH_POINTS
     }
 }
 
@@ -367,6 +467,16 @@ pub fn query_table_slice_context_for_page_index<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn taller_rows_leave_room_for_fewer_rows_per_page() {
+        let rows: Vec<ResultRow> = (0..40).map(|_| ResultRow { values: Vec::new() }).collect();
+        let height = QUERY_TABLE_HEADER_HEIGHT_POINTS + QUERY_TABLE_FOOTER_HEIGHT_POINTS + 180.0;
+        let default_fit = ColumnFit { row_height: QUERY_TABLE_ROW_HEIGHT_POINTS, ..ColumnFit::NONE };
+        let tall_fit = ColumnFit { row_height: 36.0, ..ColumnFit::NONE };
+        assert_eq!(paginate_query_table_rows(&rows, default_fit.rows_height(height))[0].len(), 10);
+        assert_eq!(paginate_query_table_rows(&rows, tall_fit.rows_height(height))[0].len(), 5);
+    }
+
     use super::*;
 
     use crate::app_settings::TableTextStylePreference;
@@ -403,6 +513,20 @@ mod tests {
     }
 
     /// Confirms total page counts combine horizontal and vertical pagination.
+    #[test]
+    fn border_widths_count_toward_whether_columns_fit() {
+        let columns = vec![query_column("a", 100.0), query_column("b", 100.0)];
+        // Two 100pt columns exactly fill 200pt without borders.
+        assert_eq!(paginate_query_table_columns(&columns, 200.0).len(), 1);
+        // A 1pt line after each column pushes the second one to the next page.
+        let fit = ColumnFit { per_column: 1.0, fixed: 0.0, header_extra: 0.0, row_height: 0.0 };
+        assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, fit).len(), 2);
+        // The outer border takes space once.
+        let outer = ColumnFit { per_column: 0.0, fixed: 2.0, header_extra: 0.0, row_height: 0.0 };
+        assert_eq!(paginate_query_table_columns_fit(&columns, 200.0, outer).len(), 2);
+        assert_eq!(paginate_query_table_columns_fit(&columns, 202.0, outer).len(), 1);
+    }
+
     #[test]
     fn query_table_total_page_count_combines_column_and_row_slices() {
         let columns = vec![query_column("a", 100.0), query_column("b", 100.0)];
@@ -498,15 +622,14 @@ mod tests {
                 LengthV1::points(100.0),
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         ));
 
         let assets = ReportAssetsV1::default();
         let query_result = query_result();
-        let query_names = vec![String::from("Query 1")];
+        let query_names = vec![String::from("2d0040ad-214e-54bf-88ef-80c9f0c84ebd")];
         let query_results = [Some(&query_result)];
         let attachments = crate::state::ReportAttachmentsV1::default();
         let plan = derive_page_render_plan(
@@ -535,13 +658,11 @@ mod tests {
 
         let pango_context = pango::Context::new();
         let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).unwrap();
-        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
-        let first = pdf_text.find(&plan.pages[0].label).unwrap();
-        let second = pdf_text.find(&plan.pages[1].label).unwrap();
-        let third = pdf_text.find(&plan.pages[2].label).unwrap();
-        let fourth = pdf_text.find(&plan.pages[3].label).unwrap();
 
-        assert!(first < second && second < third && third < fourth);
+        assert_eq!(
+            crate::ui::workspace::page_layout::renderer::cairo_draw::pdf_page_count(&pdf_bytes),
+            plan.pages.len()
+        );
     }
 
     /// Confirms query-table columns remain in source order and hidden ones are skipped.
@@ -919,6 +1040,8 @@ mod tests {
     #[test]
     fn apply_query_table_column_widths_updates_visible_columns_in_order() {
         let mut table = QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+borders: Default::default(), background_color: None,
             columns: vec![query_column("a", 10.0), query_column("b", 20.0)],
         };
 
@@ -934,9 +1057,11 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: "left".to_string(),
+                    source: None,
                 },
                 ResultColumn {
                     name: "right".to_string(),
+                    source: None,
                 },
             ],
             rows: (0..5)

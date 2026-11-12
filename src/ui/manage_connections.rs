@@ -1102,20 +1102,16 @@ fn show_import_rename_dialog(
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
     let cancel_button = gtk::Button::with_label("Cancel");
     let import_button = gtk::Button::with_label("Import");
-    footer.append(&cancel_button);
-    footer.append(&import_button);
+    import_button.add_css_class("suggested-action");
 
     root.append(&prompt);
     root.append(&name_entry);
     root.append(&status_label);
     root.append(&spacer);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
     dialog.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&dialog, &cancel_button, &import_button);
 
     {
         let dialog = dialog.clone();

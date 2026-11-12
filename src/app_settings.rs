@@ -30,6 +30,8 @@ pub(crate) struct AppSettings {
     pub(crate) files: FileSettings,
     /// Persisted export dialog state.
     pub(crate) export_dialog: ExportDialogSettings,
+    /// The colors the user saved or used, and where the color picker was left.
+    pub(crate) colors: ColorSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
 }
@@ -42,9 +44,52 @@ impl Default for AppSettings {
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
+            colors: ColorSettings::default(),
             connection_profiles: Vec::new(),
         }
     }
+}
+
+/// The tabs of the color picker dialog.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColorPickerTab {
+    Saved,
+    Standard,
+    Custom,
+}
+
+/// A color the user saved or used, with when.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct SavedColor {
+    /// The color as `#rrggbbaa`.
+    pub(crate) color: String,
+    /// When it was last saved or used, in milliseconds since the Unix epoch.
+    pub(crate) used_at: u64,
+}
+
+/// The color spaces the color picker's number fields can show.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ColorSpaceSetting {
+    Rgb,
+    Hsl,
+    Hsv,
+}
+
+/// What the color picker remembers between sessions, shared by every color row in the app.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct ColorSettings {
+    /// Colors saved with "Save color", newest first.
+    pub(crate) saved: Vec<SavedColor>,
+    /// Colors chosen with Select, newest first.
+    pub(crate) recent: Vec<SavedColor>,
+    /// The tab used last, if any.
+    pub(crate) last_tab: Option<ColorPickerTab>,
+    /// The color space of the Custom tab's number fields when it was last used. It is recorded but
+    /// not restored yet.
+    pub(crate) last_colorspace: Option<ColorSpaceSetting>,
 }
 
 /// Stores report creation preferences.
@@ -88,13 +133,31 @@ impl Default for AuthorSettings {
 pub(crate) struct ViewSettings {
     /// Preferences for the table-first report renderer.
     pub(crate) table_layout: TableLayoutSettings,
+    /// Preferences for the page set editor.
+    pub(crate) page_editor: PageEditorSettings,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             table_layout: TableLayoutSettings::default(),
+            page_editor: PageEditorSettings::default(),
         }
+    }
+}
+
+/// Stores preferences for the page set editor.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct PageEditorSettings {
+    /// Whether deleting a widget from its context menu asks for confirmation first. Turned off by
+    /// the "Don't ask again" box of the confirmation window.
+    pub(crate) confirm_widget_delete: bool,
+}
+
+impl Default for PageEditorSettings {
+    fn default() -> Self {
+        Self { confirm_widget_delete: true }
     }
 }
 
@@ -102,8 +165,10 @@ impl Default for ViewSettings {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct TableLayoutSettings {
-    /// Whether the report title should be rendered above table results.
-    pub(crate) show_report_title: bool,
+    /// Whether the header row stays at the top of the table while the rows scroll.
+    pub(crate) freeze_header: bool,
+    /// Whether the gutter of the table shows each row's number.
+    pub(crate) show_row_numbers: bool,
     /// Whether the table minimap rail should be shown beside table results.
     pub(crate) show_minimap: bool,
     /// Determines whether the minimap represents vertical scroll only or the full table surface.
@@ -125,7 +190,8 @@ pub(crate) struct TableLayoutSettings {
 impl Default for TableLayoutSettings {
     fn default() -> Self {
         Self {
-            show_report_title: false,
+            freeze_header: true,
+            show_row_numbers: false,
             show_minimap: false,
             minimap_mode: TableMinimapMode::Simplified,
             minimap_show_diff: false,
@@ -493,6 +559,12 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces the saved colors state and immediately writes the preferences file.
+    pub(crate) fn set_color_settings(&mut self, colors: ColorSettings) -> Result<(), String> {
+        self.settings.colors = colors;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -542,8 +614,14 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.body.style" => Some(PreferenceValue::TextStyle(
             settings.view.table_layout.body.style.clone(),
         )),
-        "view.table_layout.show_report_title" => Some(PreferenceValue::Bool(
-            settings.view.table_layout.show_report_title,
+        "view.table_layout.freeze_header" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.freeze_header,
+        )),
+        "view.table_layout.show_row_numbers" => Some(PreferenceValue::Bool(
+            settings.view.table_layout.show_row_numbers,
+        )),
+        "view.page_editor.confirm_widget_delete" => Some(PreferenceValue::Bool(
+            settings.view.page_editor.confirm_widget_delete,
         )),
         "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_minimap,
@@ -610,8 +688,16 @@ fn apply_preference_value(
             settings.view.table_layout.body.style = value;
             Ok(())
         }
-        ("view.table_layout.show_report_title", PreferenceValue::Bool(value)) => {
-            settings.view.table_layout.show_report_title = value;
+        ("view.table_layout.freeze_header", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.freeze_header = value;
+            Ok(())
+        }
+        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_row_numbers = value;
+            Ok(())
+        }
+        ("view.page_editor.confirm_widget_delete", PreferenceValue::Bool(value)) => {
+            settings.view.page_editor.confirm_widget_delete = value;
             Ok(())
         }
         ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
@@ -692,7 +778,9 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.header.style"
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
-            | "view.table_layout.show_report_title"
+            | "view.table_layout.freeze_header"
+            | "view.table_layout.show_row_numbers"
+            | "view.page_editor.confirm_widget_delete"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
             | "view.table_layout.minimap_show_diff"
@@ -796,6 +884,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
+        colors: ColorSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -816,8 +905,9 @@ struct LegacySettingsFile {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppSettings, ExportDialogSettings, ExportFormat, ExportPanelSettings, ExportSettingValue,
-        NullDisplayMode, PreferenceStore, PreferenceValue, TableMinimapMode, TextStyleConfig,
+        AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
+        ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
+        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
         resolve_export_dialog_initial_dir,
     };
     use std::fs;
@@ -853,8 +943,16 @@ mod tests {
             "Table cells should show NULL text until the user chooses blank null cells."
         );
         assert!(
-            !store.settings().view.table_layout.show_report_title,
-            "Table layout should omit the report title by default to keep the digital-first view compact."
+            store.settings().view.table_layout.freeze_header,
+            "Table headers should stay in view while scrolling unless the user turns that off."
+        );
+        assert!(
+            !store.settings().view.table_layout.show_row_numbers,
+            "Row numbers should stay hidden until the user turns them on."
+        );
+        assert!(
+            store.settings().view.page_editor.confirm_widget_delete,
+            "Deleting a widget from the editor's menu should ask first until the user opts out."
         );
         assert!(
             !store.settings().view.table_layout.show_minimap,
@@ -944,10 +1042,22 @@ mod tests {
             .expect("Null display should be a supported enum preference.");
         store
             .set(
-                "view.table_layout.show_report_title",
+                "view.table_layout.freeze_header",
+                PreferenceValue::Bool(false),
+            )
+            .expect("Frozen headers should be a supported boolean preference.");
+        store
+            .set(
+                "view.table_layout.show_row_numbers",
                 PreferenceValue::Bool(true),
             )
-            .expect("Report title visibility should be a supported boolean preference.");
+            .expect("Row numbers should be a supported boolean preference.");
+        store
+            .set(
+                "view.page_editor.confirm_widget_delete",
+                PreferenceValue::Bool(false),
+            )
+            .expect("The delete confirmation should be a supported boolean preference.");
         store
             .set(
                 "view.table_layout.show_minimap",
@@ -1005,9 +1115,19 @@ mod tests {
             "Enum preferences should round-trip through preferences.json."
         );
         assert_eq!(
-            reloaded.get("view.table_layout.show_report_title"),
+            reloaded.get("view.table_layout.freeze_header"),
+            Some(PreferenceValue::Bool(false)),
+            "The frozen header choice should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.page_editor.confirm_widget_delete"),
+            Some(PreferenceValue::Bool(false)),
+            "Opting out of the delete confirmation should round-trip through preferences.json."
+        );
+        assert_eq!(
+            reloaded.get("view.table_layout.show_row_numbers"),
             Some(PreferenceValue::Bool(true)),
-            "Table report-title visibility should round-trip through preferences.json."
+            "The row numbers choice should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("view.table_layout.show_minimap"),
@@ -1094,6 +1214,28 @@ mod tests {
             Some("/home/user/.local/share/mime/packages/application-vnd.akhsia.akh.xml"),
             "The installed MIME XML path should round-trip."
         );
+    }
+
+    /// Checks that the saved and recent colors round-trip, under a `colors` section of the file.
+    #[test]
+    fn preference_store_persists_the_saved_and_recent_colors() {
+        let path = temp_preferences_path("colors");
+        let _ = fs::remove_file(&path);
+        let colors = ColorSettings {
+            saved: vec![SavedColor { color: String::from("#336699ff"), used_at: 7 }],
+            recent: vec![SavedColor { color: String::from("#ff000080"), used_at: 9 }],
+            last_tab: Some(ColorPickerTab::Custom),
+            last_colorspace: Some(ColorSpaceSetting::Hsl),
+        };
+
+        let mut store = PreferenceStore::open_at(path.clone()).expect("A new store should open.");
+        store.set_color_settings(colors.clone()).expect("Colors should persist.");
+
+        let text = fs::read_to_string(&path).expect("The preferences file should exist.");
+        assert!(text.contains("\"colors\""), "The colors are in their own section: {text}");
+        assert!(text.contains("\"last_colorspace\": \"hsl\""), "{text}");
+        let reloaded = PreferenceStore::open_at(path).expect("The file should reload.");
+        assert_eq!(reloaded.settings().colors, colors);
     }
 
     /// Checks that the export-dialog settings tree round-trips through the preference store.

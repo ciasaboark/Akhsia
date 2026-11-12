@@ -790,10 +790,15 @@ fn show_report_query_dialog(
     );
     notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
     install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
+    // Cancel asks to close the window the same way Escape does, so unsaved changes are checked.
+    let cancel_request = request_dialog_close.clone();
     install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&action_bar);
+    // Cancel at the left; the action at the right, with Safe Mode to its left.
+    let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_button(&header, move || cancel_request());
+    header.pack_end(&action_bar);
+    dialog.set_titlebar(Some(&header));
 
     dialog.set_child(Some(&root));
 
@@ -1326,6 +1331,20 @@ fn build_connection_selector(connection_profiles: &[ConnectionProfile]) -> gtk::
     selector
 }
 
+/// Picks the light or dark source style scheme matching the current theme.
+fn apply_editor_style_scheme(buffer: &sourceview5::Buffer) {
+    let dark = relm4::adw::StyleManager::default().is_dark();
+    let manager = sourceview5::StyleSchemeManager::default();
+    let candidates: &[&str] = if dark {
+        &["Adwaita-dark", "oblivion", "classic-dark"]
+    } else {
+        &["Adwaita", "classic"]
+    };
+    if let Some(scheme) = candidates.iter().find_map(|id| manager.scheme(id)) {
+        buffer.set_style_scheme(Some(&scheme));
+    }
+}
+
 /// Builds the SQL editor overlay using GtkSourceView for syntax highlighting.
 fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) {
     let buffer = sourceview5::Buffer::new(None);
@@ -1342,6 +1361,16 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     buffer.set_highlight_syntax(true);
     buffer.set_highlight_matching_brackets(true);
     buffer.set_enable_undo(true);
+    // Follow the app's light or dark style so the editor and its syntax colours match the theme.
+    apply_editor_style_scheme(&buffer);
+    {
+        let weak = buffer.downgrade();
+        relm4::adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(buffer) = weak.upgrade() {
+                apply_editor_style_scheme(&buffer);
+            }
+        });
+    }
     ensure_error_tag(&buffer);
     ensure_find_highlight_tag(&buffer);
     ensure_prompt_token_tag(&buffer);
@@ -1611,11 +1640,17 @@ fn delete_prompt_token_near_cursor(
             false,
         )
         .to_string();
-    let Some((start_offset, end_offset)) =
-        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names, true)
-    else {
+    // GTK offsets are characters; the span helper works on byte offsets.
+    let Some((start_byte, end_byte)) = prompt_token_span_around_offset(
+        &sql_text,
+        char_offset_to_byte_offset(&sql_text, cursor_offset),
+        prompt_names,
+        true,
+    ) else {
         return false;
     };
+    let start_offset = sql_text[..start_byte].chars().count();
+    let end_offset = sql_text[..end_byte].chars().count();
 
     let mut start = editor_buffer.iter_at_offset(start_offset as i32);
     let mut end = editor_buffer.iter_at_offset(end_offset as i32);
@@ -1791,7 +1826,15 @@ fn current_prompt_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Opti
             false,
         )
         .to_string();
-    prompt_completion_prefix_at(&sql_text, cursor_offset)
+    // GTK reports the cursor in characters; the prefix helper works on byte offsets.
+    prompt_completion_prefix_at(&sql_text, char_offset_to_byte_offset(&sql_text, cursor_offset))
+}
+
+/// Converts a character offset into a byte offset, clamping to the end of the text.
+fn char_offset_to_byte_offset(text: &str, char_offset: usize) -> usize {
+    text.char_indices()
+        .nth(char_offset)
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Returns the active prompt-completion prefix at one byte offset.
@@ -2941,14 +2984,12 @@ fn build_action_bar(
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.set_hexpand(true);
 
-    let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(submit_label);
     create_button.add_css_class("suggested-action");
     submit_button_holder.replace(Some(create_button.clone()));
 
-    cancel_button.connect_clicked(move |_| {
-        request_dialog_close();
-    });
+    // Cancel is in the window's header, next to the title, not in this bar.
+    let _ = &request_dialog_close;
 
     update_create_button_sensitivity(
         &create_button,
@@ -3140,12 +3181,9 @@ fn build_action_bar(
         dialog_for_ok.close();
     });
 
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-
+    bar.set_hexpand(false);
+    bar.set_valign(gtk::Align::Center);
     bar.append(safe_mode_check);
-    bar.append(&spacer);
-    bar.append(&cancel_button);
     bar.append(&create_button);
     bar
 }
@@ -3855,11 +3893,27 @@ fn ensure_prompt_token_tag(buffer: &sourceview5::Buffer) {
         return;
     }
 
-    let prompt_tag = gtk::TextTag::builder()
-        .name(SQL_PROMPT_TOKEN_TAG_NAME)
-        .background("#e6e6e6")
-        .build();
+    let prompt_tag = gtk::TextTag::builder().name(SQL_PROMPT_TOKEN_TAG_NAME).build();
+    set_prompt_token_colors(&prompt_tag, relm4::adw::StyleManager::default().is_dark());
     buffer.tag_table().add(&prompt_tag);
+    // The colors follow the theme, so a switch between light and dark is picked up at once.
+    let weak_tag = prompt_tag.downgrade();
+    relm4::adw::StyleManager::default().connect_dark_notify(move |manager| {
+        if let Some(tag) = weak_tag.upgrade() {
+            set_prompt_token_colors(&tag, manager.is_dark());
+        }
+    });
+}
+
+/// Colors a prompt token so it reads clearly on the editor's background in the light or dark theme.
+fn set_prompt_token_colors(tag: &gtk::TextTag, dark: bool) {
+    if dark {
+        tag.set_background(Some("#4b4f58"));
+        tag.set_foreground(Some("#f0f0f0"));
+    } else {
+        tag.set_background(Some("#e6e6e6"));
+        tag.set_foreground(Some("#2e3436"));
+    }
 }
 
 /// Clears any prior SQL validation highlight from the editor.
@@ -3929,6 +3983,24 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use super::char_offset_to_byte_offset;
+
+    #[test]
+    fn character_offsets_convert_to_byte_offsets_for_multibyte_text() {
+        let text = "a\u{fc}\u{65e5}x";
+        assert_eq!(char_offset_to_byte_offset(text, 0), 0);
+        assert_eq!(char_offset_to_byte_offset(text, 2), 3);
+        assert_eq!(char_offset_to_byte_offset(text, 3), 6);
+        assert_eq!(char_offset_to_byte_offset(text, 99), text.len());
+    }
+
+    #[test]
+    fn prompt_prefix_lookup_survives_text_before_the_cursor_with_accents() {
+        let text = "SELECT 'Z\u{fc}rich', ??na";
+        let cursor = char_offset_to_byte_offset(text, text.chars().count());
+        assert_eq!(super::prompt_completion_prefix_at(text, cursor).as_deref(), Some("na"));
+    }
+
     use relm4::gtk;
     use relm4::gtk::glib;
     use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};

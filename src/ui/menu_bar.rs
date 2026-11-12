@@ -92,9 +92,9 @@ pub(crate) struct MenuBarComponent {
     redo_action: gio::SimpleAction,
     cut_action: gio::SimpleAction,
     copy_action: gio::SimpleAction,
+    copy_with_formatting_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
-    zoom_action: gio::SimpleAction,
     table_layout_action: gio::SimpleAction,
     page_layout_action: gio::SimpleAction,
     edit_query_action: gio::SimpleAction,
@@ -161,7 +161,7 @@ impl SimpleComponent for MenuBarComponent {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let file_menu = build_file_menu(state.active_view_capabilities);
-        let view_menu = build_view_menu(state.active_view_capabilities);
+        let view_menu = build_view_menu(state.active_view_capabilities, matches!(state.active_report_layout, Some(ReportLayout::Page)));
         let window_menu = build_window_menu();
         let edit_menu = build_edit_menu(state.active_view_capabilities);
         let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(
@@ -250,6 +250,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::Copy,
         );
+        let copy_with_formatting_action = install_command_action(
+            &action_group,
+            "copy-with-formatting",
+            sender.input_sender(),
+            ShellCommand::CopyWithFormatting,
+        );
         let paste_action = install_command_action(
             &action_group,
             "paste",
@@ -267,12 +273,6 @@ impl SimpleComponent for MenuBarComponent {
             "preferences",
             sender.input_sender(),
             ShellCommand::Preferences,
-        );
-        let zoom_action = install_command_action(
-            &action_group,
-            "zoom",
-            sender.input_sender(),
-            ShellCommand::Zoom,
         );
         let table_layout_input_sender = sender.input_sender().clone();
         let table_layout_action = gio::SimpleAction::new_stateful(
@@ -385,6 +385,73 @@ impl SimpleComponent for MenuBarComponent {
         });
         action_group.add_action(&show_table_minimap_action);
 
+        // Page-layout viewer options live in the viewer module; the menu just flips them.
+        let options = crate::ui::workspace::page_layout::renderer::grid_viewer::view_options();
+        let continuous_action = gio::SimpleAction::new_stateful("page-continuous", None, &(!options.single).to_variant());
+        let single_action = gio::SimpleAction::new_stateful("page-single", None, &options.single.to_variant());
+        let minimap_action = gio::SimpleAction::new_stateful("page-minimap", None, &options.minimap.to_variant());
+        {
+            let (continuous, single) = (continuous_action.clone(), single_action.clone());
+            continuous_action.connect_activate(move |_, _| {
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = false);
+                continuous.set_state(&true.to_variant());
+                single.set_state(&false.to_variant());
+            });
+        }
+        {
+            let (continuous, single) = (continuous_action.clone(), single_action.clone());
+            single_action.connect_activate(move |_, _| {
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = true);
+                continuous.set_state(&false.to_variant());
+                single.set_state(&true.to_variant());
+            });
+        }
+        {
+            let minimap = minimap_action.clone();
+            minimap_action.connect_activate(move |_, _| {
+                let show = !crate::ui::workspace::page_layout::renderer::grid_viewer::view_options().minimap;
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.minimap = show);
+                minimap.set_state(&show.to_variant());
+            });
+        }
+        let freeze_action = gio::SimpleAction::new_stateful(
+            "freeze-headers",
+            None,
+            &crate::ui::workspace::table::freeze_header().to_variant(),
+        );
+        {
+            let freeze = freeze_action.clone();
+            let input_sender = sender.input_sender().clone();
+            freeze_action.connect_activate(move |_, _| {
+                let enabled = !crate::ui::workspace::table::freeze_header();
+                crate::ui::workspace::table::set_freeze_header(enabled);
+                freeze.set_state(&enabled.to_variant());
+                // The choice is a saved setting.
+                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetFreezeHeader(enabled)));
+            });
+        }
+        action_group.add_action(&freeze_action);
+        let row_numbers_action = gio::SimpleAction::new_stateful(
+            "show-row-numbers",
+            None,
+            &crate::ui::workspace::table::show_row_numbers().to_variant(),
+        );
+        {
+            let row_numbers = row_numbers_action.clone();
+            let input_sender = sender.input_sender().clone();
+            row_numbers_action.connect_activate(move |_, _| {
+                let enabled = !crate::ui::workspace::table::show_row_numbers();
+                crate::ui::workspace::table::set_show_row_numbers(enabled);
+                row_numbers.set_state(&enabled.to_variant());
+                // The choice is a saved setting.
+                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetShowRowNumbers(enabled)));
+            });
+        }
+        action_group.add_action(&row_numbers_action);
+        action_group.add_action(&continuous_action);
+        action_group.add_action(&single_action);
+        action_group.add_action(&minimap_action);
+
         root.insert_action_group("menu", Some(&action_group));
         let action_group_for_window = action_group.clone();
         menu_bar.connect_map(move |widget| {
@@ -413,9 +480,9 @@ impl SimpleComponent for MenuBarComponent {
             redo_action,
             cut_action,
             copy_action,
+            copy_with_formatting_action,
             paste_action,
             find_action,
-            zoom_action,
             table_layout_action,
             page_layout_action,
             edit_query_action,
@@ -521,13 +588,12 @@ impl MenuBarComponent {
             .set_enabled(self.state.active_view_actions.can_cut);
         self.copy_action
             .set_enabled(self.state.active_view_actions.can_copy);
+        self.copy_with_formatting_action
+            .set_enabled(self.state.active_view_actions.can_copy_with_formatting);
         self.paste_action
             .set_enabled(self.state.active_view_actions.can_paste);
         self.find_action
             .set_enabled(self.state.active_view_actions.can_find);
-        self.zoom_action.set_enabled(
-            self.state.has_loaded_report && self.state.active_view_capabilities.supports_zoom,
-        );
         self.show_table_minimap_action
             .set_enabled(self.state.active_view_capabilities.supports_minimap);
         self.table_layout_action
@@ -561,7 +627,11 @@ impl MenuBarComponent {
         self.activate_window_action
             .set_enabled(self.state.has_loaded_report);
         rebuild_file_menu(&self.file_menu, self.state.active_view_capabilities);
-        rebuild_view_menu(&self.view_menu, self.state.active_view_capabilities);
+        rebuild_view_menu(
+            &self.view_menu,
+            self.state.active_view_capabilities,
+            matches!(self.state.active_report_layout, Some(ReportLayout::Page)),
+        );
         rebuild_window_menu(
             &self.window_menu,
             &self.state.open_reports,
@@ -687,6 +757,9 @@ fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
     if capabilities.supports_copy {
         append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
     }
+    if capabilities.supports_copy_with_formatting {
+        append_menu_action_with_accel(&menu, "Copy With _Formatting", "menu.copy-with-formatting", "<Primary><Shift>c");
+    }
     if capabilities.supports_paste {
         append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");
     }
@@ -707,30 +780,41 @@ fn rebuild_edit_menu(edit_menu: &gio::Menu, capabilities: ReportViewCapabilities
 }
 
 /// Builds the View menu including layout visibility toggles.
-fn build_view_menu(capabilities: ReportViewCapabilities) -> gio::Menu {
+fn build_view_menu(capabilities: ReportViewCapabilities, is_page_layout: bool) -> gio::Menu {
     let menu = gio::Menu::new();
-    populate_view_menu(&menu, capabilities);
+    populate_view_menu(&menu, capabilities, is_page_layout);
     menu
 }
 
 /// Populates the View menu based on the active renderer capabilities.
-fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
-    append_menu_radio(&menu, "_Table Layout", "menu.table-layout");
-    append_menu_radio(&menu, "_Page Layout", "menu.page-layout");
-    let section = gio::Menu::new();
-    menu.append_section(None, &section);
-    if capabilities.supports_zoom {
-        append_menu_action(&menu, "_Zoom", "menu.zoom");
-    }
+fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
+    let layouts = gio::Menu::new();
+    append_menu_radio_with_accel(&layouts, "_Table Layout", "menu.table-layout", "<Alt>1");
+    append_menu_radio_with_accel(&layouts, "_Page Layout", "menu.page-layout", "<Alt>2");
+    menu.append_section(None, &layouts);
+    let options = gio::Menu::new();
     if capabilities.supports_minimap {
-        append_menu_toggle(&menu, "Show _Minimap", "menu.show-table-minimap");
+        append_menu_toggle(&options, "Show _Minimap", "menu.show-table-minimap");
     }
+    if !is_page_layout {
+        append_menu_toggle(&options, "Freeze _Headers", "menu.freeze-headers");
+        append_menu_toggle(&options, "Show _Row Numbers", "menu.show-row-numbers");
+    }
+    if is_page_layout {
+        // How the page set viewer lays its pages out.
+        let page_layout = gio::Menu::new();
+        append_menu_radio(&page_layout, "_Continuous", "menu.page-continuous");
+        append_menu_radio(&page_layout, "_Single Page", "menu.page-single");
+        options.append_submenu(Some("_Layout"), &page_layout);
+        append_menu_toggle(&options, "Show Page _Minimap", "menu.page-minimap");
+    }
+    menu.append_section(None, &options);
 }
 
 /// Rebuilds the View menu when renderer-specific commands change.
-fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities) {
+fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
     view_menu.remove_all();
-    populate_view_menu(view_menu, capabilities);
+    populate_view_menu(view_menu, capabilities, is_page_layout);
 }
 
 /// Builds the Report menu for report-specific commands.
@@ -829,6 +913,14 @@ fn append_menu_action_with_accel(
 fn append_menu_toggle(menu: &gio::Menu, label: &str, detailed_action: &str) {
     let item = gio::MenuItem::new(Some(label), Some(detailed_action));
     item.set_attribute_value("toggle-type", Some(&glib::Variant::from("checkmark")));
+    menu.append_item(&item);
+}
+
+/// Appends a radio-style toggle item plus the visible accelerator label shown in GTK menus.
+fn append_menu_radio_with_accel(menu: &gio::Menu, label: &str, detailed_action: &str, accel: &str) {
+    let item = gio::MenuItem::new(Some(label), Some(detailed_action));
+    item.set_attribute_value("toggle-type", Some(&glib::Variant::from("radio")));
+    item.set_attribute_value("accel", Some(&glib::Variant::from(accel)));
     menu.append_item(&item);
 }
 

@@ -5,7 +5,8 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::state::{
-    EditHistory, FrameOriginV1, LengthV1, PageFrameV1, PageObjectV1, PageSetupV1, RectV1,
+    EditHistory, FrameOriginV1, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageSetupV1,
+    RectV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::{
@@ -69,14 +70,110 @@ pub(crate) fn hit_test_objects(
     let mut hits: Vec<&PageObjectV1> = objects
         .iter()
         .filter(|object| {
-            object.visible
-                && rect_contains_point(&rect_to_points(&object.top_left_rect()), page_x, page_y)
+            if !object.visible {
+                return false;
+            }
+            // A line is picked by how close the point is to the line itself, not by a box.
+            if let PageObjectKindV1::Line(line) = &object.kind {
+                let reach = LINE_PICK_DISTANCE_POINTS + length_to_points(line.stroke.width) / 2.0;
+                return distance_to_segment(
+                    (page_x, page_y),
+                    (length_to_points(line.start.x), length_to_points(line.start.y)),
+                    (length_to_points(line.end.x), length_to_points(line.end.y)),
+                ) <= reach;
+            }
+            rect_contains_point(&rect_to_points(&object.top_left_rect()), page_x, page_y)
         })
         .collect();
 
     // Higher z-index values render later, so they should be selected first.
     hits.sort_by(|a, b| b.z_index.cmp(&a.z_index).then_with(|| a.id.cmp(&b.id)));
     hits
+}
+
+/// How close, in points, a click must be to a line to pick it.
+const LINE_PICK_DISTANCE_POINTS: f64 = 4.0;
+
+/// Returns the distance from a point to the nearest point of a line segment.
+pub(crate) fn distance_to_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length_squared = dx * dx + dy * dy;
+    let t = if length_squared <= f64::EPSILON {
+        0.0
+    } else {
+        (((point.0 - start.0) * dx + (point.1 - start.1) * dy) / length_squared).clamp(0.0, 1.0)
+    };
+    (point.0 - (start.0 + t * dx)).hypot(point.1 - (start.1 + t * dy))
+}
+
+/// Which handle of a line is being used: either end, or the middle that moves the whole line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineEnd {
+    Start,
+    End,
+    Middle,
+}
+
+/// A line shorter than this on screen has no middle handle, so it cannot crowd the end handles.
+const MIN_MIDDLE_HANDLE_SCREEN_PX: f64 = 64.0;
+
+/// Returns the middle of a line when it is long enough on screen to carry a handle there.
+pub(crate) fn line_middle_handle(line: &crate::state::LineObjectV1, zoom: f64) -> Option<(f64, f64)> {
+    let (start_x, start_y) = (length_to_points(line.start.x), length_to_points(line.start.y));
+    let (end_x, end_y) = (length_to_points(line.end.x), length_to_points(line.end.y));
+    let long_enough = (end_x - start_x).hypot(end_y - start_y) * zoom >= MIN_MIDDLE_HANDLE_SCREEN_PX;
+    long_enough.then_some(((start_x + end_x) / 2.0, (start_y + end_y) / 2.0))
+}
+
+/// Returns the end of the line whose drag handle is under a page coordinate.
+pub(crate) fn line_handle_at(
+    objects: &[PageObjectV1],
+    object_id: &str,
+    page_x: f64,
+    page_y: f64,
+    zoom: f64,
+) -> Option<LineEnd> {
+    let object = objects.iter().find(|object| object.id == object_id && object.visible)?;
+    let PageObjectKindV1::Line(line) = &object.kind else { return None };
+    // A little larger than the drawn handle, so it is easy to grab.
+    let reach = handle_size_points(zoom) * 0.75;
+    let near = |x: LengthV1, y: LengthV1| {
+        (page_x - length_to_points(x)).hypot(page_y - length_to_points(y)) <= reach
+    };
+    // The end drawn last is on top, so it wins when the two overlap.
+    if near(line.end.x, line.end.y) {
+        Some(LineEnd::End)
+    } else if near(line.start.x, line.start.y) {
+        Some(LineEnd::Start)
+    } else if let Some((middle_x, middle_y)) = line_middle_handle(line, zoom)
+        && (page_x - middle_x).hypot(page_y - middle_y) <= reach
+    {
+        Some(LineEnd::Middle)
+    } else {
+        None
+    }
+}
+
+/// Snaps one line end point to the grid and the margins, as the editor's snap options ask.
+pub(crate) fn snap_line_point(
+    objects: &[PageObjectV1],
+    object_id: &str,
+    page_setup: &PageSetupV1,
+    point: (f64, f64),
+    behavior: &EditorBehaviorState,
+) -> (f64, f64) {
+    let rect = PointRect { x: point.0, y: point.1, width: 0.0, height: 0.0 };
+    let step = editor_grid_step_points(page_setup);
+    let mut snapped = snap_moving_rect(objects, object_id, page_setup, FrameOriginV1::TopLeft, &rect, behavior, step);
+    if behavior.snap_to_margins {
+        // A line end may sit on the right and bottom margins too.
+        let (width, height) = (page_width_points(page_setup), page_height_points(page_setup));
+        let near = length_to_points(LengthV1::millimeters(3.0));
+        let far = length_to_points(LengthV1::millimeters(5.0));
+        snapped.x = snap_margin_axis(snapped.x, width - length_to_points(page_setup.margins.right), near, far, false);
+        snapped.y = snap_margin_axis(snapped.y, height - length_to_points(page_setup.margins.bottom), near, far, false);
+    }
+    (snapped.x, snapped.y)
 }
 
 /// Returns the drag mode for a selected object at a page coordinate.
@@ -102,6 +199,10 @@ pub(crate) fn selected_object_interaction(
     let object = objects
         .iter()
         .find(|object| object.id == selected_object_id && object.visible)?;
+    if matches!(object.kind, PageObjectKindV1::Line(_)) {
+        // A line has no box to move or resize; only its end handles react.
+        return None;
+    }
     selected_object_drag_mode(
         &rect_to_points(&object.top_left_rect()),
         page_x,
@@ -739,5 +840,70 @@ fn set_object_frame(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, f
         .find(|object| object.id == object_id)
     {
         object.frame = frame;
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use crate::state::{LineObjectV1, StrokeV1};
+
+    fn line_object(x1: f64, y1: f64, x2: f64, y2: f64) -> PageObjectV1 {
+        let mut line = LineObjectV1::horizontal(
+            LengthV1::points(y1),
+            LengthV1::points(x1),
+            LengthV1::points(x2),
+            StrokeV1::default(),
+        );
+        line.end.y = LengthV1::points(y2);
+        PageObjectV1::new(
+            "line-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(10.0), LengthV1::points(10.0)),
+            PageObjectKindV1::Line(line),
+        )
+    }
+
+    #[test]
+    fn distance_to_a_segment_is_measured_to_its_nearest_point() {
+        assert!((distance_to_segment((5.0, 3.0), (0.0, 0.0), (10.0, 0.0)) - 3.0).abs() < 1e-9);
+        // Past an end, the nearest point is the end itself.
+        assert!((distance_to_segment((13.0, 4.0), (0.0, 0.0), (10.0, 0.0)) - 5.0).abs() < 1e-9);
+        assert!((distance_to_segment((3.0, 4.0), (0.0, 0.0), (0.0, 0.0)) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_line_is_picked_near_the_line_and_not_inside_an_empty_box() {
+        let objects = vec![line_object(0.0, 0.0, 100.0, 100.0)];
+        assert_eq!(hit_test_objects(&objects, 50.0, 51.0).len(), 1);
+        // The far corner of the diagonal's bounding box is nowhere near the line.
+        assert!(hit_test_objects(&objects, 90.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn line_handles_are_found_at_the_ends_and_the_end_on_top_wins() {
+        let objects = vec![line_object(10.0, 10.0, 200.0, 10.0)];
+        assert_eq!(line_handle_at(&objects, "line-1", 10.5, 9.5, 1.0), Some(LineEnd::Start));
+        assert_eq!(line_handle_at(&objects, "line-1", 200.0, 10.0, 1.0), Some(LineEnd::End));
+        // The middle of this long line has a handle, and the spots between handles have none.
+        assert_eq!(line_handle_at(&objects, "line-1", 105.0, 10.0, 1.0), Some(LineEnd::Middle));
+        assert_eq!(line_handle_at(&objects, "line-1", 150.0, 10.0, 1.0), None);
+        let stacked = vec![line_object(50.0, 50.0, 50.0, 50.0)];
+        assert_eq!(line_handle_at(&stacked, "line-1", 50.0, 50.0, 1.0), Some(LineEnd::End));
+    }
+
+    #[test]
+    fn the_middle_handle_exists_only_on_lines_long_enough_on_screen() {
+        let long = match line_object(0.0, 0.0, 100.0, 0.0).kind {
+            PageObjectKindV1::Line(line) => line,
+            _ => unreachable!(),
+        };
+        // 100 points at 100% zoom is 100 pixels: long enough, and the handle is at the middle.
+        assert_eq!(line_middle_handle(&long, 1.0), Some((50.0, 0.0)));
+        // Zoomed out, the same line is too short on screen to have one.
+        assert_eq!(line_middle_handle(&long, 0.5), None);
+        let objects = vec![line_object(0.0, 0.0, 100.0, 0.0)];
+        assert_eq!(line_handle_at(&objects, "line-1", 50.0, 0.0, 1.0), Some(LineEnd::Middle));
+        assert_eq!(line_handle_at(&objects, "line-1", 50.0, 0.0, 0.5), None);
     }
 }

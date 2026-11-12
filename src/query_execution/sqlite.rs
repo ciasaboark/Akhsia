@@ -35,6 +35,15 @@ pub(crate) fn execute_query(
 
 /// Opens a read-only SQLite connection for a saved connection profile.
 pub(crate) fn connect(connection_profile: &ConnectionProfile) -> Result<Connection, String> {
+    connect_classified(connection_profile).map_err(|failure| failure.message)
+}
+
+/// Like `connect`, but a failure says when the database file does not exist.
+///
+/// That is read from the file system, not from the error text.
+pub(crate) fn connect_classified(
+    connection_profile: &ConnectionProfile,
+) -> Result<Connection, super::ConnectFailure> {
     let database_path = field_value(connection_profile, "database_file").ok_or_else(|| {
         String::from("The selected SQLite connection is missing its database file path.")
     })?;
@@ -42,7 +51,11 @@ pub(crate) fn connect(connection_profile: &ConnectionProfile) -> Result<Connecti
         &database_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|error| format!("Unable to connect: {error}"))
+    .map_err(|error| super::ConnectFailure {
+        message: format!("Unable to connect: {error}"),
+        kind: (!std::path::Path::new(&database_path).exists())
+            .then_some(crate::state::FailureKind::DatabaseFileMissing),
+    })
 }
 
 /// Executes a query against an existing SQLite connection.
@@ -65,8 +78,21 @@ pub(crate) fn execute_query_on_connection(
         .iter()
         .map(|name| ResultColumn {
             name: (*name).to_string(),
+            source: None,
         })
         .collect::<Vec<_>>();
+    let mut columns = columns;
+    super::select_sources::annotate_result_columns(&mut columns, &query.sql);
+    // The database's own origin (table and column) beats anything parsed from the SQL text.
+    let origins: Vec<Option<(String, String)>> = statement
+        .columns_with_metadata()
+        .iter()
+        .map(|column| match (column.table_name(), column.origin_name()) {
+            (Some(table), Some(origin)) => Some((table.to_string(), origin.to_string())),
+            _ => None,
+        })
+        .collect();
+    super::select_sources::apply_origins(&mut columns, &origins);
 
     let _ = sender.send(ReportExecutionEvent {
         report_id,
@@ -343,6 +369,28 @@ mod tests {
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
+        }
+    }
+
+    #[test]
+    fn a_missing_database_file_is_reported_as_such_without_reading_the_error_text() {
+        use crate::state::FailureKind;
+        let mut missing = temp_database_path();
+        missing.set_extension("gone");
+        let failure = super::connect_classified(&sqlite_profile(missing.to_str().unwrap()))
+            .expect_err("A database file that does not exist cannot be opened read-only.");
+        assert_eq!(failure.kind, Some(FailureKind::DatabaseFileMissing));
+
+        // A file that exists but cannot be used is not "missing".
+        let existing = temp_database_path();
+        std::fs::write(&existing, b"not a database").unwrap();
+        let profile = sqlite_profile(existing.to_str().unwrap());
+        if let Err(failure) = super::connect_classified(&profile).and_then(|connection| {
+            connection
+                .execute_batch("select * from sqlite_master")
+                .map_err(|error| super::super::ConnectFailure::from(error.to_string()))
+        }) {
+            assert_ne!(failure.kind, Some(FailureKind::DatabaseFileMissing));
         }
     }
 

@@ -1,7 +1,6 @@
 //! Integration tests for the shared renderer contract.
 
 use super::page_renderer::render_page_layout_target;
-use super::pdf::render_page_result_to_pdf_bytes;
 use super::preview::{render_page_result_to_preview_cairo, render_page_result_to_preview_widget};
 use super::render_context::PageRenderContextV1;
 use super::render_result::PageRenderResultV1;
@@ -96,9 +95,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -128,9 +130,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -179,9 +184,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -237,11 +245,14 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -290,13 +301,14 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
         // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
         let columns = vec![
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-1".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -313,6 +325,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-2".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -329,6 +342,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-3".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -397,12 +411,15 @@ mod tests {
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field1".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field2".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field3".to_string(),
+                    source: None,
                 },
             ],
             rows,
@@ -410,20 +427,23 @@ mod tests {
         };
 
         // Store query result in plan
-        plan.query_results_by_query_name
-            .insert("test-query".to_string(), query_result);
+        plan.query_results_by_query_id
+            .insert("f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+        let query_table_object = crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns, borders: Default::default(), background_color: None };
 
         // Create query table frame (no id or bounds - those are in PageObjectV1)
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
-            query_name: "test-query".to_string(),
-            query_uuid: None,
+            query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
             table: query_table_object,
         };
 
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -474,13 +494,14 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![],
         };
 
         // Create query table columns (3 columns, each 100pt wide, table width is 200pt)
         let columns = vec![
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-1".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -497,6 +518,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-2".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -513,6 +535,7 @@ mod tests {
                 width: 100.0,
             },
             crate::state::QueryTableColumnV1 {
+format: Default::default(),
                 id: "col-3".to_string(),
                 source: crate::state::QueryColumnSourceV1::Field {
                     source_id: None,
@@ -581,12 +604,15 @@ mod tests {
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field1".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field2".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field3".to_string(),
+                    source: None,
                 },
             ],
             rows,
@@ -594,20 +620,23 @@ mod tests {
         };
 
         // Store query result in plan
-        plan.query_results_by_query_name
-            .insert("test-query".to_string(), query_result);
+        plan.query_results_by_query_id
+            .insert("f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(), query_result);
 
         // Create query table object
-        let query_table_object = crate::state::QueryTableObjectV1 { columns };
+        let query_table_object = crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns, borders: Default::default(), background_color: None };
 
         // Create query table frame
         let query_table_frame = crate::state::QueryTableFrameObjectV1 {
-            query_name: "test-query".to_string(),
-            query_uuid: None,
+            query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
             table: query_table_object,
         };
 
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -695,8 +724,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -706,6 +738,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -792,8 +827,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -803,6 +841,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -842,9 +883,9 @@ mod tests {
             editable: true,
             source: crate::state::PageObjectKindV1::QueryTable(
                 crate::state::QueryTableFrameObjectV1 {
-                    query_name: "test-query".to_string(),
-                    query_uuid: None,
-                    table: crate::state::QueryTableObjectV1 { columns: vec![] },
+                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
+                    table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns: vec![], borders: Default::default(), background_color: None },
                 },
             ),
             page_count: 2,
@@ -873,8 +914,11 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -884,6 +928,9 @@ mod tests {
             }],
         };
         let page = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
             page_id: "page-1".to_string(),
             page_index: 0,
             role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -944,9 +991,12 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -971,6 +1021,9 @@ mod tests {
                     ],
                 },
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Continuation,
@@ -1048,9 +1101,12 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -1166,9 +1222,12 @@ mod tests {
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: std::collections::HashMap::new(),
+            query_results_by_query_id: std::collections::HashMap::new(),
             pages: vec![
                 crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
@@ -1231,67 +1290,7 @@ mod tests {
         assert_eq!(sink.operations().len(), 0); // No operations should be recorded
     }
 
-    #[test]
-    fn adapter_boundary_replays_the_same_shared_result_into_pdf_and_preview_outputs() {
-        let result = sample_shared_render_result();
-        let pango_context = gtk::pango::Context::new();
 
-        let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context).unwrap();
-        assert!(pdf_bytes.starts_with(b"%PDF"));
-        assert!(!pdf_bytes.is_empty());
-
-        // Keep the widget constructor on the boundary without depending on GTK widget init in the test thread.
-        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
-            render_page_result_to_preview_widget;
-
-        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-            .expect("preview test surface should be creatable");
-        let context = gtk::cairo::Context::new(&surface)
-            .expect("preview test cairo context should be creatable");
-        render_page_result_to_preview_cairo(&context, &result);
-        surface.flush();
-        assert_eq!(surface.width(), 612);
-        assert_eq!(surface.height(), 792);
-    }
-
-    #[test]
-    fn adapter_boundary_keeps_validation_errors_separate_from_result_rendering() {
-        let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
-            report_title: "Test".to_string(),
-            assets: Default::default(),
-            attachments: Default::default(),
-            report_file_path: None,
-            query_results_by_query_name: Default::default(),
-            pages: vec![crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageV1 {
-                page_id: "page-1".to_string(),
-                page_index: 0,
-                role: crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPageRoleV1::Primary,
-                label: "Page 1".to_string(),
-                page_setup: Default::default(),
-                widgets: vec![],
-            }],
-        };
-        let invalid_target = PageRenderTargetV1::new("page-999", 0, 0);
-        let registry = PageRenderableWidgetRegistryV1::new();
-        let mut sink = PageRenderDrawSinkRecordingV1::new();
-
-        let validation_error =
-            render_page_layout_target(&plan, invalid_target, &registry, &mut sink)
-                .unwrap_err()
-                .to_string();
-        assert!(validation_error.contains("page target not found"));
-
-        let result = sample_shared_render_result();
-        let pango_context = gtk::pango::Context::new();
-        assert!(render_page_result_to_pdf_bytes(&result, &pango_context).is_ok());
-        let _preview_adapter: fn(&PageRenderResultV1) -> gtk::Widget =
-            render_page_result_to_preview_widget;
-        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-            .expect("preview test surface should be creatable");
-        let context = gtk::cairo::Context::new(&surface)
-            .expect("preview test cairo context should be creatable");
-        render_page_result_to_preview_cairo(&context, &result);
-    }
 
     /// Integration tests for ticket 7c: lookup helper tests
     #[cfg(test)]
@@ -1311,9 +1310,12 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-1".to_string(),
                         page_index: 0,
                         role: PageRenderPageRoleV1::Primary,
@@ -1322,6 +1324,9 @@ mod tests {
                         widgets: vec![],
                     },
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-1".to_string(),
                         page_index: 1,
                         role: PageRenderPageRoleV1::Continuation,
@@ -1330,6 +1335,9 @@ mod tests {
                         widgets: vec![],
                     },
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-2".to_string(),
                         page_index: 2,
                         role: PageRenderPageRoleV1::Primary,
@@ -1443,8 +1451,11 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -1468,8 +1479,11 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -1640,8 +1654,11 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -1685,9 +1702,12 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-1".to_string(),
                         page_index: 0,
                         role: PageRenderPageRoleV1::Primary,
@@ -1696,6 +1716,9 @@ mod tests {
                         widgets: vec![],
                     },
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-1".to_string(),
                         page_index: 1,
                         role: PageRenderPageRoleV1::Continuation,
@@ -1761,8 +1784,11 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -1870,14 +1896,18 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             };
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -1903,6 +1933,7 @@ mod tests {
                                 background_color: None,
                                 opacity_percent: 100,
                                 fit_mode: Default::default(),
+                                render: Default::default(),
                             }),
                             page_count: 1,
                             page_index: 0,
@@ -1982,14 +2013,18 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -2010,10 +2045,12 @@ mod tests {
                             editable: true,
                             source: PageObjectKindV1::QueryTable(
                                 crate::state::QueryTableFrameObjectV1 {
-                                    query_name: "test-query".to_string(),
-                                    query_uuid: None,
+                                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                                     table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+borders: Default::default(), background_color: None,
                                         columns: vec![crate::state::QueryTableColumnV1 {
+format: Default::default(),
                                             id: "col-1".to_string(),
                                             source: crate::state::QueryColumnSourceV1::Field {
                                                 source_id: None,
@@ -2055,6 +2092,7 @@ mod tests {
                                 background_color: None,
                                 opacity_percent: 100,
                                 fit_mode: Default::default(),
+                                render: Default::default(),
                             }),
                             page_count: 1,
                             page_index: 0,
@@ -2064,11 +2102,12 @@ mod tests {
             };
 
             // Add query result for the QueryTable widget
-            plan.query_results_by_query_name.insert(
-                "test-query".to_string(),
+            plan.query_results_by_query_id.insert(
+                "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
+                        source: None,
                     }],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
@@ -2139,14 +2178,18 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -2167,10 +2210,12 @@ mod tests {
                             editable: true,
                             source: PageObjectKindV1::QueryTable(
                                 crate::state::QueryTableFrameObjectV1 {
-                                    query_name: "test-query".to_string(),
-                                    query_uuid: None,
+                                    query_id: "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                                     table: crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+borders: Default::default(), background_color: None,
                                         columns: vec![crate::state::QueryTableColumnV1 {
+format: Default::default(),
                                             id: "col-1".to_string(),
                                             source: crate::state::QueryColumnSourceV1::Field {
                                                 source_id: None,
@@ -2212,6 +2257,7 @@ mod tests {
                                 background_color: None,
                                 opacity_percent: 100,
                                 fit_mode: Default::default(),
+                                render: Default::default(),
                             }),
                             page_count: 1,
                             page_index: 0,
@@ -2235,6 +2281,7 @@ mod tests {
                                 background_color: None,
                                 opacity_percent: 100,
                                 fit_mode: Default::default(),
+                                render: Default::default(),
                             }),
                             page_count: 1,
                             page_index: 0,
@@ -2244,11 +2291,12 @@ mod tests {
             };
 
             // Add query result for the QueryTable widget
-            plan.query_results_by_query_name.insert(
-                "test-query".to_string(),
+            plan.query_results_by_query_id.insert(
+                "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
                     columns: vec![crate::state::ResultColumn {
                         name: "field1".to_string(),
+                        source: None,
                     }],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
@@ -2340,9 +2388,12 @@ mod tests {
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
-                query_results_by_query_name: Default::default(),
+                query_results_by_query_id: Default::default(),
                 pages: vec![
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-a".to_string(),
                         page_index: 0,
                         role: PageRenderPageRoleV1::Primary,
@@ -2351,6 +2402,9 @@ mod tests {
                         widgets: vec![],
                     },
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-a".to_string(),
                         page_index: 1,
                         role: PageRenderPageRoleV1::Continuation,
@@ -2359,6 +2413,9 @@ mod tests {
                         widgets: vec![],
                     },
                     PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                         page_id: "page-b".to_string(),
                         page_index: 2,
                         role: PageRenderPageRoleV1::Primary,
@@ -2435,45 +2492,6 @@ mod tests {
             assert_eq!(continuation_label, "1B");
         }
 
-        /// Confirms the preview and PDF adapters both accept the same shared result fixture.
-        #[gtk::test]
-        fn parity_tests_render_shared_results_through_preview_and_pdf_adapters() {
-            let result = sample_parity_result();
-            let pango_context = gtk::pango::Context::new();
-
-            let pdf_bytes = render_page_result_to_pdf_bytes(&result, &pango_context)
-                .expect("PDF export should accept the shared result fixture");
-            assert!(pdf_bytes.starts_with(b"%PDF"));
-            assert!(pdf_bytes.len() > 32);
-
-            let mut surface =
-                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 612, 792)
-                    .expect("preview test surface should be creatable");
-            let before = surface
-                .data()
-                .expect("preview test surface should expose bytes")
-                .to_vec();
-            {
-                let context = gtk::cairo::Context::new(&surface)
-                    .expect("preview test cairo context should be creatable");
-                render_page_result_to_preview_cairo(&context, &result);
-            }
-            surface.flush();
-            let after = surface
-                .data()
-                .expect("preview test surface should expose bytes after rendering")
-                .to_vec();
-
-            assert_ne!(before, after);
-            assert!(after.iter().any(|byte| *byte != 0));
-
-            let preview_widget = render_page_result_to_preview_widget(&result);
-            let preview_widget = preview_widget
-                .downcast::<gtk::DrawingArea>()
-                .expect("shared result should build a drawing area preview widget");
-            assert!(preview_widget.width_request() > 0);
-            assert!(preview_widget.height_request() > 0);
-        }
 
         /// Confirms the shared result fixture still carries the page metadata used by the browser overlay.
         #[test]

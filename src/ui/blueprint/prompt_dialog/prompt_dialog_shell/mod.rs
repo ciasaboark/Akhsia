@@ -43,6 +43,8 @@ pub(crate) mod imp {
         pub scrolling_prompt_content_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub run_report_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -144,6 +146,7 @@ impl AkhPromptDialogShell {
             body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
         };
         shell.install_run_report_shortcut();
+        shell.install_escape_to_close();
         shell
     }
 
@@ -412,6 +415,26 @@ impl AkhPromptDialogShell {
             glib::Propagation::Proceed
         });
         self.window.add_controller(key_controller);
+    }
+
+    /// Closes the dialog when Escape is pressed.
+    ///
+    /// A control that uses Escape itself, such as an open date picker, handles it first.
+    fn install_escape_to_close(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let window = self.window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
+
+        // The Cancel button in the header does what Escape does.
+        let window = self.window.clone();
+        self.content.imp().cancel_button.connect_clicked(move |_| window.close());
     }
 
     /// Validates all prompt widgets.
