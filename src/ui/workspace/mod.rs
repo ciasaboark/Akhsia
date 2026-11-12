@@ -1456,6 +1456,19 @@ fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: us
     }
 }
 
+/// The artwork for the Create Report card of the landing card.
+const NEW_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/new-report.png");
+/// How large a themed icon is shown on the landing card, in pixels.
+const EMPTY_WORKSPACE_ICON_SIZE_PX: i32 = 64;
+/// How large the artwork is shown on the landing card, in pixels.
+const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 96;
+
+/// The picture on one action of the landing card: a themed icon, or bundled artwork (PNG bytes).
+enum EmptyWorkspaceIcon {
+    Named(&'static str),
+    Artwork(&'static [u8]),
+}
+
 /// Builds the centered empty-workspace landing card.
 fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Frame {
     let frame = gtk::Frame::new(None);
@@ -1473,7 +1486,7 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
     content.append(&build_empty_workspace_action(
         "Create Report",
         "Create a new report by\nentering in a SQL query",
-        "document-new-symbolic",
+        EmptyWorkspaceIcon::Artwork(NEW_REPORT_ARTWORK),
         input_sender.clone(),
         ShellCommand::New,
     ));
@@ -1484,7 +1497,7 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
     content.append(&build_empty_workspace_action(
         "Open Report",
         "Open an existing report.",
-        "document-open-symbolic",
+        EmptyWorkspaceIcon::Named("document-open-symbolic"),
         input_sender,
         ShellCommand::Open,
     ));
@@ -1715,7 +1728,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 fn build_empty_workspace_action(
     title: &str,
     description: &str,
-    icon_name: &str,
+    icon: EmptyWorkspaceIcon,
     input_sender: relm4::Sender<WorkspaceInput>,
     command: ShellCommand,
 ) -> gtk::Button {
@@ -1740,8 +1753,18 @@ fn build_empty_workspace_action(
     description_label.set_justify(gtk::Justification::Center);
     description_label.set_wrap(true);
 
-    let icon = gtk::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(64);
+    let icon = match icon {
+        EmptyWorkspaceIcon::Named(name) => {
+            let icon = gtk::Image::from_icon_name(name);
+            icon.set_pixel_size(EMPTY_WORKSPACE_ICON_SIZE_PX);
+            icon
+        }
+        EmptyWorkspaceIcon::Artwork(artwork) => {
+            let icon = crate::ui::icon_dialog::artwork_image(artwork);
+            icon.set_pixel_size(EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
+            icon
+        }
+    };
     icon.set_halign(gtk::Align::Center);
 
     content.append(&title_label);
@@ -1756,6 +1779,29 @@ fn build_empty_workspace_action(
 
 #[cfg(test)]
 mod tests {
+    /// The landing card's Create Report action shows the bundled artwork, and Open Report keeps
+    /// its themed icon.
+    #[gtk::test]
+    fn the_landing_card_shows_the_new_report_artwork_beside_the_open_report_icon() {
+        fn images(widget: &gtk::Widget, found: &mut Vec<gtk::Image>) {
+            if let Some(image) = widget.downcast_ref::<gtk::Image>() {
+                found.push(image.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                images(&current, found);
+                child = current.next_sibling();
+            }
+        }
+        let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
+        let frame = super::build_empty_workspace_frame(sender);
+        let mut found = Vec::new();
+        images(frame.upcast_ref(), &mut found);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].paintable().is_some(), "the Create Report artwork decodes and is shown");
+        assert_eq!(found[1].icon_name().as_deref(), Some("document-open-symbolic"));
+    }
+
     use std::sync::Arc;
 
     use relm4::gtk;
