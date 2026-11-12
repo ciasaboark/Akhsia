@@ -18,6 +18,7 @@ mod report_prompt;
 mod report_selection;
 pub(crate) mod template;
 mod ui_state;
+pub(crate) mod widget_config;
 pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
@@ -51,6 +52,7 @@ pub(crate) use report_layout::{
     TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
     WatermarkObjectV1, WatermarkPresetV1, length_to_points, DEFAULT_WATERMARK_COLOR,
 };
+pub(crate) use widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
 pub(crate) use report_preview::ReportPreview;
 pub(crate) use report_prompt::{
     PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,

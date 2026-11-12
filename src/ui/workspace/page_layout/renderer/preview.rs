@@ -560,6 +560,8 @@ fn draw_page_object(
     pango_context: &gtk::pango::Context,
 ) {
     match &object.kind {
+        // A widget this build does not know is not drawn.
+        PageObjectKindV1::Unknown(_) => {}
         PageObjectKindV1::TextFrame(text_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
             draw_text_frame(

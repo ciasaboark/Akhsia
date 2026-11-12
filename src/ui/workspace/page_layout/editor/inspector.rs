@@ -197,9 +197,99 @@ pub(crate) fn show_selected_object_inspector(
                 canvas,
             );
         }
+        PageObjectKindV1::Unknown(unknown) => build_unknown_widget_inspector(host, &unknown.type_name),
     }
     add_lock_header(host, lock_context);
+    add_load_warnings(host, &object.load_info);
 }
+
+/// What the inspector says about a widget this build does not know.
+fn build_unknown_widget_inspector(host: &gtk::Box, type_name: &str) {
+    clear_box_children(host);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(14);
+    content.set_margin_start(14);
+    content.set_margin_end(14);
+    let heading = gtk::Label::new(Some("Unknown Widget"));
+    heading.add_css_class("heading");
+    heading.set_xalign(0.0);
+    content.append(&heading);
+    let detail = if type_name.is_empty() {
+        String::from("This report has a widget that has no type, so it cannot be shown.")
+    } else {
+        format!(
+            "This report was written with a newer version of the application that has a \u{201c}{type_name}\u{201d} widget. \
+             This version cannot draw or edit it."
+        )
+    };
+    let text = gtk::Label::new(Some(&detail));
+    text.set_wrap(true);
+    text.set_xalign(0.0);
+    text.add_css_class("dim-label");
+    content.append(&text);
+    let saving = gtk::Label::new(Some("It is kept as it is when the report is saved, but it will not appear when the report is printed or exported."));
+    saving.set_wrap(true);
+    saving.set_xalign(0.0);
+    content.append(&saving);
+    host.append(&content);
+}
+
+/// Puts the warnings from loading a widget at the top of its panel, below the header: a button
+/// that lists what was changed while the widget's saved settings were brought up to date, and a
+/// notice when the widget was saved by a newer version.
+fn add_load_warnings(host: &gtk::Box, info: &crate::state::WidgetLoadInfoV1) {
+    if !info.has_warnings() {
+        return;
+    }
+    let Some(header) = host.first_child() else { return };
+    let warnings = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    warnings.set_margin_top(8);
+    warnings.set_margin_start(14);
+    warnings.set_margin_end(14);
+    warnings.add_css_class("page-layout-load-warnings");
+
+    if info.is_from_newer_version() {
+        let notice = gtk::Label::new(Some(NEWER_WIDGET_WARNING));
+        notice.set_wrap(true);
+        notice.set_xalign(0.0);
+        notice.add_css_class("warning");
+        warnings.append(&notice);
+    }
+    if !info.notes.is_empty() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let label = gtk::Label::new(Some("Upgrade warnings"));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.add_css_class("warning");
+        row.append(&label);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        list.set_margin_top(8);
+        list.set_margin_bottom(8);
+        list.set_margin_start(10);
+        list.set_margin_end(10);
+        for note in &info.notes {
+            let line = gtk::Label::new(Some(note));
+            line.set_wrap(true);
+            line.set_max_width_chars(40);
+            line.set_xalign(0.0);
+            list.append(&line);
+        }
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&list));
+        let button = gtk::MenuButton::new();
+        button.set_icon_name("dialog-information-symbolic");
+        button.add_css_class("flat");
+        button.set_tooltip_text(Some("What changed when this widget was brought up to date"));
+        button.set_popover(Some(&popover));
+        row.append(&button);
+        warnings.append(&row);
+    }
+    host.insert_child_after(&warnings, Some(&header));
+}
+
+/// What the panel says about a widget that came from a newer version of the application.
+pub(crate) const NEWER_WIDGET_WARNING: &str =
+    "Warning, this report was written with a newer version of the application. Saving this file might result in a loss of data.";
 
 /// What the lock header needs: the widget's ID, its page, whether it is locked, and the editor's
 /// shared state.

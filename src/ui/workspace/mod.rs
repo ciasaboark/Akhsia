@@ -168,6 +168,13 @@ pub(crate) enum WorkspaceInput {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
+    /// Stores a page layout changed from the page set list (a rename, a size, orientation, units
+    /// or margins, a new order, a new or deleted page set). Unlike an edit in the page editor,
+    /// these are not in any undo history, so the report is marked as having unsaved changes.
+    PageSetsEdited {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
     /// Stores changed embedded assets for one page-layout report.
     PageAssetsChanged {
         report_id: u64,
@@ -219,6 +226,11 @@ pub(crate) enum WorkspaceOutput {
     QueryTabSelected { report_id: u64, query_index: usize },
     /// Reports that a page layout changed in the page editor.
     PageLayoutChanged {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
+    /// Reports that page sets were changed from the page set list.
+    PageSetsEdited {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
@@ -409,6 +421,17 @@ impl SimpleComponent for WorkspaceHostComponent {
                     })
                     .expect("shell component should stay alive for workspace lifetime");
             }
+            WorkspaceInput::PageSetsEdited {
+                report_id,
+                page_layout,
+            } => {
+                sender
+                    .output(WorkspaceOutput::PageSetsEdited {
+                        report_id,
+                        page_layout,
+                    })
+                    .expect("shell component should stay alive for workspace lifetime");
+            }
             WorkspaceInput::PageAssetsChanged { report_id, assets } => {
                 sender
                     .output(WorkspaceOutput::PageAssetsChanged { report_id, assets })
@@ -469,6 +492,8 @@ impl SimpleComponent for WorkspaceHostComponent {
                     .expect("shell component should stay alive for workspace lifetime");
             }
             WorkspaceInput::MarkActiveEditSaved { report_id } => {
+                // The widgets of every page set are saved in this version's format now.
+                page_layout::clear_page_set_load_warnings(report_id);
                 if let Some((report_id, can_undo, can_redo, is_dirty)) =
                     page_layout::mark_active_page_editor_saved(report_id)
                 {

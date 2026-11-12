@@ -383,6 +383,48 @@ Fresh v5 saves write `frame`. Imports may still accept the earlier draft
 `bounds` object as a compatibility fallback and convert it to a `top_left`
 frame.
 
+### Page widgets (format 8)
+
+A page object is saved as the fields every widget has and a `config` object that the widget owns:
+
+```json
+{
+  "id": "widget-4",
+  "page_id": "page-1",
+  "frame": { "origin": "top_left", "x": {...}, "y": {...}, "width": {...}, "height": {...} },
+  "z_index": 3,
+  "type": "watermark",
+  "config": { "version": 1, "preset": "confidential", "repeat": true }
+}
+```
+
+- The host reads and writes only `id`, `page_id`, `frame`, `z_index`, `visible`, `locked`, `type`
+  and `config`. Any other key on the object is ignored when reading and never written back.
+- `type` names the widget: `text_frame`, `current_date`, `image_frame`, `line`, `query_table`,
+  `watermark`.
+- `config` is handed to the widget as raw JSON. It may carry a `version`; a missing one means 1.
+  Each widget decides when its own format changes in a way that needs a new version. Adding an
+  optional setting with a default does not.
+
+Reading a widget's config:
+
+- At a version this build knows, older configs go through the widget's one-step upgraders, which
+  record notes for changes the user would see. The rest of the application only sees the newest
+  model.
+- At a newer version, the config is read leniently: unknown settings are dropped, missing ones get
+  defaults and invalid ones are replaced with defaults. The widget is flagged, and saving the report
+  asks the user first, because saving writes the widget at the version this build understands.
+- A widget of a type this build does not know is kept as raw JSON, is not drawn, and is written
+  back unchanged. Embedded files are not cleaned up while one exists.
+- A widget with no `type` is kept the same way, so one damaged widget cannot stop a page set from
+  loading.
+
+Format 7 saved a widget's settings among the fields every widget has, with `kind` as the type name.
+Reading a format 7 widget uses `kind` as its type and starts it from its default settings, without
+a note; the old settings are not read and not written back. The file
+format version still decides whether a file can be read at all: a file with a `format_version`
+above what the build supports is refused.
+
 ## Recommended Rust Model Layout
 
 Suggested separation:

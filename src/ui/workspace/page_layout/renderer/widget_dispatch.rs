@@ -169,6 +169,7 @@ pub fn render_page_widget_legacy(
 ) -> Result<(), PageRenderError> {
     // Render based on widget kind using the legacy object types
     match &widget.source {
+        crate::state::PageObjectKindV1::Unknown(_) => Ok(()),
         crate::state::PageObjectKindV1::TextFrame(text_frame) => {
             render_legacy_text_frame(text_frame, context, widget, draw_sink);
             Ok(())

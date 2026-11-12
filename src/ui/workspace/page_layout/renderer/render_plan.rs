@@ -248,7 +248,8 @@ pub(crate) fn derive_page_render_plan(
             let widgets = page_layout
                 .objects
                 .iter()
-                .filter(|object| object.page_id == page.id && object.visible)
+                // A widget this build does not know is not drawn.
+                .filter(|object| object.page_id == page.id && object.visible && !object.kind.is_unknown())
                 .map(|object| render_widget_from_object(object, &query_results_by_query_id))
                 .collect::<Vec<_>>();
             let page_count = widgets
@@ -645,6 +646,8 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
+        // Unknown widgets are filtered out before a render widget is built.
+        PageObjectKindV1::Unknown(_) => unreachable!("unknown widgets are not part of a render plan"),
     }
 }
 
@@ -1367,6 +1370,45 @@ page_set_name: String::new(),
         let target = PageRenderTargetV1::new("page-1", 0, 5);
         let result = page_render_target_label(&plan, &target);
         assert!(result.is_err());
+    }
+
+    /// A widget this build does not know is not part of what is drawn, printed or exported, and
+    /// does not stop the widgets around it from being drawn.
+    #[test]
+    fn unknown_widgets_are_left_out_of_the_render_plan() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string())];
+        let bounds = || RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(50.0), LengthV1::points(20.0));
+        layout.objects = vec![
+            PageObjectV1::new(
+                "known".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("Hello".to_string())),
+            ),
+            PageObjectV1::new(
+                "chart".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                    type_name: "bar_chart".to_string(),
+                    config: Some(serde_json::json!({ "version": 2 })),
+                }),
+            ),
+        ];
+        let plan = derive_page_render_plan(
+            "Report",
+            &[],
+            &layout,
+            &ReportAssetsV1::default(),
+            &crate::state::ReportAttachmentsV1::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+        let widgets = &render_plan_pages(&plan)[0].widgets;
+        assert_eq!(widgets.len(), 1);
+        assert_eq!(widgets[0].object_id, "known");
     }
 }
 

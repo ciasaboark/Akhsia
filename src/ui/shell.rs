@@ -63,6 +63,11 @@ pub(crate) enum ShellOutput {
         report_id: u64,
         page_layout: PageLayoutV1,
     },
+    /// Reports that page sets were changed from the page set list.
+    PageSetsEdited {
+        report_id: u64,
+        page_layout: PageLayoutV1,
+    },
     /// Reports that a page-layout report's embedded assets changed.
     PageAssetsChanged {
         report_id: u64,
@@ -271,6 +276,17 @@ impl SimpleComponent for ShellComponent {
                 } => {
                     sender
                         .output(ShellOutput::PageLayoutChanged {
+                            report_id,
+                            page_layout,
+                        })
+                        .expect("app component should stay alive for shell lifetime");
+                }
+                WorkspaceOutput::PageSetsEdited {
+                    report_id,
+                    page_layout,
+                } => {
+                    sender
+                        .output(ShellOutput::PageSetsEdited {
                             report_id,
                             page_layout,
                         })

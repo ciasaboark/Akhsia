@@ -182,6 +182,14 @@ impl OpenReportState {
         format!("{}.akh", self.report.title)
     }
 
+    /// Stores a page layout changed from the page set list and marks the report as having unsaved
+    /// changes. Those changes (a name, size, orientation, units, margins, order, a new or deleted
+    /// page set) are not in the page editor's undo history, so nothing else would mark them.
+    pub(crate) fn apply_page_set_edit(&mut self, page_layout: crate::state::PageLayoutV1) {
+        self.report.page_layout = Some(page_layout);
+        self.mark_model_dirty();
+    }
+
     /// Marks the report dirty for a model edit that is not currently undoable.
     pub(crate) fn mark_model_dirty(&mut self) {
         self.model_dirty = true;
@@ -455,5 +463,30 @@ mod tests {
             state.dirty,
             "A clean view history should not clear unrelated unsaved model edits."
         );
+    }
+
+    /// A change made from the page set list is an unsaved change, and a clean editor history, which
+    /// the page editor reports when it opens, does not hide it.
+    #[test]
+    fn a_page_set_list_edit_marks_the_report_dirty_until_it_is_saved() {
+        let report = report_with_query_count(1);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+        assert!(!state.dirty);
+
+        let mut layout = crate::state::PageLayoutV1::default();
+        layout.page_definitions = vec![crate::state::PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Renamed".to_string(),
+        )];
+        state.apply_page_set_edit(layout.clone());
+
+        assert!(state.dirty, "renaming or resizing a page set is an unsaved change");
+        assert_eq!(state.report.page_layout, Some(layout));
+
+        state.set_view_history_dirty(false);
+        assert!(state.dirty, "opening the editor later does not hide it");
+
+        state.mark_saved();
+        assert!(!state.dirty);
     }
 }

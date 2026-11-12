@@ -639,6 +639,7 @@ fn register_active_page_editor(
 
     let canvas_for_redo = canvas.clone();
     let history_for_mark_saved = history.clone();
+    let objects_for_mark_saved = objects.clone();
     let objects_changed_for_redo = objects_changed.clone();
     let assets_for_redo = assets.clone();
     let attachments_for_redo = attachments.clone();
@@ -666,8 +667,27 @@ fn register_active_page_editor(
         None
     });
     let mark_saved = Rc::new(move || {
-        let mut history = history_for_mark_saved.borrow_mut();
-        history.mark_saved();
+        {
+            let mut history = history_for_mark_saved.borrow_mut();
+            history.mark_saved();
+        }
+        // The widgets are saved in this version's format now, so the warnings about how they were
+        // loaded (upgrade notes, and that they came from a newer version) no longer apply.
+        let had_warnings = {
+            let mut widgets = objects_for_mark_saved.borrow_mut();
+            let had = widgets.iter().any(|object| object.load_info.has_warnings());
+            for object in widgets.iter_mut() {
+                object.load_info = crate::state::WidgetLoadInfoV1::default();
+            }
+            had
+        };
+        if had_warnings {
+            let refresh = SIDEBAR_REFRESH.with(|slot| slot.borrow().clone());
+            if let Some(refresh) = refresh {
+                refresh();
+            }
+        }
+        let history = history_for_mark_saved.borrow();
         (history.can_undo(), history.can_redo(), history.is_dirty())
     });
     let redraw = {

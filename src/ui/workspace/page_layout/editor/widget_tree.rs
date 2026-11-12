@@ -454,6 +454,8 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
             }
         }
         PageObjectKindV1::Line(_) => "Line".to_string(),
+        PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => "Unknown Widget".to_string(),
+        PageObjectKindV1::Unknown(unknown) => format!("Unknown Widget <{}>", truncate_label(&unknown.type_name, 18)),
         PageObjectKindV1::QueryTable(table) => {
             match crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(table) {
                 Some(name) => format!("Query Table <{name}>"),
@@ -484,6 +486,7 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
         PageObjectKindV1::Watermark(_) => "widget-watermark-symbolic",
         PageObjectKindV1::Line(_) => "widget-vertical-divider-symbolic",
         PageObjectKindV1::QueryTable(_) => "widget-query-table-symbolic",
+        PageObjectKindV1::Unknown(_) => "dialog-question-symbolic",
     }
 }
 
@@ -976,5 +979,30 @@ mod tests {
         assert!(frame.style.bold);
         assert!(!TextFrameObjectV1::literal("Title".to_string()).is_report_title());
         assert_eq!(super::text_frame_label(&frame), "Report Title");
+    }
+
+    /// An unknown widget is listed by its type so the user can find it, select it and delete it.
+    #[test]
+    fn unknown_widgets_have_a_label_and_an_icon_in_the_tree() {
+        let unknown = |name: &str| {
+            widget(
+                "u",
+                0,
+                PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                    type_name: name.to_string(),
+                    config: None,
+                }),
+            )
+        };
+        assert_eq!(super::widget_tree_label(&unknown("bar_chart")), "Unknown Widget <bar_chart>");
+        assert_eq!(super::widget_tree_label(&unknown("")), "Unknown Widget");
+        assert_eq!(
+            super::widget_tree_label(&unknown("a_very_long_widget_type_name_indeed")).chars().count() < 45,
+            true,
+            "long type names are shortened"
+        );
+        assert_eq!(super::widget_icon_name(&unknown("x")), "dialog-question-symbolic");
+        let nodes = super::build_widget_tree_nodes(&[unknown("x")], &[], &HashMap::new(), &BTreeSet::new());
+        assert_eq!(nodes.len(), 1, "it is an ordinary row");
     }
 }

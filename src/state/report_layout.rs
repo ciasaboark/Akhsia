@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::app_settings::TableTextStylePreference;
 use crate::state::column_format::ColumnFormatV1;
+use crate::state::widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
 
 /// Returns all embedded attachment hashes referenced by image widgets in a report.
 pub(crate) fn get_referenced_attachment_hashes(objects: &[PageObjectV1]) -> Vec<String> {
@@ -139,6 +140,40 @@ pub(crate) struct PageLayoutV1 {
     /// ID of the page set the user was viewing when the report was last saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_page_set_id: Option<String>,
+}
+
+impl PageLayoutV1 {
+    /// Whether any widget was read from a config saved by a newer version of the application, so
+    /// that saving it would drop what this version does not understand.
+    pub(crate) fn has_widgets_from_newer_version(&self) -> bool {
+        self.objects.iter().any(|object| object.load_info.is_from_newer_version())
+    }
+
+    /// The type names of the widgets this build does not know, each once and in order. An empty
+    /// name, for a widget with no type, is listed as \"unnamed\".
+    pub(crate) fn unknown_widget_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .objects
+            .iter()
+            .filter_map(|object| match &object.kind {
+                PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => Some(String::from("unnamed")),
+                PageObjectKindV1::Unknown(unknown) => Some(unknown.type_name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Forgets what loading the widgets found out: that they came from a newer version, and the
+    /// notes about what was upgraded. Called once the report has been saved, after which the
+    /// widgets are in the version this build writes and there is nothing left to warn about.
+    pub(crate) fn clear_load_warnings(&mut self) {
+        for object in &mut self.objects {
+            object.load_info = WidgetLoadInfoV1::default();
+        }
+    }
 }
 
 impl Default for PageLayoutV1 {
@@ -1943,8 +1978,9 @@ pub(crate) struct QueryTableFrameObjectV1 {
 }
 
 /// Represents a generic object placed on a page.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+///
+/// A widget is saved as its type name plus a `config` object it owns; see `widget_config`.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PageObjectKindV1 {
     /// Image frame payload.
     ImageFrame(ImageFrameObjectV1),
@@ -1958,6 +1994,8 @@ pub(crate) enum PageObjectKindV1 {
     Line(LineObjectV1),
     /// Query table frame payload.
     QueryTable(QueryTableFrameObjectV1),
+    /// A widget this build does not know. It is not drawn on pages, and it is saved unchanged.
+    Unknown(UnknownWidgetV1),
 }
 
 /// Shared wrapper around all objects placed on report pages.
@@ -1977,6 +2015,8 @@ pub(crate) struct PageObjectV1 {
     pub(crate) locked: bool,
     /// The specific kind of page object.
     pub(crate) kind: PageObjectKindV1,
+    /// What reading the widget's saved config found out. In memory only; never saved.
+    pub(crate) load_info: WidgetLoadInfoV1,
 }
 
 impl PageObjectV1 {
@@ -1990,6 +2030,7 @@ impl PageObjectV1 {
             visible: true,
             locked: false,
             kind,
+            load_info: WidgetLoadInfoV1::default(),
         }
     }
 
@@ -2000,7 +2041,7 @@ impl PageObjectV1 {
 }
 
 impl Serialize for PageObjectV1 {
-    /// Serializes page objects using the v5 frame representation.
+    /// Serializes a page object as the fields every widget has, its type name and its `config`.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -2016,8 +2057,10 @@ impl Serialize for PageObjectV1 {
             visible: bool,
             #[serde(default, skip_serializing_if = "is_false")]
             locked: bool,
-            #[serde(flatten)]
-            kind: &'a PageObjectKindV1,
+            #[serde(rename = "type")]
+            type_name: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<serde_json::Value>,
         }
 
         PageObjectV1Serialized {
@@ -2027,14 +2070,17 @@ impl Serialize for PageObjectV1 {
             z_index: self.z_index,
             visible: self.visible,
             locked: self.locked,
-            kind: &self.kind,
+            type_name: self.kind.type_name(),
+            config: self.kind.config_value(),
         }
         .serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for PageObjectV1 {
-    /// Deserializes current frame objects and legacy objects that still store bounds.
+    /// Deserializes a page object. Only the fields every widget has are read from the top level;
+    /// anything else there, such as the settings an older format kept beside them, is ignored and
+    /// so is never written back. The widget's own settings come from `config`.
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -2053,8 +2099,14 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             visible: bool,
             #[serde(default)]
             locked: bool,
-            #[serde(flatten)]
-            kind: PageObjectKindV1,
+            /// The widget's type name.
+            #[serde(default, rename = "type")]
+            type_name: Option<String>,
+            /// The older format's name for the type, kept only to read files written with it.
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            config: Option<serde_json::Value>,
         }
 
         let raw = PageObjectV1Raw::deserialize(deserializer)?;
@@ -2062,6 +2114,14 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             .frame
             .or_else(|| raw.bounds.map(PageFrameV1::from_top_left_rect))
             .ok_or_else(|| serde::de::Error::custom("page object is missing frame"))?;
+        // A widget with no `type` is read from the older `kind`; its settings were saved beside the
+        // host's fields, which are no longer read, so it starts from its defaults. A widget with
+        // neither is kept as an unknown one so it cannot stop the page from loading.
+        let (type_name, config) = match raw.type_name {
+            Some(type_name) => (type_name, raw.config),
+            None => (raw.kind.unwrap_or_default(), None),
+        };
+        let (kind, load_info) = PageObjectKindV1::load(&type_name, config.as_ref(), &frame);
 
         Ok(Self {
             id: raw.id,
@@ -2070,7 +2130,8 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             z_index: raw.z_index,
             visible: raw.visible,
             locked: raw.locked,
-            kind: raw.kind,
+            kind,
+            load_info,
         })
     }
 }
@@ -2675,33 +2736,34 @@ mod tests {
         assert_eq!(stroke.alpha, 255);
     }
 
-    /// Confirms tagged object payloads use stable snake_case names in `.akh` JSON.
+    /// Confirms a saved widget has its type name and a versioned config object.
     #[test]
-    fn page_object_kind_serializes_with_snake_case_kind_tag() {
-        let kind = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-            asset_id: None,
-            source: ImageSourceV1::Embedded {
-                attachment_hash: "logo".to_string(),
-            },
-            background_color: None,
-            opacity_percent: 100,
-            fit_mode: Default::default(),
-            render: Default::default(),
-        });
-
-        let value = serde_json::to_value(kind).unwrap();
-
-        assert_eq!(
-            value.get("kind").and_then(|v| v.as_str()),
-            Some("image_frame")
+    fn page_object_serializes_with_a_type_and_a_config() {
+        let object = PageObjectV1::new(
+            "w1".to_string(),
+            "p1".to_string(),
+            RectV1::new(LengthV1::points(1.0), LengthV1::points(2.0), LengthV1::points(3.0), LengthV1::points(4.0)),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded { attachment_hash: "logo".to_string() },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+                render: Default::default(),
+            }),
         );
+
+        let value = serde_json::to_value(object).unwrap();
+
+        assert_eq!(value.get("type").and_then(|v| v.as_str()), Some("image_frame"));
+        assert!(value.get("kind").is_none(), "the older tag is not written");
+        let config = value.get("config").expect("the widget's settings are under config");
+        assert_eq!(config.get("version").and_then(|v| v.as_u64()), Some(1));
         assert_eq!(
-            value
-                .get("source")
-                .and_then(|v| v.get("attachment_hash"))
-                .and_then(|v| v.as_str()),
+            config.get("source").and_then(|v| v.get("attachment_hash")).and_then(|v| v.as_str()),
             Some("logo")
         );
+        assert!(value.get("source").is_none(), "the widget's settings are not among the host's fields");
     }
 
     /// Confirms a new table frame starts empty so result metadata can populate columns later.
@@ -3080,12 +3142,12 @@ page_set_name: None,
             .expect("Current-date objects should serialize to JSON cleanly.");
 
         assert_eq!(
-            value.get("kind").and_then(|value| value.as_str()),
+            value.get("type").and_then(|value| value.as_str()),
             Some("current_date"),
             "The current-date widget must stay distinct from text frames on disk."
         );
         assert_eq!(
-            value.get("format").and_then(|value| value.as_str()),
+            value.get("config").and_then(|config| config.get("format")).and_then(|value| value.as_str()),
             Some("%Y-%m-%d"),
             "The current-date format should round-trip through its own payload."
         );
@@ -3132,9 +3194,9 @@ page_set_name: None,
             .expect("Watermark objects should serialize to JSON cleanly.");
 
         assert_eq!(
-            value.get("kind").and_then(|value| value.as_str()),
+            value.get("type").and_then(|value| value.as_str()),
             Some("watermark"),
-            "The watermark widget should keep its own persisted kind tag."
+            "The watermark widget should keep its own persisted type name."
         );
     }
 
@@ -3451,5 +3513,34 @@ mod image_render_tests {
         let old: ImageFrameObjectV1 = serde_json::from_value(plain).expect("old frames should load");
         assert_eq!(old.render.method, ImageRenderMethodV1::Normal);
         assert_eq!(old.render.dpi, DEFAULT_IMAGE_RENDER_DPI);
+    }
+
+    /// Widgets from a newer version are found on the layout, and forgotten once saved.
+    #[test]
+    fn a_layout_knows_whether_it_holds_widgets_from_a_newer_version() {
+        let object = |id: &str, kind: PageObjectKindV1| {
+            PageObjectV1::new(
+                id.to_string(),
+                "p".to_string(),
+                RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(1.0), LengthV1::points(1.0)),
+                kind,
+            )
+        };
+        let mut layout = PageLayoutV1::default();
+        assert!(!layout.has_widgets_from_newer_version());
+        layout.objects.push(object("a", PageObjectKindV1::Watermark(WatermarkObjectV1::new())));
+        layout.objects.push(object(
+            "b",
+            PageObjectKindV1::Unknown(UnknownWidgetV1 { type_name: "x".to_string(), config: None }),
+        ));
+        assert!(!layout.has_widgets_from_newer_version(), "unknown widgets are saved unchanged, so nothing is lost");
+        layout.objects[0].load_info.notes.push("upgraded".to_string());
+        assert!(!layout.has_widgets_from_newer_version(), "upgrade notes are not a loss");
+        layout.objects[0].load_info.newer_version = Some(3);
+        assert!(layout.has_widgets_from_newer_version());
+        assert_eq!(layout.unknown_widget_names(), ["x"]);
+        layout.clear_load_warnings();
+        assert!(!layout.has_widgets_from_newer_version());
+        assert!(layout.objects.iter().all(|object| !object.load_info.has_warnings()), "the notes go too");
     }
 }

@@ -282,6 +282,33 @@ pub(crate) struct AppModel {
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
+    /// Reports whose user agreed to save widgets from a newer version in this version's format.
+    newer_widget_save_confirmed: HashSet<u64>,
+    /// Whether the question about saving widgets from a newer version is on screen.
+    newer_widget_save_prompt_open: bool,
+    /// A print or export the user agreed to even though some widgets cannot be drawn.
+    undrawn_widgets_accepted: Option<ShellCommand>,
+}
+
+/// The warning shown before a print or export when some widgets cannot be drawn.
+fn undrawn_widgets_message(names: &[String]) -> String {
+    let list = names.join(", ");
+    if names.len() == 1 {
+        format!("The widget \u{201c}{list}\u{201d} is from a newer version of the application and will not appear in the printed or PDF output.")
+    } else {
+        format!("These widgets are from a newer version of the application and will not appear in the printed or PDF output: {list}.")
+    }
+}
+
+/// What continues once the user has agreed to save a report that holds widgets from a newer version.
+#[derive(Clone, Debug)]
+pub(crate) enum NewerWidgetSaveResume {
+    /// A save to the report's own file.
+    Save,
+    /// A save to the path chosen in Save As.
+    SaveAs(PathBuf),
+    /// The saves that come before closing a report or the application.
+    SaveFlow,
 }
 
 /// Describes the application-level messages received from child components.
@@ -297,6 +324,13 @@ pub(crate) enum AppInput {
     ReviewImportedReport(PendingImport),
     /// Saves the supplied report to the path chosen from a Save As dialog.
     SaveReportAs { report_id: u64, path: PathBuf },
+    /// The user agreed to save a report that holds widgets from a newer version, and the save
+    /// that was waiting for the answer continues.
+    NewerWidgetSaveConfirmed { report_id: u64, resume: NewerWidgetSaveResume },
+    /// The user declined to save a report that holds widgets from a newer version.
+    NewerWidgetSaveDeclined,
+    /// The user agreed to print or export although some widgets cannot be drawn.
+    UndrawnWidgetsAccepted(ShellCommand),
     /// Exports the active report after export options and destination are known.
     ExportReport {
         path: PathBuf,
@@ -455,6 +489,15 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_undrawn_widget_warning_names_one_or_several_widgets() {
+        let one = super::undrawn_widgets_message(&[String::from("bar_chart")]);
+        assert!(one.contains("\u{201c}bar_chart\u{201d}") && one.contains("will not appear"), "{one}");
+        let several = super::undrawn_widgets_message(&[String::from("bar_chart"), String::from("pie_chart")]);
+        assert!(several.contains("bar_chart, pie_chart"), "{several}");
+        assert!(several.starts_with("These widgets"), "{several}");
+    }
+
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
         export_active_report_result, missing_query_connection_for_report,
@@ -1455,6 +1498,9 @@ impl SimpleComponent for AppModel {
             pending_execution_batches: HashMap::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
+            newer_widget_save_confirmed: HashSet::new(),
+            newer_widget_save_prompt_open: false,
+            undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
         model.sync_accelerators();
@@ -1533,6 +1579,20 @@ impl SimpleComponent for AppModel {
                         .find(|report| report.id == report_id)
                     {
                         report.report.page_layout = Some(page_layout);
+                        self.sync_shell_state();
+                    }
+                }
+                ShellOutput::PageSetsEdited {
+                    report_id,
+                    page_layout,
+                } => {
+                    if let Some(report) = self
+                        .state
+                        .loaded_reports
+                        .iter_mut()
+                        .find(|report| report.id == report_id)
+                    {
+                        report.apply_page_set_edit(page_layout);
                         self.sync_shell_state();
                     }
                 }
@@ -1674,6 +1734,23 @@ impl SimpleComponent for AppModel {
             }
             AppInput::SaveReportAsCanceled => {
                 self.pending_save_flow = None;
+            }
+            AppInput::NewerWidgetSaveDeclined => {
+                self.newer_widget_save_prompt_open = false;
+                self.pending_save_flow = None;
+            }
+            AppInput::UndrawnWidgetsAccepted(command) => {
+                self.undrawn_widgets_accepted = Some(command.clone());
+                self.handle_command(command, &sender);
+            }
+            AppInput::NewerWidgetSaveConfirmed { report_id, resume } => {
+                self.newer_widget_save_prompt_open = false;
+                self.newer_widget_save_confirmed.insert(report_id);
+                match resume {
+                    NewerWidgetSaveResume::Save => self.handle_command(ShellCommand::Save, &sender),
+                    NewerWidgetSaveResume::SaveAs(path) => self.save_report_as(report_id, path, &sender),
+                    NewerWidgetSaveResume::SaveFlow => self.advance_pending_save_flow_with_sender(&sender),
+                }
             }
             AppInput::ClearReportSelection => {
                 if self.state.has_report_selection() {
@@ -2119,6 +2196,13 @@ impl AppModel {
                     return;
                 }
 
+                let active_report_id = active_report.id;
+                if self.confirm_newer_widget_save(active_report_id, NewerWidgetSaveResume::Save, sender) {
+                    return;
+                }
+                let Some(active_report) = self.state.active_report() else {
+                    return;
+                };
                 let active_report_snapshot = active_report.file_path().map(|path| {
                     let report_definition = report_definition_for_save(active_report);
                     let preview = active_report
@@ -2168,6 +2252,9 @@ impl AppModel {
                 }
             }
             ShellCommand::Print => {
+                if self.warn_about_undrawn_widgets(ShellCommand::Print, sender) {
+                    return;
+                }
                 if let Some(active_report) = self.state.active_report()
                     && active_report.report.layout == ReportLayout::Page
                 {
@@ -2186,6 +2273,9 @@ impl AppModel {
                 }
             }
             ShellCommand::Export => {
+                if self.warn_about_undrawn_widgets(ShellCommand::Export, sender) {
+                    return;
+                }
                 if let Some(active_report) = self.state.active_report()
                     && active_report.active_query_result().is_some()
                 {
@@ -2283,11 +2373,22 @@ impl AppModel {
     }
 
     /// Returns the application window hosting the shell.
+    ///
+    /// The active window is not always the shell: while a dialog is open, or when no window has
+    /// the keyboard focus, it is another window or none. The shell is then the application window
+    /// that is still there.
     fn shell_root_window(&self) -> gtk::ApplicationWindow {
-        relm4::main_application()
+        let application = relm4::main_application();
+        application
             .active_window()
             .and_downcast::<gtk::ApplicationWindow>()
-            .expect("the Akhsia shell should always have an active application window")
+            .or_else(|| {
+                application
+                    .windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<gtk::ApplicationWindow>().ok())
+            })
+            .expect("the Akhsia shell should always have an application window")
     }
 
     /// Opens the combined report editor on the requested tab.
@@ -3002,8 +3103,79 @@ impl AppModel {
     }
 
     /// Persists a report to the chosen Save As path and updates its in-memory path.
+    /// Tells the user before a print or export that some widgets cannot be drawn by this version
+    /// and will be missing from the output.
+    ///
+    /// Returns true when the question was shown, in which case the command continues from the
+    /// answer. Returns false when there is nothing to warn about or the user already agreed.
+    fn warn_about_undrawn_widgets(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) -> bool {
+        if self.undrawn_widgets_accepted.take().as_ref() == Some(&command) {
+            return false;
+        }
+        let Some(names) = self
+            .state
+            .active_report()
+            .and_then(|report| report.report.page_layout.as_ref())
+            .map(|layout| layout.unknown_widget_names())
+            .filter(|names| !names.is_empty())
+        else {
+            return false;
+        };
+        let accept_sender = sender.input_sender().clone();
+        AkhDiscardDialog::new(undrawn_widgets_message(&names))
+            .with_title("Some Widgets Cannot Be Drawn")
+            .with_description("They are kept in the report, but this version cannot draw them.")
+            .with_cancel_label("Cancel")
+            .with_discard_label("Continue")
+            .with_save_button_visible(false)
+            .with_esc_closable(true)
+            .on_discard(move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())))
+            .show_modal(&self.shell_root_window());
+        true
+    }
+
+    /// Asks the user before a report that holds widgets from a newer version is saved, because
+    /// saving writes them in this version's format and drops what it does not understand.
+    ///
+    /// Returns true when the question was shown, in which case the caller stops and the save
+    /// continues from the answer. Returns false when the save can go ahead.
+    fn confirm_newer_widget_save(
+        &mut self,
+        report_id: u64,
+        resume: NewerWidgetSaveResume,
+        sender: &ComponentSender<Self>,
+    ) -> bool {
+        let has_newer_widgets = self
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+            .and_then(|report| report.report.page_layout.as_ref())
+            .is_some_and(|layout| layout.has_widgets_from_newer_version());
+        if !has_newer_widgets || self.newer_widget_save_confirmed.contains(&report_id) {
+            return false;
+        }
+        if self.newer_widget_save_prompt_open {
+            // The question is already on screen; a second Save does not ask it again.
+            return true;
+        }
+        self.newer_widget_save_prompt_open = true;
+        let (confirm_sender, decline_sender) = (sender.input_sender().clone(), sender.input_sender().clone());
+        let parent = self.shell_root_window();
+        crate::ui::version_mismatch_dialog::build_version_mismatch_dialog(
+            Some(parent.upcast_ref()),
+            move || confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed { report_id, resume: resume.clone() }),
+            move || decline_sender.emit(AppInput::NewerWidgetSaveDeclined),
+        )
+        .present();
+        true
+    }
+
     fn save_report_as(&mut self, report_id: u64, path: PathBuf, sender: &ComponentSender<Self>) {
         let path = normalize_report_path(&path);
+        if self.confirm_newer_widget_save(report_id, NewerWidgetSaveResume::SaveAs(path.clone()), sender) {
+            return;
+        }
         let report_title = self
             .state
             .loaded_reports
@@ -3205,6 +3377,14 @@ impl AppModel {
 
             if !report.dirty {
                 continue;
+            }
+
+            if self.confirm_newer_widget_save(report_id, NewerWidgetSaveResume::SaveFlow, sender) {
+                // Ask first; the report stays at the front of the flow until the user answers.
+                if let Some(flow) = self.pending_save_flow.as_mut() {
+                    flow.remaining_report_ids.insert(0, report_id);
+                }
+                return;
             }
 
             if let Some(existing_path) = report.file_path().map(|path| path.to_path_buf()) {
@@ -4409,6 +4589,10 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.selected_schema = saved_definition.selected_schema.clone();
     report.report.queries = saved_definition.queries.clone();
     report.report.page_layout = saved_definition.page_layout.clone();
+    // What was saved is in this version's format now, so there is nothing left to warn about.
+    if let Some(layout) = report.report.page_layout.as_mut() {
+        layout.clear_load_warnings();
+    }
     report.report.assets = saved_definition.assets.clone();
     report.report.attachments = saved_definition.attachments.clone();
     report.report.sync_legacy_query_fields_from_first_query();

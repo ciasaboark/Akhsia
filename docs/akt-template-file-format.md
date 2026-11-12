@@ -7,7 +7,9 @@ whatever the file is called.
 
 ## Payload
 
-The payload is JSON, version 1 (`format_version`), with `"kind": "template"` as a second check.
+The payload is JSON, version 2 (`format_version`), with `"kind": "template"` as a second check.
+Version 2 saves widgets as a `type` plus a versioned `config`, as reports do from format 8 (see
+`report-file-format.md`); a version 1 template still loads, with its widgets reset to their defaults.
 
 | Field | Meaning |
 |---|---|

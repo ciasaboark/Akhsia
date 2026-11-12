@@ -92,6 +92,7 @@ pub(crate) fn build_page_layout_widget(
         }
         None => Vec::new(),
     }));
+    register_page_sets(report_id, &page_sets);
     let initial_page_set_id = page_layout.and_then(|layout| layout.last_page_set_id.clone());
     let factory = Rc::new(PageSetFactoryContext {
         query_names: if query_names.is_empty() {
@@ -129,6 +130,33 @@ enum RememberedScreen {
     Viewer,
     PageSetList,
     Editor { page_id: String },
+}
+
+thread_local! {
+    /// The page sets each report's page-layout view holds, so a save can clear their warnings.
+    static REPORT_PAGE_SETS: RefCell<std::collections::HashMap<u64, std::rc::Weak<RefCell<Vec<layout_adapter::PageSetSummary>>>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Remembers the page sets of a report's page-layout view.
+fn register_page_sets(report_id: u64, page_sets: &Rc<RefCell<Vec<layout_adapter::PageSetSummary>>>) {
+    REPORT_PAGE_SETS.with(|registry| {
+        registry.borrow_mut().insert(report_id, Rc::downgrade(page_sets));
+    });
+}
+
+/// Clears the warnings about how the widgets of every page set of a report were loaded: the
+/// upgrade notes, and that they came from a newer version. Called when the report has been saved,
+/// after which the widgets are in this version's format. A page set that is not open in the
+/// editor holds its own widgets, so clearing the open editor's alone would leave the rest.
+pub(crate) fn clear_page_set_load_warnings(report_id: u64) {
+    let page_sets = REPORT_PAGE_SETS.with(|registry| registry.borrow().get(&report_id).and_then(std::rc::Weak::upgrade));
+    let Some(page_sets) = page_sets else { return };
+    for page_set in page_sets.borrow_mut().iter_mut() {
+        for object in &mut page_set.objects {
+            object.load_info = crate::state::WidgetLoadInfoV1::default();
+        }
+    }
 }
 
 thread_local! {
@@ -188,7 +216,8 @@ struct PageLayoutHost {
 impl PageLayoutHost {
     /// Saves the current page sets into the report.
     fn persist(&self) {
-        self.input_sender.emit(WorkspaceInput::PageLayoutChanged {
+        // Creating a page set is a change made from the page set list, not in the editor.
+        self.input_sender.emit(WorkspaceInput::PageSetsEdited {
             report_id: self.report_id,
             page_layout: editor::page_sets::page_layout_from_page_sets(&self.page_sets.borrow()),
         });
@@ -452,5 +481,63 @@ fn show_page_set_editor_screen(host: &Rc<PageLayoutHost>, index: usize) {
 fn clear_box_children(container: &relm4::gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{
+        LengthV1, PageDefinitionV1, PageObjectKindV1, PageObjectV1, RectV1, ReportAssetsV1, ReportAttachmentsV1,
+        WatermarkObjectV1,
+    };
+
+    fn flagged_page_set(id: &str) -> layout_adapter::PageSetSummary {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(id.to_string(), id.to_string())];
+        let mut object = PageObjectV1::new(
+            format!("w-{id}"),
+            id.to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(10.0), LengthV1::points(10.0)),
+            PageObjectKindV1::Watermark(WatermarkObjectV1::new()),
+        );
+        object.load_info.newer_version = Some(9);
+        object.load_info.notes.push("changed".to_string());
+        layout.objects = vec![object];
+        let runtime = PageLayoutQueryRuntime::from_query_results(&[], &[]);
+        layout_adapter::page_sets_from_layout(
+            &layout,
+            &[],
+            &[],
+            &runtime,
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+            None,
+        )
+        .remove(0)
+    }
+
+    /// A save clears the warnings of every page set, not only the one open in the editor.
+    #[test]
+    fn saving_clears_the_load_warnings_of_every_page_set_of_the_report() {
+        let page_sets = Rc::new(RefCell::new(vec![flagged_page_set("one"), flagged_page_set("two")]));
+        let other = Rc::new(RefCell::new(vec![flagged_page_set("elsewhere")]));
+        register_page_sets(7001, &page_sets);
+        register_page_sets(7002, &other);
+        assert!(page_sets.borrow().iter().all(|set| set.objects[0].load_info.is_from_newer_version()));
+
+        clear_page_set_load_warnings(7001);
+
+        assert!(page_sets.borrow().iter().all(|set| !set.objects[0].load_info.has_warnings()));
+        assert!(other.borrow()[0].objects[0].load_info.has_warnings(), "another report is not touched");
+    }
+
+    #[test]
+    fn clearing_for_a_report_with_no_page_layout_view_does_nothing() {
+        clear_page_set_load_warnings(7999);
+        let dropped = Rc::new(RefCell::new(vec![flagged_page_set("gone")]));
+        register_page_sets(7003, &dropped);
+        drop(dropped);
+        clear_page_set_load_warnings(7003);
     }
 }

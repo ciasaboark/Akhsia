@@ -13,12 +13,19 @@ use crate::state::{
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 7;
+/// Version 8 has the same file structure as version 7. What changed is how a page widget is saved:
+/// the fields every widget has, its `type`, and a `config` that the widget owns and versions.
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 8;
 
 /// Cleans up unreferenced attachments from the report.
 pub(crate) fn cleanup_unreferenced_attachments(report: &ReportDefinition) -> ReportAttachmentsV1 {
     let mut referenced_hashes = Vec::new();
     if let Some(layout) = &report.page_layout {
+        // A widget this build does not know may use embedded files, and there is no way to tell
+        // which, so none are removed while there is one.
+        if layout.objects.iter().any(|object| object.kind.is_unknown()) {
+            return report.attachments.clone();
+        }
         for object in &layout.objects {
             if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
                 if let ImageSourceV1::Embedded { attachment_hash } = &image_frame.source {
@@ -228,7 +235,9 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         4 => import_report_v4(raw_value),
         5 => import_report_v5(raw_value),
         6 => import_report_v6(raw_value),
-        7 => import_report_v7(raw_value),
+        // Version 7 widgets keep their settings among the fields every widget has. Those are not
+        // read, so a version 7 widget keeps its place and starts from its default settings.
+        7 | 8 => import_report_v7(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
@@ -1752,20 +1761,27 @@ mod tests {
                 matches!(
                     &object.kind,
                     PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_id == "sales"
+                        if query_table.query_id.is_empty() && query_table.table.columns.is_empty()
                 )
             }),
-            "The fixture keeps the stored query value as it was written."
+            "The fixture's widgets keep their kind, but their settings, saved beside the fields every \
+             widget has, are not read, so the table starts empty."
         );
         assert!(
             page_layout.objects.iter().any(|object| {
                 matches!(
                     &object.kind,
-                    PageObjectKindV1::TextFrame(text_frame)
-                        if text_frame.runs.contains(&TextRunV1::ReportTitle)
+                    PageObjectKindV1::TextFrame(text_frame) if text_frame.runs.is_empty()
                 )
             }),
-            "The fixture should include a generated report title text frame."
+            "The fixture's text frame keeps its kind and starts with no text."
+        );
+        assert!(
+            page_layout
+                .objects
+                .iter()
+                .all(|object| !object.load_info.has_warnings()),
+            "The older format's widgets reset without a note."
         );
     }
 
@@ -2028,8 +2044,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(
-            json["format_version"], 7,
-            "Saving should write the new v7 report format."
+            json["format_version"], 8,
+            "Saving should write the newest report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -2183,7 +2199,7 @@ mod tests {
         let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(json["format_version"], 7);
+        assert_eq!(json["format_version"], 8);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(
@@ -2691,5 +2707,269 @@ mod tests {
             1,
             "Only the embedded attachment should remain"
         );
+    }
+
+    // --- Widgets saved as a type plus a versioned config ---
+
+    /// A saved file's page objects, wherever the layout keeps them.
+    fn objects_of(value: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.get("objects").is_some_and(serde_json::Value::is_array) {
+                    return map.get_mut("objects").and_then(serde_json::Value::as_array_mut);
+                }
+                map.values_mut().find_map(objects_of)
+            }
+            serde_json::Value::Array(items) => items.iter_mut().find_map(objects_of),
+            _ => None,
+        }
+    }
+
+    fn temp_akh(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("akhsia-{name}-{}-{}.akh", std::process::id(), std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the epoch")
+            .as_nanos()))
+    }
+
+    fn page_report(objects: Vec<PageObjectV1>) -> ReportDefinition {
+        let mut layout = PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default_letter_portrait(),
+            page_definitions: vec![PageDefinitionV1::new_default(String::from("page-1"), String::from("Page"))],
+            objects: Vec::new(),
+            last_page_set_id: None,
+        };
+        layout.objects = objects;
+        ReportDefinition {
+            title: String::from("Widgets"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("q"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(layout),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        }
+    }
+
+    fn rect(x: f64) -> RectV1 {
+        RectV1::new(LengthV1::points(x), LengthV1::points(10.0), LengthV1::points(100.0), LengthV1::points(20.0))
+    }
+
+    /// Saves a report with one widget, then writes the file back with `edit` applied to its JSON.
+    fn file_with_edited_objects(
+        name: &str,
+        format_version: u64,
+        edit: impl FnOnce(&mut Vec<serde_json::Value>),
+    ) -> std::path::PathBuf {
+        let path = temp_akh(name);
+        let report = page_report(vec![PageObjectV1::new(
+            String::from("w1"),
+            String::from("page-1"),
+            rect(5.0),
+            PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()),
+        )]);
+        save_report(&path, &report, None).expect("the report is saved");
+        let mut json = saved_report_json_value(&path);
+        json["format_version"] = serde_json::json!(format_version);
+        edit(objects_of(&mut json).expect("the file has page objects"));
+        crate::akh_wrapper::write_v1_akh(
+            &path,
+            &serde_json::to_vec(&json).unwrap(),
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+        )
+        .expect("the edited file is written");
+        path
+    }
+
+    #[test]
+    fn a_saved_widget_has_a_type_and_a_versioned_config_and_reads_back_equal() {
+        let path = temp_akh("widget-round-trip");
+        let report = page_report(vec![
+            PageObjectV1::new(
+                String::from("a"),
+                String::from("page-1"),
+                rect(5.0),
+                PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()),
+            ),
+            PageObjectV1::new(
+                String::from("b"),
+                String::from("page-1"),
+                rect(50.0),
+                PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::from("Hello"))),
+            ),
+        ]);
+        save_report(&path, &report, None).expect("saved");
+        let mut json = saved_report_json_value(&path);
+        assert_eq!(json["format_version"], 8);
+        let objects = objects_of(&mut json).expect("objects");
+        assert_eq!(objects[0]["type"], "watermark");
+        assert_eq!(objects[0]["config"]["version"], 1);
+        assert!(objects[0].get("kind").is_none() && objects[0].get("preset").is_none());
+        let reloaded = super::import_report(&path).expect("reloads");
+        let _ = fs::remove_file(&path);
+        assert_eq!(reloaded.page_layout.unwrap().objects, report.page_layout.unwrap().objects);
+    }
+
+    #[test]
+    fn a_version_7_widget_keeps_its_place_and_starts_from_default_settings() {
+        let path = file_with_edited_objects("v7-widgets", 7, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![
+                serde_json::json!({ "id": "a", "page_id": "page-1", "frame": frame, "z_index": 3,
+                    "kind": "watermark", "preset": "draft", "repeat": true }),
+                serde_json::json!({ "id": "b", "page_id": "page-1", "frame": frame, "locked": true,
+                    "kind": "text_frame", "runs": [{ "kind": "literal", "value": "old text" }] }),
+            ];
+        });
+        let imported = super::import_report(&path).expect("a version 7 file still opens");
+        let _ = fs::remove_file(&path);
+        let objects = imported.page_layout.expect("a page layout").objects;
+        assert_eq!(objects.len(), 2);
+        assert_eq!((objects[0].id.as_str(), objects[0].z_index), ("a", 3));
+        assert_eq!(objects[0].kind, PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()));
+        assert!(objects[1].locked, "the host's own fields are kept");
+        let PageObjectKindV1::TextFrame(text) = &objects[1].kind else { panic!("a text frame") };
+        assert!(text.runs.is_empty(), "the old settings are not read");
+        assert!(objects.iter().all(|object| !object.load_info.has_warnings()), "the reset is silent");
+    }
+
+    #[test]
+    fn saving_a_version_7_report_never_writes_its_old_settings_back() {
+        let path = file_with_edited_objects("v7-resave", 7, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({
+                "id": "b", "page_id": "page-1", "frame": frame, "kind": "text_frame",
+                "runs": [{ "kind": "literal", "value": "old text to forget" }], "mystery": 1,
+            })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(json["format_version"], 8);
+        let text = json.to_string();
+        assert!(!text.contains("old text to forget") && !text.contains("mystery"), "{text}");
+        let object = &objects_of(&mut json).unwrap()[0];
+        let mut keys: Vec<&str> = object.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["config", "frame", "id", "page_id", "type"]);
+        assert_eq!(object["type"], "text_frame");
+    }
+
+    #[test]
+    fn a_widget_from_a_newer_version_is_flagged_and_saved_in_this_versions_format() {
+        let path = file_with_edited_objects("newer-widget", 8, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({
+                "id": "a", "page_id": "page-1", "frame": frame, "type": "watermark",
+                "config": { "version": 7, "preset": "draft", "repeat": true, "added_later": { "x": 1 } },
+            })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        let layout = imported.page_layout.clone().expect("layout");
+        assert!(layout.has_widgets_from_newer_version());
+        assert_eq!(layout.objects[0].load_info.newer_version, Some(7));
+        let PageObjectKindV1::Watermark(watermark) = &layout.objects[0].kind else { panic!("a watermark") };
+        assert!(watermark.repeat, "the settings this version understands are kept");
+
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        let config = &objects_of(&mut json).unwrap()[0]["config"];
+        assert_eq!(config["version"], 1, "written in the version this build understands");
+        assert!(config.get("added_later").is_none(), "what it does not understand is dropped");
+        assert_eq!(config["repeat"], true);
+    }
+
+    #[test]
+    fn a_widget_of_an_unknown_type_survives_open_and_save_unchanged() {
+        let widget = serde_json::json!({
+            "id": "chart-1", "page_id": "page-1", "z_index": 2,
+            "frame": {
+                "origin": "top_left",
+                "x": { "value": 1.0, "unit": "pt" }, "y": { "value": 2.0, "unit": "pt" },
+                "width": { "value": 300.0, "unit": "pt" }, "height": { "value": 200.0, "unit": "pt" }
+            },
+            "type": "bar_chart",
+            "config": { "version": 4, "series": [{ "field": "amount", "color": "#336699" }], "stacked": true },
+        });
+        let original = widget.clone();
+        let path = file_with_edited_objects("unknown-widget", 8, move |objects| objects.push(widget));
+        let imported = super::import_report(&path).expect("a file with an unknown widget opens");
+        let layout = imported.page_layout.clone().expect("layout");
+        assert_eq!(layout.objects.len(), 2, "the known widget is still there");
+        assert!(layout.objects.iter().any(|object| object.kind.is_unknown()));
+        assert!(!layout.has_widgets_from_newer_version(), "nothing is lost by saving an unknown widget");
+
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        let saved = objects_of(&mut json).unwrap().iter().find(|object| object["id"] == "chart-1").cloned();
+        assert_eq!(saved, Some(original));
+    }
+
+    #[test]
+    fn embedded_files_are_not_removed_while_an_unknown_widget_could_use_them() {
+        let mut report = page_report(vec![PageObjectV1::new(
+            String::from("chart"),
+            String::from("page-1"),
+            rect(0.0),
+            PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                type_name: String::from("picture_chart"),
+                config: Some(serde_json::json!({ "version": 1, "image": "abc" })),
+            }),
+        )]);
+        report.attachments.attachments.insert(
+            String::from("abc"),
+            crate::state::ReportAttachmentV1 {
+                source_hash: String::from("abc"),
+                kind: crate::state::ReportAttachmentKindV1::Image,
+                mime_type: String::from("image/png"),
+                width: Some(1),
+                height: Some(1),
+                data_base64: String::from("AAAA"),
+                original_filename: None,
+            },
+        );
+        assert_eq!(cleanup_unreferenced_attachments(&report).attachments.len(), 1);
+        // With only known widgets, an unused file is still dropped.
+        report.page_layout.as_mut().unwrap().objects.clear();
+        assert!(cleanup_unreferenced_attachments(&report).attachments.is_empty());
+    }
+
+    #[test]
+    fn a_report_with_a_widget_that_has_no_type_still_opens() {
+        let path = file_with_edited_objects("no-type", 8, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({ "id": "x", "page_id": "page-1", "frame": frame })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        let _ = fs::remove_file(&path);
+        assert!(imported.page_layout.unwrap().objects[0].kind.is_unknown());
+    }
+
+    #[test]
+    fn version_9_files_are_still_refused_as_a_whole() {
+        let path = file_with_edited_objects("format-9", 9, |_| {});
+        let error = super::import_report(&path).expect_err("a newer file format is not read at all");
+        let _ = fs::remove_file(&path);
+        assert!(error.contains("not supported"), "{error}");
     }
 }
