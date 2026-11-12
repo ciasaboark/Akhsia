@@ -1371,6 +1371,45 @@ page_set_name: String::new(),
         let result = page_render_target_label(&plan, &target);
         assert!(result.is_err());
     }
+
+    /// A widget this build does not know is not part of what is drawn, printed or exported, and
+    /// does not stop the widgets around it from being drawn.
+    #[test]
+    fn unknown_widgets_are_left_out_of_the_render_plan() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string())];
+        let bounds = || RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(50.0), LengthV1::points(20.0));
+        layout.objects = vec![
+            PageObjectV1::new(
+                "known".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("Hello".to_string())),
+            ),
+            PageObjectV1::new(
+                "chart".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                    type_name: "bar_chart".to_string(),
+                    config: Some(serde_json::json!({ "version": 2 })),
+                }),
+            ),
+        ];
+        let plan = derive_page_render_plan(
+            "Report",
+            &[],
+            &layout,
+            &ReportAssetsV1::default(),
+            &crate::state::ReportAttachmentsV1::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+        let widgets = &render_plan_pages(&plan)[0].widgets;
+        assert_eq!(widgets.len(), 1);
+        assert_eq!(widgets[0].object_id, "known");
+    }
 }
 
 #[cfg(test)]

@@ -980,4 +980,29 @@ mod tests {
         assert!(!TextFrameObjectV1::literal("Title".to_string()).is_report_title());
         assert_eq!(super::text_frame_label(&frame), "Report Title");
     }
+
+    /// An unknown widget is listed by its type so the user can find it, select it and delete it.
+    #[test]
+    fn unknown_widgets_have_a_label_and_an_icon_in_the_tree() {
+        let unknown = |name: &str| {
+            widget(
+                "u",
+                0,
+                PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                    type_name: name.to_string(),
+                    config: None,
+                }),
+            )
+        };
+        assert_eq!(super::widget_tree_label(&unknown("bar_chart")), "Unknown Widget <bar_chart>");
+        assert_eq!(super::widget_tree_label(&unknown("")), "Unknown Widget");
+        assert_eq!(
+            super::widget_tree_label(&unknown("a_very_long_widget_type_name_indeed")).chars().count() < 45,
+            true,
+            "long type names are shortened"
+        );
+        assert_eq!(super::widget_icon_name(&unknown("x")), "dialog-question-symbolic");
+        let nodes = super::build_widget_tree_nodes(&[unknown("x")], &[], &HashMap::new(), &BTreeSet::new());
+        assert_eq!(nodes.len(), 1, "it is an ordinary row");
+    }
 }

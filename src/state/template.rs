@@ -339,7 +339,11 @@ pub(crate) fn build_template(
             PageObjectKindV1::CurrentDate(_) | PageObjectKindV1::Watermark(_) | PageObjectKindV1::Line(_) => {}
             // A widget this build does not understand cannot be checked or stripped, so it is left
             // out of the template; the validation below refuses any that remain.
-            PageObjectKindV1::Unknown(_) => continue,
+            PageObjectKindV1::Unknown(unknown) => {
+                let name = if unknown.type_name.is_empty() { "Unknown widget" } else { unknown.type_name.as_str() };
+                summary.changes.push(TemplateChange::new(name, "Removed (not supported by this version)"));
+                continue;
+            }
         }
         objects.push(object);
     }
@@ -850,5 +854,75 @@ mod tests {
         let report = r#"{"format_version": 7, "report": {"title": "Sales"}}"#;
         assert!(template_from_json(report).is_err());
         assert!(template_from_json("not json").is_err());
+    }
+
+    #[test]
+    fn a_widget_this_build_does_not_know_is_left_out_of_a_template_and_listed_as_removed() {
+        let mut layout = sample_layout();
+        layout.objects.push(object(
+            "chart",
+            "set-a",
+            PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                type_name: "bar_chart".to_string(),
+                config: Some(serde_json::json!({ "version": 1, "query": "secret" })),
+            }),
+        ));
+        let (file, summary) = build(&layout, &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        assert!(file.page_layout.objects.iter().all(|object| !object.kind.is_unknown()));
+        assert!(!template_to_json(&file).unwrap().contains("secret"));
+        assert!(summary
+            .changes
+            .iter()
+            .any(|change| change.object == "bar_chart" && change.change.starts_with("Removed")));
+    }
+
+    #[test]
+    fn a_template_that_holds_an_unknown_widget_is_refused_on_load() {
+        let (mut file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        file.page_layout.objects.push(object(
+            "chart",
+            "set-a",
+            PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 { type_name: "bar_chart".to_string(), config: None }),
+        ));
+        assert!(validate_template(&file).unwrap_err().contains("does not understand"));
+    }
+
+    #[test]
+    fn widgets_in_a_template_are_saved_as_a_type_and_a_config() {
+        let (file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        let json: serde_json::Value = serde_json::from_str(&template_to_json(&file).unwrap()).unwrap();
+        assert_eq!(json["format_version"], 2);
+        let objects = json["page_layout"]["objects"].as_array().unwrap();
+        assert!(objects.iter().all(|o| o["type"].is_string() && o["config"]["version"] == 1 && o.get("kind").is_none()));
+        let again = template_from_json(&template_to_json(&file).unwrap()).unwrap();
+        assert_eq!(again.page_layout.objects, file.page_layout.objects);
+    }
+
+    #[test]
+    fn a_first_format_template_still_loads_with_its_widgets_reset() {
+        let (file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        let mut json: serde_json::Value = serde_json::from_str(&template_to_json(&file).unwrap()).unwrap();
+        json["format_version"] = serde_json::json!(1);
+        for object in json["page_layout"]["objects"].as_array_mut().unwrap() {
+            let kind = object["type"].clone();
+            let map = object.as_object_mut().unwrap();
+            map.remove("type");
+            map.remove("config");
+            map.insert("kind".to_string(), kind);
+            map.insert("table".to_string(), serde_json::json!({ "columns": ["legacy_column_name"] }));
+        }
+        let loaded = template_from_json(&json.to_string()).expect("a version 1 template loads");
+        assert_eq!(loaded.page_layout.objects.len(), 2);
+        assert!(loaded.page_layout.objects.iter().all(|o| o.load_info.has_warnings()));
+        assert!(!template_to_json(&loaded).unwrap().contains("legacy_column_name"));
+    }
+
+    #[test]
+    fn a_template_from_a_newer_format_is_refused_with_a_message() {
+        let (file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        let mut json: serde_json::Value = serde_json::from_str(&template_to_json(&file).unwrap()).unwrap();
+        json["format_version"] = serde_json::json!(TEMPLATE_FORMAT_VERSION + 1);
+        let error = template_from_json(&json.to_string()).unwrap_err();
+        assert!(error.contains("newer version"), "{error}");
     }
 }

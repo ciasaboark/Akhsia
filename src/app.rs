@@ -282,6 +282,22 @@ pub(crate) struct AppModel {
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
+    /// Reports whose user agreed to save widgets from a newer version in this version's format.
+    newer_widget_save_confirmed: HashSet<u64>,
+}
+
+/// The warning shown before a report with widgets from a newer version is saved.
+const NEWER_WIDGET_SAVE_WARNING: &str = "Warning, this report was created in a newer version of the application. Saving this file will revert it to the older version. Some data might be lost.";
+
+/// What continues once the user has agreed to save a report that holds widgets from a newer version.
+#[derive(Clone, Debug)]
+pub(crate) enum NewerWidgetSaveResume {
+    /// A save to the report's own file.
+    Save,
+    /// A save to the path chosen in Save As.
+    SaveAs(PathBuf),
+    /// The saves that come before closing a report or the application.
+    SaveFlow,
 }
 
 /// Describes the application-level messages received from child components.
@@ -297,6 +313,11 @@ pub(crate) enum AppInput {
     ReviewImportedReport(PendingImport),
     /// Saves the supplied report to the path chosen from a Save As dialog.
     SaveReportAs { report_id: u64, path: PathBuf },
+    /// The user agreed to save a report that holds widgets from a newer version, and the save
+    /// that was waiting for the answer continues.
+    NewerWidgetSaveConfirmed { report_id: u64, resume: NewerWidgetSaveResume },
+    /// The user declined to save a report that holds widgets from a newer version.
+    NewerWidgetSaveDeclined,
     /// Exports the active report after export options and destination are known.
     ExportReport {
         path: PathBuf,
@@ -1455,6 +1476,7 @@ impl SimpleComponent for AppModel {
             pending_execution_batches: HashMap::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
+            newer_widget_save_confirmed: HashSet::new(),
         };
         let widgets = view_output!();
         model.sync_accelerators();
@@ -1672,8 +1694,16 @@ impl SimpleComponent for AppModel {
             } => {
                 self.apply_manual_connection_result(connection_name, result);
             }
-            AppInput::SaveReportAsCanceled => {
+            AppInput::SaveReportAsCanceled | AppInput::NewerWidgetSaveDeclined => {
                 self.pending_save_flow = None;
+            }
+            AppInput::NewerWidgetSaveConfirmed { report_id, resume } => {
+                self.newer_widget_save_confirmed.insert(report_id);
+                match resume {
+                    NewerWidgetSaveResume::Save => self.handle_command(ShellCommand::Save, &sender),
+                    NewerWidgetSaveResume::SaveAs(path) => self.save_report_as(report_id, path, &sender),
+                    NewerWidgetSaveResume::SaveFlow => self.advance_pending_save_flow_with_sender(&sender),
+                }
             }
             AppInput::ClearReportSelection => {
                 if self.state.has_report_selection() {
@@ -2119,6 +2149,13 @@ impl AppModel {
                     return;
                 }
 
+                let active_report_id = active_report.id;
+                if self.confirm_newer_widget_save(active_report_id, NewerWidgetSaveResume::Save, sender) {
+                    return;
+                }
+                let Some(active_report) = self.state.active_report() else {
+                    return;
+                };
                 let active_report_snapshot = active_report.file_path().map(|path| {
                     let report_definition = report_definition_for_save(active_report);
                     let preview = active_report
@@ -3002,8 +3039,45 @@ impl AppModel {
     }
 
     /// Persists a report to the chosen Save As path and updates its in-memory path.
+    /// Asks the user before a report that holds widgets from a newer version is saved, because
+    /// saving writes them in this version's format and drops what it does not understand.
+    ///
+    /// Returns true when the question was shown, in which case the caller stops and the save
+    /// continues from the answer. Returns false when the save can go ahead.
+    fn confirm_newer_widget_save(
+        &mut self,
+        report_id: u64,
+        resume: NewerWidgetSaveResume,
+        sender: &ComponentSender<Self>,
+    ) -> bool {
+        let has_newer_widgets = self
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+            .and_then(|report| report.report.page_layout.as_ref())
+            .is_some_and(|layout| layout.has_widgets_from_newer_version());
+        if !has_newer_widgets || self.newer_widget_save_confirmed.contains(&report_id) {
+            return false;
+        }
+        let (confirm_sender, decline_sender) = (sender.input_sender().clone(), sender.input_sender().clone());
+        AkhDiscardDialog::new(NEWER_WIDGET_SAVE_WARNING)
+            .with_title("Save in an Older Format?")
+            .with_cancel_label("Cancel")
+            .with_discard_label("Save Anyway")
+            .with_save_button_visible(false)
+            .with_esc_closable(true)
+            .on_cancel(move || decline_sender.emit(AppInput::NewerWidgetSaveDeclined))
+            .on_discard(move || confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed { report_id, resume: resume.clone() }))
+            .show_modal(&self.shell_root_window());
+        true
+    }
+
     fn save_report_as(&mut self, report_id: u64, path: PathBuf, sender: &ComponentSender<Self>) {
         let path = normalize_report_path(&path);
+        if self.confirm_newer_widget_save(report_id, NewerWidgetSaveResume::SaveAs(path.clone()), sender) {
+            return;
+        }
         let report_title = self
             .state
             .loaded_reports
@@ -3205,6 +3279,14 @@ impl AppModel {
 
             if !report.dirty {
                 continue;
+            }
+
+            if self.confirm_newer_widget_save(report_id, NewerWidgetSaveResume::SaveFlow, sender) {
+                // Ask first; the report stays at the front of the flow until the user answers.
+                if let Some(flow) = self.pending_save_flow.as_mut() {
+                    flow.remaining_report_ids.insert(0, report_id);
+                }
+                return;
             }
 
             if let Some(existing_path) = report.file_path().map(|path| path.to_path_buf()) {
@@ -4409,6 +4491,10 @@ fn apply_saved_runtime_fields(report: &mut OpenReportState, saved_definition: &R
     report.report.selected_schema = saved_definition.selected_schema.clone();
     report.report.queries = saved_definition.queries.clone();
     report.report.page_layout = saved_definition.page_layout.clone();
+    // What was saved is in this version's format now, so the widgets are no longer from a newer one.
+    if let Some(layout) = report.report.page_layout.as_mut() {
+        layout.clear_newer_version_flags();
+    }
     report.report.assets = saved_definition.assets.clone();
     report.report.attachments = saved_definition.attachments.clone();
     report.report.sync_legacy_query_fields_from_first_query();

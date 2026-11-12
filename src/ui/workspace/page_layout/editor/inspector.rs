@@ -219,7 +219,7 @@ fn build_unknown_widget_inspector(host: &gtk::Box, type_name: &str) {
     } else {
         format!(
             "This report was written with a newer version of the application that has a \u{201c}{type_name}\u{201d} widget. \
-             This version cannot draw or edit it. It is kept as it is while the report is open."
+             This version cannot draw or edit it."
         )
     };
     let text = gtk::Label::new(Some(&detail));
@@ -227,7 +227,7 @@ fn build_unknown_widget_inspector(host: &gtk::Box, type_name: &str) {
     text.set_xalign(0.0);
     text.add_css_class("dim-label");
     content.append(&text);
-    let saving = gtk::Label::new(Some("Saving this report with this version removes the widget."));
+    let saving = gtk::Label::new(Some("It is kept as it is when the report is saved, but it will not appear when the report is printed or exported."));
     saving.set_wrap(true);
     saving.set_xalign(0.0);
     content.append(&saving);

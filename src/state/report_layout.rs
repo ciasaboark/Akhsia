@@ -142,6 +142,22 @@ pub(crate) struct PageLayoutV1 {
     pub(crate) last_page_set_id: Option<String>,
 }
 
+impl PageLayoutV1 {
+    /// Whether any widget was read from a config saved by a newer version of the application, so
+    /// that saving it would drop what this version does not understand.
+    pub(crate) fn has_widgets_from_newer_version(&self) -> bool {
+        self.objects.iter().any(|object| object.load_info.is_from_newer_version())
+    }
+
+    /// Forgets that widgets came from a newer version. Called once they have been saved in the
+    /// version this build writes, after which they are ordinary widgets.
+    pub(crate) fn clear_newer_version_flags(&mut self) {
+        for object in &mut self.objects {
+            object.load_info.newer_version = None;
+        }
+    }
+}
+
 impl Default for PageLayoutV1 {
     fn default() -> Self {
         Self {
@@ -3479,5 +3495,33 @@ mod image_render_tests {
         let old: ImageFrameObjectV1 = serde_json::from_value(plain).expect("old frames should load");
         assert_eq!(old.render.method, ImageRenderMethodV1::Normal);
         assert_eq!(old.render.dpi, DEFAULT_IMAGE_RENDER_DPI);
+    }
+
+    /// Widgets from a newer version are found on the layout, and forgotten once saved.
+    #[test]
+    fn a_layout_knows_whether_it_holds_widgets_from_a_newer_version() {
+        let object = |id: &str, kind: PageObjectKindV1| {
+            PageObjectV1::new(
+                id.to_string(),
+                "p".to_string(),
+                RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(1.0), LengthV1::points(1.0)),
+                kind,
+            )
+        };
+        let mut layout = PageLayoutV1::default();
+        assert!(!layout.has_widgets_from_newer_version());
+        layout.objects.push(object("a", PageObjectKindV1::Watermark(WatermarkObjectV1::new())));
+        layout.objects.push(object(
+            "b",
+            PageObjectKindV1::Unknown(UnknownWidgetV1 { type_name: "x".to_string(), config: None }),
+        ));
+        assert!(!layout.has_widgets_from_newer_version(), "unknown widgets are saved unchanged, so nothing is lost");
+        layout.objects[0].load_info.notes.push("upgraded".to_string());
+        assert!(!layout.has_widgets_from_newer_version(), "upgrade notes are not a loss");
+        layout.objects[0].load_info.newer_version = Some(3);
+        assert!(layout.has_widgets_from_newer_version());
+        layout.clear_newer_version_flags();
+        assert!(!layout.has_widgets_from_newer_version());
+        assert_eq!(layout.objects[0].load_info.notes, ["upgraded"], "the notes stay until the report is reopened");
     }
 }
