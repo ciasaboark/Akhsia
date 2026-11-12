@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
+use crate::state::template::AktFileV1;
+
 use crate::state::{
     InsetsV1, LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
     PageUnitSystemV1, PaperSizeV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1,
@@ -168,6 +170,80 @@ pub(crate) fn build_new_page_set(
     page_set
 }
 
+/// A name for a new page set: `base` when no page set has it, otherwise `base` with the lowest
+/// number from 2 up that makes it unique ("Sales", "Sales 2", "Sales 3"). Names are compared
+/// without regard to case.
+pub(crate) fn unique_page_set_name(base: &str, existing: &[PageSetSummary]) -> String {
+    let base = base.trim();
+    let taken = |name: &str| existing.iter().any(|page_set| page_set.name.trim().eq_ignore_ascii_case(name));
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|number| format!("{base} {number}"))
+        .find(|candidate| !taken(candidate))
+        .expect("an unused number exists")
+}
+
+/// Builds a new page set from a user's template.
+///
+/// The page set takes the template's page setup and widgets, with fresh ids so they cannot clash
+/// with those of other page sets. Database names are linked to the page set's query; query tables
+/// are left unbound for the caller to link, as it does for the built-in templates. The template's
+/// images are added to the page set's attachments.
+pub(crate) fn build_page_set_from_template(
+    request: NewPageSetRequestV1<'_>,
+    template: &AktFileV1,
+    existing: &[PageSetSummary],
+) -> PageSetSummary {
+    let query_uuid = request.query_uuid;
+    let mut page_set = build_new_page_set(NewPageSetRequestV1 { with_template_content: false, ..request }, existing);
+    let layout = &template.page_layout;
+    let Some(definition) = layout.page_definitions.first() else {
+        return page_set;
+    };
+
+    page_set.setup = definition.setup.clone().unwrap_or_else(|| layout.page_setup.clone());
+    let mut page = definition.clone();
+    page.id = page_set.page_id.clone();
+    page.name = page_set.name.clone();
+    page.query_id = None;
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page);
+    page.width = page_width;
+    page.height = page_height;
+    page_set.page = page;
+
+    page_set.objects = layout
+        .objects
+        .iter()
+        .filter(|object| object.page_id == definition.id)
+        .map(|object| {
+            let mut object = object.clone();
+            object.id = format!("{}-{}", object.id, page_set.page_id);
+            object.page_id = page_set.page_id.clone();
+            if let PageObjectKindV1::TextFrame(frame) = &mut object.kind {
+                for run in &mut frame.runs {
+                    if let TextRunV1::DatabaseName { query_id, .. } = run {
+                        if !query_uuid.is_nil() {
+                            *query_id = query_uuid.to_string();
+                        }
+                    }
+                }
+            }
+            object
+        })
+        .collect();
+
+    {
+        let mut attachments = page_set.attachments.borrow_mut();
+        for (hash, attachment) in &template.attachments.attachments {
+            attachments.attachments.entry(hash.clone()).or_insert_with(|| attachment.clone());
+        }
+    }
+    recompute_page_count_for_page_set(&mut page_set);
+    page_set
+}
+
 /// Positions the default objects inside the page margins and adds a page-number footer.
 ///
 /// The title, date, divider and table are laid out from the top margin downward, and the page
@@ -253,6 +329,32 @@ fn layout_template_objects(page_set: &mut PageSetSummary, page_width: f64, page_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_set_names_get_a_number_only_when_taken() {
+        let mut taken = Vec::new();
+        for expected in ["Sales", "Sales 2", "sales 3"] {
+            let name = unique_page_set_name(if expected == "sales 3" { "sales" } else { "Sales" }, &taken);
+            assert_eq!(name, expected);
+            let mut page_set = build_new_page_set(
+                NewPageSetRequestV1 {
+                    index: taken.len(),
+                    name: name.clone(),
+                    setup: PageTemplateV1::LetterPortrait.setup(),
+                    with_template_content: false,
+                    query_name: String::new(),
+                    query_uuid: Uuid::nil(),
+                    query_result: None,
+                    assets: &ReportAssetsV1::default(),
+                    attachments: &ReportAttachmentsV1::default(),
+                    report_file_path: None,
+                },
+                &taken,
+            );
+            page_set.name = name;
+            taken.push(page_set);
+        }
+    }
 
     /// Confirms every template has a distinct label and a non-empty description.
     #[test]

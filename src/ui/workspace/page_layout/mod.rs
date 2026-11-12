@@ -201,7 +201,7 @@ impl PageLayoutHost {
             .min(self.factory.query_names.len().saturating_sub(1));
         let request = page_templates::NewPageSetRequestV1 {
             index: self.page_sets.borrow().len(),
-            name: choice.name.clone(),
+            name: page_templates::unique_page_set_name(&choice.name, &self.page_sets.borrow()),
             setup: choice.setup.clone(),
             with_template_content: choice.with_template_content,
             query_name: self.factory.query_names[query_index].clone(),
@@ -216,13 +216,49 @@ impl PageLayoutHost {
             attachments: &self.factory.attachments,
             report_file_path: self.factory.report_file_path.clone(),
         };
-        let mut page_set = page_templates::build_new_page_set(request, &self.page_sets.borrow());
+        let mut page_set = match &choice.user_template {
+            Some(template) => {
+                page_templates::build_page_set_from_template(request, template, &self.page_sets.borrow())
+            }
+            None => page_templates::build_new_page_set(request, &self.page_sets.borrow()),
+        };
+        if let Some(template) = &choice.user_template {
+            self.share_template_images(&mut page_set, template);
+        }
         self.bind_query_tables(&mut page_set);
         let index = page_set.index;
         layout_adapter::set_last_page_set_id(&page_set.page_id);
         self.page_sets.borrow_mut().push(page_set);
         self.persist();
         index
+    }
+
+    /// Adds a template's images to the attachments the page sets share, so the report keeps them.
+    fn share_template_images(
+        &self,
+        page_set: &mut layout_adapter::PageSetSummary,
+        template: &crate::state::template::AktFileV1,
+    ) {
+        if template.attachments.attachments.is_empty() {
+            return;
+        }
+        let shared = self
+            .page_sets
+            .borrow()
+            .first()
+            .map(|existing| existing.attachments.clone())
+            .unwrap_or_else(|| page_set.attachments.clone());
+        {
+            let mut attachments = shared.borrow_mut();
+            for (hash, attachment) in &template.attachments.attachments {
+                attachments.attachments.entry(hash.clone()).or_insert_with(|| attachment.clone());
+            }
+        }
+        self.input_sender.emit(WorkspaceInput::PageAttachmentsChanged {
+            report_id: self.report_id,
+            attachments: shared.borrow().clone(),
+        });
+        page_set.attachments = shared;
     }
 
     /// Binds each query table of a new page set to the next report query no table uses yet.
@@ -284,19 +320,15 @@ impl PageLayoutHost {
     }
 }
 
-/// Opens the New Page Set dialog; `open_editor` decides what happens after creation.
-fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>, then_edit: bool) {
+/// Opens the New Page Set dialog. The page set list is shown again once the page set is added.
+fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>) {
     let host_for_create = host.clone();
     page_set_intro::show_new_page_set_dialog(
         host.parent_window().as_ref(),
         host.default_name(),
         Rc::new(move |choice| {
-            let index = host_for_create.create_page_set(&choice);
-            if then_edit {
-                show_page_set_editor_screen(&host_for_create, index);
-            } else {
-                show_page_layout_preview(&host_for_create, None);
-            }
+            host_for_create.create_page_set(&choice);
+            show_page_set_list_screen(&host_for_create);
         }),
     );
 }
@@ -319,7 +351,7 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
         let host_for_create = host.clone();
         let view = page_set_intro::build_empty_view(Rc::new(move |choice| {
             host_for_create.create_page_set(&choice);
-            show_page_layout_preview(&host_for_create, None);
+            show_page_set_list_screen(&host_for_create);
         }));
         host.root.append(&view);
         return;
@@ -384,7 +416,7 @@ fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
         host.report_id,
         host.report_title.clone(),
         host.input_sender.clone(),
-        Rc::new(move || prompt_for_new_page_set(&host_for_add, true)),
+        Rc::new(move || prompt_for_new_page_set(&host_for_add)),
         Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
         Rc::new(move |index| show_page_layout_preview(&host_for_open, Some(index))),
         Rc::new(move || show_page_layout_preview(&host_for_empty, None)),

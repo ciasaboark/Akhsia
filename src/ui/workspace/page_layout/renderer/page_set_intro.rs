@@ -9,6 +9,9 @@ use relm4::gtk::prelude::*;
 use crate::state::{
     InsetsV1, LengthV1, PageOrientationV1, PageSetupV1, PageUnitSystemV1, PaperSizeV1,
 };
+use crate::state::template::AktFileV1;
+use crate::template_storage::{list_templates, page_size_name, read_template, templates_dir};
+use crate::ui::templates_window::{thumbnail_area, thumbnail_surface};
 use crate::ui::workspace::page_layout::common::page_templates::PageTemplateV1;
 
 /// What the user chose in the New Page Set dialog.
@@ -18,6 +21,8 @@ pub(crate) struct NewPageSetChoice {
     pub(crate) setup: PageSetupV1,
     pub(crate) with_template_content: bool,
     pub(crate) query_index: usize,
+    /// The user's template to build the page set from, already read from its file.
+    pub(crate) user_template: Option<Rc<AktFileV1>>,
 }
 
 /// Draws a small silhouette of a page so templates are recognizable at a glance.
@@ -93,6 +98,59 @@ fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &g
     button
 }
 
+/// How wide a user template's thumbnail is drawn in the picker, in pixels.
+const USER_THUMBNAIL_WIDTH_PX: i32 = 80;
+/// The least height of the standard templates row, so wrapped descriptions are not cut off.
+const STANDARD_LIST_MIN_HEIGHT_PX: i32 = 245;
+/// The height of the user templates list: about two rows of cards.
+const USER_LIST_MAX_HEIGHT_PX: i32 = 385;
+
+/// Builds the card for one of the user's templates.
+fn user_template_card(
+    summary: &crate::template_storage::TemplateSummary,
+    on_pick: impl Fn(&gtk::Button) + 'static,
+) -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.set_margin_top(10);
+    content.set_margin_bottom(10);
+    content.set_margin_start(10);
+    content.set_margin_end(10);
+    content.append(&thumbnail_area(thumbnail_surface(summary), USER_THUMBNAIL_WIDTH_PX));
+    let title = gtk::Label::new(Some(&summary.title));
+    title.add_css_class("heading");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_max_width_chars(18);
+    content.append(&title);
+    let size = gtk::Label::new(Some(&page_size_name(summary.page_size_points)));
+    size.add_css_class("dim-label");
+    size.add_css_class("caption");
+    content.append(&size);
+    let button = gtk::Button::new();
+    button.set_child(Some(&content));
+    button.set_hexpand(false);
+    if !summary.description.is_empty() {
+        button.set_tooltip_text(Some(&summary.description));
+    }
+    button.connect_clicked(move |button| on_pick(button));
+    button
+}
+
+/// A section heading with a rule to its right.
+fn section_header(text: &str, trailing: Option<&gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("heading");
+    row.append(&label);
+    let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+    rule.set_hexpand(true);
+    rule.set_valign(gtk::Align::Center);
+    row.append(&rule);
+    if let Some(trailing) = trailing {
+        row.append(trailing);
+    }
+    row
+}
+
 /// Sizes offered per unit system, ending with Custom.
 const US_SIZES: &[(&str, Option<PaperSizeV1>)] = &[
     ("Statement (5.5 x 8.5 in)", Some(PaperSizeV1::Statement)),
@@ -145,18 +203,18 @@ pub(crate) fn blank_page_setup(
 
 /// What the new page set view needs from its host.
 /// What is currently chosen in the new page set view.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Selection {
     None,
     Template(PageTemplateV1),
+    /// A template file in the user's templates folder.
+    User(std::path::PathBuf),
     Blank,
 }
 
 pub(crate) struct NewPageSetViewConfig {
     /// Suggested name for a blank page set.
     pub(crate) default_name: String,
-    /// Shows a Name field above the pages (used by the window variant).
-    pub(crate) ask_for_name: bool,
     /// Called with the choice when a template is picked or a blank page is created.
     pub(crate) on_create: Rc<dyn Fn(NewPageSetChoice)>,
 }
@@ -167,20 +225,14 @@ pub(crate) struct NewPageSetViewConfig {
 /// the blank page's size (with a Custom option), units and orientation, with a way back.
 /// Returns the view and its "Add Page Set" button, which the caller places (window bar or inline).
 pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Widget, gtk::Button) {
-    let NewPageSetViewConfig { default_name, ask_for_name, on_create } = config;
+    let NewPageSetViewConfig { default_name, on_create } = config;
     let selection = Rc::new(RefCell::new(Selection::None));
     let previous_template = Rc::new(RefCell::new(Selection::None));
     let add_button = gtk::Button::with_label("Add Page Set");
     add_button.add_css_class("suggested-action");
     add_button.set_sensitive(false);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_width_request(560);
-    let name_entry = gtk::Entry::new();
-    name_entry.set_text(&default_name);
-    if ask_for_name {
-        root.append(&gtk::Label::builder().label("Name").xalign(0.0).build());
-        root.append(&name_entry);
-    }
+    root.set_width_request(640);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
     stack.set_vhomogeneous(false);
@@ -188,63 +240,133 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     stack.set_interpolate_size(true);
     root.append(&stack);
 
-    let chosen_name = {
-        let name_entry = name_entry.clone();
-        let default_name = default_name.clone();
-        move |fallback: &str| {
-            let typed = name_entry.text().trim().to_string();
-            if ask_for_name && !typed.is_empty() {
-                typed
-            } else if ask_for_name {
-                default_name.clone()
-            } else {
-                fallback.to_string()
-            }
-        }
-    };
-
     // Page one: templates.
-    let templates_page = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    let templates_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let title = gtk::Label::new(Some("Create a printable page layout"));
     title.add_css_class("title-2");
     title.set_xalign(0.0);
-    let subtitle = gtk::Label::new(Some("Start from a template, or add a blank page..."));
-    subtitle.add_css_class("dim-label");
-    subtitle.set_xalign(0.0);
+    let blank = gtk::Button::with_label("start with a blank page");
+    blank.add_css_class("link");
+    blank.set_valign(gtk::Align::Center);
+    let intro = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let intro_text = gtk::Label::new(Some("Start with a template or"));
+    intro_text.add_css_class("dim-label");
+    intro.append(&intro_text);
+    intro.append(&blank);
     templates_page.append(&title);
-    templates_page.append(&subtitle);
-    let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    cards.set_halign(gtk::Align::Center);
+    templates_page.append(&intro);
+    let error_label = gtk::Label::new(None);
+    error_label.add_css_class("error");
+    error_label.set_xalign(0.0);
+    error_label.set_wrap(true);
+    error_label.set_visible(false);
     let card_buttons: Rc<RefCell<Vec<gtk::Button>>> = Rc::new(RefCell::new(Vec::new()));
     // Validity of the current choice decides whether Add Page Set is enabled.
     let update_add: Rc<dyn Fn()> = Rc::new(|| {});
     let update_cell: Rc<RefCell<Rc<dyn Fn()>>> = Rc::new(RefCell::new(update_add));
+    // Marks one card as the choice, for the built-in and the user's templates alike.
+    let choose: Rc<dyn Fn(Selection, &gtk::Button)> = {
+        let (selection, previous_template, card_buttons, update_cell, error_label) =
+            (selection.clone(), previous_template.clone(), card_buttons.clone(), update_cell.clone(), error_label.clone());
+        Rc::new(move |choice, picked| {
+            *selection.borrow_mut() = choice.clone();
+            *previous_template.borrow_mut() = choice;
+            for button in card_buttons.borrow().iter() {
+                button.remove_css_class("suggested-action");
+            }
+            picked.add_css_class("suggested-action");
+            error_label.set_visible(false);
+            let update = update_cell.borrow().clone();
+            update();
+        })
+    };
+
+    templates_page.append(&section_header("Standard templates", None));
+    let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    cards.set_margin_bottom(6);
     for template in PageTemplateV1::ALL {
-        let selection = selection.clone();
-        let previous_template = previous_template.clone();
-        let card_buttons_for_pick = card_buttons.clone();
-        let update_cell = update_cell.clone();
-        let card = template_card(
-            template,
-            Rc::new(move |template, picked| {
-                *selection.borrow_mut() = Selection::Template(template);
-                *previous_template.borrow_mut() = Selection::Template(template);
-                for button in card_buttons_for_pick.borrow().iter() {
-                    button.remove_css_class("suggested-action");
-                }
-                picked.add_css_class("suggested-action");
-                let update = update_cell.borrow().clone();
-                update();
-            }),
-        );
+        let choose = choose.clone();
+        let card = template_card(template, Rc::new(move |template, picked| choose(Selection::Template(template), picked)));
         card_buttons.borrow_mut().push(card.clone());
         cards.append(&card);
     }
-    templates_page.append(&cards);
-    let blank = gtk::Button::with_label("Start with a blank page set...");
-    blank.add_css_class("flat");
-    blank.set_halign(gtk::Align::Center);
-    templates_page.append(&blank);
+    let standard_scroller = gtk::ScrolledWindow::new();
+    standard_scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    standard_scroller.set_propagate_natural_height(true);
+    // The cards' descriptions wrap, so their height is only known once laid out; leave room.
+    standard_scroller.set_min_content_height(STANDARD_LIST_MIN_HEIGHT_PX);
+    standard_scroller.set_child(Some(&cards));
+    templates_page.append(&standard_scroller);
+
+    let user_templates: Vec<_> = templates_dir()
+        .map(|dir| list_templates(&dir))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
+        .collect();
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search"));
+    search.set_width_chars(18);
+    let search_widget = (!user_templates.is_empty()).then(|| search.clone().upcast::<gtk::Widget>());
+    templates_page.append(&section_header("User templates", search_widget.as_ref()));
+    if user_templates.is_empty() {
+        let none = gtk::Label::new(Some("Templates you save from a page set appear here."));
+        none.add_css_class("dim-label");
+        none.set_xalign(0.0);
+        none.set_margin_top(6);
+        none.set_margin_bottom(6);
+        templates_page.append(&none);
+    } else {
+        let flow = gtk::FlowBox::new();
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_homogeneous(true);
+        flow.set_min_children_per_line(2);
+        flow.set_max_children_per_line(4);
+        flow.set_row_spacing(10);
+        flow.set_column_spacing(10);
+        flow.set_valign(gtk::Align::Start);
+        for (path, summary) in &user_templates {
+            let (choose, path) = (choose.clone(), path.clone());
+            let card = user_template_card(summary, move |picked| choose(Selection::User(path.clone()), picked));
+            card_buttons.borrow_mut().push(card.clone());
+            flow.append(&card);
+        }
+        // Typing filters the cards by title and description.
+        let haystacks: Rc<Vec<String>> = Rc::new(
+            user_templates
+                .iter()
+                .map(|(_, summary)| format!("{}\n{}", summary.title, summary.description).to_lowercase())
+                .collect(),
+        );
+        let no_match = gtk::Label::new(Some("No templates match the search."));
+        no_match.add_css_class("dim-label");
+        no_match.set_xalign(0.0);
+        no_match.set_visible(false);
+        {
+            let (search, haystacks) = (search.clone(), haystacks.clone());
+            flow.set_filter_func(move |child| {
+                let query = search.text().trim().to_lowercase();
+                query.is_empty()
+                    || usize::try_from(child.index()).ok().and_then(|index| haystacks.get(index)).is_some_and(|text| text.contains(&query))
+            });
+        }
+        {
+            let (flow, no_match, haystacks) = (flow.clone(), no_match.clone(), haystacks.clone());
+            search.connect_search_changed(move |search| {
+                flow.invalidate_filter();
+                let query = search.text().trim().to_lowercase();
+                no_match.set_visible(!query.is_empty() && !haystacks.iter().any(|text| text.contains(&query)));
+            });
+        }
+        templates_page.append(&no_match);
+        let user_scroller = gtk::ScrolledWindow::new();
+        user_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        user_scroller.set_propagate_natural_height(true);
+        user_scroller.set_max_content_height(USER_LIST_MAX_HEIGHT_PX);
+        user_scroller.set_child(Some(&flow));
+        templates_page.append(&user_scroller);
+    }
+    templates_page.append(&error_label);
     stack.add_named(&templates_page, Some("templates"));
 
     // Page two: blank page size.
@@ -359,9 +481,9 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
         let (size_drop, units_drop, width_spin, height_spin) =
             (size_drop.clone(), units_drop.clone(), width_spin.clone(), height_spin.clone());
         let selection = selection.clone();
-        Rc::new(move || match *selection.borrow() {
+        Rc::new(move || match &*selection.borrow() {
             Selection::None => false,
-            Selection::Template(_) => true,
+            Selection::Template(_) | Selection::User(_) => true,
             Selection::Blank => {
                 let sizes = if units_drop.selected() == 1 { METRIC_SIZES } else { US_SIZES };
                 let custom = sizes.get(size_drop.selected() as usize).is_some_and(|(_, paper)| paper.is_none());
@@ -402,21 +524,50 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
         let (stack, selection, previous_template, update_cell) =
             (stack.clone(), selection.clone(), previous_template.clone(), update_cell.clone());
         back.connect_clicked(move |_| {
-            *selection.borrow_mut() = *previous_template.borrow();
+            *selection.borrow_mut() = previous_template.borrow().clone();
             stack.set_visible_child_name("templates");
             let update = update_cell.borrow().clone();
             update();
         });
     }
     add_button.connect_clicked(move |_| {
-        if let Selection::Template(template) = *selection.borrow() {
-            on_create(NewPageSetChoice {
-                name: chosen_name(template.label()),
-                setup: template.setup(),
-                with_template_content: true,
-                query_index: 0,
-            });
-            return;
+        let chosen = selection.borrow().clone();
+        match chosen {
+            Selection::Template(template) => {
+                on_create(NewPageSetChoice {
+                    name: template.label().to_string(),
+                    setup: template.setup(),
+                    with_template_content: true,
+                    query_index: 0,
+                    user_template: None,
+                });
+                return;
+            }
+            Selection::User(path) => {
+                match read_template(&path) {
+                    Ok(file) => {
+                        let layout = &file.page_layout;
+                        let setup = layout
+                            .page_definitions
+                            .first()
+                            .and_then(|page| page.setup.clone())
+                            .unwrap_or_else(|| layout.page_setup.clone());
+                        on_create(NewPageSetChoice {
+                            name: file.template.title.clone(),
+                            setup,
+                            with_template_content: true,
+                            query_index: 0,
+                            user_template: Some(Rc::new(file)),
+                        });
+                    }
+                    Err(message) => {
+                        error_label.set_text(&message);
+                        error_label.set_visible(true);
+                    }
+                }
+                return;
+            }
+            Selection::None | Selection::Blank => {}
         }
         let metric = units_drop.selected() == 1;
         let sizes = if metric { METRIC_SIZES } else { US_SIZES };
@@ -431,10 +582,11 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
             height_spin.value(),
         );
         on_create(NewPageSetChoice {
-            name: chosen_name(&default_name),
+            name: default_name.clone(),
             setup,
             with_template_content: false,
             query_index: 0,
+            user_template: None,
         });
     });
     (root.upcast(), add_button)
@@ -453,7 +605,6 @@ pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::
     inner.set_margin_end(28);
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name: "Page Set 1".to_string(),
-        ask_for_name: false,
         on_create,
     });
     inner.append(&view);
@@ -488,7 +639,6 @@ pub(crate) fn show_new_page_set_dialog(
     };
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name,
-        ask_for_name: true,
         on_create: create_and_close,
     });
     content.append(&view);

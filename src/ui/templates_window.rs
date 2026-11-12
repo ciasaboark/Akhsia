@@ -121,7 +121,7 @@ struct TemplatesWindow {
 }
 
 /// A template's thumbnail as a cairo surface, to be drawn scaled into a card.
-fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo::ImageSurface> {
+pub(crate) fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo::ImageSurface> {
     let thumbnail = summary.thumbnail.as_ref()?;
     let bytes = glib::base64_decode(&thumbnail.data_base64);
     let decoded = crate::image_support::decode_image_bytes(&bytes, &thumbnail.mime_type, None).ok()?;
@@ -148,10 +148,10 @@ fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo::ImageSurfa
 }
 
 /// A drawing area of a fixed size that shows a thumbnail scaled to fit, centered.
-fn thumbnail_area(surface: Option<gtk::cairo::ImageSurface>) -> gtk::DrawingArea {
+pub(crate) fn thumbnail_area(surface: Option<gtk::cairo::ImageSurface>, width_px: i32) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
-    area.set_content_width(THUMBNAIL_WIDTH_PX);
-    area.set_content_height((f64::from(THUMBNAIL_WIDTH_PX) * 1.3) as i32);
+    area.set_content_width(width_px);
+    area.set_content_height((f64::from(width_px) * 1.3) as i32);
     area.set_halign(gtk::Align::Center);
     area.set_draw_func(move |_, cr, width, height| {
         let (width, height) = (f64::from(width), f64::from(height));
@@ -200,7 +200,7 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
     match &entry.summary {
         Ok(summary) => {
             let frame = gtk::Frame::new(None);
-            frame.set_child(Some(&thumbnail_area(thumbnail_surface(summary))));
+            frame.set_child(Some(&thumbnail_area(thumbnail_surface(summary), THUMBNAIL_WIDTH_PX)));
             card.append(&frame);
 
             let title = gtk::Label::new(Some(&summary.title));
