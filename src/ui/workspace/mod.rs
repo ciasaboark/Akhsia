@@ -1463,10 +1463,10 @@ const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 128;
 /// How large a themed icon is shown on a landing tile, in pixels. It sits in a slot as big as the
 /// artwork, so tiles with an icon and tiles with artwork line up.
 const EMPTY_WORKSPACE_ICON_SIZE_PX: i32 = 80;
-/// The width of a landing tile, in pixels. A tile is 2:3, as tall again by half as it is wide.
-const EMPTY_WORKSPACE_TILE_WIDTH_PX: i32 = 220;
+/// The width of a landing tile, in pixels: the 220 px of a 2:3 tile, made 15% wider.
+const EMPTY_WORKSPACE_TILE_WIDTH_PX: i32 = 253;
 /// The height of a landing tile, in pixels.
-const EMPTY_WORKSPACE_TILE_HEIGHT_PX: i32 = EMPTY_WORKSPACE_TILE_WIDTH_PX * 3 / 2;
+const EMPTY_WORKSPACE_TILE_HEIGHT_PX: i32 = 330;
 /// The space between the tiles, and between the welcome card and the tiles, in pixels.
 const EMPTY_WORKSPACE_SPACING_PX: i32 = 24;
 /// How large the app icon is shown on the welcome card, in pixels.
@@ -1924,7 +1924,7 @@ mod tests {
         assert!(buttons.is_empty(), "the welcome card is not a button");
     }
 
-    /// The tiles are card-shaped buttons in a 2:3 shape, in this order, centered both ways.
+    /// The tiles are tall card-shaped buttons of one size, in this order, centered both ways.
     #[gtk::test]
     fn the_landing_screen_is_a_welcome_card_over_three_tall_tiles_centered_in_the_workspace() {
         let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
@@ -1939,7 +1939,8 @@ mod tests {
         for button in &buttons {
             assert!(button.has_css_class("card"));
             let (width, height) = button.size_request();
-            assert_eq!(width * 3, height * 2, "a tile is 2:3");
+            assert_eq!((width, height), (super::EMPTY_WORKSPACE_TILE_WIDTH_PX, super::EMPTY_WORKSPACE_TILE_HEIGHT_PX));
+            assert!(height > width, "a tile is taller than it is wide");
             let mut text = Vec::new();
             collect_tile_texts(button.upcast_ref(), &mut text);
             titles.push(text[0].clone());
