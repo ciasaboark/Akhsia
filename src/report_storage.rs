@@ -13,7 +13,9 @@ use crate::state::{
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 7;
+/// Version 8 has the same file structure as version 7. What changed is how a page widget is saved:
+/// the fields every widget has, its `type`, and a `config` that the widget owns and versions.
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 8;
 
 /// Cleans up unreferenced attachments from the report.
 pub(crate) fn cleanup_unreferenced_attachments(report: &ReportDefinition) -> ReportAttachmentsV1 {
@@ -228,7 +230,9 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         4 => import_report_v4(raw_value),
         5 => import_report_v5(raw_value),
         6 => import_report_v6(raw_value),
-        7 => import_report_v7(raw_value),
+        // Version 7 widgets keep their settings among the fields every widget has. Those are not
+        // read, so a version 7 widget keeps its place and starts from its default settings.
+        7 | 8 => import_report_v7(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
@@ -1752,20 +1756,27 @@ mod tests {
                 matches!(
                     &object.kind,
                     PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_id == "sales"
+                        if query_table.query_id.is_empty() && query_table.table.columns.is_empty()
                 )
             }),
-            "The fixture keeps the stored query value as it was written."
+            "The fixture's widgets keep their kind, but their settings, saved beside the fields every \
+             widget has, are not read, so the table starts empty."
         );
         assert!(
             page_layout.objects.iter().any(|object| {
                 matches!(
                     &object.kind,
-                    PageObjectKindV1::TextFrame(text_frame)
-                        if text_frame.runs.contains(&TextRunV1::ReportTitle)
+                    PageObjectKindV1::TextFrame(text_frame) if text_frame.runs.is_empty()
                 )
             }),
-            "The fixture should include a generated report title text frame."
+            "The fixture's text frame keeps its kind and starts with no text."
+        );
+        assert!(
+            page_layout
+                .objects
+                .iter()
+                .all(|object| object.load_info.notes == [crate::state::widget_config::LEGACY_FORMAT_NOTE]),
+            "Every widget of the older format says its settings were reset."
         );
     }
 
@@ -2028,8 +2039,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(
-            json["format_version"], 7,
-            "Saving should write the new v7 report format."
+            json["format_version"], 8,
+            "Saving should write the newest report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -2183,7 +2194,7 @@ mod tests {
         let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(json["format_version"], 7);
+        assert_eq!(json["format_version"], 8);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(

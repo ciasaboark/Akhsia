@@ -454,6 +454,8 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
             }
         }
         PageObjectKindV1::Line(_) => "Line".to_string(),
+        PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => "Unknown Widget".to_string(),
+        PageObjectKindV1::Unknown(unknown) => format!("Unknown Widget <{}>", truncate_label(&unknown.type_name, 18)),
         PageObjectKindV1::QueryTable(table) => {
             match crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(table) {
                 Some(name) => format!("Query Table <{name}>"),
@@ -484,6 +486,7 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
         PageObjectKindV1::Watermark(_) => "widget-watermark-symbolic",
         PageObjectKindV1::Line(_) => "widget-vertical-divider-symbolic",
         PageObjectKindV1::QueryTable(_) => "widget-query-table-symbolic",
+        PageObjectKindV1::Unknown(_) => "dialog-question-symbolic",
     }
 }
 

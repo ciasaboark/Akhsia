@@ -19,7 +19,7 @@ use super::report_layout::{
 };
 
 /// The version of the template payload.
-pub(crate) const TEMPLATE_FORMAT_VERSION: u32 = 1;
+pub(crate) const TEMPLATE_FORMAT_VERSION: u32 = 2;
 /// The `kind` every template payload carries, as a second check beside the header flag.
 pub(crate) const TEMPLATE_KIND: &str = "template";
 /// The longest title, in characters.
@@ -337,6 +337,9 @@ pub(crate) fn build_template(
                 }
             }
             PageObjectKindV1::CurrentDate(_) | PageObjectKindV1::Watermark(_) | PageObjectKindV1::Line(_) => {}
+            // A widget this build does not understand cannot be checked or stripped, so it is left
+            // out of the template; the validation below refuses any that remain.
+            PageObjectKindV1::Unknown(_) => continue,
         }
         objects.push(object);
     }
@@ -468,6 +471,9 @@ pub(crate) fn validate_template(file: &AktFileV1) -> Result<(), String> {
                 }
             }
             PageObjectKindV1::CurrentDate(_) | PageObjectKindV1::Watermark(_) | PageObjectKindV1::Line(_) => {}
+            PageObjectKindV1::Unknown(_) => {
+                return Err(String::from("The template holds a widget this version does not understand."));
+            }
         }
     }
     let attachment_bytes: usize =

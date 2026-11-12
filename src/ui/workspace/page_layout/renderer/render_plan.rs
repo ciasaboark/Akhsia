@@ -248,7 +248,8 @@ pub(crate) fn derive_page_render_plan(
             let widgets = page_layout
                 .objects
                 .iter()
-                .filter(|object| object.page_id == page.id && object.visible)
+                // A widget this build does not know is not drawn.
+                .filter(|object| object.page_id == page.id && object.visible && !object.kind.is_unknown())
                 .map(|object| render_widget_from_object(object, &query_results_by_query_id))
                 .collect::<Vec<_>>();
             let page_count = widgets
@@ -645,6 +646,8 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
+        // Unknown widgets are filtered out before a render widget is built.
+        PageObjectKindV1::Unknown(_) => unreachable!("unknown widgets are not part of a render plan"),
     }
 }
 
