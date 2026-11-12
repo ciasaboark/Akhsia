@@ -284,6 +284,8 @@ pub(crate) struct AppModel {
     pending_save_flow: Option<PendingSaveFlow>,
     /// Reports whose user agreed to save widgets from a newer version in this version's format.
     newer_widget_save_confirmed: HashSet<u64>,
+    /// Whether the question about saving widgets from a newer version is on screen.
+    newer_widget_save_prompt_open: bool,
 }
 
 /// The warning shown before a report with widgets from a newer version is saved.
@@ -1477,6 +1479,7 @@ impl SimpleComponent for AppModel {
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),
+            newer_widget_save_prompt_open: false,
         };
         let widgets = view_output!();
         model.sync_accelerators();
@@ -1694,10 +1697,15 @@ impl SimpleComponent for AppModel {
             } => {
                 self.apply_manual_connection_result(connection_name, result);
             }
-            AppInput::SaveReportAsCanceled | AppInput::NewerWidgetSaveDeclined => {
+            AppInput::SaveReportAsCanceled => {
+                self.pending_save_flow = None;
+            }
+            AppInput::NewerWidgetSaveDeclined => {
+                self.newer_widget_save_prompt_open = false;
                 self.pending_save_flow = None;
             }
             AppInput::NewerWidgetSaveConfirmed { report_id, resume } => {
+                self.newer_widget_save_prompt_open = false;
                 self.newer_widget_save_confirmed.insert(report_id);
                 match resume {
                     NewerWidgetSaveResume::Save => self.handle_command(ShellCommand::Save, &sender),
@@ -2320,11 +2328,22 @@ impl AppModel {
     }
 
     /// Returns the application window hosting the shell.
+    ///
+    /// The active window is not always the shell: while a dialog is open, or when no window has
+    /// the keyboard focus, it is another window or none. The shell is then the application window
+    /// that is still there.
     fn shell_root_window(&self) -> gtk::ApplicationWindow {
-        relm4::main_application()
+        let application = relm4::main_application();
+        application
             .active_window()
             .and_downcast::<gtk::ApplicationWindow>()
-            .expect("the Akhsia shell should always have an active application window")
+            .or_else(|| {
+                application
+                    .windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<gtk::ApplicationWindow>().ok())
+            })
+            .expect("the Akhsia shell should always have an application window")
     }
 
     /// Opens the combined report editor on the requested tab.
@@ -3060,9 +3079,15 @@ impl AppModel {
         if !has_newer_widgets || self.newer_widget_save_confirmed.contains(&report_id) {
             return false;
         }
+        if self.newer_widget_save_prompt_open {
+            // The question is already on screen; a second Save does not ask it again.
+            return true;
+        }
+        self.newer_widget_save_prompt_open = true;
         let (confirm_sender, decline_sender) = (sender.input_sender().clone(), sender.input_sender().clone());
         AkhDiscardDialog::new(NEWER_WIDGET_SAVE_WARNING)
             .with_title("Save in an Older Format?")
+            .with_description("The file on disk is not changed unless you choose Save Anyway.")
             .with_cancel_label("Cancel")
             .with_discard_label("Save Anyway")
             .with_save_button_visible(false)

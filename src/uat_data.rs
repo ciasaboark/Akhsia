@@ -248,3 +248,88 @@ fn write_template_uat_data() {
     };
     save_report(&work.join("akh/reports/sales.akh"), &report, None).expect("the sample report is saved");
 }
+
+/// Writes `future.akh`: a report with a text widget, a watermark saved by a newer version and a
+/// widget of a type this build does not know, for trying the warnings by hand. Run with
+/// `UAT_WORK` set, like the test above.
+#[test]
+#[ignore]
+fn write_widget_version_uat_file() {
+    use crate::state::{PageSetupV1, QueryPart, ReportLayout};
+    let work = PathBuf::from(std::env::var("UAT_WORK").expect("UAT_WORK names the work folder"));
+    let path = work.join("akh/reports/future.akh");
+
+    let mut layout = PageLayoutV1 {
+        layout_version: 1,
+        page_setup: PageSetupV1::default_letter_portrait(),
+        page_definitions: vec![PageDefinitionV1::new_default(String::from("set-a"), String::from("Mixed Widgets"))],
+        objects: Vec::new(),
+        last_page_set_id: None,
+    };
+    layout.page_definitions[0].setup = Some(PageSetupV1::default_letter_portrait());
+    layout.objects.push(PageObjectV1::new(
+        String::from("text"),
+        String::from("set-a"),
+        rect(36.0, 36.0, 300.0, 24.0),
+        PageObjectKindV1::TextFrame(literal("A text widget at the current version")),
+    ));
+    layout.objects.push(PageObjectV1::new(
+        String::from("mark"),
+        String::from("set-a"),
+        rect(0.0, 0.0, 612.0, 792.0),
+        PageObjectKindV1::Watermark(WatermarkObjectV1::new()),
+    ));
+    let report = ReportDefinition {
+        title: String::from("Widgets From The Future"),
+        description: None,
+        author: None,
+        sql_variant: String::from("Generic SQL"),
+        query_text: String::from("select 1"),
+        query_parts: QueryPart::from_query_text(String::from("select 1")),
+        safe_mode: true,
+        connection_name: None,
+        queries: Vec::new(),
+        selected_schema: None,
+        layout: ReportLayout::Page,
+        page_layout: Some(layout),
+        assets: ReportAssetsV1::default(),
+        attachments: ReportAttachmentsV1::default(),
+        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+        prompts: Vec::new(),
+    };
+    save_report(&path, &report, None).expect("the report is saved");
+
+    // Rewrite the saved file by hand: the watermark gets a newer version, and a chart is added.
+    let wrapped = crate::akh_wrapper::read_unversioned_akh(&path).expect("the file reads");
+    let mut json: serde_json::Value = serde_json::from_slice(&wrapped.payload).expect("the payload is JSON");
+    fn objects(value: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.get("objects").is_some_and(serde_json::Value::is_array) {
+                    return map.get_mut("objects").and_then(serde_json::Value::as_array_mut);
+                }
+                map.values_mut().find_map(objects)
+            }
+            serde_json::Value::Array(items) => items.iter_mut().find_map(objects),
+            _ => None,
+        }
+    }
+    let list = objects(&mut json).expect("the layout has objects");
+    let frame = list[0]["frame"].clone();
+    for object in list.iter_mut() {
+        if object["type"] == "watermark" {
+            object["config"]["version"] = serde_json::json!(5);
+            object["config"]["glow"] = serde_json::json!({ "radius": 4 });
+        }
+    }
+    list.push(serde_json::json!({
+        "id": "chart", "page_id": "set-a", "z_index": 4, "frame": frame, "type": "bar_chart",
+        "config": { "version": 2, "series": [{ "field": "amount" }] },
+    }));
+    crate::akh_wrapper::write_v1_akh(
+        &path,
+        &serde_json::to_vec(&json).unwrap(),
+        crate::akh_wrapper::RecoveryConfigV1::default(),
+    )
+    .expect("the edited file is written");
+}
