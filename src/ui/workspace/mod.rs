@@ -1456,13 +1456,14 @@ fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: us
     }
 }
 
-/// The artwork for the Create Report card of the landing card.
+/// The artwork for the Add Connection tile of the landing screen.
+const ADD_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../../assets/database-new.png");
+/// The artwork for the Create Report tile of the landing screen.
 const NEW_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/new-report.png");
+/// The artwork for the Open Report tile of the landing screen.
+const OPEN_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/open-file.png");
 /// How large the artwork is shown on a landing tile, in pixels.
 const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 128;
-/// How large a themed icon is shown on a landing tile, in pixels. It sits in a slot as big as the
-/// artwork, so tiles with an icon and tiles with artwork line up.
-const EMPTY_WORKSPACE_ICON_SIZE_PX: i32 = 80;
 /// The width of a landing tile, in pixels: the 220 px of a 2:3 tile, made 15% wider.
 const EMPTY_WORKSPACE_TILE_WIDTH_PX: i32 = 253;
 /// The height of a landing tile, in pixels.
@@ -1479,12 +1480,6 @@ const WELCOME_INTRO: &str =
 /// has no connection defined; it stays on while the tile is being designed.
 const ALWAYS_SHOW_ADD_CONNECTION_TILE: bool = true;
 
-/// The picture on one action of the landing card: a themed icon, or bundled artwork (PNG bytes).
-enum EmptyWorkspaceIcon {
-    Named(&'static str),
-    Artwork(&'static [u8]),
-}
-
 /// Builds the landing screen: a welcome card over three tall tiles (Add Connection, Create Report
 /// and Open Report), all of it centered in the workspace both ways.
 fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Box {
@@ -1500,8 +1495,7 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
         tiles.append(&build_empty_workspace_action(
             "Add Connection",
             "Connect to the database your reports will read from.",
-            // A stock icon until the tile has its own artwork.
-            EmptyWorkspaceIcon::Named("network-server-symbolic"),
+            ADD_CONNECTION_ARTWORK,
             input_sender.clone(),
             ShellCommand::ManageConnections,
         ));
@@ -1509,14 +1503,14 @@ fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> g
     tiles.append(&build_empty_workspace_action(
         "Create Report",
         "Create a new report by entering in a SQL query.",
-        EmptyWorkspaceIcon::Artwork(NEW_REPORT_ARTWORK),
+        NEW_REPORT_ARTWORK,
         input_sender.clone(),
         ShellCommand::New,
     ));
     tiles.append(&build_empty_workspace_action(
         "Open Report",
         "Open an existing report.",
-        EmptyWorkspaceIcon::Named("document-open-symbolic"),
+        OPEN_REPORT_ARTWORK,
         input_sender,
         ShellCommand::Open,
     ));
@@ -1797,7 +1791,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 fn build_empty_workspace_action(
     title: &str,
     description: &str,
-    icon: EmptyWorkspaceIcon,
+    artwork: &'static [u8],
     input_sender: relm4::Sender<WorkspaceInput>,
     command: ShellCommand,
 ) -> gtk::Button {
@@ -1828,27 +1822,11 @@ fn build_empty_workspace_action(
     description_label.add_css_class("dim-label");
     description_label.add_css_class("akh-landing-description");
 
-    let icon = match icon {
-        EmptyWorkspaceIcon::Named(name) => {
-            let icon = gtk::Image::from_icon_name(name);
-            icon.set_pixel_size(EMPTY_WORKSPACE_ICON_SIZE_PX);
-            icon
-        }
-        EmptyWorkspaceIcon::Artwork(artwork) => {
-            let icon = crate::ui::icon_dialog::artwork_image(artwork);
-            icon.set_pixel_size(EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
-            icon
-        }
-    };
+    let icon = crate::ui::icon_dialog::artwork_image(artwork);
+    icon.set_pixel_size(EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
     icon.set_halign(gtk::Align::Center);
     icon.set_valign(gtk::Align::Center);
-    // The picture sits in a slot of the artwork's size, so the two tiles line up.
-    let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    slot.set_size_request(EMPTY_WORKSPACE_ARTWORK_SIZE_PX, EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
-    slot.set_halign(gtk::Align::Center);
-    slot.append(&icon);
-
-    content.append(&slot);
+    content.append(&icon);
     content.append(&title_label);
     content.append(&description_label);
     button.set_child(Some(&content));
@@ -1902,10 +1880,9 @@ mod tests {
         let mut found = Vec::new();
         collect_images(group.upcast_ref(), &mut found);
         assert_eq!(found.len(), 4);
-        assert!(found[0].paintable().is_some(), "the app icon decodes and is shown");
-        assert_eq!(found[1].icon_name().as_deref(), Some("network-server-symbolic"));
-        assert!(found[2].paintable().is_some(), "the Create Report artwork decodes and is shown");
-        assert_eq!(found[3].icon_name().as_deref(), Some("document-open-symbolic"));
+        for (index, name) in ["app icon", "Add Connection", "Create Report", "Open Report"].iter().enumerate() {
+            assert!(found[index].paintable().is_some(), "the {name} artwork decodes and is shown");
+        }
     }
 
     /// The welcome card says welcome, gives the version, and introduces the application.
