@@ -1471,7 +1471,7 @@ const EMPTY_WORKSPACE_TILE_HEIGHT_PX: i32 = 330;
 /// The space between the tiles, and between the welcome card and the tiles, in pixels.
 const EMPTY_WORKSPACE_SPACING_PX: i32 = 24;
 /// How large the app icon is shown on the welcome card, in pixels.
-const WELCOME_ICON_SIZE_PX: i32 = 96;
+const WELCOME_ICON_SIZE_PX: i32 = 144;
 /// The introduction on the welcome card.
 const WELCOME_INTRO: &str =
     "Akhsia turns your database queries into printable reports. Connect to a database, write a query, \
