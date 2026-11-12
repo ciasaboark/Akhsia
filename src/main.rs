@@ -16,6 +16,7 @@ mod query_execution;
 mod report_storage;
 mod sql_completion;
 mod state;
+mod template_storage;
 mod ui;
 
 use app::AppModel;

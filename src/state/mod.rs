@@ -16,6 +16,7 @@ pub(crate) mod report_layout_validation;
 mod report_preview;
 mod report_prompt;
 mod report_selection;
+pub(crate) mod template;
 mod ui_state;
 pub(crate) mod value_formatting;
 

@@ -201,6 +201,13 @@ impl<'a> PersistedReportPreview<'a> {
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     let wrapped = read_unversioned_akh(path)
         .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    // The header flag, not the extension, says what the file is.
+    if wrapped.flags & crate::akh_wrapper::AKH_FLAG_TEMPLATE != 0 {
+        return Err(format!(
+            "{} is a page set template, not a report. Add it to a report from the page sets view.",
+            path.display()
+        ));
+    }
     let json = std::str::from_utf8(&wrapped.payload)
         .map_err(|error| format!("Report file {} is not valid UTF-8: {error}", path.display()))?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);

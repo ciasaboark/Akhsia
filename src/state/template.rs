@@ -1,0 +1,743 @@
+//! Page set templates (`.akt` files): what a template holds, how one page set of a report becomes a
+//! template, and the checks a template must pass before it is trusted.
+//!
+//! A template has the same wrapper as a report, with the template flag set in its header. Its
+//! payload is JSON: the template's own title, description and author, a page layout holding a single
+//! page set, the images that page set uses, and a thumbnail. It holds nothing that belongs to the
+//! report it came from: no report title, queries, prompts or connection. A widget that pointed at a
+//! query stays, pointing at nothing.
+//!
+//! Nothing here needs GTK, so it can be tested on its own.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::report_layout::{
+    ImageLinkPathKindV1, ImageSourceV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
+    ReportAttachmentsV1, TextRunV1,
+};
+
+/// The version of the template payload.
+pub(crate) const TEMPLATE_FORMAT_VERSION: u32 = 1;
+/// The `kind` every template payload carries, as a second check beside the header flag.
+pub(crate) const TEMPLATE_KIND: &str = "template";
+/// The longest title, in characters.
+pub(crate) const MAX_TITLE_CHARS: usize = 100;
+/// The longest description, in characters.
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 500;
+/// The most widgets a template may hold. A real page set has a handful.
+const MAX_OBJECTS: usize = 2_000;
+/// The most image data a template may carry, as base64 text.
+const MAX_ATTACHMENT_BASE64_BYTES: usize = 32 * 1024 * 1024;
+
+/// The application that wrote a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TemplateCreatedWith {
+    pub(crate) app_name: String,
+    pub(crate) app_version: String,
+}
+
+/// What a template says about itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TemplateInfoV1 {
+    /// The template's title, up to `MAX_TITLE_CHARS`. It decides which file is overwritten.
+    pub(crate) title: String,
+    /// A description, up to `MAX_DESCRIPTION_CHARS`. It may have several lines.
+    #[serde(default)]
+    pub(crate) description: String,
+    /// Who made the template, when the author chose to include it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<String>,
+    /// When the template was first saved, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub(crate) created_ms: u64,
+    /// When the template was last saved, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub(crate) updated_ms: u64,
+}
+
+/// A picture of the template, shown in the list of templates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TemplateThumbnailV1 {
+    pub(crate) mime_type: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data_base64: String,
+}
+
+/// The payload of an `.akt` file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AktFileV1 {
+    pub(crate) format_version: u32,
+    /// Always `"template"`. A report payload has no such field.
+    pub(crate) kind: String,
+    pub(crate) created_with: TemplateCreatedWith,
+    pub(crate) template: TemplateInfoV1,
+    /// A layout with exactly one page set.
+    pub(crate) page_layout: PageLayoutV1,
+    /// The images the page set's widgets use.
+    #[serde(default, skip_serializing_if = "ReportAttachmentsV1::is_empty")]
+    pub(crate) attachments: ReportAttachmentsV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<TemplateThumbnailV1>,
+}
+
+/// The choices made when a page set is saved as a template.
+#[derive(Clone, Debug)]
+pub(crate) struct TemplateExportOptions {
+    /// Whether the author is stored in the template.
+    pub(crate) include_author: bool,
+    /// Whether widgets that link to an image file keep the link.
+    pub(crate) keep_linked_images: bool,
+    /// For links kept: whether a link relative to the report's folder is made absolute (true) or
+    /// removed (false). A link that cannot be made absolute is removed.
+    pub(crate) convert_relative_paths: bool,
+    /// Where the report is saved, which relative links are resolved against. None when the report
+    /// has not been saved.
+    pub(crate) report_file_path: Option<PathBuf>,
+}
+
+impl Default for TemplateExportOptions {
+    fn default() -> Self {
+        Self {
+            include_author: true,
+            keep_linked_images: true,
+            convert_relative_paths: true,
+            report_file_path: None,
+        }
+    }
+}
+
+/// What turning a page set into a template did, for the export dialog to tell the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TemplateExportSummary {
+    /// Query tables that lost their query and columns.
+    pub(crate) tables_reset: usize,
+    /// Database name widgets that lost their query.
+    pub(crate) database_names_reset: usize,
+    /// Linked images whose link was kept as it was.
+    pub(crate) linked_images_kept: usize,
+    /// Linked images whose relative link was made absolute.
+    pub(crate) linked_images_converted: usize,
+    /// Images that were removed from their widgets: links not kept, relative links not converted
+    /// or not convertible, and embedded images whose data is missing.
+    pub(crate) images_removed: usize,
+    /// Embedded images that are kept.
+    pub(crate) embedded_images_kept: usize,
+    /// Attachments of the report that no widget in the page set uses, so they are left out.
+    pub(crate) attachments_left_out: usize,
+}
+
+/// Removes control characters, which are never wanted in a title or description. Line breaks are
+/// kept when `keep_lines` is set and turned into spaces otherwise.
+fn without_control_characters(text: &str, keep_lines: bool) -> String {
+    // A Windows line break is one break, not two.
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' if keep_lines => Some('\n'),
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// A title as it is stored: control characters removed, trimmed, at most `MAX_TITLE_CHARS`.
+pub(crate) fn clean_title(title: &str) -> String {
+    let cleaned = without_control_characters(title, false);
+    cleaned.trim().chars().take(MAX_TITLE_CHARS).collect::<String>().trim_end().to_owned()
+}
+
+/// A description as it is stored: control characters removed, trimmed, at most
+/// `MAX_DESCRIPTION_CHARS`. Line breaks are kept.
+pub(crate) fn clean_description(description: &str) -> String {
+    let cleaned = without_control_characters(description, true);
+    cleaned.trim().chars().take(MAX_DESCRIPTION_CHARS).collect::<String>().trim_end().to_owned()
+}
+
+/// The path with `.` and `..` worked out by looking at the text alone, so it need not exist.
+fn lexically_normalised(path: &Path) -> PathBuf {
+    let mut normalised = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalised.pop() {
+                    normalised.push(component.as_os_str());
+                }
+            }
+            other => normalised.push(other.as_os_str()),
+        }
+    }
+    normalised
+}
+
+/// The absolute path of a link written relative to the folder of the report, or None when it
+/// cannot be worked out (the report has not been saved, or the result would not be absolute).
+fn absolute_link_path(report_file_path: Option<&Path>, relative: &str) -> Option<String> {
+    let folder = report_file_path?.parent()?;
+    let absolute = lexically_normalised(&folder.join(relative));
+    absolute.is_absolute().then(|| absolute.to_string_lossy().into_owned())
+}
+
+/// An image source with no image chosen, which draws as an empty frame.
+fn unset_image_source() -> ImageSourceV1 {
+    ImageSourceV1::Embedded { attachment_hash: String::new() }
+}
+
+/// Turns one page set of a report into a template.
+///
+/// `layout` and `attachments` are the report's, as the editor has them (unsaved edits included).
+/// Everything of the report that is not part of the page set is left behind. Widgets that pointed
+/// at a query lose the reference; query tables keep their look but lose their columns.
+///
+/// `created_ms` is the time of the first save when a template is being overwritten, otherwise None.
+pub(crate) fn build_template(
+    layout: &PageLayoutV1,
+    attachments: &ReportAttachmentsV1,
+    page_set_id: &str,
+    title: &str,
+    description: &str,
+    author: Option<&str>,
+    options: &TemplateExportOptions,
+    now_ms: u64,
+    created_ms: Option<u64>,
+) -> Result<(AktFileV1, TemplateExportSummary), String> {
+    let page_set = layout
+        .page_definitions
+        .iter()
+        .find(|page| page.id == page_set_id)
+        .ok_or_else(|| String::from("The page set to save as a template was not found."))?;
+    let title = clean_title(title);
+    if title.is_empty() {
+        return Err(String::from("A template needs a title."));
+    }
+
+    let mut summary = TemplateExportSummary::default();
+    let mut kept_hashes: Vec<String> = Vec::new();
+    let mut objects: Vec<PageObjectV1> = Vec::new();
+
+    for object in layout.objects.iter().filter(|object| object.page_id == page_set_id) {
+        let mut object = object.clone();
+        match &mut object.kind {
+            PageObjectKindV1::QueryTable(frame) => {
+                frame.query_id = String::new();
+                frame.table.columns = Vec::new();
+                summary.tables_reset += 1;
+            }
+            PageObjectKindV1::TextFrame(frame) => {
+                for run in &mut frame.runs {
+                    if let TextRunV1::DatabaseName { query_id, label } = run {
+                        query_id.clear();
+                        *label = None;
+                        summary.database_names_reset += 1;
+                    }
+                }
+            }
+            PageObjectKindV1::ImageFrame(frame) => {
+                // The deprecated asset id points into the report's own list of assets.
+                frame.asset_id = None;
+                match frame.source.clone() {
+                    ImageSourceV1::Linked { path, path_kind } => {
+                        if path.is_empty() {
+                            // No image was chosen; nothing to keep or remove.
+                        } else if !options.keep_linked_images {
+                            frame.source = unset_image_source();
+                            summary.images_removed += 1;
+                        } else if matches!(path_kind, ImageLinkPathKindV1::Relative) {
+                            match options
+                                .convert_relative_paths
+                                .then(|| absolute_link_path(options.report_file_path.as_deref(), &path))
+                                .flatten()
+                            {
+                                Some(absolute) => {
+                                    frame.source = ImageSourceV1::Linked {
+                                        path: absolute,
+                                        path_kind: ImageLinkPathKindV1::Absolute,
+                                    };
+                                    summary.linked_images_converted += 1;
+                                }
+                                None => {
+                                    frame.source = unset_image_source();
+                                    summary.images_removed += 1;
+                                }
+                            }
+                        } else {
+                            summary.linked_images_kept += 1;
+                        }
+                    }
+                    ImageSourceV1::Embedded { attachment_hash } => {
+                        if attachment_hash.is_empty() {
+                            // No image was chosen.
+                        } else if attachments.attachments.contains_key(&attachment_hash) {
+                            if !kept_hashes.contains(&attachment_hash) {
+                                kept_hashes.push(attachment_hash);
+                            }
+                            summary.embedded_images_kept += 1;
+                        } else {
+                            frame.source = unset_image_source();
+                            summary.images_removed += 1;
+                        }
+                    }
+                }
+            }
+            PageObjectKindV1::CurrentDate(_) | PageObjectKindV1::Watermark(_) | PageObjectKindV1::Line(_) => {}
+        }
+        objects.push(object);
+    }
+
+    // Only the images the page set's widgets use come along, and not the names of their files.
+    let mut kept_attachments = ReportAttachmentsV1::default();
+    for hash in &kept_hashes {
+        if let Some(attachment) = attachments.attachments.get(hash) {
+            let mut attachment = attachment.clone();
+            attachment.original_filename = None;
+            kept_attachments.attachments.insert(hash.clone(), attachment);
+        }
+    }
+    summary.attachments_left_out = attachments.attachments.len().saturating_sub(kept_attachments.attachments.len());
+
+    let mut definition: PageDefinitionV1 = page_set.clone();
+    definition.query_id = None;
+    let page_layout = PageLayoutV1 {
+        layout_version: layout.layout_version,
+        page_setup: layout.page_setup.clone(),
+        page_definitions: vec![definition],
+        objects,
+        last_page_set_id: None,
+    };
+
+    let author = author
+        .map(|name| clean_title(name))
+        .filter(|name| options.include_author && !name.is_empty());
+    let file = AktFileV1 {
+        format_version: TEMPLATE_FORMAT_VERSION,
+        kind: String::from(TEMPLATE_KIND),
+        created_with: TemplateCreatedWith {
+            app_name: String::from("Akhsia"),
+            app_version: String::from(env!("CARGO_PKG_VERSION")),
+        },
+        template: TemplateInfoV1 {
+            title,
+            description: clean_description(description),
+            author,
+            created_ms: created_ms.unwrap_or(now_ms),
+            updated_ms: now_ms,
+        },
+        page_layout,
+        attachments: kept_attachments,
+        thumbnail: None,
+    };
+    validate_template(&file)?;
+    Ok((file, summary))
+}
+
+/// Checks a template before it is written or trusted. A template that comes from somewhere else
+/// is untrusted input, so this does not rely on the exporter having stripped it properly: it
+/// refuses anything that would tie the template to data or run a query.
+pub(crate) fn validate_template(file: &AktFileV1) -> Result<(), String> {
+    if file.kind != TEMPLATE_KIND {
+        return Err(String::from("The file is not a template."));
+    }
+    if file.format_version == 0 || file.format_version > TEMPLATE_FORMAT_VERSION {
+        return Err(format!(
+            "The template was made with a newer version of Akhsia (template format {}).",
+            file.format_version
+        ));
+    }
+    let info = &file.template;
+    if info.title.trim().is_empty() || info.title.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("A template needs a title of 1 to {MAX_TITLE_CHARS} characters."));
+    }
+    if info.description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(format!("The description is longer than {MAX_DESCRIPTION_CHARS} characters."));
+    }
+    if info.author.as_deref().is_some_and(|author| author.chars().count() > MAX_TITLE_CHARS) {
+        return Err(String::from("The author name is too long."));
+    }
+
+    let layout = &file.page_layout;
+    let [page_set] = layout.page_definitions.as_slice() else {
+        return Err(String::from("A template holds exactly one page set."));
+    };
+    if page_set.query_id.is_some() {
+        return Err(String::from("A template's page set must not be bound to a query."));
+    }
+    if layout.objects.len() > MAX_OBJECTS {
+        return Err(String::from("The template has too many widgets."));
+    }
+
+    let mut referenced: Vec<&str> = Vec::new();
+    for object in &layout.objects {
+        if object.page_id != page_set.id {
+            return Err(String::from("A widget in the template belongs to another page set."));
+        }
+        match &object.kind {
+            PageObjectKindV1::QueryTable(frame) => {
+                if !frame.query_id.is_empty() || !frame.table.columns.is_empty() {
+                    return Err(String::from("A query table in a template must have no query and no columns."));
+                }
+            }
+            PageObjectKindV1::TextFrame(frame) => {
+                let bound = frame.runs.iter().any(
+                    |run| matches!(run, TextRunV1::DatabaseName { query_id, .. } if !query_id.is_empty()),
+                );
+                if bound {
+                    return Err(String::from("A database name in a template must have no query."));
+                }
+            }
+            PageObjectKindV1::ImageFrame(frame) => {
+                if let ImageSourceV1::Embedded { attachment_hash } = &frame.source {
+                    if !attachment_hash.is_empty() {
+                        if !file.attachments.attachments.contains_key(attachment_hash) {
+                            return Err(String::from("A widget uses an image that the template does not hold."));
+                        }
+                        referenced.push(attachment_hash);
+                    }
+                }
+            }
+            PageObjectKindV1::CurrentDate(_) | PageObjectKindV1::Watermark(_) | PageObjectKindV1::Line(_) => {}
+        }
+    }
+    let attachment_bytes: usize =
+        file.attachments.attachments.values().map(|attachment| attachment.data_base64.len()).sum();
+    if attachment_bytes > MAX_ATTACHMENT_BASE64_BYTES {
+        return Err(String::from("The template's images are too large."));
+    }
+    if file.attachments.attachments.keys().any(|hash| !referenced.contains(&hash.as_str())) {
+        return Err(String::from("The template holds an image that no widget uses."));
+    }
+    Ok(())
+}
+
+/// Writes the payload JSON of a template.
+pub(crate) fn template_to_json(file: &AktFileV1) -> Result<String, String> {
+    serde_json::to_string_pretty(file).map_err(|error| format!("Unable to write the template: {error}"))
+}
+
+/// Reads and checks the payload JSON of a template.
+pub(crate) fn template_from_json(json: &str) -> Result<AktFileV1, String> {
+    let json = json.strip_prefix('\u{feff}').unwrap_or(json);
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| format!("The template could not be read: {error}"))?;
+    if value.get("kind").and_then(serde_json::Value::as_str) != Some(TEMPLATE_KIND) {
+        return Err(String::from("The file is not a template."));
+    }
+    let file: AktFileV1 =
+        serde_json::from_value(value).map_err(|error| format!("The template could not be read: {error}"))?;
+    validate_template(&file)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::report_layout::{
+        ImageFrameObjectV1, LengthV1, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+        RectV1, ReportAttachmentKindV1, ReportAttachmentV1, TextFrameObjectV1,
+    };
+
+    fn bounds() -> RectV1 {
+        RectV1::new(LengthV1::points(10.0), LengthV1::points(10.0), LengthV1::points(200.0), LengthV1::points(40.0))
+    }
+
+    fn object(id: &str, page: &str, kind: PageObjectKindV1) -> PageObjectV1 {
+        PageObjectV1::new(id.to_string(), page.to_string(), bounds(), kind)
+    }
+
+    fn image(source: ImageSourceV1) -> PageObjectKindV1 {
+        PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+            asset_id: Some(String::from("legacy")),
+            source,
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
+            render: Default::default(),
+        })
+    }
+
+    fn attachment(hash: &str) -> ReportAttachmentV1 {
+        ReportAttachmentV1 {
+            source_hash: hash.to_string(),
+            kind: ReportAttachmentKindV1::Image,
+            mime_type: String::from("image/webp"),
+            width: Some(4),
+            height: Some(4),
+            data_base64: String::from("AAAA"),
+            original_filename: Some(String::from("C:/Users/jane/logo.png")),
+        }
+    }
+
+    fn query_table() -> PageObjectKindV1 {
+        let mut table = QueryTableObjectV1::new();
+        table.columns.push(QueryTableColumnV1::field(
+            String::from("c1"),
+            String::from("customer_name"),
+            String::from("Customer"),
+        ));
+        PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: String::from("q-1"), table })
+    }
+
+    fn bound_database_name() -> PageObjectKindV1 {
+        let mut frame = TextFrameObjectV1::database_name_widget();
+        for run in &mut frame.runs {
+            if let TextRunV1::DatabaseName { query_id, label } = run {
+                *query_id = String::from("q-1");
+                *label = Some(String::from("Warehouse [dbo]"));
+            }
+        }
+        frame.runs.push(TextRunV1::Literal { value: String::from("Quarterly sales") });
+        PageObjectKindV1::TextFrame(frame)
+    }
+
+    /// Two page sets; the first holds every kind of widget the stripping looks at.
+    fn sample_layout() -> PageLayoutV1 {
+        let mut layout = PageLayoutV1::default();
+        let mut first = PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"));
+        first.query_id = Some(String::from("q-1"));
+        let second = PageDefinitionV1::new_default(String::from("set-b"), String::from("Other"));
+        layout.page_definitions = vec![first, second];
+        layout.last_page_set_id = Some(String::from("set-b"));
+        layout.objects = vec![
+            object("table", "set-a", query_table()),
+            object("db", "set-a", bound_database_name()),
+            object("other", "set-b", query_table()),
+        ];
+        layout
+    }
+
+    fn build(layout: &PageLayoutV1, attachments: &ReportAttachmentsV1, options: &TemplateExportOptions) -> (AktFileV1, TemplateExportSummary) {
+        build_template(layout, attachments, "set-a", "Sales", "A description", Some("Jane Doe"), options, 2_000, None)
+            .expect("the template is built")
+    }
+
+    #[test]
+    fn a_template_holds_only_the_chosen_page_set() {
+        let (file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        assert_eq!(file.page_layout.page_definitions.len(), 1);
+        assert_eq!(file.page_layout.page_definitions[0].id, "set-a");
+        assert!(file.page_layout.objects.iter().all(|object| object.page_id == "set-a"));
+        assert_eq!(file.page_layout.objects.len(), 2);
+        assert_eq!(file.page_layout.last_page_set_id, None);
+    }
+
+    #[test]
+    fn widgets_lose_their_queries_and_the_page_set_its_binding() {
+        let (file, summary) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        assert_eq!(file.page_layout.page_definitions[0].query_id, None);
+        for object in &file.page_layout.objects {
+            match &object.kind {
+                PageObjectKindV1::QueryTable(frame) => {
+                    assert!(frame.query_id.is_empty() && frame.table.columns.is_empty());
+                }
+                PageObjectKindV1::TextFrame(frame) => {
+                    assert!(frame.runs.iter().any(|run| matches!(
+                        run,
+                        TextRunV1::DatabaseName { query_id, label } if query_id.is_empty() && label.is_none()
+                    )));
+                    // The typed text stays.
+                    assert!(frame.runs.iter().any(
+                        |run| matches!(run, TextRunV1::Literal { value } if value == "Quarterly sales")
+                    ));
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!((summary.tables_reset, summary.database_names_reset), (1, 1));
+        // The JSON holds no trace of the query's columns either.
+        let json = template_to_json(&file).unwrap();
+        assert!(!json.contains("customer_name") && !json.contains("Warehouse"));
+    }
+
+    #[test]
+    fn the_author_is_only_included_when_asked() {
+        let layout = sample_layout();
+        let attachments = ReportAttachmentsV1::default();
+        let (with_author, _) = build(&layout, &attachments, &TemplateExportOptions::default());
+        assert_eq!(with_author.template.author.as_deref(), Some("Jane Doe"));
+        let options = TemplateExportOptions { include_author: false, ..Default::default() };
+        let (without, _) = build(&layout, &attachments, &options);
+        assert_eq!(without.template.author, None);
+        assert!(!template_to_json(&without).unwrap().contains("Jane"));
+    }
+
+    fn layout_with_image(source: ImageSourceV1) -> PageLayoutV1 {
+        let mut layout = sample_layout();
+        layout.objects.push(object("img", "set-a", image(source)));
+        layout
+    }
+
+    fn image_source(file: &AktFileV1) -> ImageSourceV1 {
+        file.page_layout
+            .objects
+            .iter()
+            .find_map(|object| match &object.kind {
+                PageObjectKindV1::ImageFrame(frame) => Some(frame.source.clone()),
+                _ => None,
+            })
+            .expect("an image widget")
+    }
+
+    fn linked(path: &str, path_kind: ImageLinkPathKindV1) -> ImageSourceV1 {
+        ImageSourceV1::Linked { path: path.to_string(), path_kind }
+    }
+
+    #[test]
+    fn linked_images_follow_the_options() {
+        let attachments = ReportAttachmentsV1::default();
+        let absolute = layout_with_image(linked("/shared/logo.png", ImageLinkPathKindV1::Absolute));
+        let (file, summary) = build(&absolute, &attachments, &TemplateExportOptions::default());
+        assert_eq!(image_source(&file), linked("/shared/logo.png", ImageLinkPathKindV1::Absolute));
+        assert_eq!(summary.linked_images_kept, 1);
+
+        // Not keeping links removes them, relative or not.
+        let options = TemplateExportOptions { keep_linked_images: false, ..Default::default() };
+        let (file, summary) = build(&absolute, &attachments, &options);
+        assert!(image_source(&file).is_unset());
+        assert_eq!(summary.images_removed, 1);
+    }
+
+    #[test]
+    fn relative_links_are_made_absolute_or_removed() {
+        let attachments = ReportAttachmentsV1::default();
+        let relative = layout_with_image(linked("../images/./logo.png", ImageLinkPathKindV1::Relative));
+        let saved = Some(PathBuf::from("/home/jane/reports/quarterly.akh"));
+
+        let options = TemplateExportOptions { report_file_path: saved.clone(), ..Default::default() };
+        let (file, summary) = build(&relative, &attachments, &options);
+        assert_eq!(image_source(&file), linked("/home/jane/images/logo.png", ImageLinkPathKindV1::Absolute));
+        assert_eq!(summary.linked_images_converted, 1);
+
+        let options = TemplateExportOptions {
+            report_file_path: saved,
+            convert_relative_paths: false,
+            ..Default::default()
+        };
+        let (file, summary) = build(&relative, &attachments, &options);
+        assert!(image_source(&file).is_unset(), "a relative link that is not converted is removed");
+        assert_eq!(summary.images_removed, 1);
+
+        // A report that was never saved has no folder to resolve against.
+        let (file, _) = build(&relative, &attachments, &TemplateExportOptions::default());
+        assert!(image_source(&file).is_unset());
+    }
+
+    #[test]
+    fn only_embedded_images_that_a_widget_uses_come_along() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(String::from("used"), attachment("used"));
+        attachments.attachments.insert(String::from("unused"), attachment("unused"));
+        let layout = layout_with_image(ImageSourceV1::Embedded { attachment_hash: String::from("used") });
+        let (file, summary) = build(&layout, &attachments, &TemplateExportOptions::default());
+        assert_eq!(file.attachments.attachments.len(), 1);
+        let kept = &file.attachments.attachments["used"];
+        assert_eq!(kept.original_filename, None, "the name of the file on disk is left behind");
+        assert_eq!((summary.embedded_images_kept, summary.attachments_left_out), (1, 1));
+        assert!(!template_to_json(&file).unwrap().contains("jane"));
+
+        // An image whose data is missing is removed from its widget.
+        let missing = layout_with_image(ImageSourceV1::Embedded { attachment_hash: String::from("gone") });
+        let (file, summary) = build(&missing, &attachments, &TemplateExportOptions::default());
+        assert!(image_source(&file).is_unset());
+        assert_eq!(summary.images_removed, 1);
+    }
+
+    #[test]
+    fn titles_and_descriptions_are_cleaned_and_capped() {
+        assert_eq!(clean_title("  Sales\u{7}\treport \n"), "Sales report");
+        assert_eq!(clean_title(&"x".repeat(150)).chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(clean_description("Line one\r\nLine two\u{0}"), "Line one\nLine two");
+        assert_eq!(clean_description(&"y".repeat(900)).chars().count(), MAX_DESCRIPTION_CHARS);
+        let result = build_template(
+            &sample_layout(),
+            &ReportAttachmentsV1::default(),
+            "set-a",
+            "   \u{7} ",
+            "",
+            None,
+            &TemplateExportOptions::default(),
+            1,
+            None,
+        );
+        assert!(result.is_err(), "a template needs a title");
+    }
+
+    #[test]
+    fn dates_are_kept_when_a_template_is_overwritten() {
+        let (file, _) = build_template(
+            &sample_layout(),
+            &ReportAttachmentsV1::default(),
+            "set-a",
+            "Sales",
+            "",
+            None,
+            &TemplateExportOptions::default(),
+            9_000,
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!((file.template.created_ms, file.template.updated_ms), (1_000, 9_000));
+    }
+
+    #[test]
+    fn a_template_that_still_holds_report_data_is_refused() {
+        let (good, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        assert!(validate_template(&good).is_ok());
+
+        let mut bound_table = good.clone();
+        bound_table.page_layout.objects[0].kind = query_table();
+        assert!(validate_template(&bound_table).is_err(), "a table with a query and columns");
+
+        let mut bound_name = good.clone();
+        bound_name.page_layout.objects[1].kind = bound_database_name();
+        assert!(validate_template(&bound_name).is_err(), "a database name with a query");
+
+        let mut bound_set = good.clone();
+        bound_set.page_layout.page_definitions[0].query_id = Some(String::from("q-1"));
+        assert!(validate_template(&bound_set).is_err(), "a page set bound to a query");
+
+        let mut two_sets = good.clone();
+        two_sets.page_layout.page_definitions.push(PageDefinitionV1::new_default(String::from("x"), String::from("X")));
+        assert!(validate_template(&two_sets).is_err(), "more than one page set");
+
+        let mut stray = good.clone();
+        stray.page_layout.objects[0].page_id = String::from("elsewhere");
+        assert!(validate_template(&stray).is_err(), "a widget of another page set");
+
+        let mut orphan = good.clone();
+        orphan.attachments.attachments.insert(String::from("a"), attachment("a"));
+        assert!(validate_template(&orphan).is_err(), "an image no widget uses");
+
+        let mut missing = good.clone();
+        missing.page_layout.objects.push(object("i", "set-a", image(ImageSourceV1::Embedded {
+            attachment_hash: String::from("nope"),
+        })));
+        assert!(validate_template(&missing).is_err(), "an image that is not there");
+
+        let mut wrong_kind = good.clone();
+        wrong_kind.kind = String::from("report");
+        assert!(validate_template(&wrong_kind).is_err());
+
+        let mut newer = good.clone();
+        newer.format_version = TEMPLATE_FORMAT_VERSION + 1;
+        assert!(validate_template(&newer).is_err(), "a newer format");
+
+        let mut long_title = good;
+        long_title.template.title = "t".repeat(MAX_TITLE_CHARS + 1);
+        assert!(validate_template(&long_title).is_err());
+    }
+
+    #[test]
+    fn a_template_round_trips_through_json_and_a_report_is_not_a_template() {
+        let (file, _) = build(&sample_layout(), &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        let json = template_to_json(&file).unwrap();
+        assert_eq!(template_from_json(&json).unwrap(), file);
+        assert!(json.contains("\"kind\": \"template\""));
+
+        let report = r#"{"format_version": 7, "report": {"title": "Sales"}}"#;
+        assert!(template_from_json(report).is_err());
+        assert!(template_from_json("not json").is_err());
+    }
+}
