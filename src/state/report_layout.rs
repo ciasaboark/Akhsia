@@ -1861,7 +1861,9 @@ impl WatermarkObjectV1 {
                 color: DEFAULT_WATERMARK_COLOR.to_owned(),
                 ..TextStyleV1::default()
             },
-            repeat: default_watermark_repeat(),
+            // A new watermark tiles across the page. Files that do not say keep repeat off, which is
+            // what `default_watermark_repeat` gives them when read.
+            repeat: true,
         }
     }
 
@@ -3112,10 +3114,7 @@ page_set_name: None,
             watermark.style.color, super::DEFAULT_WATERMARK_COLOR,
             "Watermarks should start faint so they behave like overlays."
         );
-        assert!(
-            !watermark.repeat,
-            "Watermarks should not repeat by default so a single overlay stays readable."
-        );
+        assert!(watermark.repeat, "A new watermark tiles across the page.");
         assert!(!watermark.is_custom());
 
         let object = PageObjectV1::new(
