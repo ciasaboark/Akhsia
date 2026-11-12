@@ -20,7 +20,7 @@ odbc-api = "7"
 regex = "1"
 relm4 = { version = "0.10", features = ["macros", "libadwaita"] }
 relm4-macros = "0.10"
-adw = { package = "libadwaita", version = "0.8.1", features = ["v1_4"] }
+adw = { package = "libadwaita", version = "0.8.1", features = ["v1_7"] }
 gtk4 = { version = "0.10", features = ["blueprint", "v4_14"] }
 image = "0.25"
 resvg = "0.47"

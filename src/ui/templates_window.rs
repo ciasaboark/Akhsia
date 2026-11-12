@@ -252,7 +252,9 @@ impl TemplatesWindow {
         let window = gtk::Window::new();
         window.set_title(Some("Manage Templates"));
         window.set_default_size(1000, 720);
-        window.set_transient_for(parent);
+        // Not transient: GNOME keeps a transient window above its parent, and this one is meant to
+        // be moved around freely beside the main window.
+        let _ = parent;
 
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search templates"));

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::report_layout::{
     ImageLinkPathKindV1, ImageSourceV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
-    ReportAttachmentsV1, TextRunV1,
+    ReportAttachmentKindV1, ReportAttachmentsV1, TextRunV1,
 };
 
 /// The version of the template payload.
@@ -96,6 +96,8 @@ pub(crate) struct TemplateExportOptions {
     /// Where the report is saved, which relative links are resolved against. None when the report
     /// has not been saved.
     pub(crate) report_file_path: Option<PathBuf>,
+    /// Query UUID text and name pairs, so the list of changes can say which query was unlinked.
+    pub(crate) query_names: Vec<(String, String)>,
 }
 
 impl Default for TemplateExportOptions {
@@ -105,8 +107,28 @@ impl Default for TemplateExportOptions {
             keep_linked_images: true,
             convert_relative_paths: true,
             report_file_path: None,
+            query_names: Vec::new(),
         }
     }
+}
+
+/// One line of the list of what an export changes: the object, and what happened to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TemplateChange {
+    pub(crate) object: String,
+    pub(crate) change: String,
+}
+
+impl TemplateChange {
+    fn new(object: impl Into<String>, change: impl Into<String>) -> Self {
+        Self { object: object.into(), change: change.into() }
+    }
+}
+
+/// The file name of a link or file path, or the whole text when it has no file name.
+fn display_file_name(path: &str) -> String {
+    let normalised = path.replace('\\', "/");
+    normalised.rsplit('/').find(|part| !part.is_empty()).unwrap_or(path).to_owned()
 }
 
 /// What turning a page set into a template did, for the export dialog to tell the user.
@@ -127,6 +149,9 @@ pub(crate) struct TemplateExportSummary {
     pub(crate) embedded_images_kept: usize,
     /// Attachments of the report that no widget in the page set uses, so they are left out.
     pub(crate) attachments_left_out: usize,
+    /// Each thing the export changes in the page set, except what changes in every template (the
+    /// report's title, description and so on). Objects in page order, then unused attachments.
+    pub(crate) changes: Vec<TemplateChange>,
 }
 
 /// Removes control characters, which are never wanted in a title or description. Line breaks are
@@ -215,7 +240,17 @@ pub(crate) fn build_template(
         return Err(String::from("A template needs a title."));
     }
 
+    let unlinked_from = |query_id: &str| {
+        match options.query_names.iter().find(|(id, _)| id == query_id).map(|(_, name)| name.as_str()) {
+            Some(name) if !name.is_empty() => format!("Unlinked from {name}"),
+            _ => String::from("Unlinked from its query"),
+        }
+    };
+
     let mut summary = TemplateExportSummary::default();
+    if let Some(query_id) = &page_set.query_id {
+        summary.changes.push(TemplateChange::new("Page set", unlinked_from(query_id)));
+    }
     let mut kept_hashes: Vec<String> = Vec::new();
     let mut objects: Vec<PageObjectV1> = Vec::new();
 
@@ -223,6 +258,9 @@ pub(crate) fn build_template(
         let mut object = object.clone();
         match &mut object.kind {
             PageObjectKindV1::QueryTable(frame) => {
+                summary
+                    .changes
+                    .push(TemplateChange::new("Query table", format!("{}, columns removed", unlinked_from(&frame.query_id))));
                 frame.query_id = String::new();
                 frame.table.columns = Vec::new();
                 summary.tables_reset += 1;
@@ -230,6 +268,7 @@ pub(crate) fn build_template(
             PageObjectKindV1::TextFrame(frame) => {
                 for run in &mut frame.runs {
                     if let TextRunV1::DatabaseName { query_id, label } = run {
+                        summary.changes.push(TemplateChange::new("Database name", unlinked_from(query_id)));
                         query_id.clear();
                         *label = None;
                         summary.database_names_reset += 1;
@@ -244,6 +283,7 @@ pub(crate) fn build_template(
                         if path.is_empty() {
                             // No image was chosen; nothing to keep or remove.
                         } else if !options.keep_linked_images {
+                            summary.changes.push(TemplateChange::new(display_file_name(&path), "Removed"));
                             frame.source = unset_image_source();
                             summary.images_removed += 1;
                         } else if matches!(path_kind, ImageLinkPathKindV1::Relative) {
@@ -253,6 +293,10 @@ pub(crate) fn build_template(
                                 .flatten()
                             {
                                 Some(absolute) => {
+                                    summary.changes.push(TemplateChange::new(
+                                        display_file_name(&path),
+                                        format!("Changed to absolute path {absolute}"),
+                                    ));
                                     frame.source = ImageSourceV1::Linked {
                                         path: absolute,
                                         path_kind: ImageLinkPathKindV1::Absolute,
@@ -260,6 +304,12 @@ pub(crate) fn build_template(
                                     summary.linked_images_converted += 1;
                                 }
                                 None => {
+                                    let reason = if options.convert_relative_paths {
+                                        "Removed (the path could not be made absolute)"
+                                    } else {
+                                        "Removed"
+                                    };
+                                    summary.changes.push(TemplateChange::new(display_file_name(&path), reason));
                                     frame.source = unset_image_source();
                                     summary.images_removed += 1;
                                 }
@@ -277,6 +327,9 @@ pub(crate) fn build_template(
                             }
                             summary.embedded_images_kept += 1;
                         } else {
+                            summary
+                                .changes
+                                .push(TemplateChange::new("Embedded image", "Removed (the image data is missing)"));
                             frame.source = unset_image_source();
                             summary.images_removed += 1;
                         }
@@ -297,6 +350,22 @@ pub(crate) fn build_template(
             kept_attachments.attachments.insert(hash.clone(), attachment);
         }
     }
+    let mut unused: Vec<TemplateChange> = attachments
+        .attachments
+        .iter()
+        .filter(|(hash, _)| !kept_hashes.contains(hash))
+        .map(|(_, attachment)| {
+            let name = attachment.original_filename.as_deref().map(display_file_name).unwrap_or_else(|| {
+                String::from(match attachment.kind {
+                    ReportAttachmentKindV1::Image => "Embedded image",
+                    ReportAttachmentKindV1::Font => "Embedded font",
+                })
+            });
+            TemplateChange::new(name, "Removed (unused)")
+        })
+        .collect();
+    unused.sort_by(|a, b| a.object.cmp(&b.object));
+    summary.changes.extend(unused);
     summary.attachments_left_out = attachments.attachments.len().saturating_sub(kept_attachments.attachments.len());
 
     let mut definition: PageDefinitionV1 = page_set.clone();
@@ -561,6 +630,42 @@ mod tests {
         let (without, _) = build(&layout, &attachments, &options);
         assert_eq!(without.template.author, None);
         assert!(!template_to_json(&without).unwrap().contains("Jane"));
+    }
+
+    #[test]
+    fn the_list_of_changes_names_each_object_and_skips_what_every_template_changes() {
+        let mut layout = layout_with_image(ImageSourceV1::Linked {
+            path: String::from("../images/logo.png"),
+            path_kind: ImageLinkPathKindV1::Relative,
+        });
+        layout.objects.push(object("kept", "set-a", image(ImageSourceV1::Linked {
+            path: String::from("/shared/brand.png"),
+            path_kind: ImageLinkPathKindV1::Absolute,
+        })));
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(String::from("spare"), attachment("spare"));
+        let options = TemplateExportOptions {
+            report_file_path: Some(PathBuf::from("/reports/q/sales.akh")),
+            query_names: vec![(String::from("q-1"), String::from("Orders"))],
+            ..Default::default()
+        };
+        let (_, summary) = build(&layout, &attachments, &options);
+        let rows: Vec<(&str, &str)> =
+            summary.changes.iter().map(|c| (c.object.as_str(), c.change.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Page set", "Unlinked from Orders"),
+                ("Query table", "Unlinked from Orders, columns removed"),
+                ("Database name", "Unlinked from Orders"),
+                ("logo.png", "Changed to absolute path /reports/images/logo.png"),
+                ("logo.png", "Removed (unused)"),
+            ]
+        );
+
+        let strip = TemplateExportOptions { convert_relative_paths: false, ..options };
+        let (_, summary) = build(&layout, &attachments, &strip);
+        assert!(summary.changes.iter().any(|c| c.object == "logo.png" && c.change == "Removed"));
     }
 
     fn layout_with_image(source: ImageSourceV1) -> PageLayoutV1 {
