@@ -150,7 +150,13 @@ pub(crate) fn write_template(dir: &Path, file: &AktFileV1) -> Result<PathBuf, St
     let file_name = target.path.file_name().and_then(|name| name.to_str()).unwrap_or("template.akt");
     let temporary = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
     let written = write_v1_akh_with_flags(&temporary, json.as_bytes(), RecoveryConfigV1::default(), AKH_FLAG_TEMPLATE)
-        .map_err(|error| format!("The template could not be written ({}): {error:?}", dir.display()))
+        .map_err(|error| match error {
+            crate::akh_wrapper::WrapperError::Io => format!(
+                "The template could not be saved. Check that the folder ({}) is writable and the disk has free space.",
+                dir.display()
+            ),
+            other => format!("The template could not be written ({}): {other:?}", dir.display()),
+        })
         .and_then(|()| {
             std::fs::rename(&temporary, &target.path)
                 .map_err(|error| format!("The template could not be saved ({}): {error}", target.path.display()))
@@ -162,16 +168,21 @@ pub(crate) fn write_template(dir: &Path, file: &AktFileV1) -> Result<PathBuf, St
     Ok(target.path)
 }
 
-/// Reads a template file. The header flag must say it is a template; a report is refused.
+/// Reads a template file. The header flag must say it is a template; a report is refused. The
+/// error text is for the person using the app and does not repeat the path.
 pub(crate) fn read_template(path: &Path) -> Result<AktFileV1, String> {
-    let wrapped = read_unversioned_akh(path)
-        .map_err(|error| format!("{} could not be read: {error:?}", path.display()))?;
+    use crate::akh_wrapper::WrapperError;
+    let wrapped = read_unversioned_akh(path).map_err(|error| match error {
+        WrapperError::NotWrapped => String::from("This is not an Akhsia file."),
+        WrapperError::Io => String::from("The file could not be opened."),
+        other => format!("The file is damaged ({other:?})."),
+    })?;
     if wrapped.flags & AKH_FLAG_TEMPLATE == 0 {
-        return Err(format!("{} is not a template.", path.display()));
+        return Err(String::from("This is a report, not a template."));
     }
     let json = std::str::from_utf8(&wrapped.payload)
-        .map_err(|error| format!("{} is not valid text: {error}", path.display()))?;
-    template_from_json(json).map_err(|error| format!("{}: {error}", path.display()))
+        .map_err(|_| String::from("The template's contents are not valid text."))?;
+    template_from_json(json)
 }
 
 /// What the list of templates shows about one template.

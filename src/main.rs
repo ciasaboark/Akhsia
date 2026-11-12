@@ -18,6 +18,8 @@ mod sql_completion;
 mod state;
 mod template_storage;
 mod ui;
+#[cfg(test)]
+mod uat_data;
 
 use app::AppModel;
 use relm4::RelmApp;

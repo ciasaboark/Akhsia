@@ -1051,6 +1051,22 @@ mod tests {
         TextStyleV1, length_to_points,
     };
 
+    /// A template is not a report: the header flag says so, whatever the file is called.
+    #[test]
+    fn a_template_file_is_refused_as_a_report() {
+        let path = std::env::temp_dir().join(format!("akhsia-template-as-report-{}.akh", std::process::id()));
+        crate::akh_wrapper::write_v1_akh_with_flags(
+            &path,
+            br#"{"format_version": 7, "report": {}}"#,
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+            crate::akh_wrapper::AKH_FLAG_TEMPLATE,
+        )
+        .expect("the file is written");
+        let error = super::import_report(&path).expect_err("a template is not a report");
+        assert!(error.contains("page set template"), "{error}");
+        let _ = fs::remove_file(&path);
+    }
+
     /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
     fn saved_report_json_value(path: &std::path::Path) -> serde_json::Value {
         /*

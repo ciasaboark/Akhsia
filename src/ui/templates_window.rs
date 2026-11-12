@@ -120,18 +120,54 @@ struct TemplatesWindow {
     monitor: RefCell<Option<gio::FileMonitor>>,
 }
 
-/// A texture of a template's thumbnail.
-fn thumbnail_texture(summary: &TemplateSummary) -> Option<gdk::MemoryTexture> {
+/// A template's thumbnail as a cairo surface, to be drawn scaled into a card.
+fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo::ImageSurface> {
     let thumbnail = summary.thumbnail.as_ref()?;
     let bytes = glib::base64_decode(&thumbnail.data_base64);
     let decoded = crate::image_support::decode_image_bytes(&bytes, &thumbnail.mime_type, None).ok()?;
-    Some(gdk::MemoryTexture::new(
+    // Cairo wants premultiplied pixels in the machine's byte order: B, G, R, A on little-endian.
+    let mut pixels = Vec::with_capacity(decoded.rgba.len());
+    for pixel in decoded.rgba.chunks_exact(4) {
+        let alpha = u32::from(pixel[3]);
+        let premultiply = |channel: u8| ((u32::from(channel) * alpha + 127) / 255) as u8;
+        let (r, g, b) = (premultiply(pixel[0]), premultiply(pixel[1]), premultiply(pixel[2]));
+        if cfg!(target_endian = "little") {
+            pixels.extend_from_slice(&[b, g, r, pixel[3]]);
+        } else {
+            pixels.extend_from_slice(&[pixel[3], r, g, b]);
+        }
+    }
+    gtk::cairo::ImageSurface::create_for_data(
+        pixels,
+        gtk::cairo::Format::ARgb32,
         decoded.width as i32,
         decoded.height as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &glib::Bytes::from_owned(decoded.rgba),
-        decoded.width as usize * 4,
-    ))
+        decoded.width as i32 * 4,
+    )
+    .ok()
+}
+
+/// A drawing area of a fixed size that shows a thumbnail scaled to fit, centered.
+fn thumbnail_area(surface: Option<gtk::cairo::ImageSurface>) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(THUMBNAIL_WIDTH_PX);
+    area.set_content_height((f64::from(THUMBNAIL_WIDTH_PX) * 1.3) as i32);
+    area.set_halign(gtk::Align::Center);
+    area.set_draw_func(move |_, cr, width, height| {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let Some(surface) = &surface else {
+            return;
+        };
+        let (image_width, image_height) = (f64::from(surface.width()), f64::from(surface.height()));
+        let scale = (width / image_width).min(height / image_height);
+        cr.translate((width - image_width * scale) / 2.0, (height - image_height * scale) / 2.0);
+        cr.scale(scale, scale);
+        let pattern = gtk::cairo::SurfacePattern::create(surface);
+        pattern.set_filter(gtk::cairo::Filter::Best);
+        let _ = cr.set_source(&pattern);
+        let _ = cr.paint();
+    });
+    area
 }
 
 /// The date of a time in milliseconds since the epoch, in the user's time zone.
@@ -164,15 +200,7 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
     match &entry.summary {
         Ok(summary) => {
             let frame = gtk::Frame::new(None);
-            let picture = gtk::Picture::new();
-            picture.set_content_fit(gtk::ContentFit::Contain);
-            picture.set_can_shrink(true);
-            picture.set_size_request(THUMBNAIL_WIDTH_PX, (f64::from(THUMBNAIL_WIDTH_PX) * 1.3) as i32);
-            match thumbnail_texture(summary) {
-                Some(texture) => picture.set_paintable(Some(&texture)),
-                None => picture.set_paintable(None::<&gdk::Paintable>),
-            }
-            frame.set_child(Some(&picture));
+            frame.set_child(Some(&thumbnail_area(thumbnail_surface(summary))));
             card.append(&frame);
 
             let title = gtk::Label::new(Some(&summary.title));
