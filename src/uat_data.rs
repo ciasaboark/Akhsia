@@ -333,3 +333,52 @@ fn write_widget_version_uat_file() {
     )
     .expect("the edited file is written");
 }
+
+/// Rewrites a copy of a real report for trying the newer-version warnings by hand. It moves every
+/// widget's settings under `config` (version 1), then gives a few widgets a higher version and a
+/// property this build does not know. Run with `UAT_SRC` (the report to copy) and `UAT_OUT` set.
+#[test]
+#[ignore]
+fn write_report_with_newer_widgets() {
+    let source = PathBuf::from(std::env::var("UAT_SRC").expect("UAT_SRC names the report to copy"));
+    let output = PathBuf::from(std::env::var("UAT_OUT").expect("UAT_OUT names the file to write"));
+    let wrapped = crate::akh_wrapper::read_unversioned_akh(&source).expect("the report reads");
+    let mut json: serde_json::Value = serde_json::from_slice(&wrapped.payload).expect("the payload is JSON");
+    fn objects(value: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.get("objects").is_some_and(serde_json::Value::is_array) {
+                    return map.get_mut("objects").and_then(serde_json::Value::as_array_mut);
+                }
+                map.values_mut().find_map(objects)
+            }
+            serde_json::Value::Array(items) => items.iter_mut().find_map(objects),
+            _ => None,
+        }
+    }
+    let newer = ["widget-3", "query-table-1-3", "widget-6", "header-divider-3"];
+    json["format_version"] = serde_json::json!(8);
+    for object in objects(&mut json).expect("the report has page objects") {
+        let map = object.as_object_mut().expect("an object");
+        let kind = map.remove("kind").expect("a version 7 widget has a kind");
+        let mut config = serde_json::Map::new();
+        for key in map.keys().cloned().collect::<Vec<_>>() {
+            if !["id", "page_id", "frame", "z_index", "visible", "locked"].contains(&key.as_str()) {
+                config.insert(key.clone(), map.remove(&key).unwrap());
+            }
+        }
+        let is_newer = newer.contains(&map["id"].as_str().unwrap_or_default());
+        config.insert("version".to_string(), serde_json::json!(if is_newer { 9 } else { 1 }));
+        if is_newer {
+            config.insert("added_in_version_9".to_string(), serde_json::json!({ "glow": 3, "mode": "fancy" }));
+        }
+        map.insert("type".to_string(), kind);
+        map.insert("config".to_string(), serde_json::Value::Object(config));
+    }
+    crate::akh_wrapper::write_v1_akh(
+        &output,
+        &serde_json::to_vec(&json).unwrap(),
+        crate::akh_wrapper::RecoveryConfigV1::default(),
+    )
+    .expect("the rewritten report is written");
+}
