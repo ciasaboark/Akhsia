@@ -7,11 +7,21 @@ use crate::akh_wrapper::{
     split_into_data_shards,
 };
 
-/// Write a payload as a v1 wrapped file.
+/// Write a payload as a v1 wrapped file with no header flags set: a report.
 pub fn write_v1_akh(
     path: &std::path::Path,
     payload: &[u8],
     config: RecoveryConfigV1,
+) -> Result<(), WrapperError> {
+    write_v1_akh_with_flags(path, payload, config, 0)
+}
+
+/// Write a payload as a v1 wrapped file with the given header flags, such as `AKH_FLAG_TEMPLATE`.
+pub fn write_v1_akh_with_flags(
+    path: &std::path::Path,
+    payload: &[u8],
+    config: RecoveryConfigV1,
+    flags: u32,
 ) -> Result<(), WrapperError> {
     // Enforce 100 MiB payload cap for v1
     const MAX_PAYLOAD_SIZE: u64 = 100 * 1024 * 1024;
@@ -83,7 +93,7 @@ pub fn write_v1_akh(
         magic: AKH_V1_HEADER_MAGIC,
         wrapper_version: AKH_V1_WRAPPER_VERSION,
         header_size: AKH_V1_HEADER_SIZE,
-        flags: 0,
+        flags,
         payload_offset: layout.payload_offset,
         payload_length,
         header_recovery_offset: layout.header_recovery_offset,

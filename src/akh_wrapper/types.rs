@@ -19,6 +19,13 @@ pub const AKH_V1_HEADER_RECOVERY_BLOCK_SIZE: u16 = 256;
 /// V1 checksum entry size in bytes.
 pub const AKH_V1_CHECKSUM_ENTRY_SIZE: u16 = 64;
 
+/// Header flag bit 0: the file is a template. When it is clear the file is a report.
+pub const AKH_FLAG_TEMPLATE: u32 = 1 << 0;
+
+/// The header flag bits this version understands. Other bits are ignored, and reported once on
+/// stderr when a file is read.
+pub const AKH_KNOWN_FLAGS: u32 = AKH_FLAG_TEMPLATE;
+
 /// Recovery configuration for v1 wrapper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryConfigV1 {
@@ -120,6 +127,8 @@ pub struct WrappedReadResult {
     pub repaired_groups: Vec<u64>,
     pub repaired_shards: Vec<(u64, u16)>,
     pub warnings: Vec<String>,
+    /// The header flags of the file, all bits as written. A file that is not wrapped has none.
+    pub flags: u32,
 }
 
 /// V1 header recovery block.
@@ -266,6 +275,7 @@ mod tests {
             repaired_groups: Vec::new(),
             repaired_shards: Vec::new(),
             warnings: Vec::new(),
+            flags: 0,
         };
         assert!(result.payload.is_empty(), "Result payload field exists.");
         assert_eq!(
