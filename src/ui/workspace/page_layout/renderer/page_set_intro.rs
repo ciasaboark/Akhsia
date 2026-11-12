@@ -598,6 +598,9 @@ pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::
     card.add_css_class("card");
     card.set_halign(gtk::Align::Center);
     card.set_valign(gtk::Align::Center);
+    // Fill the panel so the centering applies to the whole of it, not to the top of a short box.
+    card.set_hexpand(true);
+    card.set_vexpand(true);
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 0);
     inner.set_margin_top(20);
     inner.set_margin_bottom(24);
