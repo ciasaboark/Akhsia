@@ -2,9 +2,10 @@
 //!
 //! A widget's frame stores one chosen point of the box (its origin: a corner, an edge middle or
 //! the center) as x and y. To align the box, the new top-left position is worked out from the box
-//! itself, and the frame is then written back with the same origin point.
+//! itself, and the frame is then written back with the origin point that matches the place the
+//! box was aligned to, so a later change of size keeps the box against that place.
 
-use crate::state::{InsetsV1, LengthV1, PageFrameV1, RectV1, length_to_points};
+use crate::state::{FrameOriginV1, InsetsV1, LengthV1, PageFrameV1, RectV1, length_to_points};
 
 /// Where along the width the widget goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,15 +62,30 @@ impl AlignArea {
 
 /// Returns the frame moved so that its box sits at the chosen place in the area.
 ///
-/// The size and the origin point are kept; only the position changes. For example a frame whose
-/// origin is its center, aligned to the right edge, is moved so its right side touches the edge,
-/// which puts the stored center half a width inside it.
+/// The size is kept and the box moves. The frame's origin point becomes the point of the box that
+/// was aligned: a box put against the bottom right corner gets a bottom right origin, so changing
+/// its width or height afterwards leaves that corner where it is.
 pub(crate) fn align_frame(frame: &PageFrameV1, vertical: AlignV, horizontal: AlignH, area: AlignArea) -> PageFrameV1 {
     let rect = frame.to_top_left_rect();
     let (width, height) = (length_to_points(rect.width), length_to_points(rect.height));
     let (left, top) = aligned_top_left(width, height, vertical, horizontal, area);
     let moved = RectV1::new(LengthV1::points(left), LengthV1::points(top), rect.width, rect.height);
-    PageFrameV1::from_top_left_rect_with_origin(moved, frame.origin)
+    PageFrameV1::from_top_left_rect_with_origin(moved, origin_for(vertical, horizontal))
+}
+
+/// The origin point that matches a place of alignment.
+pub(crate) fn origin_for(vertical: AlignV, horizontal: AlignH) -> FrameOriginV1 {
+    match (vertical, horizontal) {
+        (AlignV::Top, AlignH::Left) => FrameOriginV1::TopLeft,
+        (AlignV::Top, AlignH::Center) => FrameOriginV1::TopCenter,
+        (AlignV::Top, AlignH::Right) => FrameOriginV1::TopRight,
+        (AlignV::Middle, AlignH::Left) => FrameOriginV1::CenterLeft,
+        (AlignV::Middle, AlignH::Center) => FrameOriginV1::Center,
+        (AlignV::Middle, AlignH::Right) => FrameOriginV1::CenterRight,
+        (AlignV::Bottom, AlignH::Left) => FrameOriginV1::BottomLeft,
+        (AlignV::Bottom, AlignH::Center) => FrameOriginV1::BottomCenter,
+        (AlignV::Bottom, AlignH::Right) => FrameOriginV1::BottomRight,
+    }
 }
 
 /// Returns the top-left corner of a box of the given size placed at the chosen place in the area.
@@ -177,18 +193,30 @@ mod tests {
     }
 
     #[test]
-    fn the_box_lands_in_the_same_place_whichever_point_of_it_the_frame_stores() {
+    fn the_box_lands_in_the_same_place_whichever_point_of_it_the_frame_stored() {
         let area = letter_with_margins(true);
         for origin in [FrameOriginV1::TopLeft, FrameOriginV1::Center, FrameOriginV1::BottomRight] {
             let start = frame(origin, 300.0, 400.0, 120.0, 60.0);
             let moved = align_frame(&start, AlignV::Bottom, AlignH::Right, area);
-            assert_eq!(moved.origin, origin, "the origin point is kept");
             let (left, top, width, height) = boxed(&moved);
             assert!((left + width - 612.0).abs() < 1e-9, "the right side touches the page edge for {origin:?}");
             assert!((top + height - 792.0).abs() < 1e-9, "the bottom touches the page edge for {origin:?}");
         }
-        // A center-origin frame stores the center, half a size in from the edge.
-        let centered = align_frame(&frame(FrameOriginV1::Center, 0.0, 0.0, 120.0, 60.0), AlignV::Top, AlignH::Left, area);
-        assert_eq!((length_to_points(centered.x), length_to_points(centered.y)), (60.0, 30.0));
+    }
+
+    #[test]
+    fn the_origin_becomes_the_aligned_point_so_resizing_keeps_it_in_place() {
+        let area = letter_with_margins(true);
+        let moved = align_frame(&frame(FrameOriginV1::Center, 10.0, 10.0, 120.0, 60.0), AlignV::Bottom, AlignH::Right, area);
+        assert_eq!(moved.origin, FrameOriginV1::BottomRight);
+        assert_eq!((length_to_points(moved.x), length_to_points(moved.y)), (612.0, 792.0));
+        let centered = align_frame(&frame(FrameOriginV1::TopLeft, 0.0, 0.0, 120.0, 60.0), AlignV::Middle, AlignH::Center, area);
+        assert_eq!(centered.origin, FrameOriginV1::Center);
+        assert_eq!((length_to_points(centered.x), length_to_points(centered.y)), (306.0, 396.0));
+        // Making the aligned box wider moves its left side, not its right.
+        let mut wider = moved.clone();
+        wider.width = LengthV1::points(200.0);
+        let (left, _, width, _) = boxed(&wider);
+        assert!((left + width - 612.0).abs() < 1e-9);
     }
 }
