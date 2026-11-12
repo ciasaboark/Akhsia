@@ -149,6 +149,23 @@ impl PageLayoutV1 {
         self.objects.iter().any(|object| object.load_info.is_from_newer_version())
     }
 
+    /// The type names of the widgets this build does not know, each once and in order. An empty
+    /// name, for a widget with no type, is listed as \"unnamed\".
+    pub(crate) fn unknown_widget_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .objects
+            .iter()
+            .filter_map(|object| match &object.kind {
+                PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => Some(String::from("unnamed")),
+                PageObjectKindV1::Unknown(unknown) => Some(unknown.type_name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Forgets that widgets came from a newer version. Called once they have been saved in the
     /// version this build writes, after which they are ordinary widgets.
     pub(crate) fn clear_newer_version_flags(&mut self) {
@@ -3520,6 +3537,7 @@ mod image_render_tests {
         assert!(!layout.has_widgets_from_newer_version(), "upgrade notes are not a loss");
         layout.objects[0].load_info.newer_version = Some(3);
         assert!(layout.has_widgets_from_newer_version());
+        assert_eq!(layout.unknown_widget_names(), ["x"]);
         layout.clear_newer_version_flags();
         assert!(!layout.has_widgets_from_newer_version());
         assert_eq!(layout.objects[0].load_info.notes, ["upgraded"], "the notes stay until the report is reopened");

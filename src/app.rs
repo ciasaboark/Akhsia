@@ -286,10 +286,22 @@ pub(crate) struct AppModel {
     newer_widget_save_confirmed: HashSet<u64>,
     /// Whether the question about saving widgets from a newer version is on screen.
     newer_widget_save_prompt_open: bool,
+    /// A print or export the user agreed to even though some widgets cannot be drawn.
+    undrawn_widgets_accepted: Option<ShellCommand>,
 }
 
 /// The warning shown before a report with widgets from a newer version is saved.
 const NEWER_WIDGET_SAVE_WARNING: &str = "Warning, this report was created in a newer version of the application. Saving this file will revert it to the older version. Some data might be lost.";
+
+/// The warning shown before a print or export when some widgets cannot be drawn.
+fn undrawn_widgets_message(names: &[String]) -> String {
+    let list = names.join(", ");
+    if names.len() == 1 {
+        format!("The widget \u{201c}{list}\u{201d} is from a newer version of the application and will not appear in the printed or PDF output.")
+    } else {
+        format!("These widgets are from a newer version of the application and will not appear in the printed or PDF output: {list}.")
+    }
+}
 
 /// What continues once the user has agreed to save a report that holds widgets from a newer version.
 #[derive(Clone, Debug)]
@@ -320,6 +332,8 @@ pub(crate) enum AppInput {
     NewerWidgetSaveConfirmed { report_id: u64, resume: NewerWidgetSaveResume },
     /// The user declined to save a report that holds widgets from a newer version.
     NewerWidgetSaveDeclined,
+    /// The user agreed to print or export although some widgets cannot be drawn.
+    UndrawnWidgetsAccepted(ShellCommand),
     /// Exports the active report after export options and destination are known.
     ExportReport {
         path: PathBuf,
@@ -478,6 +492,15 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_undrawn_widget_warning_names_one_or_several_widgets() {
+        let one = super::undrawn_widgets_message(&[String::from("bar_chart")]);
+        assert!(one.contains("\u{201c}bar_chart\u{201d}") && one.contains("will not appear"), "{one}");
+        let several = super::undrawn_widgets_message(&[String::from("bar_chart"), String::from("pie_chart")]);
+        assert!(several.contains("bar_chart, pie_chart"), "{several}");
+        assert!(several.starts_with("These widgets"), "{several}");
+    }
+
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
         export_active_report_result, missing_query_connection_for_report,
@@ -1480,6 +1503,7 @@ impl SimpleComponent for AppModel {
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),
             newer_widget_save_prompt_open: false,
+            undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
         model.sync_accelerators();
@@ -1703,6 +1727,10 @@ impl SimpleComponent for AppModel {
             AppInput::NewerWidgetSaveDeclined => {
                 self.newer_widget_save_prompt_open = false;
                 self.pending_save_flow = None;
+            }
+            AppInput::UndrawnWidgetsAccepted(command) => {
+                self.undrawn_widgets_accepted = Some(command.clone());
+                self.handle_command(command, &sender);
             }
             AppInput::NewerWidgetSaveConfirmed { report_id, resume } => {
                 self.newer_widget_save_prompt_open = false;
@@ -2213,6 +2241,9 @@ impl AppModel {
                 }
             }
             ShellCommand::Print => {
+                if self.warn_about_undrawn_widgets(ShellCommand::Print, sender) {
+                    return;
+                }
                 if let Some(active_report) = self.state.active_report()
                     && active_report.report.layout == ReportLayout::Page
                 {
@@ -2231,6 +2262,9 @@ impl AppModel {
                 }
             }
             ShellCommand::Export => {
+                if self.warn_about_undrawn_widgets(ShellCommand::Export, sender) {
+                    return;
+                }
                 if let Some(active_report) = self.state.active_report()
                     && active_report.active_query_result().is_some()
                 {
@@ -3058,6 +3092,37 @@ impl AppModel {
     }
 
     /// Persists a report to the chosen Save As path and updates its in-memory path.
+    /// Tells the user before a print or export that some widgets cannot be drawn by this version
+    /// and will be missing from the output.
+    ///
+    /// Returns true when the question was shown, in which case the command continues from the
+    /// answer. Returns false when there is nothing to warn about or the user already agreed.
+    fn warn_about_undrawn_widgets(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) -> bool {
+        if self.undrawn_widgets_accepted.take().as_ref() == Some(&command) {
+            return false;
+        }
+        let Some(names) = self
+            .state
+            .active_report()
+            .and_then(|report| report.report.page_layout.as_ref())
+            .map(|layout| layout.unknown_widget_names())
+            .filter(|names| !names.is_empty())
+        else {
+            return false;
+        };
+        let accept_sender = sender.input_sender().clone();
+        AkhDiscardDialog::new(undrawn_widgets_message(&names))
+            .with_title("Some Widgets Cannot Be Drawn")
+            .with_description("They are kept in the report, but this version cannot draw them.")
+            .with_cancel_label("Cancel")
+            .with_discard_label("Continue")
+            .with_save_button_visible(false)
+            .with_esc_closable(true)
+            .on_discard(move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())))
+            .show_modal(&self.shell_root_window());
+        true
+    }
+
     /// Asks the user before a report that holds widgets from a newer version is saved, because
     /// saving writes them in this version's format and drops what it does not understand.
     ///
