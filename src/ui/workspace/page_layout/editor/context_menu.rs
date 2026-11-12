@@ -1,4 +1,5 @@
-//! The right-click menu of a selected widget in the page editor.
+//! The right-click menu of a widget in the page editor, opened from the page and from the Page
+//! Components list.
 //!
 //! Widgets can overlap, so the menu only opens for the widget that is already selected, and only
 //! when the click is inside that widget's box. Anywhere else a right click does nothing here.
@@ -29,6 +30,11 @@ use crate::state::{EditHistory, LengthV1, PageObjectKindV1, PageObjectV1, TextRu
 const DUPLICATE_OFFSET_POINTS: f64 = 12.0;
 /// How far the pointer may move between pressing and releasing for it to count as a click.
 const CLICK_SLOP_PX: f64 = 4.0;
+
+thread_local! {
+    /// The menu of the editor that is open, so the Page Components list can open the same menu.
+    static ACTIVE_MENU: RefCell<Option<MenuContext>> = const { RefCell::new(None) };
+}
 
 /// What the menu actions need to change the editor.
 #[derive(Clone)]
@@ -67,6 +73,7 @@ pub(crate) fn install_widget_context_menu(
         refresh_views,
         input_sender,
     };
+    ACTIVE_MENU.with(|slot| slot.replace(Some(context.clone())));
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
     let pressed_at = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
@@ -130,8 +137,23 @@ pub(crate) fn widget_type_name(object: &PageObjectV1) -> &'static str {
     }
 }
 
-/// Builds the menu for one widget and shows it at the pointer.
+/// Opens the menu for a widget from a row of the Page Components list. `parent` is a widget that
+/// outlives the list's rebuilds, and (x, y) a point in its coordinates.
+pub(crate) fn show_menu_for_list_row(object_id: &str, parent: &gtk::Widget, x: f64, y: f64) {
+    let Some(context) = ACTIVE_MENU.with(|slot| slot.borrow().clone()) else { return };
+    show_menu_at(&context, object_id, parent, x, y);
+}
+
+/// Builds the menu for one widget and shows it at the pointer on the page.
 fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
+    // The menu hangs from an ancestor that lays out its children, not from the drawing area, which
+    // does not; a popover needs that to be sized to its content.
+    let (parent, (menu_x, menu_y)) = menu_parent(&context.area, x, y);
+    show_menu_at(context, object_id, &parent, menu_x, menu_y);
+}
+
+/// Builds the menu for one widget and shows it at a point of `parent`.
+fn show_menu_at(context: &MenuContext, object_id: &str, parent: &gtk::Widget, menu_x: f64, menu_y: f64) {
     let Some(object) = context.objects.borrow().iter().find(|object| object.id == object_id).cloned() else {
         return;
     };
@@ -173,9 +195,7 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
         let (context, id) = (context.clone(), object_id.to_string());
         add_action("delete", !locked, Rc::new(move || ask_to_delete(&context, &id)));
     }
-    // The menu hangs from an ancestor that lays out its children, not from the drawing area, which
-    // does not; a popover needs that to be sized to its content. The actions go on the same widget.
-    let (parent, (menu_x, menu_y)) = menu_parent(&context.area, x, y);
+    // The actions go on the widget the menu hangs from.
     parent.insert_action_group("widget", Some(&group));
 
     let menu = gio::Menu::new();
@@ -201,7 +221,7 @@ fn show_menu(context: &MenuContext, object_id: &str, x: f64, y: f64) {
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
-    popover.set_parent(&parent);
+    popover.set_parent(parent);
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(menu_x as i32, menu_y as i32, 1, 1)));
     // A popover has to leave its parent once it closes, but not while it is handling a click.
     popover.connect_closed(|popover| {

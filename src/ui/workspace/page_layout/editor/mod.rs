@@ -980,6 +980,29 @@ fn refresh_editor_sidebars(
                 let refresh_again = refresh_again_for_tree.clone();
                 move || refresh_again()
             },
+            {
+                let (host, selection_state) = (widget_tree_host.clone(), selection_state.clone());
+                let refresh_again = refresh_again.clone();
+                move |target: SelectionTargetV1, row: &gtk::Widget, x: f64, y: f64| {
+                    // Work out where the menu goes before the list is rebuilt under the row.
+                    let host_widget: &gtk::Widget = host.upcast_ref();
+                    let Some(point) = row.compute_point(host_widget, &gtk::graphene::Point::new(x as f32, y as f32))
+                    else {
+                        return;
+                    };
+                    let selected = selection_state.borrow().selected_targets().iter().any(|t| *t == target);
+                    if !selected {
+                        selection_state.borrow_mut().replace(target.clone());
+                        refresh_again();
+                    }
+                    context_menu::show_menu_for_list_row(
+                        target.widget_id(),
+                        host_widget,
+                        f64::from(point.x()),
+                        f64::from(point.y()),
+                    );
+                }
+            },
         ));
     }
 

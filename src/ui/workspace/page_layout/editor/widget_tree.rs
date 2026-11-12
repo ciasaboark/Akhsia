@@ -127,6 +127,7 @@ pub(crate) fn build_widget_tree_sidebar(
     on_move_selection_z: impl Fn(i32) + Clone + 'static,
     on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
     on_tree_changed: impl Fn() + Clone + 'static,
+    on_context_menu: impl Fn(SelectionTargetV1, &gtk::Widget, f64, f64) + Clone + 'static,
 ) -> gtk::Widget {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.set_hexpand(true);
@@ -164,6 +165,7 @@ pub(crate) fn build_widget_tree_sidebar(
             &flattened_targets,
             on_tree_changed.clone(),
             on_selection_changed.clone(),
+            on_context_menu.clone(),
         );
     }
 
@@ -575,6 +577,7 @@ fn append_tree_node(
     flattened_targets: &[SelectionTargetV1],
     on_tree_changed: impl Fn() + Clone + 'static,
     on_selection_changed: impl Fn(SelectionTargetV1) + Clone + 'static,
+    on_context_menu: impl Fn(SelectionTargetV1, &gtk::Widget, f64, f64) + Clone + 'static,
 ) {
     let row = gtk::Button::new();
     row.set_hexpand(true);
@@ -663,6 +666,7 @@ fn append_tree_node(
         let target = node.target.clone();
         let flattened_targets = flattened_targets.to_vec();
         let gesture = gtk::GestureClick::new();
+        gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
         gesture.connect_pressed(move |gesture, _, _, _| {
             let modifiers = gesture.current_event_state();
             let mut selection = selection_state.borrow_mut();
@@ -677,6 +681,21 @@ fn append_tree_node(
             on_selection_changed(target.clone());
         });
         row.add_controller(gesture);
+    }
+    {
+        // A right click opens the widget's menu, the same one the page has.
+        let target = node.target.clone();
+        // A weak reference, so the row and its own controller do not keep each other alive.
+        let row_for_menu = row.downgrade();
+        let on_context_menu = on_context_menu.clone();
+        let menu_click = gtk::GestureClick::new();
+        menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        menu_click.connect_pressed(move |_, _, x, y| {
+            if let Some(row) = row_for_menu.upgrade() {
+                on_context_menu(target.clone(), row.upcast_ref(), x, y);
+            }
+        });
+        row.add_controller(menu_click);
     }
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.set_hexpand(true);
@@ -702,6 +721,7 @@ fn append_tree_node(
             flattened_targets,
             on_tree_changed.clone(),
             on_selection_changed.clone(),
+            on_context_menu.clone(),
         );
     }
 }
