@@ -13,6 +13,7 @@ use relm4::gtk::prelude::*;
 pub(crate) mod common;
 pub(crate) mod editor;
 pub(crate) mod renderer;
+pub(crate) mod template_preview;
 
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
