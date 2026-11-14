@@ -56,7 +56,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
     ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    blueprint::discard_dialog::AkhDiscardDialog, blueprint::error_dialog::AkhErrorDialog,
+    blueprint::error_dialog::AkhErrorDialog,
     show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
     show_new_report_dialog, show_preferences_window,
@@ -283,16 +283,6 @@ pub(crate) struct AppModel {
     undrawn_widgets_accepted: Option<ShellCommand>,
 }
 
-/// The warning shown before a print or export when some widgets cannot be drawn.
-fn undrawn_widgets_message(names: &[String]) -> String {
-    let list = names.join(", ");
-    if names.len() == 1 {
-        format!("The widget \u{201c}{list}\u{201d} is from a newer version of the application and will not appear in the printed or PDF output.")
-    } else {
-        format!("These widgets are from a newer version of the application and will not appear in the printed or PDF output: {list}.")
-    }
-}
-
 /// What continues once the user has agreed to save a report that holds widgets from a newer version.
 #[derive(Clone, Debug)]
 pub(crate) enum NewerWidgetSaveResume {
@@ -482,15 +472,6 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_undrawn_widget_warning_names_one_or_several_widgets() {
-        let one = super::undrawn_widgets_message(&[String::from("bar_chart")]);
-        assert!(one.contains("\u{201c}bar_chart\u{201d}") && one.contains("will not appear"), "{one}");
-        let several = super::undrawn_widgets_message(&[String::from("bar_chart"), String::from("pie_chart")]);
-        assert!(several.contains("bar_chart, pie_chart"), "{several}");
-        assert!(several.starts_with("These widgets"), "{several}");
-    }
-
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
         export_active_report_result, missing_connection_names_for_report,
@@ -3137,15 +3118,11 @@ impl AppModel {
             return false;
         };
         let accept_sender = sender.input_sender().clone();
-        AkhDiscardDialog::new(undrawn_widgets_message(&names))
-            .with_title("Some Widgets Cannot Be Drawn")
-            .with_description("They are kept in the report, but this version cannot draw them.")
-            .with_cancel_label("Cancel")
-            .with_discard_label("Continue")
-            .with_save_button_visible(false)
-            .with_esc_closable(true)
-            .on_discard(move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())))
-            .show_modal(&self.shell_root_window());
+        crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+            self.shell_root_window().upcast_ref(),
+            &names,
+            move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())),
+        ).window.present();
         true
     }
 
@@ -5303,7 +5280,7 @@ fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
     AkhErrorDialog::new(message)
         .with_title(title)
-        .with_button_label(trc("dialog.error.ok", "OK"))
+        .with_button_label(trc("dialog.error.close", "Close"))
         .show_modal(parent);
 }
 

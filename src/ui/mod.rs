@@ -24,6 +24,7 @@ mod shell;
 mod status_bar;
 pub(crate) mod templates_window;
 pub(crate) mod unsaved_changes_dialog;
+pub(crate) mod undrawn_widgets_dialog;
 pub(crate) mod version_mismatch_dialog;
 pub(crate) mod workspace;
 

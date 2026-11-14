@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, glib, prelude::*};
 
-use crate::ui::icon_dialog::{UNSAVED_REPORT_ARTWORK, build_icon_dialog, dialog_message, dialog_text};
+use crate::ui::icon_dialog::{UNSAVED_REPORT_ARTWORK, build_icon_dialog, dialog_question, dialog_subjects};
 
 /// Builds the window. Exactly one of the three callbacks runs: `on_discard` or `on_save` for the
 /// buttons, and `on_cancel` for Cancel, Escape and any other way of leaving the window.
@@ -25,10 +25,10 @@ pub(crate) fn build_unsaved_changes_dialog(
 ) -> gtk::Window {
     let dialog = build_icon_dialog(parent, "Unsaved Changes", UNSAVED_REPORT_ARTWORK);
     if !message.is_empty() {
-        dialog.content.append(&dialog_message(message));
+        dialog.content.append(&dialog_question(message));
     }
     if let Some(details) = details.filter(|details| !details.is_empty()) {
-        dialog.content.append(&dialog_text(details));
+        dialog.content.append(&dialog_subjects(details));
     }
 
     let discard = gtk::Button::with_label(discard_label);

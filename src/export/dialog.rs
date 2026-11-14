@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
 
 use relm4::gtk::{self, glib, prelude::*};
+use adw::prelude::*;
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
@@ -209,24 +210,35 @@ fn show_export_overwrite_prompt(
         fallback_parent.as_ref()
     };
 
-    build_export_overwrite_prompt(target_path, on_confirm).show_modal(parent);
+    let dialog = build_export_overwrite_prompt(target_path, on_confirm);
+    dialog.set_transient_for(Some(parent));
+    dialog.present();
 }
 
 /// Builds the overwrite confirmation prompt so tests can inspect the dialog directly.
+#[allow(deprecated)] // MessageDialog retains the standalone-window presentation required here.
 fn build_export_overwrite_prompt(
     target_path: &Path,
     on_confirm: impl Fn() + 'static,
-) -> crate::ui::blueprint::alert_dialog::AkhAlertDialog {
+) -> adw::MessageDialog {
+    let filename = target_path.file_name().unwrap_or(target_path.as_os_str()).to_string_lossy();
     let message = format!(
-        "The file already exists:\n{}\n\nOverwrite it?",
-        target_path.display()
+        "A file named “{filename}” already exists. Replacing it will overwrite its contents."
     );
-
-    crate::ui::blueprint::alert_dialog::AkhAlertDialog::new()
-        .with_title("Overwrite Existing File")
-        .with_message(message)
-        .with_cancel_button("Cancel", || {})
-        .with_primary_button_destructive("Overwrite", on_confirm)
+    let dialog = adw::MessageDialog::new(None::<&gtk::Window>, Some("Replace existing file?"), Some(&message));
+    dialog.set_modal(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("replace", "Replace")]);
+    dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    // Dismissal never overwrites, and repeated responses cannot resume an export twice.
+    let resolved = std::cell::Cell::new(false);
+    dialog.connect_response(None, move |_, response| {
+        if !resolved.replace(true) && response == "replace" {
+            on_confirm();
+        }
+    });
+    dialog
 }
 
 /// Builds the export request represented by the current dialog contents.
@@ -362,71 +374,46 @@ mod tests {
 
     use super::*;
 
-    /// Verifies the overwrite prompt only continues the export flow when Overwrite is chosen.
+    /// Default and close responses must cancel. Only explicit replacement may resume export;
+    /// separate dialog instances model each final choice without reusing a closed warning.
     #[gtk::test]
-    fn export_overwrite_prompt_only_continues_when_overwrite_is_confirmed() {
-        let target_path = PathBuf::from("/tmp/akhsia-export-report.csv");
-        let overwrite_count = Rc::new(Cell::new(0));
-        let dialog = build_export_overwrite_prompt(target_path.as_path(), {
-            let overwrite_count = overwrite_count.clone();
-            move || overwrite_count.set(overwrite_count.get() + 1)
-        });
-
-        let cancel_button = dialog
-            .content()
-            .cancel_button()
-            .expect("The overwrite prompt should expose a cancel button.");
-        let overwrite_button = dialog
-            .content()
-            .primary_button()
-            .expect("The overwrite prompt should expose an overwrite button.");
-
-        cancel_button.emit_clicked();
-        assert_eq!(
-            overwrite_count.get(),
-            0,
-            "Cancel should not continue the overwrite flow."
-        );
-
-        overwrite_button.emit_clicked();
-        assert_eq!(
-            overwrite_count.get(),
-            1,
-            "Overwrite should continue the export flow exactly once."
-        );
+    #[allow(deprecated)]
+    fn export_overwrite_prompt_only_continues_when_replace_is_confirmed() {
+        adw::init().expect("libadwaita initializes");
+        for response in ["cancel", "replace"] {
+            let count = Rc::new(Cell::new(0));
+            let calls = count.clone();
+            let dialog = build_export_overwrite_prompt(Path::new("/tmp/Report & Sales.csv"),
+                move || calls.set(calls.get() + 1));
+            assert_eq!(dialog.heading().as_deref(), Some("Replace existing file?"));
+            assert_eq!(dialog.body(),
+                "A file named “Report & Sales.csv” already exists. Replacing it will overwrite its contents.");
+            assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+            assert_eq!(dialog.close_response(), "cancel");
+            assert_eq!(dialog.response_appearance("replace"), adw::ResponseAppearance::Destructive);
+            dialog.response(response);
+            assert_eq!(count.get(), i32::from(response == "replace"));
+            // Duplicate responses must never overwrite a file twice or approve after cancellation.
+            dialog.response("replace");
+            assert_eq!(count.get(), i32::from(response == "replace"));
+        }
     }
 
-    /// Verifies the overwrite prompt is modal when it is shown.
+    /// Keep the standard prompt as a modal standalone window attached to the export window.
     #[gtk::test]
-    fn export_overwrite_prompt_is_modal_while_open() {
-        let parent = gtk::Window::builder().build();
-        let dialog =
-            build_export_overwrite_prompt(Path::new("/tmp/akhsia-export-report.csv"), || {});
-
-        dialog.show_modal(&parent);
-
-        assert!(
-            dialog.window().is_modal(),
-            "The overwrite prompt should remain modal while it is shown."
-        );
-    }
-
-    /// Verifies the overwrite prompt is attached to the export dialog window when available.
-    #[gtk::test]
-    fn export_overwrite_prompt_is_transient_for_the_export_dialog_window() {
-        let parent = gtk::Window::builder().build();
+    #[allow(deprecated)]
+    fn export_overwrite_prompt_is_modal_and_transient_for_export_window() {
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
         let export_dialog = AkhExportDialog::new();
         export_dialog.show_modal(&parent);
-        let dialog =
-            build_export_overwrite_prompt(Path::new("/tmp/akhsia-export-report.csv"), || {});
-
-        dialog.show_modal(export_dialog.window());
-
-        assert_eq!(
-            dialog.window().transient_for().as_ref(),
-            Some(export_dialog.window()),
-            "The overwrite prompt should stay attached to the export dialog window."
-        );
+        let dialog = build_export_overwrite_prompt(Path::new("/tmp/report.csv"), || {});
+        dialog.set_transient_for(Some(export_dialog.window()));
+        dialog.present();
+        assert!(dialog.is_modal());
+        assert_eq!(dialog.transient_for().as_ref(), Some(export_dialog.window()));
+        dialog.close();
+        export_dialog.window().close();
     }
 
     /// Verifies the export failure dialog simplifies permission errors into a user-facing path message.
@@ -439,7 +426,7 @@ mod tests {
         );
 
         assert_eq!(
-            dialog.content().message_text(),
+            dialog.alert().body(),
             "File /tmp/akhsia-export-report.csv cannot be saved. You do not have sufficient permission to write to the selected location.",
             "Permission failures should be simplified into a consistent user-facing message."
         );

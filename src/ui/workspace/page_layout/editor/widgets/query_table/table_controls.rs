@@ -1,6 +1,6 @@
 //! Inspector controls for column formats, column arrangement and table borders.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk;
@@ -18,6 +18,7 @@ use crate::ui::workspace::page_layout::common::color::{
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
+use crate::ui::icon_dialog::{CHANGE_QUERY_ARTWORK, IconDialog, build_icon_dialog, dialog_question, dialog_text};
 
 /// Everything needed to edit the selected table and redraw the canvas.
 #[derive(Clone)]
@@ -366,7 +367,6 @@ pub(crate) fn append_query_binding_controls(
     context: &TableEditContext,
     current_query_id: &str,
 ) {
-    use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
     use crate::ui::workspace::page_layout::common::layout_adapter::available_queries;
     let queries = available_queries();
     if queries.is_empty() {
@@ -432,6 +432,7 @@ pub(crate) fn append_query_binding_controls(
                     reverting.set(false);
                 }
             };
+            let query_name = query.name.clone();
             let apply = {
                 let context = context.clone();
                 let selected = selected.clone();
@@ -447,24 +448,93 @@ pub(crate) fn append_query_binding_controls(
                 apply();
                 return;
             }
-            AkhAlertDialog::new()
-                .with_title("Change Query")
-                .with_message(
-                    "Changing the query will remove the styling of individual header cells and columns, \
-                     and the columns will be resized to fit the new data. Borders and the widget's size are kept.\n\n\
-                     Do you want to change the query?",
-                )
-                .with_cancel_button("Cancel", revert)
-                .with_primary_button("Change Query", apply)
-                .present();
+            let Some(parent) = drop.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+                revert();
+                return;
+            };
+            build_change_query_dialog(&parent, &query_name, apply, revert).window.present();
         });
     }
     root.append(&drop);
 }
 
+/// Builds the table-query confirmation. Cancel and other dismissals restore the query selector;
+/// only Change Query applies the new binding and its associated styling reset.
+fn build_change_query_dialog(
+    parent: &gtk::Window,
+    query_name: &str,
+    on_change: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> IconDialog {
+    let dialog = build_icon_dialog(Some(parent), "Change Query", CHANGE_QUERY_ARTWORK);
+    let question = dialog_question("");
+    question.set_markup(&format!(
+        "Change this table’s query to <b>{}</b>?",
+        gtk::glib::markup_escape_text(query_name),
+    ));
+    dialog.content.append(&question);
+    dialog.content.append(&dialog_text(
+        "Styling applied to individual header cells and columns will be removed. Columns will be resized to fit the new data.",
+    ));
+    dialog.content.append(&dialog_text("Table borders and the widget’s size will be kept."));
+
+    let change = gtk::Button::with_label("Change Query");
+    change.add_css_class("suggested-action");
+    dialog.actions.append(&change);
+    let changing = Rc::new(Cell::new(false));
+    let resolved = Cell::new(false);
+    let changing_for_button = changing.clone();
+    let window = dialog.window.clone();
+    change.connect_clicked(move |_| {
+        changing_for_button.set(true);
+        window.close();
+    });
+    // Every close path must resolve the pending selector choice exactly once.
+    dialog.window.connect_close_request(move |_| {
+        if !resolved.replace(true) {
+            if changing.get() {
+                on_change();
+            } else {
+                on_cancel();
+            }
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    dialog
+}
+
 #[cfg(test)]
 mod tests {
     use super::{move_visible_column, rebind_table_to_query};
+    use relm4::gtk;
+
+    /// Names may contain markup characters. Confirming must apply the change once, whereas
+    /// Cancel or a window dismissal must restore the original query without applying anything.
+    #[gtk::test]
+    fn change_query_confirmation_resolves_only_the_chosen_action() {
+        use super::*;
+        let parent = gtk::Window::new();
+        for action in [0, 1, 2] {
+            let changed = Rc::new(Cell::new(0));
+            let cancelled = Rc::new(Cell::new(0));
+            let change_count = changed.clone();
+            let cancel_count = cancelled.clone();
+            let dialog = build_change_query_dialog(&parent, "Sales <2026> & Orders",
+                move || change_count.set(change_count.get() + 1),
+                move || cancel_count.set(cancel_count.get() + 1));
+            dialog.window.present();
+            let question = dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+            assert_eq!(question.label(), "Change this table’s query to <b>Sales &lt;2026&gt; &amp; Orders</b>?");
+            match action {
+                0 => dialog.cancel.emit_clicked(),
+                1 => dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap().emit_clicked(),
+                _ => dialog.window.close(),
+            }
+            assert_eq!(changed.get(), i32::from(action == 1));
+            assert_eq!(cancelled.get(), i32::from(action != 1));
+            assert!(!dialog.window.is_visible());
+        }
+    }
 
     #[test]
     fn rebinding_drops_column_styling_keeps_borders_and_refits_widths() {

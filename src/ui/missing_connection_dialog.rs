@@ -3,7 +3,7 @@
 
 use relm4::gtk::{self, glib, prelude::*};
 
-use crate::ui::icon_dialog::{MISSING_CONNECTION_ARTWORK, build_icon_dialog, dialog_message};
+use crate::ui::icon_dialog::{MISSING_CONNECTION_ARTWORK, build_icon_dialog, dialog_message, dialog_question, dialog_subjects};
 
 /// The separator between connection names in a list: a middle dot with a space either side.
 const NAME_SEPARATOR: &str = " \u{00B7} ";
@@ -65,9 +65,11 @@ pub(crate) fn build_missing_connection_dialog(
     dialog.content.append(&heading);
     dialog.content.append(&markup_paragraph(&explanation_markup(connection_names)));
     if connection_names.len() > 1 {
-        dialog.content.append(&markup_paragraph(&connection_list_markup(connection_names)));
+        let subjects = dialog_subjects("");
+        subjects.set_markup(&connection_list_markup(connection_names));
+        dialog.content.append(&subjects);
     }
-    dialog.content.append(&dialog_message(QUESTION));
+    dialog.content.append(&dialog_question(QUESTION));
 
     let load = gtk::Button::with_label(load_label);
     load.add_css_class("suggested-action");

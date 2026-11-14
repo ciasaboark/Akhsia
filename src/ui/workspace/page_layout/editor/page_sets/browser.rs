@@ -9,7 +9,7 @@ use crate::state::{
     PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::WorkspaceInput;
-use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
+use crate::ui::icon_dialog::{DELETE_PAGE_SET_ARTWORK, build_icon_dialog, dialog_question, dialog_text};
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     PageSetSummary, recompute_page_count_for_page_set,
 };
@@ -420,18 +420,26 @@ fn show_delete_page_set_confirmation_dialog<W: IsA<gtk::Widget>>(
         return;
     };
 
-    let dialog = AkhDiscardDialog::new(format!("Delete page set \"{}\"?", page_set.name))
-        .with_title("Delete Page Set")
-        .with_description("This removes the page set from the current page layout view.")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Delete")
-        .with_save_button_visible(false)
-        .with_esc_closable(true)
-        .on_discard(move || {
-            delete_page_set(page_set.index, &context);
-        });
+    // The shared shell keeps the artwork size and padding consistent with unsaved changes.
+    let dialog = build_icon_dialog(Some(&parent), "Delete Page Set", DELETE_PAGE_SET_ARTWORK);
+    let question = dialog_question("");
+    // Escape user-defined names so only the name receives the intended bold markup.
+    question.set_markup(&format!(
+        "Delete page set <b>{}</b>?",
+        gtk::glib::markup_escape_text(&page_set.name),
+    ));
+    dialog.content.append(&question);
+    dialog.content.append(&dialog_text("This action cannot be undone."));
 
-    dialog.show_modal(&parent);
+    let delete = gtk::Button::with_label("Delete");
+    delete.add_css_class("destructive-action");
+    dialog.actions.append(&delete);
+    let window = dialog.window.clone();
+    delete.connect_clicked(move |_| {
+        window.close();
+        delete_page_set(page_set.index, &context);
+    });
+    dialog.window.present();
 }
 
 /// Removes one page set from the current browser state and refreshes selection.
@@ -475,10 +483,4 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
     {
         (handlers.emptied)();
     }
-}
-
-#[cfg(test)]
-mod tests {
-    // TODO: Add comprehensive test for page-set delete dialog conversion
-    // The implementation has been updated to use AkhDiscardDialog
 }

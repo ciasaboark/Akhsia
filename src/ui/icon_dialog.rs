@@ -9,6 +9,21 @@ use relm4::gtk::prelude::*;
 
 /// Artwork for the Delete Widget confirmation.
 pub(crate) const DELETE_WIDGET_ARTWORK: &[u8] = include_bytes!("../../assets/delete-widget.png");
+/// Artwork for the Delete Page Set confirmation.
+pub(crate) const DELETE_PAGE_SET_ARTWORK: &[u8] = include_bytes!("../../assets/page-set-delete.png");
+/// Artwork for the Delete Template confirmation.
+pub(crate) const DELETE_TEMPLATE_ARTWORK: &[u8] = include_bytes!("../../assets/page-set-template-delete.png");
+/// Artwork for the Delete Connection confirmation.
+pub(crate) const DELETE_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../assets/database-delete.png");
+/// Artwork for the Delete Query confirmation.
+pub(crate) const DELETE_QUERY_ARTWORK: &[u8] = include_bytes!("../../assets/query-delete.png");
+/// Temporary artwork for changing the query assigned to a table.
+// TODO: Replace with dedicated Change Query artwork when available.
+pub(crate) const CHANGE_QUERY_ARTWORK: &[u8] = include_bytes!("../../assets/query-info-warn.png");
+/// Artwork for the Delete Prompt confirmation.
+pub(crate) const DELETE_PROMPT_ARTWORK: &[u8] = include_bytes!("../../assets/prompt-delete.png");
+/// Artwork for discarding unsaved edits in the report editor.
+pub(crate) const DISCARD_CHANGES_ARTWORK: &[u8] = include_bytes!("../../assets/discard-changes.png");
 /// Artwork for the Align Widget dialog.
 pub(crate) const PAGE_ALIGN_ARTWORK: &[u8] = include_bytes!("../../assets/page-align.png");
 /// Artwork for the warning about a report whose connection is not defined.
@@ -16,14 +31,16 @@ pub(crate) const MISSING_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../asset
 /// Artwork for the warning about unsaved changes to a report.
 pub(crate) const UNSAVED_REPORT_ARTWORK: &[u8] = include_bytes!("../../assets/unsaved-report.png");
 /// How large the artwork is shown, in pixels.
-const ARTWORK_SIZE_PX: i32 = 96;
-/// The space around the artwork in a dialog, in pixels, so it does not look hemmed in.
-const ARTWORK_PADDING_PX: i32 = 16;
+const ARTWORK_SIZE_PX: i32 = 128;
+/// The artwork uses the former 16 px padding on each side, keeping its total footprint at 128 px.
+const ARTWORK_PADDING_PX: i32 = 0;
 
 /// The parts of a dialog built by `build_icon_dialog`, for the caller to fill in.
 pub(crate) struct IconDialog {
     /// The window itself.
     pub(crate) window: gtk::Window,
+    /// The header's Cancel button, available for choosing safe initial keyboard focus.
+    pub(crate) cancel: gtk::Button,
     /// The right end of the header bar, where the action controls go.
     pub(crate) actions: gtk::Box,
     /// The area to the right of the divider.
@@ -41,7 +58,7 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, artwo
 
     let header = gtk::HeaderBar::new();
     // Cancel at the left, the title, and the action at the right.
-    crate::ui::dialog_header::add_cancel_closing(&header, &window);
+    let cancel = crate::ui::dialog_header::add_cancel_closing(&header, &window);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     actions.set_valign(gtk::Align::Center);
     header.pack_end(&actions);
@@ -77,7 +94,7 @@ pub(crate) fn build_icon_dialog(parent: Option<&gtk::Window>, title: &str, artwo
     });
     window.add_controller(keys);
 
-    IconDialog { window, actions, content }
+    IconDialog { window, cancel, actions, content }
 }
 
 /// The artwork as an image of the size the dialogs show it at. Artwork that does not decode, which
@@ -92,6 +109,34 @@ pub(crate) fn artwork_image(artwork: &'static [u8]) -> gtk::Image {
     icon
 }
 
+/// Builds an irreversible deletion confirmation with the supplied artwork. Names are escaped
+/// before adding bold markup so user-defined names remain literal text.
+pub(crate) fn build_delete_dialog(
+    title: &str,
+    item_kind: &str,
+    name: &str,
+    artwork: &'static [u8],
+    on_confirm: impl Fn() + 'static,
+) -> IconDialog {
+    let dialog = build_icon_dialog(None, title, artwork);
+    let question = dialog_question("");
+    question.set_markup(&format!(
+        "Delete {item_kind} <b>{}</b>?",
+        gtk::glib::markup_escape_text(name),
+    ));
+    dialog.content.append(&question);
+    dialog.content.append(&dialog_text("This action cannot be undone."));
+    let delete = gtk::Button::with_label("Delete");
+    delete.add_css_class("destructive-action");
+    dialog.actions.append(&delete);
+    let window = dialog.window.clone();
+    delete.connect_clicked(move |_| {
+        window.close();
+        on_confirm();
+    });
+    dialog
+}
+
 /// A heading for the dialog body.
 pub(crate) fn dialog_title(text: &str) -> gtk::Label {
     let title = gtk::Label::new(Some(text));
@@ -100,6 +145,24 @@ pub(crate) fn dialog_title(text: &str) -> gtk::Label {
     title.set_wrap(true);
     title.set_max_width_chars(40);
     title
+}
+
+/// A leading question at Title 4's relative size, retaining normal weight so inline subjects
+/// can stand out in bold without making the entire sentence bold.
+pub(crate) fn dialog_question(text: &str) -> gtk::Label {
+    let label = dialog_message(text);
+    label.add_css_class("akh-dialog-question");
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(".akh-dialog-question { font-size: 118%; font-weight: normal; }");
+    label.style_context().add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    label
+}
+
+/// A separate subject list at Title 3 size and weight, with normal text contrast.
+pub(crate) fn dialog_subjects(text: &str) -> gtk::Label {
+    let label = dialog_message(text);
+    label.add_css_class("title-3");
+    label
 }
 
 /// A paragraph of the dialog's main message, in the normal text color.

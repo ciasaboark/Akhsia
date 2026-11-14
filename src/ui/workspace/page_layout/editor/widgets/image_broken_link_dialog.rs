@@ -1,104 +1,121 @@
-//! Window shown when a linked image's file can no longer be found.
+//! Standard alert window for a linked image whose source file cannot be loaded.
+#![allow(deprecated)] // MessageDialog preserves standalone windows rather than adaptive overlays.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use relm4::gtk;
-use relm4::gtk::prelude::*;
+use adw::prelude::*;
+use relm4::gtk::{self, prelude::*};
 
-/// Opens the broken link window. Choosing a card closes it right away and runs that action;
-/// closing the window with its own controls cancels.
+/// Shows the missing image path and offers cancellation, clearing the image, or choosing a
+/// replacement. The existing link stays unchanged unless an action explicitly replaces it.
 pub(crate) fn show_broken_link_dialog(
     parent: Option<&gtk::Window>,
     missing_path: &str,
     on_clear: Rc<dyn Fn()>,
     on_pick: Rc<dyn Fn()>,
 ) {
-    let window = gtk::Window::new();
-    window.set_title(Some("Image Not Found"));
-    window.set_modal(true);
-    window.set_transient_for(parent);
-    window.set_default_size(520, -1);
-    window.set_resizable(false);
+    build_broken_link_dialog(parent, missing_path, on_clear, on_pick).present();
+}
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    content.set_margin_top(20);
-    content.set_margin_bottom(20);
-    content.set_margin_start(22);
-    content.set_margin_end(22);
-
-    let heading = gtk::Label::new(Some("The original image can't be loaded."));
-    heading.set_xalign(0.0);
-    heading.add_css_class("title-4");
-    content.append(&heading);
-    let path = gtk::Label::new(Some(missing_path));
-    path.set_xalign(0.0);
-    path.set_wrap(true);
-    path.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    path.add_css_class("dim-label");
-    content.append(&path);
-
-    let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    cards.set_homogeneous(true);
-    cards.set_margin_top(6);
-    let choices: [(&str, &str, &str, Rc<dyn Fn()>); 2] = [
-        (
-            "edit-clear-all-symbolic",
-            "Clear the image",
-            "Remove the link and leave the widget empty.",
-            on_clear,
-        ),
-        (
-            "document-open-symbolic",
-            "Pick a different image",
-            "Choose another file. The old link stays until you do.",
-            on_pick,
-        ),
-    ];
-    for (icon, title, description, action) in choices {
-        let card = gtk::Button::new();
-        card.add_css_class("card");
-        let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        inner.set_margin_top(18);
-        inner.set_margin_bottom(18);
-        inner.set_margin_start(14);
-        inner.set_margin_end(14);
-        let image = gtk::Image::from_icon_name(icon);
-        image.set_pixel_size(40);
-        inner.append(&image);
-        let title = gtk::Label::new(Some(title));
-        title.add_css_class("heading");
-        title.set_wrap(true);
-        title.set_justify(gtk::Justification::Center);
-        inner.append(&title);
-        let description = gtk::Label::new(Some(description));
-        description.add_css_class("dim-label");
-        description.set_wrap(true);
-        description.set_justify(gtk::Justification::Center);
-        description.set_max_width_chars(24);
-        inner.append(&description);
-        card.set_child(Some(&inner));
-        let window = window.clone();
-        card.connect_clicked(move |_| {
-            window.close();
-            action();
-        });
-        cards.append(&card);
-    }
-    content.append(&cards);
-
-    window.set_child(Some(&content));
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    {
-        let window = window.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                window.close();
-                return gtk::glib::Propagation::Stop;
+/// Builds the text-only alert with Cancel as its default/close response. Response handling is
+/// guarded so closing after a choice cannot apply another action or invoke the picker twice.
+fn build_broken_link_dialog(
+    parent: Option<&gtk::Window>,
+    missing_path: &str,
+    on_clear: Rc<dyn Fn()>,
+    on_pick: Rc<dyn Fn()>,
+) -> adw::MessageDialog {
+    let body = format!("The linked image could not be loaded:\n\n{missing_path}");
+    let dialog = adw::MessageDialog::new(parent, Some("Image Not Found"), Some(&body));
+    dialog.set_modal(true);
+    dialog.add_responses(&[
+        ("cancel", "Cancel"),
+        ("clear", "Clear Image"),
+        ("choose", "Choose Image…"),
+    ]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+    let resolved = Cell::new(false);
+    dialog.connect_response(None, move |_, response| {
+        if !resolved.replace(true) {
+            match response {
+                "clear" => on_clear(),
+                "choose" => on_pick(),
+                _ => {}
             }
-            gtk::glib::Propagation::Proceed
-        });
+        }
+    });
+    dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Click real response buttons to include libadwaita's window dismissal behavior.
+    fn button_labeled(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && button.label().as_deref() == Some(label)
+        {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(button) = button_labeled(&current, label) {
+                return Some(button);
+            }
+            child = current.next_sibling();
+        }
+        None
     }
-    window.add_controller(keys);
-    window.present();
+
+    /// Paths can contain markup characters and must stay literal. Clearing is destructive;
+    /// accidental Enter/Escape must instead preserve the existing image link.
+    #[gtk::test]
+    fn missing_image_alert_shows_path_and_safe_defaults() {
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
+        let dialog = build_broken_link_dialog(Some(&parent), "/tmp/<image> & photo.png",
+            Rc::new(|| {}), Rc::new(|| {}));
+        assert_eq!(dialog.heading().as_deref(), Some("Image Not Found"));
+        assert_eq!(dialog.body(), "The linked image could not be loaded:\n\n/tmp/<image> & photo.png");
+        assert!(!dialog.is_body_use_markup());
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.close_response(), "cancel");
+        assert_eq!(dialog.response_appearance("clear"), adw::ResponseAppearance::Destructive);
+        assert!(dialog.is_modal());
+        assert_eq!(dialog.transient_for().as_ref(), Some(&parent));
+    }
+
+    /// Every exit path must invoke only its selected action, once. In particular, cancellation
+    /// and window close must neither clear the widget nor launch a file picker.
+    #[gtk::test]
+    fn missing_image_actions_preserve_cancellation_and_resolve_once() {
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
+        for action in ["Cancel", "Clear Image", "Choose Image…", "window close"] {
+            let cleared = Rc::new(Cell::new(0));
+            let chosen = Rc::new(Cell::new(0));
+            let clear_count = cleared.clone();
+            let choose_count = chosen.clone();
+            let dialog = build_broken_link_dialog(Some(&parent), "/tmp/missing.png",
+                Rc::new(move || clear_count.set(clear_count.get() + 1)),
+                Rc::new(move || choose_count.set(choose_count.get() + 1)));
+            dialog.present();
+            if action == "window close" {
+                dialog.close();
+            } else {
+                button_labeled(dialog.upcast_ref(), action).expect("response button exists").emit_clicked();
+            }
+            assert_eq!(cleared.get(), i32::from(action == "Clear Image"));
+            assert_eq!(chosen.get(), i32::from(action == "Choose Image…"));
+            assert!(!dialog.is_visible());
+            // Duplicate responses cannot clear an image or open another picker.
+            dialog.response("clear");
+            assert_eq!(cleared.get(), i32::from(action == "Clear Image"));
+            assert_eq!(chosen.get(), i32::from(action == "Choose Image…"));
+        }
+    }
 }

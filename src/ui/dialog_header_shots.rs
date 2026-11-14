@@ -87,6 +87,24 @@ fn image_wizard_screenshots() {
     window.close();
 }
 
+/// Captures the otherwise hard-to-trigger unsupported-widget warning with one and several
+/// widget types, using the production builder without requiring an incompatible report file.
+#[gtk::test]
+#[ignore]
+fn undrawn_widgets_screenshots() {
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let parent = gtk::Window::new();
+    for (name, widgets) in [
+        ("undrawn-widgets-one", vec![String::from("bar_chart")]),
+        ("undrawn-widgets-several", vec![String::from("bar_chart"), String::from("pie_chart")]),
+    ] {
+        let dialog = crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+            &parent, &widgets, || {},
+        );
+        shoot(&dialog.window, &directory, name);
+    }
+}
+
 #[gtk::test]
 #[ignore]
 fn dialog_header_screenshots() {

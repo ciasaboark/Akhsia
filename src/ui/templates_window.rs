@@ -17,7 +17,7 @@ use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use crate::template_storage::{
     TemplateEntry, TemplateSummary, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
-use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
+use crate::ui::icon_dialog::{DELETE_TEMPLATE_ARTWORK, build_delete_dialog, dialog_text};
 
 /// How wide a thumbnail is shown, in pixels.
 const THUMBNAIL_WIDTH_PX: i32 = 220;
@@ -535,6 +535,7 @@ impl TemplatesWindow {
         self.select_path(path);
     }
 
+    /// Confirms permanent removal of the selected template file, preserving reports made from it.
     fn confirm_delete(self: &Rc<Self>) {
         let Some(path) = self.selected_path() else {
             return;
@@ -548,22 +549,23 @@ impl TemplatesWindow {
             .or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()))
             .unwrap_or_default();
         let weak = Rc::downgrade(self);
-        AkhDiscardDialog::new(format!("Delete template \"{name}\"?"))
-            .with_title("Delete Template")
-            .with_description("The template file is removed from the templates folder. Reports made from it are not changed.")
-            .with_cancel_label("Cancel")
-            .with_discard_label("Delete")
-            .with_save_button_visible(false)
-            .with_esc_closable(true)
-            .on_discard(move || {
+        let dialog = build_delete_dialog(
+            "Delete Template", "template", &name, DELETE_TEMPLATE_ARTWORK, move || {
                 if let Err(message) = delete_template(&path) {
                     eprintln!("{message}");
                 }
                 if let Some(manager) = weak.upgrade() {
                     manager.reload();
                 }
-            })
-            .show_modal(&self.window);
+            },
+        );
+        let consequence = dialog_text(
+            "The template file will be deleted from the templates folder. Reports made from it will not be changed.",
+        );
+        // Keep the template-specific consequence between the question and the shared undo warning.
+        dialog.content.insert_child_after(&consequence, dialog.content.first_child().as_ref());
+        dialog.window.set_transient_for(Some(&self.window));
+        dialog.window.present();
     }
 }
 
