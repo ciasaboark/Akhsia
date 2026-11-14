@@ -3,7 +3,8 @@
 
 use relm4::gtk::{self, glib, prelude::*};
 
-use crate::ui::icon_dialog::{MISSING_CONNECTION_ARTWORK, build_icon_dialog, dialog_message, dialog_question, dialog_subjects};
+use crate::ui::confirmation_dialog::build_confirmation;
+use adw::prelude::*;
 
 /// The separator between connection names in a list: a middle dot with a space either side.
 const NAME_SEPARATOR: &str = " \u{00B7} ";
@@ -41,13 +42,6 @@ pub(crate) fn connection_list_markup(connection_names: &[String]) -> String {
     connection_names.iter().map(|name| bold_name(name)).collect::<Vec<_>>().join(NAME_SEPARATOR)
 }
 
-/// A paragraph of marked-up text in the dialog's body.
-fn markup_paragraph(markup: &str) -> gtk::Label {
-    let label = dialog_message("");
-    label.set_markup(markup);
-    label
-}
-
 /// Builds the window. `connection_names` are the connections that are not defined. `on_load` runs
 /// when the user chooses to load the report anyway; Cancel, Escape and any other way of leaving
 /// the window do nothing.
@@ -58,29 +52,14 @@ pub(crate) fn build_missing_connection_dialog(
     load_label: &str,
     on_load: impl Fn() + 'static,
 ) -> gtk::Window {
-    let dialog = build_icon_dialog(parent, title, MISSING_CONNECTION_ARTWORK);
-    let heading = gtk::Label::new(Some(WARNING_HEADING));
-    heading.add_css_class("heading");
-    heading.set_xalign(0.0);
-    dialog.content.append(&heading);
-    dialog.content.append(&markup_paragraph(&explanation_markup(connection_names)));
+    let mut body = explanation_markup(connection_names);
     if connection_names.len() > 1 {
-        let subjects = dialog_subjects("");
-        subjects.set_markup(&connection_list_markup(connection_names));
-        dialog.content.append(&subjects);
+        body.push_str("\n\n");
+        body.push_str(&connection_list_markup(connection_names));
     }
-    dialog.content.append(&dialog_question(QUESTION));
-
-    let load = gtk::Button::with_label(load_label);
-    load.add_css_class("suggested-action");
-    dialog.actions.append(&load);
-    {
-        let window = dialog.window.clone();
-        load.connect_clicked(move |_| {
-            window.close();
-            on_load();
-        });
-    }
+    let dialog = build_confirmation(parent, QUESTION, &body, load_label, false, on_load, || {});
+    dialog.alert.set_body_use_markup(true);
+    dialog.window.set_title(Some(title));
     dialog.window
 }
 
@@ -155,54 +134,24 @@ mod tests {
         assert!(connection_list_markup(&names(&["A&B", "<C>"])).contains("<b>A&amp;B</b>"));
     }
 
-    fn build(connections: &[String], loads: &Rc<Cell<u32>>) -> gtk::Window {
-        let loads = loads.clone();
-        let window = build_missing_connection_dialog(None, "Open Report", connections, "Load Report", move || {
-            loads.set(loads.get() + 1)
-        });
-        window.present();
-        window
-    }
-
+    /// Real alert buttons must preserve load/cancel behavior and safe defaults, for both single
+    /// and multiple missing connections. Names are escaped before enabling body markup.
     #[gtk::test]
-    fn the_header_has_cancel_and_load_report_and_the_body_has_the_warning() {
-        let window = build(&names(&["Sales DB"]), &Rc::new(Cell::new(0)));
-        assert_eq!(window.title().as_deref(), Some("Open Report"));
-        let header = window.titlebar().expect("a header bar");
-        assert!(find_button(&header, "Cancel").is_some());
-        assert!(find_button(&header, "Load Report").expect("a Load Report button").has_css_class("suggested-action"));
-        assert!(find_button(window.child().as_ref().unwrap(), "Load Report").is_none(), "no buttons in the body");
-
-        let mut text = Vec::new();
-        label_texts(window.child().as_ref().unwrap(), &mut text);
-        assert_eq!(text[0], "Warning");
-        assert!(text[1].contains("Sales DB") && text[1].contains("that we do not have defined"));
-        assert_eq!(text.last().map(String::as_str), Some("Continue loading the report?"));
-        assert_eq!(text.len(), 3, "one connection needs no list");
-    }
-
-    #[gtk::test]
-    fn several_connections_add_a_list_paragraph() {
-        let window = build(&names(&["North", "South"]), &Rc::new(Cell::new(0)));
-        let mut text = Vec::new();
-        label_texts(window.child().as_ref().unwrap(), &mut text);
-        assert_eq!(text.len(), 4);
-        assert!(text[1].contains("multiple database connections"));
-        assert_eq!(text[2], "North \u{00B7} South");
-    }
-
-    #[gtk::test]
-    fn load_report_loads_once_and_cancel_loads_nothing() {
-        let loads = Rc::new(Cell::new(0));
-        let window = build(&names(&["Sales DB"]), &loads);
-        find_button(&window.titlebar().unwrap(), "Load Report").unwrap().emit_clicked();
-        assert_eq!(loads.get(), 1);
-
-        let window = build(&names(&["Sales DB"]), &loads);
-        find_button(&window.titlebar().unwrap(), "Cancel").unwrap().emit_clicked();
-        assert_eq!(loads.get(), 1);
-        let window = build(&names(&["Sales DB"]), &loads);
-        window.close();
-        assert_eq!(loads.get(), 1);
+    #[allow(deprecated)]
+    fn missing_connections_use_standard_alert_and_require_confirmation() {
+        adw::init().unwrap();
+        for action in ["Cancel", "Load Report", "window close"] {
+            let loads=Rc::new(Cell::new(0)); let count=loads.clone();
+            let window=build_missing_connection_dialog(None, "Open Report",
+                &names(&["A & <B>", "Sales"]), "Load Report", move || count.set(count.get()+1));
+            let alert=window.downcast_ref::<adw::MessageDialog>().unwrap();
+            assert!(alert.body().contains("<b>A &amp; &lt;B&gt;</b>"));
+            assert_eq!(alert.default_response().as_deref(),Some("cancel"));
+            assert_eq!(alert.close_response(),"cancel");
+            window.present();
+            if action=="window close" {window.close();}
+            else {crate::ui::confirmation_dialog::response_button(&window,action).emit_clicked();}
+            assert_eq!(loads.get(),i32::from(action=="Load Report"));
+        }
     }
 }

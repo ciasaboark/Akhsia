@@ -105,6 +105,26 @@ fn undrawn_widgets_screenshots() {
     }
 }
 
+/// Captures representative standard confirmations after replacing the illustrated prompts.
+#[gtk::test]
+#[ignore]
+fn standard_confirmation_screenshots() {
+    adw::init().expect("libadwaita initializes");
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let deletion = crate::ui::confirmation_dialog::build_delete_dialog("query", "Sales Summary", || {});
+    shoot(&deletion.window, &directory, "delete-query-alert");
+    let unsaved = crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        None, "These reports have unsaved changes:", Some("• Sales\n• Inventory"),
+        "Discard All", "Save All", || {}, || {}, || {},
+    );
+    shoot(&unsaved, &directory, "unsaved-reports-alert");
+    let parent = gtk::Window::new();
+    let unsupported = crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+        &parent, &[String::from("bar_chart"), String::from("pie_chart")], || {},
+    );
+    shoot(&unsupported.window, &directory, "unsupported-widgets-alert");
+}
+
 #[gtk::test]
 #[ignore]
 fn dialog_header_screenshots() {

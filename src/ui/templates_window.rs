@@ -17,7 +17,8 @@ use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use crate::template_storage::{
     TemplateEntry, TemplateSummary, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
-use crate::ui::icon_dialog::{DELETE_TEMPLATE_ARTWORK, build_delete_dialog, dialog_text};
+use crate::ui::confirmation_dialog::{build_delete_dialog};
+use adw::prelude::*;
 
 /// How wide a thumbnail is shown, in pixels.
 const THUMBNAIL_WIDTH_PX: i32 = 220;
@@ -550,7 +551,7 @@ impl TemplatesWindow {
             .unwrap_or_default();
         let weak = Rc::downgrade(self);
         let dialog = build_delete_dialog(
-            "Delete Template", "template", &name, DELETE_TEMPLATE_ARTWORK, move || {
+            "template", &name, move || {
                 if let Err(message) = delete_template(&path) {
                     eprintln!("{message}");
                 }
@@ -559,11 +560,7 @@ impl TemplatesWindow {
                 }
             },
         );
-        let consequence = dialog_text(
-            "The template file will be deleted from the templates folder. Reports made from it will not be changed.",
-        );
-        // Keep the template-specific consequence between the question and the shared undo warning.
-        dialog.content.insert_child_after(&consequence, dialog.content.first_child().as_ref());
+        dialog.alert.set_body("The template file will be deleted from the templates folder. Reports made from it will not be changed.\n\nThis action cannot be undone.");
         dialog.window.set_transient_for(Some(&self.window));
         dialog.window.present();
     }

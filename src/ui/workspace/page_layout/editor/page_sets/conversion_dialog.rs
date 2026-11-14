@@ -1,15 +1,11 @@
 //! Confirms page layout measurement conversions before changing units or paper size.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::icon_dialog::{IconDialog, build_icon_dialog, dialog_question, dialog_text};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
-/// Artwork for measurement conversions.
-const CONVERSION_ARTWORK: &[u8] = include_bytes!("../../../../../../assets/units-conversion.png");
 /// Explains the small precision risk without implying that conversion is irreversible.
 const ROUNDING_WARNING: &str = "Conversion may introduce small rounding differences in the layout.";
 
@@ -43,41 +39,10 @@ fn build_conversion_dialog(
     message: &str,
     on_convert: impl Fn() + 'static,
     on_keep_current: impl Fn() + 'static,
-) -> IconDialog {
-    let dialog = build_icon_dialog(Some(parent), "Convert Page Layout", CONVERSION_ARTWORK);
-    let question = dialog_question("");
-    question.set_markup(&format!(
-        "Convert the page layout to <b>{}</b>?",
-        gtk::glib::markup_escape_text(new_unit_system),
-    ));
-    dialog.content.append(&question);
-    // The first paragraph is rendered separately so only the destination units are bold.
-    for paragraph in message.split("\n\n").skip(1) {
-        dialog.content.append(&dialog_text(paragraph));
-    }
-
-    let convert = gtk::Button::with_label("Convert");
-    convert.add_css_class("suggested-action");
-    dialog.actions.append(&convert);
-    let converting = Rc::new(Cell::new(false));
-    let resolved = Cell::new(false);
-    let converting_for_button = converting.clone();
-    let window = dialog.window.clone();
-    convert.connect_clicked(move |_| {
-        converting_for_button.set(true);
-        window.close();
-    });
-    dialog.window.connect_close_request(move |_| {
-        if !resolved.replace(true) {
-            if converting.get() {
-                on_convert();
-            } else {
-                on_keep_current();
-            }
-        }
-        gtk::glib::Propagation::Proceed
-    });
-    dialog
+) -> ConfirmationDialog {
+    let body = message.split("\n\n").skip(1).collect::<Vec<_>>().join("\n\n");
+    build_confirmation(Some(parent), &format!("Convert the page layout to {new_unit_system}?"),
+        &body, "Convert", false, on_convert, on_keep_current)
 }
 
 /// Shows the warning used when a page size change implies a different unit system.
@@ -124,6 +89,7 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
     use super::*;
 
     /// Each trigger needs its own context, but both must explain the destination and rounding risk.
@@ -145,6 +111,7 @@ mod tests {
     /// Checking both paths protects the selector callbacks that depend on this distinction.
     #[gtk::test]
     fn conversion_requires_confirmation_and_dismissal_keeps_current_units() {
+        adw::init().unwrap();
         let parent = gtk::Window::new();
         for confirm in [false, true] {
             let conversions = Rc::new(Cell::new(0));
@@ -158,14 +125,14 @@ mod tests {
             );
             dialog.window.present();
             assert_eq!(dialog.window.transient_for().as_ref(), Some(&parent));
-            let question = dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap();
-            assert_eq!(question.label(), "Convert the page layout to <b>Metric</b>?");
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Convert the page layout to Metric?"));
+            assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
             if confirm {
-                let convert = dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap();
+                let convert = crate::ui::confirmation_dialog::response_button(&dialog.window, "Convert");
                 assert_eq!(convert.label().as_deref(), Some("Convert"));
                 convert.emit_clicked();
             } else {
-                dialog.cancel.emit_clicked();
+                crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").emit_clicked();
             }
             assert_eq!(conversions.get(), u32::from(confirm));
             assert_eq!(cancellations.get(), u32::from(!confirm));

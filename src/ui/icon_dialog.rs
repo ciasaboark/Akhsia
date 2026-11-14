@@ -109,34 +109,6 @@ pub(crate) fn artwork_image(artwork: &'static [u8]) -> gtk::Image {
     icon
 }
 
-/// Builds an irreversible deletion confirmation with the supplied artwork. Names are escaped
-/// before adding bold markup so user-defined names remain literal text.
-pub(crate) fn build_delete_dialog(
-    title: &str,
-    item_kind: &str,
-    name: &str,
-    artwork: &'static [u8],
-    on_confirm: impl Fn() + 'static,
-) -> IconDialog {
-    let dialog = build_icon_dialog(None, title, artwork);
-    let question = dialog_question("");
-    question.set_markup(&format!(
-        "Delete {item_kind} <b>{}</b>?",
-        gtk::glib::markup_escape_text(name),
-    ));
-    dialog.content.append(&question);
-    dialog.content.append(&dialog_text("This action cannot be undone."));
-    let delete = gtk::Button::with_label("Delete");
-    delete.add_css_class("destructive-action");
-    dialog.actions.append(&delete);
-    let window = dialog.window.clone();
-    delete.connect_clicked(move |_| {
-        window.close();
-        on_confirm();
-    });
-    dialog
-}
-
 /// A heading for the dialog body.
 pub(crate) fn dialog_title(text: &str) -> gtk::Label {
     let title = gtk::Label::new(Some(text));

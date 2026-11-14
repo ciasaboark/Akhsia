@@ -6,7 +6,7 @@ use relm4::gtk::prelude::*;
 
 use crate::prompt_validation::{PromptValidationStatus, validate_prompt};
 use crate::state::{PromptDataType, ReportPrompt};
-use crate::ui::icon_dialog::{DELETE_PROMPT_ARTWORK, IconDialog, build_delete_dialog};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_delete_dialog};
 
 use super::prompt_editor::{show_edit_prompt_window, show_new_prompt_window};
 
@@ -612,8 +612,8 @@ fn show_delete_prompt_confirmation_dialog(
 fn build_delete_prompt_confirmation_dialog(
     prompt_name: &str,
     on_confirm: impl Fn() + 'static,
-) -> IconDialog {
-    build_delete_dialog("Delete Prompt", "prompt", prompt_name, DELETE_PROMPT_ARTWORK, on_confirm)
+) -> ConfirmationDialog {
+    build_delete_dialog("prompt", prompt_name, on_confirm)
 }
 
 /// Builds one prompt row for the prompt list.
@@ -694,6 +694,7 @@ fn install_manage_prompts_css(display: &gtk::gdk::Display) {
 
 #[cfg(test)]
 mod tests {
+    use adw::prelude::*;
     use super::build_delete_prompt_confirmation_dialog;
     use relm4::gtk;
     use relm4::gtk::glib;
@@ -702,22 +703,21 @@ mod tests {
     /// Checks that names containing markup characters stay literal and that the irreversible
     /// warning is present. Delete must invoke its callback; dismissing must leave data intact.
     #[gtk::test]
-    fn delete_confirmation_uses_artwork_and_requires_confirmation() {
+    fn delete_confirmation_uses_standard_alert_and_requires_confirmation() {
+        adw::init().unwrap();
         use std::cell::Cell;
         use std::rc::Rc;
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
         let callback = move || count.set(count.get() + 1);
         let dialog = build_delete_prompt_confirmation_dialog("A < B & C", callback);
-        assert_eq!(dialog.window.title().as_deref(), Some("Delete Prompt"));
-        let question = dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap();
-        assert_eq!(question.text(), "Delete prompt A < B & C?");
-        assert_eq!(question.label(), "Delete prompt <b>A &lt; B &amp; C</b>?");
-        let warning = dialog.content.last_child().unwrap().downcast::<gtk::Label>().unwrap();
-        assert_eq!(warning.text(), "This action cannot be undone.");
-        let delete = dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap();
-        assert_eq!(delete.label().as_deref(), Some("Delete"));
-        assert!(delete.has_css_class("destructive-action"));
+        assert_eq!(dialog.window.title().as_deref(), Some("Delete prompt A < B & C?"));
+        assert_eq!(dialog.alert.heading().as_deref(), Some("Delete prompt A < B & C?"));
+        assert!(!dialog.alert.is_heading_use_markup());
+        assert_eq!(dialog.alert.body(), "This action cannot be undone.");
+        assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.alert.response_appearance("accept"), adw::ResponseAppearance::Destructive);
+        let delete = crate::ui::confirmation_dialog::response_button(&dialog.window, "Delete");
 
         // Merely opening the warning must never delete anything.
         dialog.window.present();

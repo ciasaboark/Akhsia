@@ -20,10 +20,9 @@ use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
-use crate::ui::icon_dialog::{DISCARD_CHANGES_ARTWORK, IconDialog, build_icon_dialog, dialog_question, dialog_text};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
-/// Artwork for the SQL validation error dialog.
-const SQL_VALIDATION_ARTWORK: &[u8] = include_bytes!("../../assets/sql-validation-error.png");
 
 use super::manage_prompts::build_prompt_manager_panel;
 use super::report_editor::query_tab::{
@@ -991,23 +990,14 @@ fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Ce
 fn build_discard_report_changes_dialog(
     editor: &gtk::Window,
     close_allowed: Rc<Cell<bool>>,
-) -> IconDialog {
-    let dialog = build_icon_dialog(Some(editor), "Discard Changes", DISCARD_CHANGES_ARTWORK);
-    dialog.content.append(&dialog_question("Discard your changes to this report?"));
-    dialog.content.append(&dialog_text(
+) -> ConfirmationDialog {
+    let editor_for_close = editor.clone();
+    build_confirmation(Some(editor), "Discard your changes to this report?",
         "All edits made since opening the report editor will be lost. This action cannot be undone.",
-    ));
-    let discard = gtk::Button::with_label("Discard Changes");
-    discard.add_css_class("destructive-action");
-    dialog.actions.append(&discard);
-    let window = dialog.window.clone();
-    let editor = editor.clone();
-    discard.connect_clicked(move |_| {
-        window.close();
-        close_allowed.set(true);
-        editor.close();
-    });
-    dialog
+        "Discard Changes", true, move || {
+            close_allowed.set(true);
+            editor_for_close.close();
+        }, || {})
 }
 
 /// Places the SQL editor cursor at the beginning and focuses the editor widget.
@@ -3339,7 +3329,7 @@ fn build_validation_choice_dialog(
     editor_view: &sourceview5::View,
     mode: &ReportDialogMode,
     close_allowed: Rc<Cell<bool>>,
-) -> IconDialog {
+) -> ConfirmationDialog {
     let query_name = draft.queries.iter().find(|query| {
         validate_query_sql(&query.name, &query.sql_variant, &query.query_parts,
             &query.query_text, draft.safe_mode).is_err()
@@ -3349,12 +3339,22 @@ fn build_validation_choice_dialog(
         ReportDialogMode::Create(_) => "Create report anyway?",
         ReportDialogMode::Edit { .. } => "Apply changes anyway?",
     };
-    let dialog = build_icon_dialog(Some(parent), "SQL Validation Error", SQL_VALIDATION_ARTWORK);
-    let question = dialog_question("");
-    question.set_markup(&format!("Query <b>{}</b> has SQL validation errors. {action}",
-        glib::markup_escape_text(query_name)));
-    dialog.content.append(&question);
-
+    let heading = format!("Query {query_name} has SQL validation errors. {action}");
+    let editor_buffer = editor_buffer.clone();
+    let editor_view = editor_view.clone();
+    let error_for_cancel = validation_error.clone();
+    let mode = clone_dialog_mode(mode);
+    let editor_window = parent.clone();
+    let dialog = build_confirmation(Some(parent), &heading, "", "Continue Anyway", false,
+        move || {
+            accept_dialog_draft(&mode, draft.clone());
+            close_allowed.set(true);
+            editor_window.close();
+        },
+        move || {
+            reveal_validation_error(&editor_buffer, &editor_view, error_for_cancel.span);
+            editor_view.grab_focus();
+        });
     // Ellipsize wrapped diagnostics after five visible lines so a long parser error cannot
     // expand the confirmation indefinitely. Keep the complete message available as a tooltip.
     let errors = gtk::Label::new(Some(&validation_error.message));
@@ -3367,39 +3367,11 @@ fn build_validation_choice_dialog(
     errors.set_ellipsize(pango::EllipsizeMode::End);
     errors.set_selectable(true);
     errors.set_tooltip_text(Some(&validation_error.message));
-    dialog.content.append(&errors);
-    // GTK selects a selectable label's contents when it receives initial keyboard focus.
-    // Start on Cancel instead, leaving diagnostics available for deliberate selection/copying.
-    gtk::prelude::GtkWindowExt::set_focus(&dialog.window, Some(&dialog.cancel));
-
-    let editor_buffer = editor_buffer.clone();
-    let editor_view = editor_view.clone();
-    let validation_error = validation_error.clone();
-    let mode = clone_dialog_mode(mode);
-    let draft = draft.clone();
-    let editor_window = parent.clone();
-
-    let continued = Rc::new(Cell::new(false));
-    let continue_button = gtk::Button::with_label("Continue Anyway");
-    continue_button.add_css_class("suggested-action");
-    dialog.actions.append(&continue_button);
-    let window = dialog.window.clone();
-    let continued_for_button = continued.clone();
-    continue_button.connect_clicked(move |_| {
-        continued_for_button.set(true);
-        window.close();
-        accept_dialog_draft(&mode, draft.clone());
-        close_allowed.set(true);
-        editor_window.close();
-    });
-    // Cancel, Escape and window close all return the user to the reported SQL error.
-    dialog.window.connect_close_request(move |_| {
-        if !continued.get() {
-            reveal_validation_error(&editor_buffer, &editor_view, validation_error.span);
-            editor_view.grab_focus();
-        }
-        glib::Propagation::Proceed
-    });
+    dialog.alert.set_extra_child(Some(&errors));
+    // Keep diagnostics selectable without selecting them as the initial focus target.
+    if let Some(default) = dialog.window.default_widget() {
+        gtk::prelude::GtkWindowExt::set_focus(&dialog.window, Some(&default));
+    }
     dialog
 }
 
@@ -4076,6 +4048,7 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use adw::prelude::*;
     use super::char_offset_to_byte_offset;
 
     #[test]
@@ -4264,15 +4237,16 @@ mod tests {
     /// allow the editor to close, so accidental cancellation cannot lose unsaved work.
     #[gtk::test]
     fn discard_changes_requires_explicit_confirmation() {
+        adw::init().unwrap();
         let editor = gtk::Window::new();
         editor.present();
         let close_allowed = Rc::new(Cell::new(false));
         let dialog = super::build_discard_report_changes_dialog(&editor, close_allowed.clone());
         dialog.window.present();
-        assert_eq!(dialog.window.title().as_deref(), Some("Discard Changes"));
-        assert_eq!(dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap().text(),
+        assert_eq!(dialog.window.title().as_deref(), Some("Discard your changes to this report?"));
+        assert_eq!(dialog.alert.heading().unwrap(),
             "Discard your changes to this report?");
-        assert_eq!(dialog.content.last_child().unwrap().downcast::<gtk::Label>().unwrap().text(),
+        assert_eq!(dialog.alert.body(),
             "All edits made since opening the report editor will be lost. This action cannot be undone.");
         dialog.window.close();
         assert!(editor.is_visible());
@@ -4281,9 +4255,9 @@ mod tests {
         // Confirming closes the editor and permits its existing close guard to proceed.
         let dialog = super::build_discard_report_changes_dialog(&editor, close_allowed.clone());
         dialog.window.present();
-        let discard = dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap();
+        let discard = crate::ui::confirmation_dialog::response_button(&dialog.window, "Discard Changes");
         assert_eq!(discard.label().as_deref(), Some("Discard Changes"));
-        assert!(discard.has_css_class("destructive-action"));
+        assert_eq!(dialog.alert.response_appearance("accept"), adw::ResponseAppearance::Destructive);
         discard.emit_clicked();
         assert!(close_allowed.get());
         assert!(!editor.is_visible());
@@ -4321,6 +4295,7 @@ mod tests {
     /// Verifies the validation-choice dialog closes the report editor, not its transient parent.
     #[gtk::test]
     fn validation_choice_continue_anyway_closes_the_report_editor_window() {
+        adw::init().unwrap();
         let app_window = gtk::Window::builder()
             .application(&relm4::main_application())
             .title("Application")
@@ -4363,16 +4338,15 @@ mod tests {
             "The validation-choice dialog should be visible before the action button is clicked."
         );
 
-        let continue_button = dialog.actions.first_child().unwrap()
-            .downcast::<gtk::Button>().unwrap();
+        let continue_button = crate::ui::confirmation_dialog::response_button(&dialog.window, "Continue Anyway");
         assert_eq!(continue_button.label().as_deref(), Some("Continue Anyway"));
-        let errors = dialog.content.last_child().unwrap().downcast::<gtk::Label>().unwrap();
+        let errors = dialog.alert.extra_child().unwrap().downcast::<gtk::Label>().unwrap();
         assert!(errors.has_css_class("monospace"));
         assert_eq!(errors.lines(), 5);
         assert!(errors.is_selectable(), "Diagnostics must remain available for copying.");
         assert!(errors.selection_bounds().is_none(), "Opening the warning must not select diagnostics.");
         assert_eq!(gtk::prelude::GtkWindowExt::focus(&dialog.window).as_ref(),
-            Some(dialog.cancel.upcast_ref()), "Cancel should receive the initial keyboard focus.");
+            Some(crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").upcast_ref()), "Cancel should receive the initial keyboard focus.");
         continue_button.emit_clicked();
         glib::MainContext::default().iteration(false);
 
@@ -4397,6 +4371,7 @@ mod tests {
     /// Verifies the Cancel action leaves the editor open and reveals the validation span.
     #[gtk::test]
     fn validation_choice_cancel_keeps_the_editor_open_and_moves_the_cursor() {
+        adw::init().unwrap();
         let app_window = gtk::Window::builder()
             .application(&relm4::main_application())
             .title("Application")

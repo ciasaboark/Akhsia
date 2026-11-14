@@ -12,7 +12,8 @@ use crate::connection_storage::{
     normalize_connection_export_path,
 };
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
-use crate::ui::icon_dialog::{DELETE_CONNECTION_ARTWORK, IconDialog, build_icon_dialog, dialog_question, dialog_text};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
@@ -1228,33 +1229,15 @@ fn show_delete_confirmation_dialog(
     dialog.window.present();
 }
 
-/// Builds the artwork dialog used before deleting a saved connection. Closing without Delete
+/// Builds the standard alert used before deleting a saved connection. Closing without Delete
 /// leaves the connection intact.
 fn build_delete_confirmation_dialog(
     connection_name: &str,
     on_confirm: impl Fn() + 'static,
-) -> IconDialog {
-    let dialog = build_icon_dialog(None, "Delete Connection", DELETE_CONNECTION_ARTWORK);
-    let question = dialog_question("");
-    // Escape user-defined names so only the name receives the intended bold markup.
-    question.set_markup(&format!(
-        "Delete connection <b>{}</b>?",
-        glib::markup_escape_text(connection_name),
-    ));
-    dialog.content.append(&question);
-    dialog.content.append(&dialog_text(
-        "Reports using this connection will no longer be able to fetch data.",
-    ));
-    dialog.content.append(&dialog_text("This action cannot be undone."));
-    let delete = gtk::Button::with_label("Delete");
-    delete.add_css_class("destructive-action");
-    dialog.actions.append(&delete);
-    let window = dialog.window.clone();
-    delete.connect_clicked(move |_| {
-        window.close();
-        on_confirm();
-    });
-    dialog
+) -> ConfirmationDialog {
+    build_confirmation(None, &format!("Delete connection {connection_name}?"),
+        "Reports using this connection will no longer be able to fetch data.\n\nThis action cannot be undone.",
+        "Delete", true, on_confirm, || {})
 }
 
 /// Builds the shared file filter used for `.akc` import and export dialogs.
@@ -1330,91 +1313,28 @@ fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::build_delete_confirmation_dialog;
-    use relm4::gtk;
-    use relm4::gtk::glib;
-    use relm4::gtk::prelude::*;
+    use super::*;
+    use crate::ui::confirmation_dialog::response_button;
 
-    /// Finds a header button so tests exercise the same actions the user sees.
-    fn header_button(window: &gtk::Window, label: &str) -> gtk::Button {
-        /// Walks the header's children, including GTK's internal layout boxes.
-        fn find(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-            if let Some(button) = widget.downcast_ref::<gtk::Button>()
-                && button.label().as_deref() == Some(label)
-            {
-                return Some(button.clone());
-            }
-            let mut child = widget.first_child();
-            while let Some(current) = child {
-                if let Some(button) = find(&current, label) {
-                    return Some(button);
-                }
-                child = current.next_sibling();
-            }
-            None
+    /// Connection deletion keeps both consequence paragraphs, with cancellation as the safe
+    /// default and deletion styled as destructive. A dismissal must not invoke deletion.
+    #[gtk::test]
+    #[allow(deprecated)]
+    fn delete_connection_uses_standard_alert_and_requires_confirmation() {
+        adw::init().unwrap();
+        for action in ["Cancel", "Delete", "window close"] {
+            let calls=Rc::new(Cell::new(0)); let count=calls.clone();
+            let dialog=build_delete_confirmation_dialog("Warehouse <A> & B",
+                move || count.set(count.get()+1));
+            assert_eq!(dialog.alert.heading().as_deref(),Some("Delete connection Warehouse <A> & B?"));
+            assert!(dialog.alert.body().contains("will no longer be able to fetch data"));
+            assert!(dialog.alert.body().ends_with("This action cannot be undone."));
+            assert_eq!(dialog.alert.default_response().as_deref(),Some("cancel"));
+            assert_eq!(dialog.alert.response_appearance("accept"),adw::ResponseAppearance::Destructive);
+            dialog.window.present();
+            if action=="window close" {dialog.window.close();}
+            else {response_button(&dialog.window,action).emit_clicked();}
+            assert_eq!(calls.get(),i32::from(action=="Delete"));
         }
-        find(&window.titlebar().expect("the dialog has a header"), label)
-            .expect("the header contains the requested button")
-    }
-
-    /// Keeps the connection-specific warning while moving its actions into the shared header.
-    #[gtk::test]
-    fn build_delete_confirmation_dialog_uses_artwork_dialog() {
-        let dialog = build_delete_confirmation_dialog("Warehouse Connection", || {});
-
-        assert_eq!(
-            dialog.window.title().as_deref(),
-            Some("Delete Connection"),
-            "The delete dialog should keep the delete-specific window title."
-        );
-        assert_eq!(
-            dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap().text(),
-            "Delete connection Warehouse Connection?",
-            "The dialog should preserve the current connection-specific warning."
-        );
-        assert_eq!(
-            dialog.content.first_child().unwrap().next_sibling().unwrap().downcast::<gtk::Label>().unwrap().text(),
-            "Reports using this connection will no longer be able to fetch data.",
-            "Users need to know how deleting the connection affects their reports."
-        );
-        assert_eq!(
-            dialog.content.last_child().unwrap().downcast::<gtk::Label>().unwrap().text(),
-            "This action cannot be undone.",
-            "Deletion has no undo action, so the warning must state that explicitly."
-        );
-        assert_eq!(
-            header_button(&dialog.window, "Cancel").label().as_deref(),
-            Some("Cancel"),
-            "The cancel button label should stay the same."
-        );
-        assert_eq!(
-            header_button(&dialog.window, "Delete").label().as_deref(),
-            Some("Delete"),
-            "The destructive button should keep the delete label."
-        );
-        assert!(
-            header_button(&dialog.window, "Delete").has_css_class("destructive-action"),
-            "Deleting a saved connection should remain visibly destructive."
-        );
-    }
-
-    /// Verifies the delete-connection dialog closes when the cancel button is clicked.
-    #[gtk::test]
-    fn build_delete_confirmation_dialog_cancel_closes_the_dialog() {
-        let dialog = build_delete_confirmation_dialog("Warehouse Connection", || {});
-        dialog.window.present();
-
-        assert!(
-            dialog.window.is_visible(),
-            "The delete-connection dialog should be visible before cancel is clicked."
-        );
-
-        header_button(&dialog.window, "Cancel").emit_clicked();
-        glib::MainContext::default().iteration(false);
-
-        assert!(
-            !dialog.window.is_visible(),
-            "The delete-connection dialog should close after cancel is clicked."
-        );
     }
 }

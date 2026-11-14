@@ -10,7 +10,7 @@ use crate::state::{
     QueryMoveDirection, QueryPart, ReportQuery, can_add_report_query, delete_report_query,
     move_report_query, rename_report_query, unique_report_query_name,
 };
-use crate::ui::icon_dialog::{DELETE_QUERY_ARTWORK, IconDialog, build_delete_dialog};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_delete_dialog};
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::rename_item_dialog::AkhRenameItemDialog;
 
@@ -667,11 +667,11 @@ fn show_delete_query_confirmation_dialog<F>(
 }
 
 /// Builds an irreversible deletion warning for one query.
-fn build_delete_query_confirmation_dialog<F>(query: &ReportQuery, on_confirm: F) -> IconDialog
+fn build_delete_query_confirmation_dialog<F>(query: &ReportQuery, on_confirm: F) -> ConfirmationDialog
 where
     F: Fn() + 'static,
 {
-    build_delete_dialog("Delete Query", "query", &query.name, DELETE_QUERY_ARTWORK, on_confirm)
+    build_delete_dialog("query", &query.name, on_confirm)
 }
 
 /// Builds the reusable error dialog used by query-list actions.
@@ -688,6 +688,7 @@ fn show_query_error_dialog(parent: &gtk::Window, subtitle: &str, message: &str) 
 
 #[cfg(test)]
 mod tests {
+    use adw::prelude::*;
     use super::{build_delete_query_confirmation_dialog, build_query_error_dialog};
     use crate::state::{QueryPart, ReportQuery};
     use relm4::gtk;
@@ -731,22 +732,21 @@ mod tests {
     /// Checks that names containing markup characters stay literal and that the irreversible
     /// warning is present. Delete must invoke its callback; dismissing must leave data intact.
     #[gtk::test]
-    fn delete_confirmation_uses_artwork_and_requires_confirmation() {
+    fn delete_confirmation_uses_standard_alert_and_requires_confirmation() {
+        adw::init().unwrap();
         use std::cell::Cell;
         use std::rc::Rc;
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
         let callback = move || count.set(count.get() + 1);
         let dialog = build_delete_query_confirmation_dialog(&test_query("A < B & C", "SELECT 1"), callback);
-        assert_eq!(dialog.window.title().as_deref(), Some("Delete Query"));
-        let question = dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap();
-        assert_eq!(question.text(), "Delete query A < B & C?");
-        assert_eq!(question.label(), "Delete query <b>A &lt; B &amp; C</b>?");
-        let warning = dialog.content.last_child().unwrap().downcast::<gtk::Label>().unwrap();
-        assert_eq!(warning.text(), "This action cannot be undone.");
-        let delete = dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap();
-        assert_eq!(delete.label().as_deref(), Some("Delete"));
-        assert!(delete.has_css_class("destructive-action"));
+        assert_eq!(dialog.window.title().as_deref(), Some("Delete query A < B & C?"));
+        assert_eq!(dialog.alert.heading().as_deref(), Some("Delete query A < B & C?"));
+        assert!(!dialog.alert.is_heading_use_markup());
+        assert_eq!(dialog.alert.body(), "This action cannot be undone.");
+        assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.alert.response_appearance("accept"), adw::ResponseAppearance::Destructive);
+        let delete = crate::ui::confirmation_dialog::response_button(&dialog.window, "Delete");
 
         // Merely opening the warning must never delete anything.
         dialog.window.present();

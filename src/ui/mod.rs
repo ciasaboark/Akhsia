@@ -5,6 +5,7 @@ pub(crate) mod color_picker;
 mod desktop_integration;
 pub(crate) mod dialog_header;
 pub(crate) mod icon_dialog;
+pub(crate) mod confirmation_dialog;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;

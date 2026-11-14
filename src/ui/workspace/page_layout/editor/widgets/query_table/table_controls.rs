@@ -1,6 +1,6 @@
 //! Inspector controls for column formats, column arrangement and table borders.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use relm4::gtk;
@@ -18,7 +18,8 @@ use crate::ui::workspace::page_layout::common::color::{
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
-use crate::ui::icon_dialog::{CHANGE_QUERY_ARTWORK, IconDialog, build_icon_dialog, dialog_question, dialog_text};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
 /// Everything needed to edit the selected table and redraw the canvas.
 #[derive(Clone)]
@@ -465,46 +466,15 @@ fn build_change_query_dialog(
     query_name: &str,
     on_change: impl Fn() + 'static,
     on_cancel: impl Fn() + 'static,
-) -> IconDialog {
-    let dialog = build_icon_dialog(Some(parent), "Change Query", CHANGE_QUERY_ARTWORK);
-    let question = dialog_question("");
-    question.set_markup(&format!(
-        "Change this table’s query to <b>{}</b>?",
-        gtk::glib::markup_escape_text(query_name),
-    ));
-    dialog.content.append(&question);
-    dialog.content.append(&dialog_text(
-        "Styling applied to individual header cells and columns will be removed. Columns will be resized to fit the new data.",
-    ));
-    dialog.content.append(&dialog_text("Table borders and the widget’s size will be kept."));
-
-    let change = gtk::Button::with_label("Change Query");
-    change.add_css_class("suggested-action");
-    dialog.actions.append(&change);
-    let changing = Rc::new(Cell::new(false));
-    let resolved = Cell::new(false);
-    let changing_for_button = changing.clone();
-    let window = dialog.window.clone();
-    change.connect_clicked(move |_| {
-        changing_for_button.set(true);
-        window.close();
-    });
-    // Every close path must resolve the pending selector choice exactly once.
-    dialog.window.connect_close_request(move |_| {
-        if !resolved.replace(true) {
-            if changing.get() {
-                on_change();
-            } else {
-                on_cancel();
-            }
-        }
-        gtk::glib::Propagation::Proceed
-    });
-    dialog
+) -> ConfirmationDialog {
+    build_confirmation(Some(parent), &format!("Change this table’s query to {query_name}?"),
+        "Styling applied to individual header cells and columns will be removed. Columns will be resized to fit the new data.\n\nTable borders and the widget’s size will be kept.",
+        "Change Query", false, on_change, on_cancel)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use super::{move_visible_column, rebind_table_to_query};
     use relm4::gtk;
 
@@ -512,6 +482,7 @@ mod tests {
     /// Cancel or a window dismissal must restore the original query without applying anything.
     #[gtk::test]
     fn change_query_confirmation_resolves_only_the_chosen_action() {
+        adw::init().unwrap();
         use super::*;
         let parent = gtk::Window::new();
         for action in [0, 1, 2] {
@@ -523,11 +494,10 @@ mod tests {
                 move || change_count.set(change_count.get() + 1),
                 move || cancel_count.set(cancel_count.get() + 1));
             dialog.window.present();
-            let question = dialog.content.first_child().unwrap().downcast::<gtk::Label>().unwrap();
-            assert_eq!(question.label(), "Change this table’s query to <b>Sales &lt;2026&gt; &amp; Orders</b>?");
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Change this table’s query to Sales <2026> & Orders?"));
             match action {
-                0 => dialog.cancel.emit_clicked(),
-                1 => dialog.actions.first_child().unwrap().downcast::<gtk::Button>().unwrap().emit_clicked(),
+                0 => crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").emit_clicked(),
+                1 => crate::ui::confirmation_dialog::response_button(&dialog.window, "Change Query").emit_clicked(),
                 _ => dialog.window.close(),
             }
             assert_eq!(changed.get(), i32::from(action == 1));
