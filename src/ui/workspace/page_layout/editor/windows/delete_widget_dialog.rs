@@ -3,7 +3,8 @@
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use super::icon_dialog::{build_icon_dialog, dialog_text, dialog_title};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
 /// Asks whether to delete a widget of the given type.
 ///
@@ -14,27 +15,45 @@ pub(crate) fn show_delete_widget_dialog(
     widget_type: &str,
     on_confirm: impl Fn(bool) + 'static,
 ) {
-    // A generic icon until the dialog has its own artwork.
-    let dialog = build_icon_dialog(parent, "Delete Widget", "edit-delete-symbolic");
+    build_delete_widget_dialog(parent, widget_type, on_confirm).window.present();
+}
 
+/// Builds the alert with its existing suppression checkbox as standard extra content.
+fn build_delete_widget_dialog(
+    parent: Option<&gtk::Window>,
+    widget_type: &str,
+    on_confirm: impl Fn(bool) + 'static,
+) -> ConfirmationDialog {
     let dont_ask = gtk::CheckButton::with_label("Don't ask again");
-    dont_ask.set_valign(gtk::Align::Center);
-    let delete = gtk::Button::with_label("Delete Widget");
-    delete.add_css_class("destructive-action");
-    dialog.actions.append(&dont_ask);
-    dialog.actions.append(&delete);
-
-    dialog.content.append(&dialog_title(&format!("Delete {widget_type} Widget?")));
-    dialog.content.append(&dialog_text(
+    let dont_ask_for_confirm = dont_ask.clone();
+    let dialog = build_confirmation(parent, &format!("Delete {widget_type} Widget?"),
         "The widget is removed from the page. You can undo this from the Edit menu.",
-    ));
+        "Delete Widget", true, move || on_confirm(dont_ask_for_confirm.is_active()), || {});
+    dialog.alert.set_extra_child(Some(&dont_ask));
+    dialog
+}
 
-    {
-        let window = dialog.window.clone();
-        delete.connect_clicked(move |_| {
-            on_confirm(dont_ask.is_active());
-            window.close();
-        });
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+    use super::*;
+    use crate::ui::confirmation_dialog::response_button;
+
+    /// The suppression option is meaningful only after confirming deletion. Cancel must not
+    /// apply it, and the checkbox value must reach the existing delete callback unchanged.
+    #[gtk::test]
+    #[allow(deprecated)]
+    fn delete_widget_alert_preserves_suppression_choice() {
+        adw::init().unwrap();
+        for (confirm, suppress) in [(false, true), (true, false), (true, true)] {
+            let result = Rc::new(Cell::new(None)); let outcome = result.clone();
+            let dialog = build_delete_widget_dialog(None, "Image", move |value| outcome.set(Some(value)));
+            let checkbox = dialog.alert.extra_child().unwrap().downcast::<gtk::CheckButton>().unwrap();
+            checkbox.set_active(suppress);
+            assert_eq!(dialog.alert.response_appearance("accept"), adw::ResponseAppearance::Destructive);
+            dialog.window.present();
+            response_button(&dialog.window, if confirm {"Delete Widget"} else {"Cancel"}).emit_clicked();
+            assert_eq!(result.get(), if confirm {Some(suppress)} else {None});
+        }
     }
-    dialog.window.present();
 }

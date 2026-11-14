@@ -13,9 +13,10 @@ use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
 const ABOUT_WINDOW_WIDTH: i32 = 400;
 const ABOUT_WINDOW_HEIGHT: i32 = 640;
-const ALPHA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_silver.png");
-const BETA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_red.png");
-const STABLE_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_brown.png");
+/// The app icon of nightly and alpha builds.
+const NIGHTLY_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_new_nightly.png");
+const BETA_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_new_beta.png");
+const STABLE_APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/app_new.png");
 const CREDITS_JSON: &str = include_str!("../generated/about_credits.json");
 const APP_LICENSE_TEXT: &str = include_str!("../../LICENSE.md");
 
@@ -70,6 +71,8 @@ include!(env!("AKHSIA_FONT_CREDITS_RS"));
 /// Identifies the release channel encoded in the Cargo package version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReleaseChannel {
+    /// Build made automatically from the latest changes.
+    Nightly,
     /// Early internal or experimental build.
     Alpha,
     /// Pre-release build intended for broader validation.
@@ -81,7 +84,9 @@ enum ReleaseChannel {
 /// Determines the release channel from the semantic version prerelease text.
 fn release_channel() -> ReleaseChannel {
     let version = env!("CARGO_PKG_VERSION");
-    if version.contains("-alpha") {
+    if version.contains("-nightly") {
+        ReleaseChannel::Nightly
+    } else if version.contains("-alpha") {
         ReleaseChannel::Alpha
     } else if version.contains("-beta") {
         ReleaseChannel::Beta
@@ -179,7 +184,7 @@ fn build_about_home(
     let version = gtk::Label::new(Some(env!("CARGO_PKG_VERSION")));
     version.add_css_class("about-version-pill");
     match release_channel() {
-        ReleaseChannel::Alpha => version.add_css_class("about-version-alpha"),
+        ReleaseChannel::Nightly | ReleaseChannel::Alpha => version.add_css_class("about-version-alpha"),
         ReleaseChannel::Beta => version.add_css_class("about-version-beta"),
         ReleaseChannel::Stable => version.add_css_class("about-version-stable"),
     }
@@ -252,14 +257,18 @@ fn build_about_home(
     scrolled_page(&page)
 }
 
-/// Loads the bundled stable-release app icon for About-window display.
-fn build_app_icon_texture() -> Option<gtk::gdk::Texture> {
-    let bytes = match release_channel() {
-        ReleaseChannel::Alpha => ALPHA_APP_ICON_BYTES,
+/// The bundled app icon (PNG bytes) for this build's release channel.
+pub(crate) fn app_icon_bytes() -> &'static [u8] {
+    match release_channel() {
+        ReleaseChannel::Nightly | ReleaseChannel::Alpha => NIGHTLY_APP_ICON_BYTES,
         ReleaseChannel::Beta => BETA_APP_ICON_BYTES,
         ReleaseChannel::Stable => STABLE_APP_ICON_BYTES,
-    };
-    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)).ok()
+    }
+}
+
+/// Loads the bundled app icon for About-window display.
+fn build_app_icon_texture() -> Option<gtk::gdk::Texture> {
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(app_icon_bytes())).ok()
 }
 
 /// Builds a button-like card that invokes an action.

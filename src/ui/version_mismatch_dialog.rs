@@ -1,105 +1,49 @@
-//! The question asked before a report that holds widgets from a newer version is saved:
-//! `[ Cancel ]  Version Mismatch  [ Save Anyway ]`, with a short warning below.
+//! Standard confirmation before saving widgets created with a newer application version.
+//! Uses a standalone message window, with cancellation as the safe default.
+#![allow(deprecated)]
 
 use std::cell::Cell;
-use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, glib, prelude::*};
+use adw::prelude::*;
+use relm4::gtk::{self, prelude::*};
 
-/// The warning's lead word, shown in bold.
-const WARNING_HEADING: &str = "Warning";
-/// What saving does to the report.
+/// Explains the compatibility risk without implying the entire report is reverted.
 const WARNING_TEXT: &str =
-    "This report was created with a newer version of the application. Saving this file will revert it to an older version.";
-/// What the user risks.
-const WARNING_RISK: &str = "Some data might be lost";
+    "This report contains widgets created with a newer version of Akhsia. Saving it with this version may discard widget settings that it does not support.";
 
-/// Builds the window. `on_confirm` runs when the user chooses Save Anyway; `on_decline` runs when
-/// the window is left any other way (Cancel or Escape). Exactly one of them runs.
+/// Builds a modal standalone confirmation. Only Save Anyway invokes `on_confirm`; Cancel,
+/// Escape and window dismissal invoke `on_decline`. Each instance resolves exactly once.
 pub(crate) fn build_version_mismatch_dialog(
     parent: Option<&gtk::Window>,
     on_confirm: impl Fn() + 'static,
     on_decline: impl Fn() + 'static,
 ) -> gtk::Window {
-    let window = gtk::Window::new();
-    window.set_title(Some("Version Mismatch"));
-    window.set_modal(true);
-    window.set_transient_for(parent);
-    window.set_resizable(false);
-    window.set_default_size(460, -1);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
-    let heading = gtk::Label::new(Some(WARNING_HEADING));
-    heading.add_css_class("heading");
-    heading.set_xalign(0.0);
-    content.append(&heading);
-    for text in [WARNING_TEXT, WARNING_RISK] {
-        let label = gtk::Label::new(Some(text));
-        label.set_wrap(true);
-        label.set_xalign(0.0);
-        content.append(&label);
-    }
-    window.set_child(Some(&content));
-
-    // Whether the user chose Save Anyway, so closing the window afterwards is not a decline.
-    let confirmed = Rc::new(Cell::new(false));
-    let header = gtk::HeaderBar::new();
-    crate::ui::dialog_header::add_cancel_closing(&header, &window);
-    let save = gtk::Button::with_label("Save Anyway");
-    save.add_css_class("destructive-action");
-    header.pack_end(&save);
-    window.set_titlebar(Some(&header));
-    {
-        let (window, confirmed) = (window.clone(), confirmed.clone());
-        save.connect_clicked(move |_| {
-            confirmed.set(true);
-            window.close();
-        });
-    }
-    window.connect_close_request(move |_| {
-        if confirmed.get() {
-            on_confirm();
-        } else {
-            on_decline();
-        }
-        glib::Propagation::Proceed
-    });
-
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    {
-        let window = window.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                window.close();
-                return glib::Propagation::Stop;
+    let dialog = adw::MessageDialog::new(parent, Some("Save using this version?"), Some(WARNING_TEXT));
+    dialog.set_modal(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save Anyway")]);
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let resolved = Cell::new(false);
+    dialog.connect_response(None, move |_, response| {
+        // Closing after a response must not resolve the pending save a second time.
+        if !resolved.replace(true) {
+            if response == "save" {
+                on_confirm();
+            } else {
+                on_decline();
             }
-            glib::Propagation::Proceed
-        });
-    }
-    window.add_controller(keys);
-    window
+        }
+    });
+    dialog.upcast()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
     use super::*;
 
-    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
-        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-            found.push(label.text().to_string());
-        }
-        let mut child = widget.first_child();
-        while let Some(current) = child {
-            labels(&current, found);
-            child = current.next_sibling();
-        }
-    }
-
+    /// Find the real response button so tests include libadwaita's dismissal handling.
     fn button_labeled(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
         if let Some(button) = widget.downcast_ref::<gtk::Button>()
             && button.label().as_deref() == Some(text)
@@ -116,53 +60,50 @@ mod tests {
         None
     }
 
-    fn counts() -> (Rc<Cell<u32>>, Rc<Cell<u32>>) {
-        (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)))
+    /// Verify that the warning explains the actual compatibility risk and cannot default to
+    /// discarding unsupported settings through an accidental Enter or Escape.
+    #[gtk::test]
+    fn standard_confirmation_uses_safe_defaults_and_precise_warning() {
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
+        let window = build_version_mismatch_dialog(Some(&parent), || {}, || {});
+        let dialog = window.downcast_ref::<adw::MessageDialog>().unwrap();
+        assert_eq!(dialog.heading().as_deref(), Some("Save using this version?"));
+        assert_eq!(dialog.body(), WARNING_TEXT);
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.close_response(), "cancel");
+        assert_eq!(dialog.response_appearance("save"), adw::ResponseAppearance::Destructive);
+        assert!(dialog.is_modal());
+        assert_eq!(dialog.transient_for().as_ref(), Some(&parent));
+        assert!(dialog.extra_child().is_none(), "This is a standard text-only confirmation.");
     }
 
+    /// Confirm, cancel, and window dismissal must choose exactly one save-flow callback.
+    /// A duplicate response must never save again or approve a previously cancelled save.
     #[gtk::test]
-    fn the_window_has_a_titled_header_with_cancel_and_save_anyway_and_a_short_warning() {
-        let window = build_version_mismatch_dialog(None, || {}, || {});
-        assert_eq!(window.title().as_deref(), Some("Version Mismatch"));
-        let titlebar = window.titlebar().expect("a header bar");
-        assert!(button_labeled(&titlebar, "Cancel").is_some());
-        let save = button_labeled(&titlebar, "Save Anyway").expect("a Save Anyway button");
-        assert!(save.has_css_class("destructive-action"));
-        let mut text = Vec::new();
-        labels(window.child().as_ref().unwrap(), &mut text);
-        assert_eq!(text, [WARNING_HEADING, WARNING_TEXT, WARNING_RISK]);
-    }
-
-    #[gtk::test]
-    fn save_anyway_confirms_and_nothing_else_runs() {
-        let (confirmed, declined) = counts();
-        let window = build_version_mismatch_dialog(
-            None,
-            { let confirmed = confirmed.clone(); move || confirmed.set(confirmed.get() + 1) },
-            { let declined = declined.clone(); move || declined.set(declined.get() + 1) },
-        );
-        window.present();
-        button_labeled(&window.titlebar().unwrap(), "Save Anyway").unwrap().emit_clicked();
-        assert_eq!((confirmed.get(), declined.get()), (1, 0));
-    }
-
-    #[gtk::test]
-    fn cancel_and_closing_the_window_decline_once() {
-        let (confirmed, declined) = counts();
-        let make = || {
-            build_version_mismatch_dialog(
-                None,
-                { let confirmed = confirmed.clone(); move || confirmed.set(confirmed.get() + 1) },
-                { let declined = declined.clone(); move || declined.set(declined.get() + 1) },
-            )
-        };
-        let window = make();
-        window.present();
-        button_labeled(&window.titlebar().unwrap(), "Cancel").unwrap().emit_clicked();
-        assert_eq!((confirmed.get(), declined.get()), (0, 1));
-        let window = make();
-        window.present();
-        window.close();
-        assert_eq!((confirmed.get(), declined.get()), (0, 2));
+    fn each_confirmation_path_resolves_once() {
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
+        for action in ["Save Anyway", "Cancel", "window close"] {
+            let confirmed = Rc::new(Cell::new(0));
+            let declined = Rc::new(Cell::new(0));
+            let yes = confirmed.clone();
+            let no = declined.clone();
+            let window = build_version_mismatch_dialog(Some(&parent),
+                move || yes.set(yes.get() + 1),
+                move || no.set(no.get() + 1));
+            window.present();
+            if action == "window close" {
+                window.close();
+            } else {
+                button_labeled(window.upcast_ref(), action).expect("response button exists").emit_clicked();
+            }
+            assert_eq!(confirmed.get(), i32::from(action == "Save Anyway"));
+            assert_eq!(declined.get(), i32::from(action != "Save Anyway"));
+            assert!(!window.is_visible());
+            window.downcast_ref::<adw::MessageDialog>().unwrap().response("save");
+            assert_eq!(confirmed.get(), i32::from(action == "Save Anyway"));
+            assert_eq!(declined.get(), i32::from(action != "Save Anyway"));
+        }
     }
 }

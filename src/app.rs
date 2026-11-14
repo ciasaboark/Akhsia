@@ -49,7 +49,6 @@ use crate::state::{
     ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
     next_select_all_target, selection_to_clipboard_text,
 };
-use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
 use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
@@ -57,7 +56,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
     ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    blueprint::discard_dialog::AkhDiscardDialog, blueprint::error_dialog::AkhErrorDialog,
+    blueprint::error_dialog::AkhErrorDialog,
     show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
     show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
     show_new_report_dialog, show_preferences_window,
@@ -205,29 +204,23 @@ fn report_sql_text_for_review(report: &ReportDefinition) -> String {
         .join("\n\n")
 }
 
-/// Returns the first query connection that is not defined in app settings.
-fn missing_query_connection_for_report(
+/// Returns the connections the report's queries use that are not defined in app settings, each
+/// once, in the order the queries first use them.
+fn missing_connection_names_for_report(
     report: &ReportDefinition,
     connection_profiles: &[ConnectionProfile],
-) -> Option<(String, String)> {
-    report_queries_for_review(report)
-        .into_iter()
-        .find_map(|query| {
-            let connection_name = query.connection_name?;
-            if connection_profiles
-                .iter()
-                .any(|profile| profile.name == connection_name)
-            {
-                return None;
-            }
-
-            let query_name = if query.name.trim().is_empty() {
-                ReportDefinition::DEFAULT_QUERY_NAME.to_string()
-            } else {
-                query.name.trim().to_string()
-            };
-            Some((query_name, connection_name))
-        })
+) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for query in report_queries_for_review(report) {
+        let Some(connection_name) = query.connection_name else {
+            continue;
+        };
+        let defined = connection_profiles.iter().any(|profile| profile.name == connection_name);
+        if !defined && !missing.contains(&connection_name) {
+            missing.push(connection_name);
+        }
+    }
+    missing
 }
 
 /// Returns enabled schema names for the supplied connection profile.
@@ -288,16 +281,6 @@ pub(crate) struct AppModel {
     newer_widget_save_prompt_open: bool,
     /// A print or export the user agreed to even though some widgets cannot be drawn.
     undrawn_widgets_accepted: Option<ShellCommand>,
-}
-
-/// The warning shown before a print or export when some widgets cannot be drawn.
-fn undrawn_widgets_message(names: &[String]) -> String {
-    let list = names.join(", ");
-    if names.len() == 1 {
-        format!("The widget \u{201c}{list}\u{201d} is from a newer version of the application and will not appear in the printed or PDF output.")
-    } else {
-        format!("These widgets are from a newer version of the application and will not appear in the printed or PDF output: {list}.")
-    }
 }
 
 /// What continues once the user has agreed to save a report that holds widgets from a newer version.
@@ -489,18 +472,9 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_undrawn_widget_warning_names_one_or_several_widgets() {
-        let one = super::undrawn_widgets_message(&[String::from("bar_chart")]);
-        assert!(one.contains("\u{201c}bar_chart\u{201d}") && one.contains("will not appear"), "{one}");
-        let several = super::undrawn_widgets_message(&[String::from("bar_chart"), String::from("pie_chart")]);
-        assert!(several.contains("bar_chart, pie_chart"), "{several}");
-        assert!(several.starts_with("These widgets"), "{several}");
-    }
-
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
-        export_active_report_result, missing_query_connection_for_report,
+        export_active_report_result, missing_connection_names_for_report,
         partition_report_execution_batches, report_definition_for_save, report_sql_text_for_review,
         spawn_export_worker, unsafe_statement_names_for_report,
     };
@@ -670,7 +644,7 @@ mod tests {
 
     /// Checks that open-time missing-connection warnings inspect every query.
     #[test]
-    fn missing_query_connection_for_report_scans_later_queries() {
+    fn missing_connection_names_for_report_scans_later_queries() {
         /*
          * Multi-query files may have a valid first query and an invalid later
          * query. The open warning should catch that before execution rather
@@ -682,9 +656,32 @@ mod tests {
         ]);
 
         assert_eq!(
-            missing_query_connection_for_report(&report, &[test_connection_profile("Local")]),
-            Some((String::from("Archive"), String::from("Missing Warehouse"))),
-            "The first missing connection should identify the specific query that references it."
+            missing_connection_names_for_report(&report, &[test_connection_profile("Local")]),
+            [String::from("Missing Warehouse")],
+            "A later query's missing connection is found, and defined connections are left out."
+        );
+    }
+
+    /// Several queries can use the same missing connection, and several connections can be missing.
+    #[test]
+    fn missing_connection_names_for_report_lists_each_connection_once_in_order() {
+        let report = report_with_queries(vec![
+            connected_report_query("A", "select 1", "Warehouse B"),
+            connected_report_query("B", "select 2", "Local"),
+            connected_report_query("C", "select 3", "Warehouse B"),
+            connected_report_query("D", "select 4", "Warehouse A"),
+        ]);
+        assert_eq!(
+            missing_connection_names_for_report(&report, &[test_connection_profile("Local")]),
+            [String::from("Warehouse B"), String::from("Warehouse A")]
+        );
+        assert!(
+            missing_connection_names_for_report(&report, &[
+                test_connection_profile("Local"),
+                test_connection_profile("Warehouse A"),
+                test_connection_profile("Warehouse B"),
+            ])
+            .is_empty()
         );
     }
 
@@ -3040,13 +3037,12 @@ impl AppModel {
         report_definition: ReportDefinition,
         sender: &ComponentSender<Self>,
     ) {
-        if let Some((query_name, connection_name)) =
-            missing_query_connection_for_report(&report_definition, &self.state.connection_profiles)
-        {
+        let missing_connections =
+            missing_connection_names_for_report(&report_definition, &self.state.connection_profiles);
+        if !missing_connections.is_empty() {
             show_missing_connection_warning_dialog(
                 &self.shell_root_window(),
-                &query_name,
-                &connection_name,
+                &missing_connections,
                 path,
                 report_definition,
                 sender.input_sender().clone(),
@@ -3122,15 +3118,11 @@ impl AppModel {
             return false;
         };
         let accept_sender = sender.input_sender().clone();
-        AkhDiscardDialog::new(undrawn_widgets_message(&names))
-            .with_title("Some Widgets Cannot Be Drawn")
-            .with_description("They are kept in the report, but this version cannot draw them.")
-            .with_cancel_label("Cancel")
-            .with_discard_label("Continue")
-            .with_save_button_visible(false)
-            .with_esc_closable(true)
-            .on_discard(move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())))
-            .show_modal(&self.shell_root_window());
+        crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+            self.shell_root_window().upcast_ref(),
+            &names,
+            move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())),
+        ).window.present();
         true
     }
 
@@ -5029,29 +5021,25 @@ fn current_import_timestamp() -> String {
 
 /// Shows the warning displayed when a saved report references a missing connection.
 fn show_missing_connection_warning_dialog(
-    _parent: &gtk::ApplicationWindow,
-    query_name: &str,
-    connection_name: &str,
+    parent: &gtk::ApplicationWindow,
+    connection_names: &[String],
     path: PathBuf,
     report_definition: ReportDefinition,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = AkhAlertDialog::new()
-        .with_title(trc("report_open.missing_connection.title", "Open Report"))
-        .with_message(&format!(
-            "Query \"{query_name}\" was created to use connection \"{connection_name}\". That connection is not available. Do you still want to load the report?"
-        ))
-        .with_cancel_button(&trc("report_open.missing_connection.cancel", "Cancel"), || {
-            // Cancel just closes the dialog
-        })
-        .with_primary_button(&trc("report_open.missing_connection.load_report", "Load Report"), move || {
+    crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        Some(parent.upcast_ref()),
+        &trc("report_open.missing_connection.title", "Open Report"),
+        connection_names,
+        &trc("report_open.missing_connection.load_report", "Load Report"),
+        move || {
             input_sender.emit(AppInput::OpenImportedReport {
                 path: path.clone(),
                 report_definition: report_definition.clone(),
             });
-        });
-
-    dialog.present();
+        },
+    )
+    .present();
 }
 
 /// Shows the warning displayed before loading an unsafe report file.
@@ -5292,7 +5280,7 @@ fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
     AkhErrorDialog::new(message)
         .with_title(title)
-        .with_button_label(trc("dialog.error.ok", "OK"))
+        .with_button_label(trc("dialog.error.close", "Close"))
         .show_modal(parent);
 }
 
@@ -5425,53 +5413,28 @@ fn show_dirty_report_dialog(
     final_action: PostCloseAction,
     input_sender: relm4::Sender<AppInput>,
 ) {
-    use std::sync::Arc;
-
-    let parent_for_show = parent.clone();
-    let report_title = report_title.to_string();
-
-    // Generate the prompt text before moving final_action into Arc
-    let prompt_text = dirty_report_prompt_text(&report_title, &final_action);
-
-    let input_sender_cancel = Arc::new(input_sender.clone());
-    let input_sender_discard = Arc::new(input_sender.clone());
-    let input_sender_save = Arc::new(input_sender);
-    let final_action_cancel = Arc::new(final_action.clone());
-    let final_action_discard = Arc::new(final_action.clone());
-    let final_action_save = Arc::new(final_action);
-
-    AkhDiscardDialog::new(prompt_text)
-        .with_title("Unsaved Changes")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard Changes")
-        .with_save_label("Save Changes")
-        .with_save_button_visible(true)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            let final_action = (*final_action_cancel).clone();
-            input_sender_cancel.emit(AppInput::ResolveCloseDirtyReport {
+    let prompt_text = dirty_report_prompt_text(report_title, &final_action);
+    let resolve = move |decision: DirtyReportDecision| {
+        let (input_sender, final_action) = (input_sender.clone(), final_action.clone());
+        move || {
+            input_sender.emit(AppInput::ResolveCloseDirtyReport {
                 report_id,
-                decision: DirtyReportDecision::Cancel,
-                final_action,
+                decision: decision.clone(),
+                final_action: final_action.clone(),
             });
-        })
-        .on_discard(move || {
-            let final_action = (*final_action_discard).clone();
-            input_sender_discard.emit(AppInput::ResolveCloseDirtyReport {
-                report_id,
-                decision: DirtyReportDecision::DiscardChanges,
-                final_action,
-            });
-        })
-        .on_save(move || {
-            let final_action = (*final_action_save).clone();
-            input_sender_save.emit(AppInput::ResolveCloseDirtyReport {
-                report_id,
-                decision: DirtyReportDecision::SaveChanges,
-                final_action,
-            });
-        })
-        .show_modal(&parent_for_show);
+        }
+    };
+    crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        Some(parent.upcast_ref()),
+        &prompt_text,
+        None,
+        "Discard Changes",
+        "Save Changes",
+        resolve(DirtyReportDecision::Cancel),
+        resolve(DirtyReportDecision::DiscardChanges),
+        resolve(DirtyReportDecision::SaveChanges),
+    )
+    .present();
 }
 
 /// Shows the multi-report dirty prompt used when the whole app is closing.
@@ -5480,44 +5443,27 @@ fn show_dirty_reports_exit_dialog(
     report_titles: &[String],
     input_sender: relm4::Sender<AppInput>,
 ) {
-    use std::sync::Arc;
-
-    let parent_for_show = parent.clone();
-    let input_sender_cancel = Arc::new(input_sender.clone());
-    let input_sender_discard = Arc::new(input_sender.clone());
-    let input_sender_save = Arc::new(input_sender);
-
-    // Build the list of report titles for the description
+    // Build the list of report titles for the details
     let report_list: String = report_titles
         .iter()
         .map(|title| format!("• {title}"))
         .collect::<Vec<_>>()
         .join("\n");
-
-    AkhDiscardDialog::new("")
-        .with_title("Unsaved Changes")
-        .with_description(&report_list)
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard All")
-        .with_save_label("Save All")
-        .with_save_button_visible(true)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            input_sender_cancel.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::Cancel,
-            });
-        })
-        .on_discard(move || {
-            input_sender_discard.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::DiscardAll,
-            });
-        })
-        .on_save(move || {
-            input_sender_save.emit(AppInput::ResolveExitDirtyReports {
-                decision: DirtyReportsExitDecision::SaveAll,
-            });
-        })
-        .show_modal(&parent_for_show);
+    let resolve = move |decision: DirtyReportsExitDecision| {
+        let input_sender = input_sender.clone();
+        move || input_sender.emit(AppInput::ResolveExitDirtyReports { decision: decision.clone() })
+    };
+    crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        Some(parent.upcast_ref()),
+        "These reports have unsaved changes:",
+        Some(&report_list),
+        "Discard All",
+        "Save All",
+        resolve(DirtyReportsExitDecision::Cancel),
+        resolve(DirtyReportsExitDecision::DiscardAll),
+        resolve(DirtyReportsExitDecision::SaveAll),
+    )
+    .present();
 }
 
 /// Builds the shared file filter used for `.akh` open and save dialogs.

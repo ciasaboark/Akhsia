@@ -87,6 +87,44 @@ fn image_wizard_screenshots() {
     window.close();
 }
 
+/// Captures the otherwise hard-to-trigger unsupported-widget warning with one and several
+/// widget types, using the production builder without requiring an incompatible report file.
+#[gtk::test]
+#[ignore]
+fn undrawn_widgets_screenshots() {
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let parent = gtk::Window::new();
+    for (name, widgets) in [
+        ("undrawn-widgets-one", vec![String::from("bar_chart")]),
+        ("undrawn-widgets-several", vec![String::from("bar_chart"), String::from("pie_chart")]),
+    ] {
+        let dialog = crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+            &parent, &widgets, || {},
+        );
+        shoot(&dialog.window, &directory, name);
+    }
+}
+
+/// Captures representative standard confirmations after replacing the illustrated prompts.
+#[gtk::test]
+#[ignore]
+fn standard_confirmation_screenshots() {
+    adw::init().expect("libadwaita initializes");
+    let directory = std::env::var("DIALOG_SHOTS").expect("DIALOG_SHOTS names a folder");
+    let deletion = crate::ui::confirmation_dialog::build_delete_dialog("query", "Sales Summary", || {});
+    shoot(&deletion.window, &directory, "delete-query-alert");
+    let unsaved = crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        None, "These reports have unsaved changes:", Some("• Sales\n• Inventory"),
+        "Discard All", "Save All", || {}, || {}, || {},
+    );
+    shoot(&unsaved, &directory, "unsaved-reports-alert");
+    let parent = gtk::Window::new();
+    let unsupported = crate::ui::undrawn_widgets_dialog::build_undrawn_widgets_dialog(
+        &parent, &[String::from("bar_chart"), String::from("pie_chart")], || {},
+    );
+    shoot(&unsupported.window, &directory, "unsupported-widgets-alert");
+}
+
 #[gtk::test]
 #[ignore]
 fn dialog_header_screenshots() {
@@ -105,14 +143,44 @@ fn dialog_header_screenshots() {
     let prompts = crate::ui::blueprint::AkhPromptDialogShell::new();
     shoot(prompts.window(), &directory, "report-prompts");
 
-    let align = crate::ui::workspace::page_layout::editor::windows::icon_dialog::build_icon_dialog(
+    let align = crate::ui::icon_dialog::build_icon_dialog(
         None,
         "Align Widget",
-        "format-justify-center-symbolic",
+        crate::ui::icon_dialog::PAGE_ALIGN_ARTWORK,
     );
     let action = gtk::Button::with_label("Align");
     action.add_css_class("suggested-action");
     align.actions.append(&action);
     align.content.append(&gtk::Label::new(Some("Aligns the widget to the page.")));
     shoot(&align.window, &directory, "align-widget");
+
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    let one = crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        None,
+        "Open Report",
+        &names(&["Snowflake (external)"]),
+        "Load Report",
+        || {},
+    );
+    shoot(&one, &directory, "missing-connection-one");
+    let several = crate::ui::missing_connection_dialog::build_missing_connection_dialog(
+        None,
+        "Open Report",
+        &names(&["Snowflake (external)", "Sales DB", "Warehouse & Archive"]),
+        "Load Report",
+        || {},
+    );
+    shoot(&several, &directory, "missing-connection-several");
+
+    let unsaved = crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        None,
+        "Report 'Ekwa Test Report' has unsaved changes.\n\nSaving will preserve your changes before close the report.",
+        None,
+        "Discard Changes",
+        "Save Changes",
+        || {},
+        || {},
+        || {},
+    );
+    shoot(&unsaved, &directory, "unsaved-changes");
 }

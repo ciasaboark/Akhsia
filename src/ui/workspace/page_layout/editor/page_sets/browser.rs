@@ -9,7 +9,7 @@ use crate::state::{
     PageDefinitionV1, PageObjectV1, PageSetupV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::WorkspaceInput;
-use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
+use crate::ui::confirmation_dialog::{build_delete_dialog};
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     PageSetSummary, recompute_page_count_for_page_set,
 };
@@ -420,18 +420,11 @@ fn show_delete_page_set_confirmation_dialog<W: IsA<gtk::Widget>>(
         return;
     };
 
-    let dialog = AkhDiscardDialog::new(format!("Delete page set \"{}\"?", page_set.name))
-        .with_title("Delete Page Set")
-        .with_description("This removes the page set from the current page layout view.")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Delete")
-        .with_save_button_visible(false)
-        .with_esc_closable(true)
-        .on_discard(move || {
-            delete_page_set(page_set.index, &context);
-        });
-
-    dialog.show_modal(&parent);
+    let dialog = build_delete_dialog("page set", &page_set.name, move || {
+        delete_page_set(page_set.index, &context);
+    });
+    dialog.window.set_transient_for(Some(&parent));
+    dialog.window.present();
 }
 
 /// Removes one page set from the current browser state and refreshes selection.
@@ -475,10 +468,4 @@ fn delete_page_set(index: usize, context: &DeleteConfirmContext) {
     {
         (handlers.emptied)();
     }
-}
-
-#[cfg(test)]
-mod tests {
-    // TODO: Add comprehensive test for page-set delete dialog conversion
-    // The implementation has been updated to use AkhDiscardDialog
 }

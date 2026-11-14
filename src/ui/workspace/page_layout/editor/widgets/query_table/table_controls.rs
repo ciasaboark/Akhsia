@@ -18,6 +18,8 @@ use crate::ui::workspace::page_layout::common::color::{
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
 use crate::ui::workspace::page_layout::editor::inspector::field_label;
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
 /// Everything needed to edit the selected table and redraw the canvas.
 #[derive(Clone)]
@@ -366,7 +368,6 @@ pub(crate) fn append_query_binding_controls(
     context: &TableEditContext,
     current_query_id: &str,
 ) {
-    use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
     use crate::ui::workspace::page_layout::common::layout_adapter::available_queries;
     let queries = available_queries();
     if queries.is_empty() {
@@ -432,6 +433,7 @@ pub(crate) fn append_query_binding_controls(
                     reverting.set(false);
                 }
             };
+            let query_name = query.name.clone();
             let apply = {
                 let context = context.clone();
                 let selected = selected.clone();
@@ -447,24 +449,62 @@ pub(crate) fn append_query_binding_controls(
                 apply();
                 return;
             }
-            AkhAlertDialog::new()
-                .with_title("Change Query")
-                .with_message(
-                    "Changing the query will remove the styling of individual header cells and columns, \
-                     and the columns will be resized to fit the new data. Borders and the widget's size are kept.\n\n\
-                     Do you want to change the query?",
-                )
-                .with_cancel_button("Cancel", revert)
-                .with_primary_button("Change Query", apply)
-                .present();
+            let Some(parent) = drop.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+                revert();
+                return;
+            };
+            build_change_query_dialog(&parent, &query_name, apply, revert).window.present();
         });
     }
     root.append(&drop);
 }
 
+/// Builds the table-query confirmation. Cancel and other dismissals restore the query selector;
+/// only Change Query applies the new binding and its associated styling reset.
+fn build_change_query_dialog(
+    parent: &gtk::Window,
+    query_name: &str,
+    on_change: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> ConfirmationDialog {
+    build_confirmation(Some(parent), &format!("Change this table’s query to {query_name}?"),
+        "Styling applied to individual header cells and columns will be removed. Columns will be resized to fit the new data.\n\nTable borders and the widget’s size will be kept.",
+        "Change Query", false, on_change, on_cancel)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use super::{move_visible_column, rebind_table_to_query};
+    use relm4::gtk;
+
+    /// Names may contain markup characters. Confirming must apply the change once, whereas
+    /// Cancel or a window dismissal must restore the original query without applying anything.
+    #[gtk::test]
+    fn change_query_confirmation_resolves_only_the_chosen_action() {
+        adw::init().unwrap();
+        use super::*;
+        let parent = gtk::Window::new();
+        for action in [0, 1, 2] {
+            let changed = Rc::new(Cell::new(0));
+            let cancelled = Rc::new(Cell::new(0));
+            let change_count = changed.clone();
+            let cancel_count = cancelled.clone();
+            let dialog = build_change_query_dialog(&parent, "Sales <2026> & Orders",
+                move || change_count.set(change_count.get() + 1),
+                move || cancel_count.set(cancel_count.get() + 1));
+            dialog.window.present();
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Change this table’s query to Sales <2026> & Orders?"));
+            match action {
+                0 => crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").emit_clicked(),
+                1 => crate::ui::confirmation_dialog::response_button(&dialog.window, "Change Query").emit_clicked(),
+                _ => dialog.window.close(),
+            }
+            assert_eq!(changed.get(), i32::from(action == 1));
+            assert_eq!(cancelled.get(), i32::from(action != 1));
+            assert!(!dialog.window.is_visible());
+        }
+    }
 
     #[test]
     fn rebinding_drops_column_styling_keeps_borders_and_refits_widths() {

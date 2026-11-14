@@ -17,7 +17,8 @@ use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use crate::template_storage::{
     TemplateEntry, TemplateSummary, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
-use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
+use crate::ui::confirmation_dialog::{build_delete_dialog};
+use adw::prelude::*;
 
 /// How wide a thumbnail is shown, in pixels.
 const THUMBNAIL_WIDTH_PX: i32 = 220;
@@ -535,6 +536,7 @@ impl TemplatesWindow {
         self.select_path(path);
     }
 
+    /// Confirms permanent removal of the selected template file, preserving reports made from it.
     fn confirm_delete(self: &Rc<Self>) {
         let Some(path) = self.selected_path() else {
             return;
@@ -548,22 +550,19 @@ impl TemplatesWindow {
             .or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()))
             .unwrap_or_default();
         let weak = Rc::downgrade(self);
-        AkhDiscardDialog::new(format!("Delete template \"{name}\"?"))
-            .with_title("Delete Template")
-            .with_description("The template file is removed from the templates folder. Reports made from it are not changed.")
-            .with_cancel_label("Cancel")
-            .with_discard_label("Delete")
-            .with_save_button_visible(false)
-            .with_esc_closable(true)
-            .on_discard(move || {
+        let dialog = build_delete_dialog(
+            "template", &name, move || {
                 if let Err(message) = delete_template(&path) {
                     eprintln!("{message}");
                 }
                 if let Some(manager) = weak.upgrade() {
                     manager.reload();
                 }
-            })
-            .show_modal(&self.window);
+            },
+        );
+        dialog.alert.set_body("The template file will be deleted from the templates folder. Reports made from it will not be changed.\n\nThis action cannot be undone.");
+        dialog.window.set_transient_for(Some(&self.window));
+        dialog.window.present();
     }
 }
 

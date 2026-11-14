@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
+use adw::prelude::*;
 
 use crate::state::{OpenReportState, PageOrientationV1};
 use crate::ui::workspace::page_layout::renderer::cairo_draw::draw_page;
@@ -59,17 +60,19 @@ pub(crate) fn plan_for_report(state: &crate::state::AppState, report: &OpenRepor
 
 /// Tells the user why an output action could not start.
 fn show_message(parent: &gtk::ApplicationWindow, message: &str, detail: &str) {
-    #[allow(deprecated)]
-    let dialog = gtk::MessageDialog::builder()
-        .transient_for(parent)
-        .modal(true)
-        .message_type(gtk::MessageType::Error)
-        .buttons(gtk::ButtonsType::Close)
-        .text(message)
-        .secondary_text(detail)
-        .build();
-    dialog.connect_response(|dialog, _| dialog.close());
-    dialog.present();
+    build_print_message(parent.upcast_ref(), message, detail).present();
+}
+
+/// Builds a standard text-only alert window. Close handles both Enter and Escape; technical
+/// details remain plain text so messages containing markup characters are displayed literally.
+#[allow(deprecated)] // Keep standalone windows rather than adaptive dialog overlays.
+fn build_print_message(parent: &gtk::Window, message: &str, detail: &str) -> adw::MessageDialog {
+    let dialog = adw::MessageDialog::new(Some(parent), Some(message), Some(detail));
+    dialog.set_modal(true);
+    dialog.add_responses(&[("close", "Close")]);
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
+    dialog
 }
 
 /// Explains that there is nothing to output yet.
@@ -326,6 +329,50 @@ fn start_print(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, chos
 
 #[cfg(test)]
 mod tests {
+    use relm4::gtk;
+    /// All print messages share one neutral Close action. Verify safe keyboard defaults and
+    /// literal diagnostics, since these windows may contain raw renderer or printing errors.
+    #[gtk::test]
+    #[allow(deprecated)]
+    fn print_messages_use_standard_alert_with_one_close_response() {
+        use adw::prelude::*;
+        use relm4::gtk::prelude::*;
+        /// Finds the actual response button so the test exercises its dismissal behavior,
+        /// rather than just emitting the response signal without GTK's button handling.
+        fn close_button(widget: &gtk::Widget) -> Option<gtk::Button> {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                && button.label().as_deref() == Some("Close")
+            {
+                return Some(button.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(button) = close_button(&current) {
+                    return Some(button);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        adw::init().expect("libadwaita initializes");
+        let parent = gtk::Window::new();
+        for heading in ["No pages to output", "Could not print", "Printing failed"] {
+            let dialog = super::build_print_message(&parent, heading, "Error: <printer> & output");
+            assert_eq!(dialog.heading().as_deref(), Some(heading));
+            assert_eq!(dialog.body(), "Error: <printer> & output");
+            assert!(!dialog.is_body_use_markup());
+            assert_eq!(dialog.default_response().as_deref(), Some("close"));
+            assert_eq!(dialog.close_response(), "close");
+            assert_eq!(dialog.response_label("close"), "Close");
+            assert_eq!(dialog.response_appearance("close"), adw::ResponseAppearance::Default);
+            assert!(!dialog.has_response("cancel") && !dialog.has_response("retry"));
+            dialog.present();
+            assert!(dialog.is_modal());
+            assert_eq!(dialog.transient_for().as_ref(), Some(&parent));
+            close_button(dialog.upcast_ref()).expect("the Close button exists").emit_clicked();
+            assert!(!dialog.is_visible());
+        }
+    }
     use super::{configure_print_operation, rows_for_dialog_range};
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
     use std::path::Path;

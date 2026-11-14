@@ -135,7 +135,7 @@ pub(crate) struct WorkspaceHostComponent {
     rendered_query_tab_bar: Option<gtk::Box>,
     rendered_table_viewports: Vec<Option<TableViewportSnapshot>>,
     active_report_host: gtk::Box,
-    empty_workspace_frame: gtk::Frame,
+    empty_workspace_frame: gtk::Box,
     overlay_box: gtk::Box,
     overlay_progress_row: gtk::Box,
 }
@@ -1456,41 +1456,112 @@ fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: us
     }
 }
 
-/// Builds the centered empty-workspace landing card.
-fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Frame {
-    let frame = gtk::Frame::new(None);
-    frame.set_halign(gtk::Align::Center);
-    frame.set_valign(gtk::Align::Center);
-    frame.set_hexpand(true);
-    frame.set_margin_top(60);
+/// The artwork for the Add Connection tile of the landing screen.
+const ADD_CONNECTION_ARTWORK: &[u8] = include_bytes!("../../../assets/database-new.png");
+/// The artwork for the Create Report tile of the landing screen.
+const NEW_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/new-report.png");
+/// The artwork for the Open Report tile of the landing screen.
+const OPEN_REPORT_ARTWORK: &[u8] = include_bytes!("../../../assets/open-file.png");
+/// How large the artwork is shown on a landing tile, in pixels.
+const EMPTY_WORKSPACE_ARTWORK_SIZE_PX: i32 = 128;
+/// The width of a landing tile, in pixels: the 220 px of a 2:3 tile, made 15% wider.
+const EMPTY_WORKSPACE_TILE_WIDTH_PX: i32 = 253;
+/// The height of a landing tile, in pixels.
+const EMPTY_WORKSPACE_TILE_HEIGHT_PX: i32 = 330;
+/// The space between the tiles, and between the welcome card and the tiles, in pixels.
+const EMPTY_WORKSPACE_SPACING_PX: i32 = 24;
+/// How large the app icon is shown on the welcome card, in pixels.
+const WELCOME_ICON_SIZE_PX: i32 = 144;
+/// The introduction on the welcome card.
+const WELCOME_INTRO: &str =
+    "Akhsia turns your database queries into printable reports. Connect to a database, write a query, \
+     then lay out the pages.";
+/// Whether the Add Connection tile is shown to everyone. It is meant to be shown only to a user who
+/// has no connection defined; it stays on while the tile is being designed.
+const ALWAYS_SHOW_ADD_CONNECTION_TILE: bool = true;
 
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    content.set_margin_top(24);
-    content.set_margin_bottom(24);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
+/// Builds the landing screen: a welcome card over three tall tiles (Add Connection, Create Report
+/// and Open Report), all of it centered in the workspace both ways.
+fn build_empty_workspace_frame(input_sender: relm4::Sender<WorkspaceInput>) -> gtk::Box {
+    let group = gtk::Box::new(gtk::Orientation::Vertical, EMPTY_WORKSPACE_SPACING_PX);
+    group.set_halign(gtk::Align::Center);
+    group.set_valign(gtk::Align::Center);
+    group.set_hexpand(true);
+    group.set_vexpand(true);
 
-    content.append(&build_empty_workspace_action(
+    let tiles = gtk::Box::new(gtk::Orientation::Horizontal, EMPTY_WORKSPACE_SPACING_PX);
+    tiles.set_halign(gtk::Align::Center);
+    if ALWAYS_SHOW_ADD_CONNECTION_TILE {
+        tiles.append(&build_empty_workspace_action(
+            "Add Connection",
+            "Connect to the database your reports will read from.",
+            ADD_CONNECTION_ARTWORK,
+            input_sender.clone(),
+            ShellCommand::ManageConnections,
+        ));
+    }
+    tiles.append(&build_empty_workspace_action(
         "Create Report",
-        "Create a new report by\nentering in a SQL query",
-        "document-new-symbolic",
+        "Create a new report by entering in a SQL query.",
+        NEW_REPORT_ARTWORK,
         input_sender.clone(),
         ShellCommand::New,
     ));
-    let separator = gtk::Separator::new(gtk::Orientation::Vertical);
-    separator.set_margin_start(24);
-    separator.set_margin_end(24);
-    content.append(&separator);
-    content.append(&build_empty_workspace_action(
+    tiles.append(&build_empty_workspace_action(
         "Open Report",
         "Open an existing report.",
-        "document-open-symbolic",
+        OPEN_REPORT_ARTWORK,
         input_sender,
         ShellCommand::Open,
     ));
 
-    frame.set_child(Some(&content));
-    frame
+    // The welcome card is as wide as the tiles beneath it.
+    let tile_count = if ALWAYS_SHOW_ADD_CONNECTION_TILE { 3 } else { 2 };
+    let width = tile_count * EMPTY_WORKSPACE_TILE_WIDTH_PX + (tile_count - 1) * EMPTY_WORKSPACE_SPACING_PX;
+    group.append(&build_welcome_card(width));
+    group.append(&tiles);
+    group
+}
+
+/// Builds the wide card above the tiles: the app icon, a divider, and the welcome text with the
+/// version and an introduction.
+fn build_welcome_card(width: i32) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+    card.add_css_class("card");
+    card.set_halign(gtk::Align::Center);
+    card.set_size_request(width, -1);
+
+    let icon = crate::ui::icon_dialog::artwork_image(crate::ui::about_window::app_icon_bytes());
+    icon.set_pixel_size(WELCOME_ICON_SIZE_PX);
+    icon.set_margin_top(20);
+    icon.set_margin_bottom(20);
+    icon.set_margin_start(28);
+    card.append(&icon);
+    card.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    text.set_valign(gtk::Align::Center);
+    text.set_hexpand(true);
+    text.set_margin_top(20);
+    text.set_margin_bottom(20);
+    text.set_margin_end(28);
+    let title = gtk::Label::new(Some("Welcome to Akhsia"));
+    title.add_css_class("title-2");
+    title.set_xalign(0.0);
+    let version = gtk::Label::new(Some(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+    version.add_css_class("caption");
+    version.add_css_class("dim-label");
+    version.set_xalign(0.0);
+    let intro = gtk::Label::new(Some(WELCOME_INTRO));
+    intro.set_xalign(0.0);
+    intro.set_wrap(true);
+    intro.set_max_width_chars(48);
+    intro.set_margin_top(6);
+    text.append(&title);
+    text.append(&version);
+    text.append(&intro);
+    card.append(&text);
+    card
 }
 
 /// Removes all children from a GTK box before rebuilding its contents.
@@ -1505,6 +1576,10 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
+        label.akh-landing-description {
+            font-weight: normal;
+        }
+
         box.workspace-unsafe-report {
             background-image: none;
             background-color: #fff0f3;
@@ -1711,42 +1786,49 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
     );
 }
 
-/// Builds one half of the empty-workspace landing card.
+/// Builds one tile of the landing screen: the picture, the title and a line of description, all
+/// of it one button.
 fn build_empty_workspace_action(
     title: &str,
     description: &str,
-    icon_name: &str,
+    artwork: &'static [u8],
     input_sender: relm4::Sender<WorkspaceInput>,
     command: ShellCommand,
 ) -> gtk::Button {
     let button = gtk::Button::new();
-    button.add_css_class("flat");
+    // A card-shaped button, so the whole tile highlights under the pointer.
+    button.add_css_class("card");
     button.set_focus_on_click(true);
-    button.set_tooltip_text(Some(title));
+    button.set_size_request(EMPTY_WORKSPACE_TILE_WIDTH_PX, EMPTY_WORKSPACE_TILE_HEIGHT_PX);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
-    content.set_width_request(280);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    content.set_margin_top(40);
+    content.set_margin_bottom(20);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    // The picture and title start at the same height on every tile, whatever the description's length.
+    content.set_valign(gtk::Align::Start);
 
     let title_label = gtk::Label::new(Some(title));
     title_label.set_xalign(0.5);
     title_label.add_css_class("title-3");
 
+    // The description is ordinary text, lighter than the title.
     let description_label = gtk::Label::new(Some(description));
     description_label.set_xalign(0.5);
     description_label.set_justify(gtk::Justification::Center);
     description_label.set_wrap(true);
+    description_label.set_max_width_chars(22);
+    description_label.add_css_class("dim-label");
+    description_label.add_css_class("akh-landing-description");
 
-    let icon = gtk::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(64);
+    let icon = crate::ui::icon_dialog::artwork_image(artwork);
+    icon.set_pixel_size(EMPTY_WORKSPACE_ARTWORK_SIZE_PX);
     icon.set_halign(gtk::Align::Center);
-
+    icon.set_valign(gtk::Align::Center);
+    content.append(&icon);
     content.append(&title_label);
     content.append(&description_label);
-    content.append(&icon);
     button.set_child(Some(&content));
     button.connect_clicked(move |_| {
         input_sender.emit(WorkspaceInput::TriggerCommand(command.clone()));
@@ -1756,6 +1838,99 @@ fn build_empty_workspace_action(
 
 #[cfg(test)]
 mod tests {
+    fn collect_images(widget: &gtk::Widget, found: &mut Vec<gtk::Image>) {
+        if let Some(image) = widget.downcast_ref::<gtk::Image>() {
+            found.push(image.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            collect_images(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    fn collect_buttons(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            found.push(button.clone());
+            return;
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            collect_buttons(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    fn collect_tile_texts(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            collect_tile_texts(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    /// The pictures on the landing screen: the app icon on the welcome card, then one per tile.
+    #[gtk::test]
+    fn the_landing_screen_shows_the_app_icon_and_a_picture_on_each_tile() {
+        let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
+        let group = super::build_empty_workspace_frame(sender);
+        let mut found = Vec::new();
+        collect_images(group.upcast_ref(), &mut found);
+        assert_eq!(found.len(), 4);
+        for (index, name) in ["app icon", "Add Connection", "Create Report", "Open Report"].iter().enumerate() {
+            assert!(found[index].paintable().is_some(), "the {name} artwork decodes and is shown");
+        }
+    }
+
+    /// The welcome card says welcome, gives the version, and introduces the application.
+    #[gtk::test]
+    fn the_welcome_card_has_the_title_the_version_and_the_introduction() {
+        let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
+        let group = super::build_empty_workspace_frame(sender);
+        let card = group.first_child().expect("the welcome card comes first");
+        let mut text = Vec::new();
+        collect_tile_texts(&card, &mut text);
+        assert_eq!(text[0], "Welcome to Akhsia");
+        assert_eq!(text[1], format!("Version {}", env!("CARGO_PKG_VERSION")));
+        assert!(text[2].starts_with("Akhsia turns your database queries into printable reports."));
+        let mut buttons = Vec::new();
+        collect_buttons(&card, &mut buttons);
+        assert!(buttons.is_empty(), "the welcome card is not a button");
+    }
+
+    /// The tiles are tall card-shaped buttons of one size, in this order, centered both ways.
+    #[gtk::test]
+    fn the_landing_screen_is_a_welcome_card_over_three_tall_tiles_centered_in_the_workspace() {
+        let (sender, _receiver) = relm4::channel::<super::WorkspaceInput>();
+        let group = super::build_empty_workspace_frame(sender);
+        assert_eq!((group.halign(), group.valign()), (gtk::Align::Center, gtk::Align::Center));
+        assert!(group.hexpands() && group.vexpands(), "it gets the room to center in");
+
+        let mut buttons = Vec::new();
+        collect_buttons(group.upcast_ref(), &mut buttons);
+        assert_eq!(buttons.len(), 3);
+        let mut titles = Vec::new();
+        for button in &buttons {
+            assert!(button.has_css_class("card"));
+            let (width, height) = button.size_request();
+            assert_eq!((width, height), (super::EMPTY_WORKSPACE_TILE_WIDTH_PX, super::EMPTY_WORKSPACE_TILE_HEIGHT_PX));
+            assert!(height > width, "a tile is taller than it is wide");
+            let mut text = Vec::new();
+            collect_tile_texts(button.upcast_ref(), &mut text);
+            titles.push(text[0].clone());
+        }
+        assert_eq!(titles, ["Add Connection", "Create Report", "Open Report"]);
+
+        // The welcome card is as wide as the three tiles and the gaps between them.
+        let card = group.first_child().expect("the welcome card");
+        let tile_width = buttons[0].size_request().0;
+        let expected = 3 * tile_width + 2 * super::EMPTY_WORKSPACE_SPACING_PX;
+        assert_eq!(card.downcast_ref::<gtk::Box>().unwrap().size_request().0, expected);
+    }
+
     use std::sync::Arc;
 
     use relm4::gtk;

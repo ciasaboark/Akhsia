@@ -6,7 +6,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::align_picker::{AlignPicker, PickerGeometry};
-use super::icon_dialog::{build_icon_dialog, dialog_text};
+use crate::ui::icon_dialog::{PAGE_ALIGN_ARTWORK, build_icon_dialog, dialog_text};
 use crate::ui::workspace::page_layout::editor::align::{AlignH, AlignV, describe_alignment};
 
 /// Shows the Align window. `on_align` runs when Align is pressed, with the chosen place and whether
@@ -16,8 +16,7 @@ pub(crate) fn show_align_widget_dialog(
     geometry: PickerGeometry,
     on_align: impl Fn(AlignV, AlignH, bool) + 'static,
 ) {
-    // A generic icon until the dialog has its own artwork.
-    let dialog = build_icon_dialog(parent, "Align Widget", "format-justify-center-symbolic");
+    let dialog = build_icon_dialog(parent, "Align Widget", PAGE_ALIGN_ARTWORK);
 
     let align = gtk::Button::with_label("Align");
     align.add_css_class("suggested-action");

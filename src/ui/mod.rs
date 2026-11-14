@@ -4,6 +4,8 @@ mod blueprint_smoke_test;
 pub(crate) mod color_picker;
 mod desktop_integration;
 pub(crate) mod dialog_header;
+pub(crate) mod icon_dialog;
+pub(crate) mod confirmation_dialog;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;
@@ -13,6 +15,7 @@ mod main_toolbar;
 mod manage_connections;
 mod manage_prompts;
 mod menu_bar;
+pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
 mod preferences_window;
 mod prompt_editor;
@@ -21,6 +24,8 @@ mod report_editor;
 mod shell;
 mod status_bar;
 pub(crate) mod templates_window;
+pub(crate) mod unsaved_changes_dialog;
+pub(crate) mod undrawn_widgets_dialog;
 pub(crate) mod version_mismatch_dialog;
 pub(crate) mod workspace;
 
