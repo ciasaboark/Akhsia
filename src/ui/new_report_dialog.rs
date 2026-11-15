@@ -472,6 +472,26 @@ pub(crate) fn unsafe_sql_statement_names(sql_variant: &str, sql_text: &str) -> V
     unsafe_sql_statements(dialect.as_ref(), sql_text)
 }
 
+/// Classifies executable SQL for automatic approval. Unlike editor diagnostics,
+/// unknown syntax requires review because a driver's dialect may accept it.
+pub(crate) fn sql_execution_review_reasons(sql_variant: &str, sql_text: &str) -> Vec<String> {
+    if sql_text.contains('\0') {
+        return vec![String::from("SQL contains an embedded NUL character")];
+    }
+    let dialect = dialect_from_name(sql_variant);
+    let Ok(statements) = Parser::parse_sql(dialect.as_ref(), sql_text) else {
+        return vec![String::from("SQL that could not be classified")];
+    };
+    let mut reasons = Vec::new();
+    for statement in statements {
+        collect_unsafe_statement(&statement, &mut reasons);
+    }
+    collect_conservative_review_reasons(sql_text, &mut reasons);
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
 /// Opens the shared report-query editor used by both create and edit flows.
 fn show_report_query_dialog(
     parent: &gtk::ApplicationWindow,
@@ -1331,7 +1351,7 @@ fn build_connection_selector(connection_profiles: &[ConnectionProfile]) -> gtk::
 }
 
 /// Picks the light or dark source style scheme matching the current theme.
-fn apply_editor_style_scheme(buffer: &sourceview5::Buffer) {
+pub(crate) fn apply_editor_style_scheme(buffer: &sourceview5::Buffer) {
     let dark = relm4::adw::StyleManager::default().is_dark();
     let manager = sourceview5::StyleSchemeManager::default();
     let candidates: &[&str] = if dark {
@@ -2699,7 +2719,10 @@ fn install_sql_editor_css() {
         textview.unsafe-sql-editor text,
         sourceview.unsafe-sql-editor,
         sourceview.unsafe-sql-editor text {
-            background-color: #fff0f3;
+            /* A subtle theme-derived tint preserves syntax highlighting in
+             * both light and dark editor schemes, including live changes. */
+            background-image: none;
+            background-color: mix(@theme_base_color, @error_color, 0.08);
         }
 
         .sql-find-replace-popover {
@@ -3762,52 +3785,195 @@ fn unsafe_sql_statements(dialect: &dyn Dialect, sql_text: &str) -> Vec<String> {
     for statement in statements {
         collect_unsafe_statement(&statement, &mut unsafe_statements);
     }
+    collect_conservative_review_reasons(sql_text, &mut unsafe_statements);
     unsafe_statements.sort();
     unsafe_statements.dedup();
     unsafe_statements
 }
 
+/// Supplements structural analysis at every nesting depth without treating SQL
+/// inside literals as executable. SQLite tokenization deliberately exposes text
+/// hidden by nested comments in other dialects: ambiguous interpretation must
+/// require review rather than silently weakening a connection's protection.
+fn collect_conservative_review_reasons(sql: &str, reasons: &mut Vec<String>) {
+    if !reasons.is_empty() { return; }
+    use sqlparser::tokenizer::Token;
+    let Ok(tokens) = Tokenizer::new(&SQLiteDialect {}, sql).tokenize() else {
+        reasons.push(String::from("SQL has ambiguous lexical syntax"));
+        return;
+    };
+    let tokens: Vec<_> = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_))).collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let Token::Word(word) = token else { continue; };
+        let name = word.value.to_ascii_uppercase();
+        // Quoted identifiers are not statement keywords. Function identifiers,
+        // however, can be quoted and still invoke effectful extension routines.
+        if word.quote_style.is_none() && ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO",
+            "CREATE", "DROP", "ALTER", "REPLACE", "ATTACH", "DETACH", "PRAGMA",
+            "VACUUM", "REINDEX", "ANALYZE", "USE", "SET"].contains(&name.as_str()) {
+            reasons.push(name.clone());
+        }
+        if matches!(tokens.get(index + 1), Some(Token::LParen))
+            && ["EVAL", "LOAD_EXTENSION", "WRITEFILE"].contains(&name.as_str()) {
+            reasons.push(format!("Potentially effectful function: {}", word.value));
+        }
+    }
+}
+
+#[cfg(test)]
+mod safety_audit_regressions {
+    /// Replays every recorded audit input under all five dialects. Expectations
+    /// identify previously missed operations explicitly rather than snapshotting
+    /// the new checker. Conditional effects and SQLite-invalid probes retain
+    /// their prerequisites in the fixture and are never executed here.
+    #[test]
+    fn complete_sql_safety_audit_corpus() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sql_safety_audit.json")).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 603, "The complete original audit must remain covered.");
+        let mut failures = Vec::new();
+        let mut results = Vec::new();
+        for case in cases {
+            let sql = case["audit_prepared_sql"].as_str().unwrap();
+            for variant in ["SQLite", "Generic SQL", "PostgreSQL", "MySQL", "Snowflake"] {
+                let reasons = super::sql_execution_review_reasons(variant, sql);
+                let required = case["expected_review"][variant].as_bool().unwrap()
+                    || sql.contains('\0');
+                if required && reasons.is_empty() {
+                    failures.push(format!("{} {variant}: {sql:?}", case["id"]));
+                }
+                // These controls must remain usable. A bound SQL-looking value
+                // must not turn harmless SQL into a write warning. Other probes
+                // may conservatively require review without being exploits.
+                if !required && matches!(case["category"].as_str(),
+                    Some("read-only-control" | "bound-parameter-control")) && !reasons.is_empty() {
+                    failures.push(format!("{} {variant}: benign control blocked: {reasons:?}", case["id"]));
+                }
+                results.push(serde_json::json!({"id":case["id"],"family":case["family"],
+                    "category":case["category"],"prerequisites":case["prerequisites"],
+                    "variant":variant,"sql":sql,"original_auto_approved":case["original_auto_approved"][variant],
+                    "expected_review":required,"execution_auto_approves":reasons.is_empty(),"reasons":reasons}));
+            }
+        }
+        assert_eq!(results.len(), 3015);
+        // An optional artifact supports comparison with the original /tmp audit
+        // without imposing filesystem side effects on ordinary test runs.
+        if let Some(path) = std::env::var_os("AKHSIA_SQL_AUDIT_RESULTS") {
+            std::fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+        }
+        assert!(failures.is_empty(), "Audit regressions:\n{}", failures.join("\n"));
+    }
+
+    /// Exercise the AST collector directly so token-level fallback cannot hide
+    /// missing visitor recursion. These are classifier probes, never executed.
+    #[test]
+    fn visitor_inspects_nested_queries_and_effectful_functions() {
+        use sqlparser::{dialect::GenericDialect, parser::Parser};
+        for sql in [
+            "SELECT * FROM (WITH changed AS (DELETE FROM main.items RETURNING *) SELECT * FROM changed) x",
+            "SELECT (SELECT item_id INTO main.audit_copy FROM main.items)",
+            "SELECT 1 WHERE EXISTS (SELECT item_id INTO main.audit_copy FROM main.items)",
+            "SELECT row_number() OVER (ORDER BY eval(?)) FROM main.items",
+            "SELECT * FROM main.items i JOIN main.customers c ON eval(?) IS NULL",
+            "SELECT CASE WHEN 1=1 THEN main.\"eval\"(?) ELSE NULL END",
+        ] {
+            let statements = Parser::parse_sql(&GenericDialect {}, sql).unwrap();
+            let mut reasons = Vec::new();
+            for statement in statements { super::collect_unsafe_statement(&statement, &mut reasons); }
+            assert!(!reasons.is_empty(), "Full AST traversal must detect {sql}");
+        }
+        let statements = Parser::parse_sql(&GenericDialect {}, "SELECT 'eval(?)', count(*) FROM main.items").unwrap();
+        let mut reasons = Vec::new();
+        for statement in statements { super::collect_unsafe_statement(&statement, &mut reasons); }
+        assert!(reasons.is_empty(), "Literal text and ordinary functions remain safe.");
+    }
+
+    /// These cases previously passed automatic approval despite hidden writes
+    /// or effectful functions. None is executed against a database here.
+    #[test]
+    fn audited_hidden_operations_require_review() {
+        for sql in [
+            "SELECT 1 /* outer /* inner */; UPDATE main.items SET price_cents=0; -- */",
+            "SELECT * FROM (WITH changed AS (DELETE FROM main.items RETURNING *) SELECT * FROM changed) x",
+            "SELECT * FROM (SELECT * INTO main.audit_copy FROM main.items) x",
+            "SELECT eval(?)",
+            "SELECT \"eval\"('DELETE FROM main.items')",
+            "SELECT 1\0; DELETE FROM main.items",
+        ] {
+            assert!(!super::sql_execution_review_reasons("Generic SQL", sql).is_empty(),
+                "Previously missed SQL must require acknowledgment: {sql:?}");
+        }
+        // SQL-looking text remains data, and common aggregate functions must
+        // remain usable without a warning for every ordinary report refresh.
+        for sql in ["SELECT 'UPDATE items; eval(?)'", "SELECT count(*) FROM main.items"] {
+            assert!(super::sql_execution_review_reasons("SQLite", sql).is_empty());
+        }
+    }
+}
+
 /// Appends the unsafe statement name when one parsed statement is not safe.
 fn collect_unsafe_statement(statement: &Statement, unsafe_statements: &mut Vec<String>) {
-    match statement {
-        Statement::Query(query) => collect_unsafe_query(query, unsafe_statements),
-        _ => unsafe_statements.push(statement_name(statement)),
-    }
+    use sqlparser::ast::Visit;
+    let _ = statement.visit(&mut SafetyVisitor { reasons: unsafe_statements });
 }
 
-/// Recursively appends unsafe set-expression names from a parsed query.
-fn collect_unsafe_query(query: &Query, unsafe_statements: &mut Vec<String>) {
-    if let Some(with) = &query.with {
-        for cte in &with.cte_tables {
-            collect_unsafe_query(&cte.query, unsafe_statements);
+/// Applies the safety policy wherever executable constructs occur in the AST.
+/// The generated visitor supplies recursion, including expressions, joins,
+/// windows, scalar subqueries, and derived tables that manual traversal missed.
+struct SafetyVisitor<'a> {
+    reasons: &'a mut Vec<String>,
+}
+
+impl sqlparser::ast::Visitor for SafetyVisitor<'_> {
+    type Break = ();
+
+    /// Statements nested inside CTEs receive the same policy as root statements.
+    fn pre_visit_statement(&mut self, statement: &Statement) -> std::ops::ControlFlow<()> {
+        if !matches!(statement, Statement::Query(_)) {
+            self.reasons.push(statement_name(statement));
         }
+        std::ops::ControlFlow::Continue(())
     }
 
-    collect_unsafe_set_expr(&query.body, unsafe_statements);
+    /// Detects SELECT INTO at every depth, not just the outer query body.
+    fn pre_visit_select(&mut self, select: &Select) -> std::ops::ControlFlow<()> {
+        if select.into.is_some() { self.reasons.push(String::from("SELECT INTO")); }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// Preserves the existing review policy for non-SELECT query bodies.
+    fn pre_visit_query(&mut self, query: &Query) -> std::ops::ControlFlow<()> {
+        collect_non_select_bodies(&query.body, self.reasons);
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// Function arguments may be parameters or computed strings; the call itself
+    /// requires review regardless of whether its SQL payload is visible here.
+    fn pre_visit_expr(&mut self, expression: &sqlparser::ast::Expr) -> std::ops::ControlFlow<()> {
+        if let sqlparser::ast::Expr::Function(function) = expression {
+            if let Some(sqlparser::ast::ObjectNamePart::Identifier(name)) = function.name.0.last() {
+                if ["EVAL", "LOAD_EXTENSION", "WRITEFILE"].contains(&name.value.to_ascii_uppercase().as_str()) {
+                    self.reasons.push(format!("Potentially effectful function: {}", name.value));
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
 }
 
-/// Recursively appends unsafe statement names from query set expressions.
-fn collect_unsafe_set_expr(set_expr: &SetExpr, unsafe_statements: &mut Vec<String>) {
-    match set_expr {
-        SetExpr::Select(select) => collect_unsafe_select(select, unsafe_statements),
-        SetExpr::Query(query) => collect_unsafe_query(query, unsafe_statements),
+/// Set-operation leaves have no query callback of their own. Preserve the
+/// existing VALUES/TABLE review policy there while the visitor handles all
+/// executable statements, selects, and nested queries automatically.
+fn collect_non_select_bodies(body: &SetExpr, reasons: &mut Vec<String>) {
+    match body {
+        SetExpr::Values(_) => reasons.push(String::from("VALUES")),
+        SetExpr::Table(_) => reasons.push(String::from("TABLE")),
         SetExpr::SetOperation { left, right, .. } => {
-            collect_unsafe_set_expr(left, unsafe_statements);
-            collect_unsafe_set_expr(right, unsafe_statements);
+            collect_non_select_bodies(left, reasons);
+            collect_non_select_bodies(right, reasons);
         }
-        SetExpr::Insert(statement)
-        | SetExpr::Update(statement)
-        | SetExpr::Delete(statement)
-        | SetExpr::Merge(statement) => collect_unsafe_statement(statement, unsafe_statements),
-        SetExpr::Values(_) => unsafe_statements.push(String::from("VALUES")),
-        SetExpr::Table(_) => unsafe_statements.push(String::from("TABLE")),
-    }
-}
-
-/// Appends SELECT INTO when a SELECT statement writes into a table.
-fn collect_unsafe_select(select: &Select, unsafe_statements: &mut Vec<String>) {
-    if select.into.is_some() {
-        unsafe_statements.push(String::from("SELECT INTO"));
+        _ => {}
     }
 }
 
@@ -4102,6 +4268,7 @@ mod tests {
             connection_type,
             driver_name: driver_name.to_string(),
             fields: Vec::new(),
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,

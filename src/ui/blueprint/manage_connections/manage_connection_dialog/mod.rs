@@ -303,18 +303,23 @@ impl AkhManageConnectionDialogContent {
 
         match selected_profile {
             Some(profile) => {
+                // A long field/schema/table summary must not increase the
+                // window's minimum height. Keep actions outside this viewport.
+                let details_scroller = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
                 match profile.connection_type {
                     ConnectionType::Sqlite => {
-                        content_host.append(&AkhSqliteConnectionDisplay::new(&profile))
+                        details_scroller.set_child(Some(&AkhSqliteConnectionDisplay::new(&profile)))
                     }
                     ConnectionType::Odbc => {
-                        content_host.append(&AkhOdbcConnectionDisplay::new(&profile))
+                        details_scroller.set_child(Some(&AkhOdbcConnectionDisplay::new(&profile)))
                     }
                 }
-
-                let footer_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                footer_spacer.set_vexpand(true);
-                content_host.append(&footer_spacer);
+                content_host.append(&details_scroller);
 
                 let action_bar = AkhConnectionDetailsActionBar::new(&profile);
                 {
@@ -399,12 +404,13 @@ impl AkhManageConnectionDialogContent {
 impl AkhManageConnectionDialog {
     /// Creates a new top-level manage dialog window backed by the Blueprint shell.
     ///
-    /// The dialog uses native platform window chrome and the split-view layout
+    /// This independent application window has no transient parent, so the
+    /// window manager can stack it behind the main window. It uses native
+    /// platform window chrome and the split-view layout
     /// defined in the Blueprint template. The sidebar shows the saved
     /// connections list, and the content pane shows the selected connection
     /// summary.
     pub(crate) fn new(
-        parent: &gtk::Window,
         connection_profiles: &[ConnectionProfile],
         next_connection_id: u64,
         selected_connection_id: Option<u64>,
@@ -413,8 +419,7 @@ impl AkhManageConnectionDialog {
             .application(&relm4::main_application())
             .title(DEFAULT_WINDOW_TITLE)
             .default_width(DEFAULT_WINDOW_WIDTH)
-            .default_height(DEFAULT_WINDOW_HEIGHT)
-            .transient_for(parent)
+            .default_height(initial_manager_height())
             .build();
 
         let content = AkhManageConnectionDialogContent::new(
@@ -478,7 +483,7 @@ impl AkhManageConnectionDialog {
     }
 }
 
-/// Installs Escape-key handling that closes the modal manage dialog.
+/// Installs Escape-key handling that closes the connection management window.
 fn install_escape_to_close(window: &gtk::Window) {
     let key_controller = gtk::EventControllerKey::new();
     {
@@ -493,6 +498,19 @@ fn install_escape_to_close(window: &gtk::Window) {
         });
     }
     window.add_controller(key_controller);
+}
+
+/// Fits the initial size to the smallest connected monitor, since the compositor
+/// chooses placement for this independent window. Leave room for panels and chrome.
+fn initial_manager_height() -> i32 {
+    let Some(display) = gdk::Display::default() else { return DEFAULT_WINDOW_HEIGHT; };
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|index| monitors.item(index)?.downcast::<gdk::Monitor>().ok())
+        .map(|monitor| (monitor.geometry().height() - 80).max(1))
+        .min()
+        .unwrap_or(DEFAULT_WINDOW_HEIGHT)
+        .min(DEFAULT_WINDOW_HEIGHT)
 }
 
 /// Clears all children from a GTK box before rebuilding its contents.
@@ -527,6 +545,120 @@ mod tests {
     };
     use crate::ui::blueprint::manage_connections::connection_list_row::AkhConnectionListRow;
 
+    /// Returns the summary inside the viewport that isolates its minimum height.
+    fn displayed_summary(content: &AkhManageConnectionDialogContent) -> gtk::Widget {
+        content.content_host().first_child().unwrap()
+            .downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap()
+            .downcast::<gtk::Viewport>().unwrap().child().unwrap()
+    }
+
+    /// Allows GTK allocation, scroll adjustments and rendering to settle before measurements.
+    fn settle_layout() {
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Captures the actual allocated window, including its clipped and scrolled content.
+    fn save_manager_screenshot(window: &gtk::Window, path: &std::path::Path) {
+        let paintable = gtk::WidgetPaintable::new(Some(window));
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, f64::from(window.width()), f64::from(window.height()));
+        let node = snapshot.to_node().expect("The displayed window should render.");
+        let renderer = window.native().unwrap().renderer().unwrap();
+        renderer.render_texture(&node, None::<&gtk::graphene::Rect>)
+            .save_to_png(path).unwrap();
+    }
+
+    /// Exercises list growth, resizing, fixed-header scrolling and oversized connection details.
+    #[gtk::test]
+    #[ignore = "Visual regression test; writes screenshots to CONNECTION_MANAGER_SHOTS"]
+    fn connection_manager_height_and_scrolling_screenshots() {
+        let directory = std::path::PathBuf::from(std::env::var("CONNECTION_MANAGER_SHOTS")
+            .expect("Set an output directory for screenshot evidence."));
+        std::fs::create_dir_all(&directory).unwrap();
+        let application = relm4::main_application();
+        application.register(None::<&gtk::gio::Cancellable>).unwrap();
+        crate::ui::manage_connections::install_manage_connections_css();
+        let sample = sample_connection_profiles()[1].clone();
+        let profiles: Vec<_> = (1..=80).map(|id| {
+            let mut profile = sample.clone();
+            profile.id = id;
+            profile.name = format!("Database {id:03}");
+            profile.description = Some(String::from("Connection manager scrolling verification"));
+            profile
+        }).collect();
+        let dialog = AkhManageConnectionDialog::new(&profiles[..1], 81, Some(1));
+        dialog.window().present();
+        settle_layout();
+        let initial_height = dialog.window().height();
+        let monitor = gtk::prelude::WidgetExt::display(dialog.window())
+            .monitor_at_surface(&dialog.window().surface().unwrap()).unwrap();
+        let screen_height = monitor.geometry().height();
+        let mut measurements = format!("screen_height={screen_height}\nconnections=1 height={initial_height}\n");
+        save_manager_screenshot(dialog.window(), &directory.join("01-single-connection.png"));
+
+        /*
+         * Grow the same live window rather than constructing a large one from
+         * scratch. This catches allocations that expand on every list rebuild.
+         */
+        for count in [5, 20, 80] {
+            dialog.content().set_connection_profiles(&profiles[..count]);
+            settle_layout();
+            measurements.push_str(&format!("connections={count} height={}\n", dialog.window().height()));
+            assert_eq!(dialog.window().height(), initial_height,
+                "Adding connections must grow the scrollable list, not the window.");
+        }
+        save_manager_screenshot(dialog.window(), &directory.join("02-80-connections.png"));
+        dialog.window().set_default_size(1100, 600.min(screen_height - 80));
+        settle_layout();
+        let resized_height = dialog.window().height();
+        measurements.push_str(&format!("requested_height={} actual_height={resized_height}\n", 600.min(screen_height - 80)));
+        save_manager_screenshot(dialog.window(), &directory.join("03-resized-top.png"));
+        let sidebar = dialog.content().sidebar().unwrap();
+        let header = sidebar.first_child().unwrap();
+        let header_before = header.compute_bounds(dialog.window()).unwrap();
+        let scroller = sidebar.list_box().ancestor(gtk::ScrolledWindow::static_type())
+            .unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+        let adjustment = scroller.vadjustment();
+        assert!(adjustment.upper() > adjustment.page_size(), "The 80-row list must overflow its viewport.");
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+        settle_layout();
+        save_manager_screenshot(dialog.window(), &directory.join("04-resized-scrolled-bottom.png"));
+        let header_after = header.compute_bounds(dialog.window()).unwrap();
+        assert_eq!(header_before.y(), header_after.y(), "Connections and its actions must remain fixed.");
+        assert!(adjustment.value() > 0.0, "The list must actually scroll.");
+        let last_bounds = sidebar.list_box().last_child().unwrap().compute_bounds(&scroller).unwrap();
+        assert!(last_bounds.y() >= 0.0 && last_bounds.y() + last_bounds.height() <= scroller.height() as f32,
+            "The final database row must be visible after scrolling to the bottom.");
+
+        // A selected database can itself have many fields. Its details must not
+        // raise the manager's minimum height and defeat the sidebar's scrolling.
+        let mut detailed_profiles = profiles;
+        for index in 1..=40 {
+            detailed_profiles[0].fields.push(ConnectionFieldValue {
+                key: format!("option_{index}"), label: format!("Driver option {index:02}"),
+                value: format!("Value {index}"), required: false,
+                mask_in_ui: false, exclude_from_export: false,
+            });
+        }
+        dialog.content().set_connection_profiles(&detailed_profiles);
+        settle_layout();
+        let detailed_height = dialog.window().height();
+        let minimum_height = dialog.window().measure(gtk::Orientation::Vertical, 1100).0;
+        measurements.push_str(&format!("large_details height={detailed_height} minimum_height={minimum_height}\n"));
+        save_manager_screenshot(dialog.window(), &directory.join("05-large-details.png"));
+        std::fs::write(directory.join("measurements.txt"), measurements).unwrap();
+        assert!(initial_height <= screen_height, "Initial window must fit the monitor.");
+        assert!(resized_height <= 600, "The manager must resize down to about 600px.");
+        assert!(detailed_height <= 600 && minimum_height <= 600,
+            "Large details must scroll instead of forcing the window above 600px.");
+        dialog.window().close();
+    }
+
     fn sample_connection_profiles() -> Vec<ConnectionProfile> {
         vec![
             ConnectionProfile {
@@ -543,6 +675,7 @@ mod tests {
                     mask_in_ui: false,
                     exclude_from_export: false,
                 }],
+                allow_writes: false,
                 supports_schemas: false,
                 schemas: Vec::new(),
                 schemas_fetched: false,
@@ -561,6 +694,7 @@ mod tests {
                     mask_in_ui: false,
                     exclude_from_export: false,
                 }],
+                allow_writes: false,
                 supports_schemas: true,
                 schemas: vec![ConnectionSchema {
                     name: String::from("public"),
@@ -577,8 +711,11 @@ mod tests {
     #[gtk::test]
     fn constructs_manage_dialog_with_split_view_sidebar_and_content_area() {
         let profiles = sample_connection_profiles();
-        let parent = gtk::Window::builder().build();
-        let dialog = AkhManageConnectionDialog::new(&parent, &profiles, 13, None);
+        let dialog = AkhManageConnectionDialog::new(&profiles, 13, None);
+        // This is a separate working window, not a prompt belonging above the
+        // main window. A transient parent would force the unwanted stacking.
+        assert!(dialog.window().transient_for().is_none());
+        assert!(!dialog.window().is_modal());
         let import_clicked = Rc::new(Cell::new(0));
         let add_clicked = Rc::new(Cell::new(0));
         let edit_requested = Rc::new(Cell::new(0));
@@ -670,9 +807,9 @@ mod tests {
         );
 
         let content_host = dialog.content().content_host().clone();
-        let first_child = content_host
-            .first_child()
-            .expect("The content area should render the selected connection summary.");
+        assert!(content_host.first_child().unwrap().is::<gtk::ScrolledWindow>(),
+            "The details viewport must prevent long summaries from increasing the minimum height.");
+        let first_child = displayed_summary(dialog.content());
 
         assert!(
             first_child.is::<AkhSqliteConnectionDisplay>(),
@@ -709,12 +846,7 @@ mod tests {
             "Clicking a sidebar row should update the selected connection id in the manage dialog."
         );
         assert!(
-            dialog
-                .content()
-                .content_host()
-                .first_child()
-                .expect("The content pane should remain populated after selecting another profile.")
-                .is::<AkhOdbcConnectionDisplay>(),
+            displayed_summary(dialog.content()).is::<AkhOdbcConnectionDisplay>(),
             "Selecting the ODBC profile should replace the content pane with the ODBC summary widget."
         );
         sidebar_second_row.emit_double_clicked_for_test();

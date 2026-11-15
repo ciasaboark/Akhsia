@@ -43,9 +43,14 @@ fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV3, 
             fields: connection
                 .fields
                 .iter()
-                .filter(|field| !field.exclude_from_export)
+                .filter(|field| !field.exclude_from_export && !(
+                    crate::odbc_properties::property_keyword(field).is_some_and(|keyword| {
+                        field.mask_in_ui || crate::odbc_properties::sensitive_keyword(keyword)
+                    })
+                ))
                 .map(StoredConnectionFieldV1::from)
                 .collect(),
+            allow_writes: connection.allow_writes,
             supports_schemas: connection.supports_schemas,
             schemas: connection
                 .schemas
@@ -100,6 +105,7 @@ fn import_akc_v1(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        allow_writes: false,
         supports_schemas: false,
         schemas: Vec::new(),
         schemas_fetched: false,
@@ -124,6 +130,7 @@ fn import_akc_v2(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        allow_writes: false,
         supports_schemas: false,
         schemas: Vec::new(),
         schemas_fetched: false,
@@ -148,6 +155,7 @@ fn import_akc_v3(raw_value: serde_json::Value) -> Result<ConnectionProfile, Stri
             .into_iter()
             .map(ConnectionFieldValue::from)
             .collect(),
+        allow_writes: stored_connection.connection.allow_writes,
         supports_schemas: stored_connection.connection.supports_schemas,
         schemas: stored_connection
             .connection
@@ -344,6 +352,9 @@ struct StoredConnectionV3 {
     /// Portable connection fields retained after export sanitization.
     #[serde(default)]
     fields: Vec<StoredConnectionFieldV1>,
+    /// Whether sessions opened from the imported definition may write; absent means read-only.
+    #[serde(default)]
+    allow_writes: bool,
     /// Whether this connection should expose schema selection features.
     #[serde(default)]
     supports_schemas: bool,
@@ -495,6 +506,47 @@ impl From<StoredConnectionSchemaV3> for ConnectionSchema {
 mod tests {
     use super::*;
 
+    /// Additional properties retain their literal identity and privacy rules through export/import.
+    #[test]
+    fn custom_properties_round_trip_and_secrets_never_export() {
+        let mut profile = sample_connection();
+        for (key, value, masked, excluded) in [
+            ("Vendor.MixedCase", " space;value} ", false, false),
+            ("CustomCredential", "credential-value", false, false),
+            ("UnusualPrivateValue", "marked-secret", true, false),
+            ("LocalOnly", "local-value", false, true),
+        ] {
+            profile.fields.push(ConnectionFieldValue {
+                key: format!("odbc_property:{key}"), label: key.to_string(), value: value.to_string(),
+                required: false, mask_in_ui: masked, exclude_from_export: excluded,
+            });
+        }
+        // Even imported metadata that forgot exclude_from_export must not leak
+        // a masked custom field or a recognizable credential into portable files.
+        let exported = serde_json::to_value(build_export_file(&profile).unwrap()).unwrap();
+        let text = exported.to_string();
+        for secret in ["credential-value", "marked-secret", "local-value"] { assert!(!text.contains(secret)); }
+        let restored = import_akc_v3(exported).unwrap();
+        let custom = restored.fields.iter().find(|field| field.key == "odbc_property:Vendor.MixedCase").unwrap();
+        assert_eq!(custom.value, " space;value} ");
+        // Local settings use ordinary field serialization, so secrets remain
+        // available locally and keep their privacy flags after restarting.
+        let local: ConnectionProfile = serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
+        assert_eq!(local.fields.len(), profile.fields.len());
+    }
+
+    /// Portable definitions must preserve an explicit write choice. Legacy v3 files without
+    /// the added field must still import read-only, without requiring a schema-version bump.
+    #[test]
+    fn access_mode_survives_connection_export_and_legacy_import_defaults_read_only() {
+        let mut profile = sample_connection();
+        profile.allow_writes = true;
+        let mut value = serde_json::to_value(build_export_file(&profile).unwrap()).unwrap();
+        assert!(import_akc_v3(value.clone()).unwrap().allow_writes);
+        value["connection"].as_object_mut().unwrap().remove("allow_writes");
+        assert!(!import_akc_v3(value).unwrap().allow_writes);
+    }
+
     /// Builds a representative connection profile with both safe and sensitive fields.
     fn sample_connection() -> ConnectionProfile {
         ConnectionProfile {
@@ -553,6 +605,7 @@ mod tests {
                     exclude_from_export: true,
                 },
             ],
+            allow_writes: false,
             supports_schemas: true,
             schemas: vec![ConnectionSchema {
                 name: String::from("PUBLIC"),

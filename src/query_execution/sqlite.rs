@@ -5,16 +5,17 @@ use rusqlite::{Connection, OpenFlags, params_from_iter};
 
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
-use super::{ExecutableQuery, QueryExecutionFailurePolicyV1, QueryParameter};
+use super::{QueryExecutionFailurePolicyV1, QueryParameter};
 use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 const SQLITE_ROW_CHUNK_SIZE: usize = 100;
 
 /// Executes the query and materializes the returned result set into memory through rusqlite.
-pub(crate) fn execute_query(
+#[cfg(test)]
+fn execute_query(
     connection_profile: &ConnectionProfile,
-    query: &ExecutableQuery,
+    query: &super::ApprovedQuery,
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
@@ -33,23 +34,30 @@ pub(crate) fn execute_query(
     )
 }
 
-/// Opens a read-only SQLite connection for a saved connection profile.
-pub(crate) fn connect(connection_profile: &ConnectionProfile) -> Result<Connection, String> {
+/// Opens a SQLite connection with the access mode selected in its saved profile.
+#[cfg(test)]
+fn connect(connection_profile: &ConnectionProfile) -> Result<Connection, String> {
     connect_classified(connection_profile).map_err(|failure| failure.message)
 }
 
 /// Like `connect`, but a failure says when the database file does not exist.
 ///
 /// That is read from the file system, not from the error text.
-pub(crate) fn connect_classified(
+pub(super) fn connect_classified(
     connection_profile: &ConnectionProfile,
 ) -> Result<Connection, super::ConnectFailure> {
     let database_path = field_value(connection_profile, "database_file").ok_or_else(|| {
         String::from("The selected SQLite connection is missing its database file path.")
     })?;
+    // Opening a saved connection must not create a new file if its database has disappeared.
+    let access = if connection_profile.allow_writes {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
     Connection::open_with_flags(
         &database_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        access | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|error| super::ConnectFailure {
         message: format!("Unable to connect: {error}"),
@@ -59,15 +67,18 @@ pub(crate) fn connect_classified(
 }
 
 /// Executes a query against an existing SQLite connection.
-pub(crate) fn execute_query_on_connection(
+pub(super) fn execute_query_on_connection(
     connection: &Connection,
-    query: &ExecutableQuery,
+    query: &super::ApprovedQuery,
     sender: &mpsc::Sender<ReportExecutionEvent>,
     report_id: u64,
     execution_token: u64,
     connection_name: &str,
     query_index: usize,
 ) -> Result<usize, String> {
+    let approval = query;
+    if approval.is_cancelled() { return Ok(0); }
+    let query = approval.query();
     let mut statement = connection
         .prepare(&query.sql)
         .map_err(|error| format!("Unable to execute query: {error}"))?;
@@ -104,6 +115,9 @@ pub(crate) fn execute_query_on_connection(
         },
     });
 
+    // Preparation/metadata work may have outlived a cancellation. Recheck at
+    // the SQLite step boundary, especially before an approved write executes.
+    if approval.is_cancelled() { return Ok(0); }
     if columns.is_empty() {
         statement
             .execute(params_from_iter(sqlite_params.iter()))
@@ -282,6 +296,31 @@ fn sqlite_value_to_cell(value: ValueRef<'_>) -> ResultCell {
 
 #[cfg(test)]
 mod tests {
+    /// Verify the database itself enforces the mode, independently of the SQL editor's safety
+    /// checks. Enabling writes must permit DML but must not silently create a missing database.
+    #[test]
+    fn access_mode_controls_sqlite_writes_without_creating_missing_files() {
+        let path = std::env::temp_dir().join(format!("akhsia-access-{}.sqlite", uuid::Uuid::new_v4()));
+        let setup = rusqlite::Connection::open(&path).unwrap();
+        setup.execute_batch("CREATE TABLE entries(value INTEGER); INSERT INTO entries VALUES(1)").unwrap();
+        drop(setup);
+        let mut profile = sqlite_profile(path.to_str().unwrap());
+        let read_only = super::connect(&profile).unwrap();
+        assert_eq!(read_only.query_row("SELECT value FROM entries", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert!(read_only.execute("INSERT INTO entries VALUES(2)", []).is_err());
+        drop(read_only);
+
+        // An explicit opt-in opens the same file read/write instead of bypassing SQL checks.
+        profile.allow_writes = true;
+        let writable = super::connect(&profile).unwrap();
+        writable.execute("INSERT INTO entries VALUES(2)", []).unwrap();
+        assert_eq!(writable.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        drop(writable);
+        std::fs::remove_file(&path).unwrap();
+        assert!(super::connect(&profile).is_err());
+        assert!(!path.exists(), "Read/write mode must not create missing connection files.");
+    }
+
     use super::{
         execute_query, inspect_metadata, sqlite_failure_policy, sqlite_number_parameter_value,
         sqlite_value_to_cell,
@@ -366,6 +405,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -490,6 +530,7 @@ mod tests {
         };
         let (sender, receiver) = mpsc::channel();
 
+        let query = super::super::ApprovedQuery::for_test(query);
         let row_count = execute_query(&profile, &query, &sender, 7, 11, "SQLite Test", 0)
             .expect("SQLite execution should bind prompt parameters and fetch the matching row.");
 

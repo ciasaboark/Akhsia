@@ -98,6 +98,24 @@ template $AkhSqliteConnectionDisplay: Box {
             }
         }
 
+        Box access_mode_row {
+            orientation: horizontal;
+            spacing: 8;
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label {
+                label: _("Access Mode");
+                xalign: 0.0;
+                width-chars: 12;
+            }
+            Label access_mode_value {
+                xalign: 0.0;
+            }
+        }
+
         Box file_size_row {
             orientation: horizontal;
             spacing: 8;

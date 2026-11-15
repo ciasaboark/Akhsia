@@ -4,6 +4,7 @@ mod app_settings;
 mod appimage_desktop_integration;
 mod build_info;
 mod connection_storage;
+mod odbc_properties;
 mod export;
 mod i18n;
 mod icons;

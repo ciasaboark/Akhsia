@@ -13,6 +13,7 @@ mod font_selector;
 mod font_style_widget;
 mod main_toolbar;
 mod manage_connections;
+pub(super) mod connection_test;
 mod manage_prompts;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
@@ -42,9 +43,11 @@ pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
     SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
-    show_new_report_dialog, unsafe_sql_statement_names,
+    show_new_report_dialog, unsafe_sql_statement_names, apply_editor_style_scheme,
+    sql_execution_review_reasons,
 };
 pub(crate) use preferences_window::show_preferences_window;
+pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};

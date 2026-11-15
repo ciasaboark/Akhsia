@@ -33,6 +33,8 @@ mod imp {
         #[template_child]
         pub editor_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub allow_writes_check: TemplateChild<gtk::CheckButton>,
+        #[template_child]
         pub name_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub description_entry: TemplateChild<gtk::Entry>,
@@ -120,6 +122,8 @@ impl AkhSqliteConnectionEditor {
 
         imp.parent_window.replace(Some(parent_window.clone()));
 
+        imp.allow_writes_check.set_active(existing_profile.is_some_and(|profile| profile.allow_writes));
+
         if let Some(profile) = existing_profile {
             obj.set_name_text(&profile.name);
             obj.set_description_text(profile.description.as_deref().unwrap_or_default());
@@ -183,6 +187,11 @@ impl AkhSqliteConnectionEditor {
     /// Sets the description field text.
     pub(crate) fn set_description_text(&self, text: &str) {
         self.imp().description_entry.set_text(text);
+    }
+
+    /// Returns the explicit write-permission control used when building connection profiles.
+    pub(crate) fn allow_writes_check(&self) -> &gtk::CheckButton {
+        &self.imp().allow_writes_check
     }
 
     /// Returns the name entry field for testing.
@@ -351,6 +360,22 @@ fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &
 
 #[cfg(test)]
 mod tests {
+    /// New connections must start read-only, while editing preserves an explicit permission.
+    /// Keep the control immediately below the database-file picker as specified by the form.
+    #[gtk::test]
+    fn access_mode_control_defaults_read_only_and_preserves_saved_choice() {
+        let parent = gtk::Window::new();
+        let editor = AkhSqliteConnectionEditor::new(&parent, None);
+        assert_eq!(editor.allow_writes_check().label().as_deref(), Some("Allow writes"));
+        assert!(!editor.allow_writes_check().is_active());
+        let row = editor.editor_list().row_at_index(4).unwrap();
+        assert!(editor.allow_writes_check().is_ancestor(&row));
+        let mut profile = sample_sqlite_profile();
+        profile.allow_writes = true;
+        let editor = AkhSqliteConnectionEditor::new(&parent, Some(&profile));
+        assert!(editor.allow_writes_check().is_active());
+    }
+
     use super::*;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
     use crate::ui::manage_connections::sqlite::human_readable_file_size;
@@ -376,6 +401,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,

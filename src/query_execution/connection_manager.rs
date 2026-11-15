@@ -10,7 +10,7 @@ use crate::state::{ConnectionProfile, ConnectionType};
 use super::odbc;
 use super::sqlite;
 use super::{
-    ExecutableQuery, QueryExecutionFailurePolicyV1, ReportExecutionEvent, ReportExecutionUpdate,
+    ApprovedQuery, QueryExecutionFailurePolicyV1, ReportExecutionEvent, ReportExecutionUpdate,
 };
 
 const CONNECT_RETRY_LIMIT: u32 = 2;
@@ -28,6 +28,8 @@ pub(crate) struct ConnectionManager {
 /// Stores mutable connection manager state behind the public manager handle.
 #[derive(Debug, Default)]
 struct ConnectionManagerInner {
+    /// When report ownership is managed, only these connection ids may open/reopen.
+    report_connection_ids: Option<HashSet<u64>>,
     /// Active runtime workers keyed by connection profile id.
     workers: HashMap<u64, ManagedConnectionWorker>,
     /// Removed connection ids that delayed UI work may still reference.
@@ -73,8 +75,8 @@ struct QueryWorkItem {
     query_index: usize,
     /// Absolute deadline measured from the original enqueue time.
     deadline: Instant,
-    /// Query text and bind parameters to execute.
-    query: ExecutableQuery,
+    /// Sealed SQL and parameters authorized for this dispatch.
+    query: ApprovedQuery,
     /// Channel receiving the per-report execution events.
     response_sender: Sender<ReportExecutionEvent>,
 }
@@ -90,8 +92,8 @@ pub(crate) struct ConnectionQueryWorkItemV1 {
     connection_name: String,
     /// Query index inside the report definition.
     query_index: usize,
-    /// Query text and bind parameters to execute.
-    query: ExecutableQuery,
+    /// Sealed SQL and parameters authorized for this dispatch.
+    query: ApprovedQuery,
     /// Channel receiving the per-report execution events.
     response_sender: Sender<ReportExecutionEvent>,
 }
@@ -184,7 +186,7 @@ impl ConnectionQueryBatchQueueV1 {
 
 /// Runtime backend state owned by one worker thread.
 enum StatefulBackend {
-    /// SQLite backend with a reusable read-only connection.
+    /// SQLite backend with a reusable connection in the saved access mode.
     Sqlite {
         /// Live SQLite connection, opened on demand.
         connection: Option<rusqlite::Connection>,
@@ -197,7 +199,7 @@ enum StatefulBackend {
 }
 
 impl ConnectionManager {
-    /// Enqueues a report query on the stateful worker for the supplied profile.
+    /// Consumes an approved query and enqueues it on the profile's stateful worker.
     pub(crate) fn enqueue_report_execution(
         &self,
         report_id: u64,
@@ -205,7 +207,7 @@ impl ConnectionManager {
         connection_name: String,
         query_index: usize,
         connection_profile: ConnectionProfile,
-        query: ExecutableQuery,
+        query: ApprovedQuery,
     ) -> Receiver<ReportExecutionEvent> {
         self.enqueue_report_execution_with_timeout(
             report_id,
@@ -218,7 +220,7 @@ impl ConnectionManager {
         )
     }
 
-    /// Enqueues a report query with a specific timeout; exposed for focused tests.
+    /// Consumes an approved query with a specific timeout; there is no raw-SQL overload.
     pub(crate) fn enqueue_report_execution_with_timeout(
         &self,
         report_id: u64,
@@ -226,11 +228,11 @@ impl ConnectionManager {
         connection_name: String,
         query_index: usize,
         connection_profile: ConnectionProfile,
-        query: ExecutableQuery,
+        query: ApprovedQuery,
         timeout: Duration,
     ) -> Receiver<ReportExecutionEvent> {
         let (response_sender, response_receiver) = mpsc::channel();
-        if self.is_removed(connection_profile.id) {
+        if query.is_cancelled() || self.is_removed(connection_profile.id) {
             let _ = response_sender.send(cancelled_event(
                 report_id,
                 execution_token,
@@ -272,7 +274,7 @@ impl ConnectionManager {
         response_receiver
     }
 
-    /// Enqueues a connection-local batch of report work items.
+    /// Enqueues a connection-local batch whose work items already contain approved queries.
     pub(crate) fn enqueue_report_execution_batch(
         &self,
         report_id: u64,
@@ -300,8 +302,10 @@ impl ConnectionManager {
                 .expect("connection batch queue mutex should not be poisoned");
             for mut work_item in work_items {
                 work_item.response_sender = response_sender.clone();
+                if cancel_batch_work_if_requested(&work_item) { continue; }
                 queue.enqueue(work_item);
             }
+            if queue.is_drained() { return response_receiver; }
             match queue.gate_state {
                 ConnectionBatchGateStateV1::Closed => {
                     queue.mark_opening();
@@ -362,7 +366,7 @@ impl ConnectionManager {
     ) -> Receiver<Result<(), String>> {
         let (response_sender, response_receiver) = mpsc::channel();
         if self.is_removed(connection_profile.id) {
-            let _ = response_sender.send(Err(String::from("Connection was removed.")));
+            let _ = response_sender.send(Err(String::from("Connection is unavailable or no longer used by an open report.")));
             return response_receiver;
         }
 
@@ -407,6 +411,23 @@ impl ConnectionManager {
             worker.retired.store(true, Ordering::SeqCst);
             let _ = worker.sender.send(ConnectionCommand::Retire);
         }
+    }
+
+    /// Retains sessions only for connections referenced by open reports. Unlike
+    /// deletion, release does not remove the saved profile: a later report can
+    /// reauthorize it. The allow-list also rejects stale delayed connect requests.
+    pub(crate) fn retain_report_connections(&self, connection_ids: &HashSet<u64>) {
+        let mut inner = self.inner.lock().expect("connection manager mutex should not be poisoned");
+        inner.report_connection_ids = Some(connection_ids.clone());
+        let unused: Vec<_> = inner.workers.keys().copied()
+            .filter(|id| !connection_ids.contains(id)).collect();
+        for id in unused {
+            if let Some(worker) = inner.workers.remove(&id) {
+                worker.retired.store(true, Ordering::SeqCst);
+                let _ = worker.sender.send(ConnectionCommand::Retire);
+            }
+        }
+        inner.batch_queues.retain(|id, _| connection_ids.contains(id));
     }
 
     /// Removes workers for deleted profiles and refreshes edited profile workers.
@@ -454,6 +475,15 @@ impl ConnectionManager {
             .expect("connection manager mutex should not be poisoned");
         let fingerprint = profile_fingerprint(&connection_profile);
 
+        // Recheck under the creation lock: ownership can change between the
+        // public enqueue/connect check and this worker creation boundary.
+        if inner.removed_connection_ids.contains(&connection_profile.id)
+            || inner.report_connection_ids.as_ref().is_some_and(|ids| !ids.contains(&connection_profile.id)) {
+            let (sender, receiver) = mpsc::channel();
+            drop(receiver);
+            return sender;
+        }
+
         if let Some(worker) = inner.workers.get(&connection_profile.id)
             && worker.fingerprint == fingerprint
         {
@@ -472,7 +502,7 @@ impl ConnectionManager {
             .unwrap_or(1);
         let (sender, receiver) = mpsc::channel();
         let retired = Arc::new(AtomicBool::new(false));
-        spawn_connection_worker(connection_profile.clone(), receiver, retired.clone());
+        let _ = spawn_connection_worker(connection_profile.clone(), receiver, retired.clone());
         inner.workers.insert(
             connection_profile.id,
             ManagedConnectionWorker {
@@ -487,11 +517,11 @@ impl ConnectionManager {
 
     /// Returns whether the manager should reject delayed work for this connection id.
     fn is_removed(&self, connection_id: u64) -> bool {
-        self.inner
+        let inner = self.inner
             .lock()
-            .expect("connection manager mutex should not be poisoned")
-            .removed_connection_ids
-            .contains(&connection_id)
+            .expect("connection manager mutex should not be poisoned");
+        inner.removed_connection_ids.contains(&connection_id)
+            || inner.report_connection_ids.as_ref().is_some_and(|ids| !ids.contains(&connection_id))
     }
 
     /// Returns the shared batch queue for one connection profile id.
@@ -565,6 +595,8 @@ impl ConnectionManager {
         connection_profile: &ConnectionProfile,
         work_item: &ConnectionQueryWorkItemV1,
     ) {
+        if self.is_removed(connection_profile.id) { work_item.query.cancellation_handle().cancel(); }
+        if cancel_batch_work_if_requested(work_item) { return; }
         let host = super::connection_target_label(connection_profile);
         let _ = work_item.response_sender.send(ReportExecutionEvent {
             report_id: work_item.report_id,
@@ -577,6 +609,8 @@ impl ConnectionManager {
         match connection_profile.connection_type {
             ConnectionType::Sqlite => match sqlite::connect_classified(connection_profile) {
                 Ok(connection) => {
+                    if self.is_removed(connection_profile.id) { work_item.query.cancellation_handle().cancel(); }
+                    if cancel_batch_work_if_requested(work_item) { return; }
                     let result = sqlite::execute_query_on_connection(
                         &connection,
                         &work_item.query,
@@ -586,6 +620,7 @@ impl ConnectionManager {
                         &work_item.connection_name,
                         work_item.query_index,
                     );
+                    if cancel_batch_work_if_requested(work_item) { return; }
                     if let Err(message) = result {
                         self.send_batch_failure_event(
                             work_item,
@@ -608,6 +643,8 @@ impl ConnectionManager {
             },
             ConnectionType::Odbc => match odbc::connect_classified(connection_profile) {
                 Ok(connection) => {
+                    if self.is_removed(connection_profile.id) { work_item.query.cancellation_handle().cancel(); }
+                    if cancel_batch_work_if_requested(work_item) { return; }
                     let result = odbc::execute_query_on_connection(
                         &connection,
                         &work_item.query,
@@ -617,6 +654,7 @@ impl ConnectionManager {
                         &work_item.connection_name,
                         work_item.query_index,
                     );
+                    if cancel_batch_work_if_requested(work_item) { return; }
                     if let Err(error) = result {
                         self.send_batch_failure_event(
                             work_item,
@@ -649,6 +687,7 @@ impl ConnectionManager {
         failure_policy: QueryExecutionFailurePolicyV1,
         kind: Option<crate::state::FailureKind>,
     ) {
+        if cancel_batch_work_if_requested(work_item) { return; }
         let _ = work_item.response_sender.send(ReportExecutionEvent {
             report_id: work_item.report_id,
             execution_token: work_item.execution_token,
@@ -696,6 +735,7 @@ impl ConnectionManager {
 
         let host = super::connection_target_label(&connection_profile);
         for work_item in queued_work_items {
+            if cancel_batch_work_if_requested(&work_item) { continue; }
             let _ = work_item.response_sender.send(ReportExecutionEvent {
                 report_id: work_item.report_id,
                 execution_token: work_item.execution_token,
@@ -727,7 +767,7 @@ fn spawn_connection_worker(
     connection_profile: ConnectionProfile,
     receiver: Receiver<ConnectionCommand>,
     retired: Arc<AtomicBool>,
-) {
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut backend = StatefulBackend::new(&connection_profile);
         let mut consecutive_connect_failures = 0u32;
@@ -735,8 +775,17 @@ fn spawn_connection_worker(
         for command in receiver.iter() {
             match command {
                 ConnectionCommand::Connect(response_sender) => {
+                    if retired.load(Ordering::SeqCst) {
+                        let _ = response_sender.send(Err(String::from("Connection is no longer in use.")));
+                        continue;
+                    }
                     let result = backend
                         .connect_with_retry(&connection_profile, &mut consecutive_connect_failures);
+                    if retired.load(Ordering::SeqCst) {
+                        backend.disconnect();
+                        let _ = response_sender.send(Err(String::from("Connection is no longer in use.")));
+                        continue;
+                    }
                     if result.is_ok() {
                         consecutive_connect_failures = 0;
                     }
@@ -746,7 +795,7 @@ fn spawn_connection_worker(
                     backend.disconnect();
                 }
                 ConnectionCommand::Execute(work_item) => {
-                    if retired.load(Ordering::SeqCst) {
+                    if retired.load(Ordering::SeqCst) || work_item.query.is_cancelled() {
                         let _ = work_item.response_sender.send(cancelled_event(
                             work_item.report_id,
                             work_item.execution_token,
@@ -758,6 +807,7 @@ fn spawn_connection_worker(
                             &connection_profile,
                             work_item,
                             &mut consecutive_connect_failures,
+                            &retired,
                         );
                     }
                 }
@@ -768,7 +818,7 @@ fn spawn_connection_worker(
                 }
             }
         }
-    });
+    })
 }
 
 impl StatefulBackend {
@@ -786,7 +836,10 @@ impl StatefulBackend {
         connection_profile: &ConnectionProfile,
         work_item: QueryWorkItem,
         consecutive_connect_failures: &mut u32,
+        retired: &AtomicBool,
     ) {
+        if retired.load(Ordering::SeqCst) { work_item.query.cancellation_handle().cancel(); }
+        if cancel_work_if_requested(&work_item) { return; }
         if Instant::now() >= work_item.deadline {
             let _ = work_item.response_sender.send(timeout_event(
                 work_item.report_id,
@@ -810,6 +863,10 @@ impl StatefulBackend {
         let started_at = Instant::now();
         let connect_result =
             self.connect_with_retry(connection_profile, consecutive_connect_failures);
+        if retired.load(Ordering::SeqCst) { work_item.query.cancellation_handle().cancel(); }
+        // Opening/retrying a connection may block. Cancellation during that
+        // interval must be observed before preparing or executing any SQL.
+        if cancel_work_if_requested(&work_item) { return; }
         if let Err(failure) = connect_result {
             let _ = work_item.response_sender.send(ReportExecutionEvent {
                 report_id: work_item.report_id,
@@ -847,6 +904,7 @@ impl StatefulBackend {
             &work_item.connection_name,
             work_item.query_index,
         );
+        if cancel_work_if_requested(&work_item) { return; }
         let duration_ms = started_at.elapsed().as_millis() as u64;
 
         match outcome {
@@ -931,7 +989,7 @@ impl StatefulBackend {
     fn execute_connected(
         &mut self,
         connection_profile: &ConnectionProfile,
-        query: &ExecutableQuery,
+        query: &ApprovedQuery,
         sender: &Sender<ReportExecutionEvent>,
         report_id: u64,
         execution_token: u64,
@@ -1003,6 +1061,24 @@ fn drain_cancelled_work(receiver: &Receiver<ConnectionCommand>) {
     }
 }
 
+/// Emits cancellation for a revoked stateful request without touching its database.
+fn cancel_work_if_requested(work_item: &QueryWorkItem) -> bool {
+    if !work_item.query.is_cancelled() { return false; }
+    let _ = work_item.response_sender.send(cancelled_event(
+        work_item.report_id, work_item.execution_token, &work_item.connection_name, work_item.query_index,
+    ));
+    true
+}
+
+/// Emits cancellation for a revoked connection-local batch request.
+fn cancel_batch_work_if_requested(work_item: &ConnectionQueryWorkItemV1) -> bool {
+    if !work_item.query.is_cancelled() { return false; }
+    let _ = work_item.response_sender.send(cancelled_event(
+        work_item.report_id, work_item.execution_token, &work_item.connection_name, work_item.query_index,
+    ));
+    true
+}
+
 /// Builds the report-facing event used for query cancellation.
 fn cancelled_event(
     report_id: u64,
@@ -1050,16 +1126,247 @@ fn profile_fingerprint(connection_profile: &ConnectionProfile) -> String {
         .collect::<Vec<_>>();
     fields.sort();
     format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
         connection_profile.name,
         connection_profile.driver_name,
         connection_profile.connection_type as u8,
+        connection_profile.allow_writes,
         fields.join(";")
     )
 }
 
 #[cfg(test)]
 mod tests {
+    /// Releasing the last report must really close SQLite, reject stale opens and allow later reuse.
+    #[test]
+    fn report_connection_retention_closes_unused_sessions_and_prevents_reopening() {
+        let path = std::env::temp_dir().join(format!("akhsia-report-owned-{}.sqlite", uuid::Uuid::new_v4()));
+        let observer = rusqlite::Connection::open(&path).unwrap();
+        observer.busy_timeout(Duration::from_secs(2)).unwrap();
+        let mut profile = sqlite_profile(94, path.to_str().unwrap());
+        profile.allow_writes = true;
+        let mut other = sqlite_profile(95, ":memory:");
+        other.allow_writes = true;
+        let manager = ConnectionManager::default();
+        let used = std::collections::HashSet::from([profile.id, other.id]);
+        manager.retain_report_connections(&used);
+        manager.connect(profile.clone()).recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        manager.connect(other.clone()).recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        let retired = manager.inner.lock().unwrap().workers[&profile.id].retired.clone();
+        let other_retired = manager.inner.lock().unwrap().workers[&other.id].retired.clone();
+
+        /*
+         * Hold an exclusive transaction in the real managed connection. Merely
+         * deleting UI state or a registry entry would not release this lock.
+         * The observer can acquire its own lock only after the backend closes.
+         */
+        let events = manager.enqueue_report_execution(1, 1, profile.name.clone(), 0, profile.clone(),
+            super::ApprovedQuery::for_test(ExecutableQuery { sql: String::from("BEGIN EXCLUSIVE"), params: Vec::new() }));
+        loop {
+            match events.recv_timeout(Duration::from_secs(2)).unwrap().update {
+                ReportExecutionUpdate::Succeeded { .. } => break,
+                ReportExecutionUpdate::Failed { message, .. } => panic!("Lock setup failed: {message}"),
+                _ => {}
+            }
+        }
+        manager.retain_report_connections(&used);
+        assert!(!retired.load(std::sync::atomic::Ordering::SeqCst),
+            "Another open report sharing this connection must keep its session.");
+        manager.retain_report_connections(&std::collections::HashSet::from([other.id]));
+        assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!other_retired.load(std::sync::atomic::Ordering::SeqCst),
+            "Closing one report must preserve another report's database session.");
+        assert_eq!(manager.inner.lock().unwrap().workers.len(), 1);
+        observer.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").expect("The unused backend must close and release its database lock.");
+
+        // A timer or late connect request cannot undo last-report cleanup.
+        assert!(manager.connect(profile.clone()).recv_timeout(Duration::from_secs(2)).unwrap().is_err());
+        let events = manager.enqueue_report_execution(1, 1, profile.name.clone(), 0, profile.clone(),
+            super::ApprovedQuery::read_only(ExecutableQuery { sql: String::from("SELECT 1"), params: Vec::new() }, "Generic SQL").unwrap());
+        assert!(matches!(events.recv_timeout(Duration::from_secs(2)).unwrap().update, ReportExecutionUpdate::QueryCancelled));
+        assert_eq!(manager.inner.lock().unwrap().workers.len(), 1);
+
+        // A later report may use the saved profile again; release is not deletion.
+        manager.retain_report_connections(&used);
+        manager.connect(profile.clone()).recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        manager.retain_report_connections(&std::collections::HashSet::new());
+        assert!(manager.inner.lock().unwrap().workers.is_empty());
+        assert!(other_retired.load(std::sync::atomic::Ordering::SeqCst),
+            "With no owners left, every database session must be released.");
+        drop(observer);
+        std::fs::remove_file(path).unwrap();
+    }
+    /// Revocation before a delayed enqueue must cancel without even opening a database.
+    #[test]
+    fn revoked_query_is_rejected_before_manager_dispatch() {
+        let manager = ConnectionManager::default();
+        let profile = sqlite_profile(91, "/must/not/open/revoked.sqlite");
+        let query = super::ApprovedQuery::for_test(ExecutableQuery {
+            sql: String::from("INSERT INTO entries VALUES(1)"), params: Vec::new(),
+        });
+        let cancellation = query.cancellation_handle();
+        cancellation.cancel();
+        let events = manager.enqueue_report_execution(1, 1, profile.name.clone(), 0, profile.clone(), query);
+        assert!(matches!(events.recv_timeout(Duration::from_secs(2)).unwrap().update,
+            ReportExecutionUpdate::QueryCancelled));
+        assert!(!manager.inner.lock().unwrap().workers.contains_key(&profile.id),
+            "A revoked dispatch must not create a worker or attempt a connection.");
+    }
+
+    /// Cancellation must still prevent a write after the request has entered a worker queue.
+    #[test]
+    fn revoked_queued_write_is_skipped_and_unrelated_work_runs() {
+        let path = std::env::temp_dir().join(format!("akhsia-revoked-{}.sqlite", uuid::Uuid::new_v4()));
+        let database = rusqlite::Connection::open(&path).unwrap();
+        database.execute_batch("CREATE TABLE entries(value INTEGER)").unwrap();
+        let mut profile = sqlite_profile(92, path.to_str().unwrap());
+        profile.allow_writes = true;
+        let (commands, receiver) = mpsc::channel();
+        let (events, results) = mpsc::channel();
+        let revoked = super::ApprovedQuery::for_test(ExecutableQuery {
+            sql: String::from("INSERT INTO entries VALUES(1)"), params: Vec::new(),
+        });
+        let cancellation = revoked.cancellation_handle();
+        commands.send(super::ConnectionCommand::Execute(super::QueryWorkItem {
+            report_id: 1, execution_token: 1, connection_name: profile.name.clone(), query_index: 0,
+            deadline: std::time::Instant::now() + Duration::from_secs(5), query: revoked,
+            response_sender: events.clone(),
+        })).unwrap();
+
+        /*
+         * Cancel AFTER enqueueing, then start the real worker. This deterministic
+         * ordering exercises its independent cancellation check without timing
+         * sleeps or a fake database. A different report's approved insert must
+         * still succeed on the same connection, proving cancellation is scoped.
+         */
+        cancellation.cancel();
+        commands.send(super::ConnectionCommand::Execute(super::QueryWorkItem {
+            report_id: 2, execution_token: 2, connection_name: profile.name.clone(), query_index: 0,
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            query: super::ApprovedQuery::for_test(ExecutableQuery {
+                sql: String::from("INSERT INTO entries VALUES(2)"), params: Vec::new(),
+            }), response_sender: events,
+        })).unwrap();
+        let worker = super::spawn_connection_worker(profile, receiver,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let mut cancelled = false;
+        loop {
+            let event = results.recv_timeout(Duration::from_secs(5)).unwrap();
+            match event.update {
+                ReportExecutionUpdate::QueryCancelled => {
+                    assert_eq!(event.report_id, 1);
+                    cancelled = true;
+                }
+                ReportExecutionUpdate::Succeeded { .. } => {
+                    assert_eq!(event.report_id, 2);
+                    break;
+                }
+                ReportExecutionUpdate::Failed { message, .. } => panic!("Unexpected failure: {message}"),
+                _ => {}
+            }
+        }
+        assert!(cancelled);
+        commands.send(super::ConnectionCommand::Retire).unwrap();
+        worker.join().unwrap();
+        let values: Vec<i64> = database.prepare("SELECT value FROM entries").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(values, vec![2], "The revoked INSERT must never modify the database.");
+        drop(database);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// The separate batch enqueue/worker path must enforce revocation as well.
+    #[test]
+    fn revoked_batch_requests_are_cancelled_without_connecting() {
+        let manager = ConnectionManager::default();
+        let profile = sqlite_profile(93, "/must/not/open/revoked-batch.sqlite");
+        let item = batch_work_item(0, &profile.name);
+        item.query.cancellation_handle().cancel();
+        let events = manager.enqueue_report_execution_batch(1, 1, profile.clone(), vec![item]);
+        assert!(matches!(events.recv_timeout(Duration::from_secs(2)).unwrap().update,
+            ReportExecutionUpdate::QueryCancelled));
+        assert!(manager.inner.lock().unwrap().workers.is_empty());
+
+        // Bypass the enqueue check deliberately to prove the batch worker also
+        // rejects a request revoked while waiting for a connection/queue slot.
+        let mut item = batch_work_item(1, &profile.name);
+        let (sender, events) = mpsc::channel();
+        item.response_sender = sender;
+        item.query.cancellation_handle().cancel();
+        manager.execute_connection_batch_work_item(&profile, &item);
+        assert!(matches!(events.recv_timeout(Duration::from_secs(2)).unwrap().update,
+            ReportExecutionUpdate::QueryCancelled));
+    }
+
+    /// A permission edit must retire the old worker rather than reuse a session with stale
+    /// capabilities. This applies in both directions, especially revoking write permission.
+    #[test]
+    fn access_mode_changes_retire_existing_connection_workers() {
+        let manager = ConnectionManager::default();
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-access-reconnect-{}.sqlite", uuid::Uuid::new_v4()
+        ));
+        let setup = rusqlite::Connection::open(&path).unwrap();
+        setup.execute_batch("CREATE TABLE entries(value INTEGER)").unwrap();
+        drop(setup);
+        let mut profile = sqlite_profile(88, path.to_str().unwrap());
+
+        /*
+         * Use a real open session rather than a failed connection attempt. The
+         * fingerprint alone cannot prove that the replacement session actually
+         * enforces its new permissions. Test revocation after granting access,
+         * since accidentally reusing the writable session is the critical case.
+         */
+        for allow_writes in [false, true, false] {
+            if profile.allow_writes != allow_writes {
+                let original_fingerprint = profile_fingerprint(&profile);
+                let retired = manager.inner.lock().unwrap().workers[&profile.id].retired.clone();
+                profile.allow_writes = allow_writes;
+                assert_ne!(original_fingerprint, profile_fingerprint(&profile));
+                manager.sync_profiles(&[profile.clone()]);
+                assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
+                assert!(!manager.inner.lock().unwrap().workers.contains_key(&profile.id));
+            }
+            manager.connect(profile.clone())
+                .recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+            assert_eq!(
+                manager.inner.lock().unwrap().workers[&profile.id].fingerprint,
+                profile_fingerprint(&profile)
+            );
+
+            let receiver = manager.enqueue_report_execution(
+                1, 1, profile.name.clone(), 0, profile.clone(), super::ApprovedQuery::for_test(ExecutableQuery {
+                    sql: String::from("INSERT INTO entries VALUES(1)"),
+                    params: Vec::new(),
+                }),
+            );
+            loop {
+                let event = receiver.recv_timeout(Duration::from_secs(2))
+                    .expect("The replacement session should finish the permission probe promptly.");
+                match event.update {
+                    ReportExecutionUpdate::Succeeded { .. } => {
+                        assert!(allow_writes, "A read-only replacement must reject writes.");
+                        break;
+                    }
+                    ReportExecutionUpdate::Failed { message, .. } => {
+                        assert!(!allow_writes, "A writable replacement must allow writes: {message}");
+                        break;
+                    }
+                    ReportExecutionUpdate::QueryCancelled => panic!("The current session must not be retired."),
+                    _ => {}
+                }
+            }
+        }
+
+        // Only the explicitly writable session should have changed persistent data.
+        let verification = rusqlite::Connection::open(&path).unwrap();
+        let count: i64 = verification.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1, "Revoking access must prevent subsequent inserts.");
+        drop(verification);
+        manager.retire_connection(profile.id);
+        std::fs::remove_file(path).unwrap();
+    }
+
     use super::{
         ConnectionBatchGateStateV1, ConnectionManager, ConnectionQueryBatchQueueV1,
         ConnectionQueryWorkItemV1, profile_fingerprint,
@@ -1085,6 +1392,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -1099,10 +1407,10 @@ mod tests {
             execution_token: 55,
             connection_name: connection_name.to_string(),
             query_index: index,
-            query: ExecutableQuery {
+            query: super::ApprovedQuery::for_test(ExecutableQuery {
                 sql: format!("select {index}"),
                 params: Vec::new(),
-            },
+            }),
             response_sender,
         }
     }
@@ -1138,10 +1446,10 @@ mod tests {
             String::from("SQLite 1"),
             0,
             sqlite_profile(1, "/path/that/should/not/be/opened.sqlite"),
-            ExecutableQuery {
+            super::ApprovedQuery::for_test(ExecutableQuery {
                 sql: String::from("select 1"),
                 params: Vec::new(),
-            },
+            }),
             Duration::ZERO,
         );
         let event = receiver
@@ -1171,10 +1479,10 @@ mod tests {
             String::from("SQLite 7"),
             0,
             profile,
-            ExecutableQuery {
+            super::ApprovedQuery::for_test(ExecutableQuery {
                 sql: String::from("select 1"),
                 params: Vec::new(),
-            },
+            }),
         );
         let event = receiver
             .recv_timeout(Duration::from_secs(2))

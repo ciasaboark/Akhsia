@@ -1,8 +1,11 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
 mod batch;
+mod approval;
 mod connection_manager;
+mod connection_test;
 pub(crate) mod odbc;
+mod odbc_text;
 mod parameters;
 mod schedule;
 pub(crate) mod select_sources;
@@ -14,6 +17,8 @@ pub(crate) use batch::{
     QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
 };
 pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use connection_test::test_connection;
+pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
 };
@@ -139,6 +144,7 @@ mod tests {
                 ConnectionType::Sqlite => String::from("SQLite"),
             },
             fields,
+            allow_writes: false,
             supports_schemas: connection_type == ConnectionType::Odbc,
             schemas: Vec::new(),
             schemas_fetched: false,

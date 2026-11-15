@@ -110,6 +110,17 @@ template $AkhSqliteConnectionEditor: Box {
             }
         }
 
+        Box access_mode_row {
+            margin-top: 8;
+            margin-bottom: 8;
+            margin-start: 12;
+            margin-end: 12;
+
+            CheckButton allow_writes_check {
+                label: _("Allow writes");
+            }
+        }
+
         Box file_size_row {
             orientation: horizontal;
             spacing: 8;

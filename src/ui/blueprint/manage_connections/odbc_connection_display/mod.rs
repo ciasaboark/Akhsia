@@ -93,6 +93,11 @@ impl AkhOdbcConnectionDisplay {
             false,
         );
 
+        let access_mode_value = append_detail_value_row(
+            imp.summary_list.upcast_ref(), "Access Mode", profile.access_mode_label(), false,
+        );
+        crate::ui::manage_connections::set_access_mode_label(&access_mode_value, profile);
+
         for field in &profile.fields {
             append_detail_value_row(
                 imp.summary_list.upcast_ref(),
@@ -118,12 +123,20 @@ impl AkhOdbcConnectionDisplay {
 /// Clears all children from a container widget.
 fn clear_container(container: &gtk::Widget) {
     while let Some(child) = container.first_child() {
-        child.unparent();
+        // Use each container's removal API so its internal row/child bookkeeping is updated
+        // before a changed profile (including its access mode) is rendered again.
+        if let Some(list) = container.downcast_ref::<gtk::ListBox>() {
+            list.remove(&child);
+        } else if let Some(box_) = container.downcast_ref::<gtk::Box>() {
+            box_.remove(&child);
+        } else {
+            child.unparent();
+        }
     }
 }
 
 /// Appends one read-only label/value row to the ODBC summary list.
-fn append_detail_value_row(list: &gtk::ListBox, label_text: &str, value: &str, is_secret: bool) {
+fn append_detail_value_row(list: &gtk::ListBox, label_text: &str, value: &str, is_secret: bool) -> gtk::Label {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_margin_top(8);
     row.set_margin_bottom(8);
@@ -155,16 +168,36 @@ fn append_detail_value_row(list: &gtk::ListBox, label_text: &str, value: &str, i
     row.append(&label);
     row.append(&value_label);
     list.append(&row);
+    value_label
 }
 
 /// Returns whether an ODBC field should be masked in the read-only summary.
 fn field_is_secret(field: &ConnectionFieldValue) -> bool {
     let key = field.key.to_ascii_lowercase();
     field.mask_in_ui || key.contains("password") || key.contains("secret") || key.contains("token")
+        || crate::odbc_properties::property_keyword(field)
+            .is_some_and(crate::odbc_properties::sensitive_keyword)
 }
 
 #[cfg(test)]
 mod tests {
+    /// Access Mode belongs directly below Driver so users can see the requested capability
+    /// before inspecting provider-specific fields or schemas.
+    #[gtk::test]
+    fn access_mode_summary_follows_driver_and_refreshes() {
+        let mut profile = sample_odbc_profile();
+        let display = AkhOdbcConnectionDisplay::new(&profile);
+        let mut labels = Vec::new();
+        collect_label_texts(display.upcast_ref(), &mut labels);
+        let position = labels.iter().position(|text| text == "Driver").unwrap();
+        assert_eq!(&labels[position..position+4], ["Driver", &profile.driver_name, "Access Mode", "Read Only"]);
+        profile.allow_writes = true;
+        display.set_profile(&profile);
+        let mut labels = Vec::new();
+        collect_label_texts(display.upcast_ref(), &mut labels);
+        assert!(labels.iter().any(|text| text == "Allow writes"));
+    }
+
     use super::*;
     use crate::state::{
         ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
@@ -196,6 +229,7 @@ mod tests {
                     exclude_from_export: true,
                 },
             ],
+            allow_writes: false,
             supports_schemas: true,
             schemas: vec![
                 ConnectionSchema {

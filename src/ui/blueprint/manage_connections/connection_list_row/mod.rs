@@ -169,6 +169,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: true,
             schemas: vec![ConnectionSchema {
                 name: String::from("public"),
