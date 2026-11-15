@@ -13,7 +13,6 @@ use relm4::gtk::{self, TemplateChild, gdk, glib, prelude::*, subclass::prelude::
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 use crate::ui::blueprint::manage_connections::odbc_connection_editor::{
     AkhOdbcConnectionEditor,
-    editor_profile_from_controls as build_odbc_editor_profile_from_controls,
     installed_odbc_drivers, selected_driver_name as selected_odbc_driver_name,
     set_driver_selector_to_name as set_odbc_driver_selector_to_name,
 };
@@ -334,6 +333,16 @@ impl AkhCreateConnectionDialogContent {
             .map(|odbc_editor| odbc_editor.supports_schemas_check().is_active())
             .unwrap_or(false);
         update_schema_tab_visibility(&self.notebook(), &schema_editor, supports_schemas);
+        let editor = self.imp().odbc_editor.borrow().as_ref().unwrap().clone();
+        let page = editor.advanced_properties_page();
+        let notebook = self.notebook();
+        if self.odbc_editor().is_some() {
+            if notebook.page_num(&page).is_none() {
+                notebook.append_page(&page, Some(&gtk::Label::new(Some("Advanced Properties"))));
+            }
+        } else if let Some(index) = notebook.page_num(&page) {
+            notebook.remove_page(Some(index));
+        }
     }
 
     /// Connects the type selector to editor swapping and schema visibility updates.
@@ -362,10 +371,6 @@ impl AkhCreateConnectionDialogContent {
                     .as_ref()
                     .cloned()
                     .expect("The ODBC editor should be initialized.");
-                let driver_name = selected_odbc_driver_name(odbc_editor.driver_selector());
-                if is_sqlite_driver_type(&driver_name) {
-                    set_initial_odbc_driver(&odbc_editor);
-                }
                 this.swap_active_editor(ConnectionEditorVariant::Odbc(odbc_editor.clone()));
                 this.update_schema_tab_visibility_from_active_editor();
             });
@@ -450,20 +455,13 @@ fn build_schema_draft_profile(
                 connection_type: ConnectionType::Sqlite,
                 driver_name: String::from("SQLite"),
                 fields,
+                allow_writes: sqlite_editor.allow_writes_check().is_active(),
                 supports_schemas: false,
                 schemas: Vec::new(),
                 schemas_fetched: false,
             }
         }
-        ConnectionType::Odbc => build_odbc_editor_profile_from_controls(
-            profile_id,
-            odbc_editor.driver_selector(),
-            odbc_editor.name_entry(),
-            odbc_editor.description_entry(),
-            odbc_editor.supports_schemas_check(),
-            &odbc_editor.field_widgets(),
-            None,
-        ),
+        ConnectionType::Odbc => odbc_editor.profile_from_controls(profile_id, None),
     }
 }
 
@@ -478,7 +476,8 @@ fn update_schema_tab_visibility(
     let page_num = notebook.page_num(widget);
     if supports_schemas {
         if page_num.is_none() {
-            notebook.append_page(widget, Some(&gtk::Label::new(Some("Schema"))));
+            // Schema always precedes Advanced Properties when re-enabled.
+            notebook.insert_page(widget, Some(&gtk::Label::new(Some("Schema"))), Some(1));
         }
     } else if let Some(page_num) = page_num {
         notebook.remove_page(Some(page_num));
@@ -516,12 +515,12 @@ fn set_initial_connection_type(selector: &gtk::DropDown, initial_driver: Option<
     selector.set_selected(0);
 }
 
-/// Selects the first non-SQLite ODBC driver in the editor when one is available.
+/// Selects the first installed ODBC driver, including a real SQLite ODBC driver.
 fn set_initial_odbc_driver(editor: &AkhOdbcConnectionEditor) {
     let selector = editor.driver_selector();
     if let Some(driver_name) = installed_odbc_drivers()
         .into_iter()
-        .find(|driver_name| !is_sqlite_driver_type(driver_name))
+        .next()
     {
         set_odbc_driver_selector_to_name(selector, editor.driver_selector_model(), &driver_name);
     } else {
@@ -657,8 +656,8 @@ mod tests {
         let notebook = dialog.content().notebook();
         assert_eq!(
             notebook.n_pages(),
-            2,
-            "The Schema tab should become available once the ODBC editor is active."
+            3,
+            "ODBC should expose Schema followed by Advanced Properties."
         );
 
         let connection_page = notebook
@@ -681,6 +680,17 @@ mod tests {
             "Schema",
             "The second notebook tab should be labeled Schema."
         );
+        let advanced = odbc_editor.advanced_properties_page();
+        assert_eq!(notebook.page_num(&advanced), Some(2));
+        assert_eq!(notebook.tab_label_text(&advanced).as_deref(), Some("Advanced Properties"));
+        assert!(!advanced.is_ancestor(&connection_page), "Property controls must be outside Connection.");
+
+        // Hiding and restoring Schema must keep Advanced Properties last and
+        // retain its controls rather than rebuilding user-entered properties.
+        odbc_editor.supports_schemas_check().set_active(false);
+        assert_eq!(notebook.page_num(&advanced), Some(1));
+        odbc_editor.supports_schemas_check().set_active(true);
+        assert_eq!(notebook.page_num(&advanced), Some(2));
     }
 
     /// Switches the outer selector to the ODBC editor variant for testing.

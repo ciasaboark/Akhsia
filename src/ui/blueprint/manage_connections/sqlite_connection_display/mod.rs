@@ -38,6 +38,8 @@ mod imp {
         #[template_child]
         pub driver_value: TemplateChild<gtk::Label>,
         #[template_child]
+        pub access_mode_value: TemplateChild<gtk::Label>,
+        #[template_child]
         pub file_path_display: TemplateChild<gtk::Label>,
         #[template_child]
         pub file_size_value: TemplateChild<gtk::Label>,
@@ -106,6 +108,7 @@ impl AkhSqliteConnectionDisplay {
         imp.description_value
             .set_text(profile.description.as_deref().unwrap_or("No description"));
         imp.driver_value.set_text(&profile.driver_name);
+        crate::ui::manage_connections::set_access_mode_label(&imp.access_mode_value, profile);
 
         let database_path = database_file_path(profile).unwrap_or_default();
         update_file_path_display(imp.file_path_display.upcast_ref(), &database_path);
@@ -257,6 +260,25 @@ fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &
 
 #[cfg(test)]
 mod tests {
+    /// The summary must tell the user which mode the saved connection requests, and updating
+    /// a displayed profile must refresh that mode rather than leave an obsolete label.
+    #[gtk::test]
+    fn access_mode_summary_refreshes_with_profile() {
+        let mut profile = sample_sqlite_profile();
+        let display = AkhSqliteConnectionDisplay::new(&profile);
+        assert_eq!(display.imp().access_mode_value.text(), "Read Only");
+        profile.allow_writes = true;
+        display.set_profile(&profile);
+        assert_eq!(display.imp().access_mode_value.text(), "Allow writes");
+        assert!(display.imp().access_mode_value.has_css_class("error"));
+        // Reusing the details pane must clear the danger color after writes are disabled.
+        profile.allow_writes = false;
+        display.set_profile(&profile);
+        assert!(!display.imp().access_mode_value.has_css_class("error"));
+        let row = display.summary_list().row_at_index(4).unwrap();
+        assert!(display.imp().access_mode_value.is_ancestor(&row));
+    }
+
     use super::*;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
     use crate::ui::manage_connections::sqlite::human_readable_file_size;
@@ -282,6 +304,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,

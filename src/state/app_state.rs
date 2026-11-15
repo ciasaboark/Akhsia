@@ -158,11 +158,7 @@ impl AppState {
          * would make a report with no valid connection appear to have one, and
          * selecting that visible value would be ignored as a no-op.
          */
-        if let Some(active_report) = self.active_report() {
-            return active_report.active_connection_name();
-        }
-
-        self.selected_connection_name.as_deref()
+        self.active_report().and_then(OpenReportState::active_connection_name)
     }
 
     /// Returns whether the footer currently points at a saved connection profile.

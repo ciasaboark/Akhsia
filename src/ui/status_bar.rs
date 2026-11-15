@@ -54,6 +54,8 @@ impl SimpleComponent for StatusBarComponent {
             gtk::Label {
                 #[watch]
                 set_label: &footer_connection_display_name(&model.state),
+                #[watch]
+                set_visible: model.state.active_report().is_some(),
                 set_xalign: 0.0,
                 set_tooltip_text: footer_connection_tooltip(&model.state).as_deref(),
             },
@@ -312,6 +314,22 @@ fn should_show_disconnect_button(state: &AppState) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A remembered global selection must not leave connection text or controls in an empty workspace.
+    #[relm4::gtk::test]
+    fn no_reports_hides_footer_connection_information() {
+        use relm4::prelude::*;
+        use relm4::gtk::prelude::*;
+        let mut state = crate::state::AppState::default();
+        state.selected_connection_name = Some(String::from("Remembered connection"));
+        assert!(state.footer_connection_name().is_none());
+        assert!(!state.footer_connection_exists());
+        assert!(state.footer_connection_runtime_state().is_none());
+        assert!(!super::should_show_connect_button(&state));
+        assert!(!super::should_show_disconnect_button(&state));
+        let controller = super::StatusBarComponent::builder().launch(state);
+        assert!(!controller.widget().first_child().unwrap().is_visible(),
+            "The connection label must be hidden, including the No Connection placeholder.");
+    }
     use super::truncate_footer_connection_name;
 
     /// Confirms short names remain unchanged and do not need an ellipsis.

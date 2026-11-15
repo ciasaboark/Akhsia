@@ -25,6 +25,8 @@ mod imp {
         #[template_child]
         pub clone_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub test_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub edit_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub delete_button: TemplateChild<gtk::Button>,
@@ -131,6 +133,15 @@ impl AkhConnectionDetailsActionBar {
     /// Wires the template buttons to the stored callbacks and visible profile.
     fn configure_button_callbacks(&self) {
         let profile = self.imp().profile.clone();
+        {
+            let profile = profile.clone();
+            self.imp().test_button.connect_clicked(move |button| {
+                let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+                if let (Some(parent), Some(profile)) = (parent, profile.borrow().clone()) {
+                    crate::ui::connection_test::start(&parent, profile, button);
+                }
+            });
+        }
         let export_button = self.imp().export_button.clone();
         let clone_button = self.imp().clone_button.clone();
         let edit_button = self.imp().edit_button.clone();
@@ -199,6 +210,7 @@ mod tests {
             connection_type: crate::state::ConnectionType::Sqlite,
             driver_name: String::from("SQLite"),
             fields: Vec::new(),
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -236,6 +248,10 @@ mod tests {
             action_bar.export_button().has_css_class("flat"),
             "The export button should remain icon-only and flat."
         );
+        assert_eq!(action_bar.imp().test_button.label().as_deref(), Some("Test Connection"));
+        assert_eq!(action_bar.imp().test_button.next_sibling().unwrap(),
+            action_bar.edit_button().clone().upcast::<gtk::Widget>(),
+            "The connection test belongs in the bottom action row immediately before Edit.");
         assert!(
             action_bar.clone_button().has_css_class("flat"),
             "The clone button should remain icon-only and flat."

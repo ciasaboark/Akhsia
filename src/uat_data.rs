@@ -142,6 +142,7 @@ fn write_template_uat_data() {
             mask_in_ui: false,
             exclude_from_export: false,
         }],
+        allow_writes: false,
         supports_schemas: false,
         schemas: vec![ConnectionSchema {
             name: String::from("main"),

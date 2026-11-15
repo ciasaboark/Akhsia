@@ -82,6 +82,20 @@ template $AkhOdbcConnectionEditor: Box {
             };
         }
 
+        ListBoxRow access_mode_row {
+            child: Box {
+                margin-top: 8;
+                margin-bottom: 8;
+                margin-start: 12;
+                margin-end: 12;
+
+                CheckButton allow_writes_check {
+                    label: _("Allow writes");
+                    tooltip-text: _("When unchecked, read-only access is requested. Some ODBC drivers do not enforce it; Safe Mode still checks queries.");
+                }
+            };
+        }
+
         ListBoxRow schemas_row {
             child: Box {
                 orientation: vertical;

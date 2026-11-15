@@ -37,7 +37,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let connection = environment
         .connect_with_connection_string(&args.connection_string, ConnectionOptions::default())?;
 
-    match connection.execute(&args.sql, ())? {
+    match connection.execute(&args.sql, (), None)? {
         Some(cursor) => print_result_set(cursor)?,
         None => println!("Statement executed successfully without a result set."),
     }

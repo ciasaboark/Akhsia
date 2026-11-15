@@ -16,9 +16,12 @@ use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
 use adw::prelude::*;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
-use crate::ui::blueprint::manage_connections::edit_connection_dialog::AkhEditConnectionDialog;
-use crate::ui::blueprint::manage_connections::manage_connection_dialog::AkhManageConnectionDialog;
-pub(crate) use crate::ui::blueprint::manage_connections::odbc_connection_editor::editor_profile_from_controls as build_odbc_editor_profile_from_controls;
+use crate::ui::blueprint::manage_connections::edit_connection_dialog::{
+    AkhEditConnectionDialog, AkhEditConnectionDialogContent,
+};
+use crate::ui::blueprint::manage_connections::manage_connection_dialog::{
+    AkhManageConnectionDialog, AkhManageConnectionDialogContent,
+};
 pub(super) mod schemas;
 pub mod sqlite;
 
@@ -38,13 +41,26 @@ enum ConnectionEditorMode {
     Edit(ConnectionProfile),
 }
 
-/// Opens the master-detail connection management window.
+/// Finds the open manager in the application's live window registry. Closed
+/// windows leave that registry, so reopening never reuses a destroyed widget.
+fn existing_manage_connections_window() -> Option<gtk::Window> {
+    relm4::main_application().windows().into_iter().find(|window| {
+        window.child().is_some_and(|child| child.is::<AkhManageConnectionDialogContent>())
+    })
+}
+
+/// Presents the existing connection manager or creates its single working window.
 pub(crate) fn show_manage_connections_window(
-    parent: &gtk::ApplicationWindow,
     connection_profiles: Rc<RefCell<Vec<ConnectionProfile>>>,
     next_connection_id: Rc<Cell<u64>>,
     on_changed: impl Fn(Vec<ConnectionProfile>) + 'static,
 ) {
+    if let Some(window) = existing_manage_connections_window() {
+        // Keep its selection and signal handlers rather than rebuilding the UI
+        // or registering another set of edit/import/delete callbacks.
+        window.present();
+        return;
+    }
     let on_changed: Rc<dyn Fn(Vec<ConnectionProfile>)> = Rc::new(on_changed);
     install_manage_connections_css();
     let selected_connection_id = Rc::new(RefCell::new(
@@ -54,10 +70,8 @@ pub(crate) fn show_manage_connections_window(
             .map(|profile| profile.id),
     ));
 
-    let parent_window = parent.clone().upcast::<gtk::Window>();
     let initial_profiles = connection_profiles.borrow().clone();
     let dialog = AkhManageConnectionDialog::new(
-        &parent_window,
         &initial_profiles,
         next_connection_id.get(),
         *selected_connection_id.borrow(),
@@ -258,7 +272,7 @@ pub(crate) fn show_edit_connection_window(
 }
 
 /// Installs CSS used by the manage-connections list rows.
-fn install_manage_connections_css() {
+pub(super) fn install_manage_connections_css() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
@@ -299,6 +313,31 @@ fn install_manage_connections_css() {
     );
 }
 
+/// Snapshots unsaved edit controls for a test without applying or persisting them.
+fn current_connection_test_profile(
+    content: &AkhEditConnectionDialogContent,
+    original: &ConnectionProfile,
+) -> Result<ConnectionProfile, String> {
+    if let Some(editor) = content.sqlite_editor() {
+        let path = editor.file_path().ok_or_else(|| String::from("Database File is required."))?;
+        let mut profile = original.clone();
+        profile.fields = vec![ConnectionFieldValue {
+            key: String::from("database_file"), label: String::from("Database File"), value: path,
+            required: true, mask_in_ui: false, exclude_from_export: false,
+        }];
+        profile.allow_writes = editor.allow_writes_check().is_active();
+        return Ok(profile);
+    }
+    let editor = content.odbc_editor().ok_or_else(|| String::from("No editable connection was found."))?;
+    editor.validate_additional_properties()?;
+    for widget in editor.field_widgets().borrow().iter() {
+        if widget.template().required && widget.value().trim().is_empty() {
+            return Err(format!("{} is required.", widget.template().display_label()));
+        }
+    }
+    Ok(editor.profile_from_controls(original.id, Some(original)))
+}
+
 /// Opens the connection editor dialog for either creating or editing a profile.
 fn show_connection_editor_dialog(
     parent: &gtk::Window,
@@ -330,6 +369,27 @@ fn show_connection_editor_dialog(
         let selected_connection_id = selected_connection_id.clone();
         let refresh_ui = refresh_ui.clone();
         let profile_id = existing_profile.id;
+
+        dialog_content.test_button().connect_clicked({
+            let content = dialog_content.downgrade();
+            let original = existing_profile.clone();
+            let window = dialog_window.downgrade();
+            move |button| {
+                let Some(content) = content.upgrade() else { return; };
+                content.status_label().set_visible(false);
+                match current_connection_test_profile(&content, &original) {
+                    Ok(profile) => {
+                        if let Some(window) = window.upgrade() {
+                            crate::ui::connection_test::start(&window, profile, button);
+                        }
+                    }
+                    Err(error) => {
+                        content.status_label().set_label(&error);
+                        content.status_label().set_visible(true);
+                    }
+                }
+            }
+        });
 
         dialog_content.connect_cancel_clicked({
             let dialog_window = dialog_window.clone();
@@ -371,12 +431,6 @@ fn show_connection_editor_dialog(
                     }
                 };
 
-                let Some(schema_state) = dialog_content.schema_draft_profile() else {
-                    status_label.set_label("The schema editor is missing its draft profile.");
-                    status_label.set_visible(true);
-                    return;
-                };
-
                 if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
                     let name = sqlite_editor.name_entry().text().trim().to_string();
                     if name.is_empty() {
@@ -412,9 +466,11 @@ fn show_connection_editor_dialog(
                         connection_type: crate::state::ConnectionType::Sqlite,
                         driver_name: String::from("SQLite"),
                         fields,
+                        allow_writes: sqlite_editor.allow_writes_check().is_active(),
                         supports_schemas: false,
-                        schemas: schema_state.schemas.clone(),
-                        schemas_fetched: schema_state.schemas_fetched,
+                        // Native SQLite has no schema editor or schema draft to save.
+                        schemas: Vec::new(),
+                        schemas_fetched: false,
                     };
 
                     if let Some(connection) = connection_profiles
@@ -451,6 +507,11 @@ fn show_connection_editor_dialog(
                     return;
                 }
 
+                if let Err(error) = odbc_editor.validate_additional_properties() {
+                    status_label.set_label(&error);
+                    status_label.set_visible(true);
+                    return;
+                }
                 let field_widgets = odbc_editor.field_widgets();
                 for widget in field_widgets.borrow().iter() {
                     let template = widget.template().clone();
@@ -463,18 +524,14 @@ fn show_connection_editor_dialog(
                     }
                 }
 
-                let mut updated_profile = build_odbc_editor_profile_from_controls(
-                    profile_id,
-                    odbc_editor.driver_selector(),
-                    odbc_editor.name_entry(),
-                    odbc_editor.description_entry(),
-                    odbc_editor.supports_schemas_check(),
-                    &field_widgets,
-                    Some(&existing_profile),
-                );
+                let mut updated_profile = odbc_editor.profile_from_controls(profile_id, Some(&existing_profile));
                 updated_profile.id = profile_id;
-                updated_profile.schemas = schema_state.schemas.clone();
-                updated_profile.schemas_fetched = schema_state.schemas_fetched;
+                // ODBC profiles without schema support also have no schema editor.
+                // The profile builder already preserves their existing schema state.
+                if let Some(schema_state) = dialog_content.schema_draft_profile() {
+                    updated_profile.schemas = schema_state.schemas;
+                    updated_profile.schemas_fetched = schema_state.schemas_fetched;
+                }
 
                 if let Some(connection) = connection_profiles
                     .borrow_mut()
@@ -546,12 +603,6 @@ fn show_connection_editor_dialog(
                 }
             };
 
-            let Some(schema_state) = dialog_content.schema_draft_profile() else {
-                status_label.set_label("The schema editor is missing its draft profile.");
-                status_label.set_visible(true);
-                return;
-            };
-
             let selected_id = if let Some(sqlite_editor) = dialog_content.sqlite_editor() {
                 let name = sqlite_editor.name_entry().text().trim().to_string();
                 if name.is_empty() {
@@ -589,9 +640,11 @@ fn show_connection_editor_dialog(
                     connection_type: crate::state::ConnectionType::Sqlite,
                     driver_name: String::from("SQLite"),
                     fields,
+                    allow_writes: sqlite_editor.allow_writes_check().is_active(),
                     supports_schemas: false,
-                    schemas: schema_state.schemas.clone(),
-                    schemas_fetched: schema_state.schemas_fetched,
+                    // Do not copy the ODBC tab's schema draft into a native SQLite profile.
+                    schemas: Vec::new(),
+                    schemas_fetched: false,
                 });
                 new_id
             } else if let Some(odbc_editor) = dialog_content.odbc_editor() {
@@ -607,6 +660,11 @@ fn show_connection_editor_dialog(
                     return;
                 }
 
+                if let Err(error) = odbc_editor.validate_additional_properties() {
+                    status_label.set_label(&error);
+                    status_label.set_visible(true);
+                    return;
+                }
                 let field_widgets = odbc_editor.field_widgets();
                 for widget in field_widgets.borrow().iter() {
                     let template = widget.template().clone();
@@ -619,17 +677,11 @@ fn show_connection_editor_dialog(
                     }
                 }
 
-                let mut new_profile = build_odbc_editor_profile_from_controls(
-                    next_connection_id.get(),
-                    odbc_editor.driver_selector(),
-                    odbc_editor.name_entry(),
-                    odbc_editor.description_entry(),
-                    odbc_editor.supports_schemas_check(),
-                    &field_widgets,
-                    None,
-                );
-                new_profile.schemas = schema_state.schemas.clone();
-                new_profile.schemas_fetched = schema_state.schemas_fetched;
+                let mut new_profile = odbc_editor.profile_from_controls(next_connection_id.get(), None);
+                if let Some(schema_state) = dialog_content.schema_draft_profile() {
+                    new_profile.schemas = schema_state.schemas;
+                    new_profile.schemas_fetched = schema_state.schemas_fetched;
+                }
 
                 let new_id = next_connection_id.get();
                 next_connection_id.set(new_id + 1);
@@ -819,15 +871,34 @@ fn build_connection_detail_panel(
         false,
     );
     attach_detail_value_row(&form, 2, "Driver", &profile.driver_name, false);
-
-    for (index, field) in profile.fields.iter().enumerate() {
+    let mut row = 3;
+    let mut access_mode_shown = false;
+    if profile.connection_type == crate::state::ConnectionType::Odbc {
+        let value = attach_detail_value_row(&form, row, "Access Mode", profile.access_mode_label(), false);
+        set_access_mode_label(&value, &profile);
+        row += 1;
+        access_mode_shown = true;
+    }
+    for field in &profile.fields {
         attach_detail_value_row(
             &form,
-            (index + 3) as i32,
+            row,
             &field.label,
             &field.value,
             is_secret_connection_field(field),
         );
+        row += 1;
+        if !access_mode_shown && field.key == "database_file" {
+            let value = attach_detail_value_row(&form, row, "Access Mode", profile.access_mode_label(), false);
+            set_access_mode_label(&value, &profile);
+            row += 1;
+            access_mode_shown = true;
+        }
+    }
+    // Incomplete legacy definitions can lack a database-file field; still expose their mode.
+    if !access_mode_shown {
+        let value = attach_detail_value_row(&form, row, "Access Mode", profile.access_mode_label(), false);
+        set_access_mode_label(&value, &profile);
     }
 
     detail_panel.append(&form);
@@ -851,15 +922,27 @@ fn build_connection_detail_panel(
     let clone_button = build_icon_button("edit-copy-symbolic", "Clone connection");
     let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     footer_spacer.set_hexpand(true);
+    let test_button = gtk::Button::with_label("Test Connection");
     let edit_button = build_icon_button("document-edit-symbolic", "Edit connection");
     let delete_button = build_icon_button("user-trash-symbolic", "Delete connection");
     delete_button.add_css_class("destructive-action");
     footer.append(&export_button);
     footer.append(&clone_button);
     footer.append(&footer_spacer);
+    footer.append(&test_button);
     footer.append(&edit_button);
     footer.append(&delete_button);
     detail_panel.append(&footer);
+
+    {
+        let window = window.downgrade();
+        let profile = profile.clone();
+        test_button.connect_clicked(move |button| {
+            if let Some(window) = window.upgrade() {
+                crate::ui::connection_test::start(&window, profile.clone(), button);
+            }
+        });
+    }
 
     {
         let window = window.clone();
@@ -953,14 +1036,25 @@ fn build_connection_detail_panel(
     }
 }
 
-/// Attaches one read-only key/value row to the details grid.
+/// Updates access-mode text and highlights write permission using the theme's danger color.
+pub(crate) fn set_access_mode_label(label: &gtk::Label, profile: &ConnectionProfile) {
+    label.set_text(profile.access_mode_label());
+    // Remove stale styling when an existing details widget changes back to read-only.
+    if profile.allow_writes {
+        label.add_css_class("error");
+    } else {
+        label.remove_css_class("error");
+    }
+}
+
+/// Attaches one read-only key/value row and returns its value label for optional styling.
 fn attach_detail_value_row(
     grid: &gtk::Grid,
     row: i32,
     label_text: &str,
     value: &str,
     is_secret: bool,
-) {
+) -> gtk::Label {
     let label = gtk::Label::new(Some(label_text));
     label.set_xalign(0.0);
     label.add_css_class("dim-label");
@@ -981,11 +1075,14 @@ fn attach_detail_value_row(
 
     grid.attach(&label, 0, row, 1, 1);
     grid.attach(&value_label, 1, row, 1, 1);
+    value_label
 }
 
 /// Returns whether the field contains secret material that should never be echoed back.
 fn is_secret_connection_field(field: &ConnectionFieldValue) -> bool {
     field.mask_in_ui || should_mask_connection_field_in_ui(&field.key)
+        || crate::odbc_properties::property_keyword(field)
+            .is_some_and(crate::odbc_properties::sensitive_keyword)
 }
 
 /// Builds a compact icon-only footer button.
@@ -1315,6 +1412,56 @@ fn show_error_dialog(parent: &gtk::Window, title: &str, message: &str) {
 mod tests {
     use super::*;
     use crate::ui::confirmation_dialog::response_button;
+
+    /// Testing must snapshot unsaved access/file changes without applying them to the saved profile.
+    #[gtk::test]
+    fn connection_test_uses_unsaved_sqlite_controls() {
+        let original: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "Test", "driver_name": "SQLite", "connection_type": "sqlite", "allow_writes": false,
+            "fields": [{"key":"database_file", "label":"Database File", "value":"/tmp/original.sqlite",
+                "required":true,"mask_in_ui":false,"exclude_from_export":false}]
+        })).unwrap();
+        let parent = gtk::Window::new();
+        let dialog = AkhEditConnectionDialog::new(&parent, &original);
+        let editor = dialog.content().sqlite_editor().unwrap();
+        editor.set_file_path(Some(String::from("/tmp/unsaved.sqlite")));
+        editor.allow_writes_check().set_active(true);
+        let probe = current_connection_test_profile(dialog.content(), &original).unwrap();
+        assert_eq!(probe.fields[0].value, "/tmp/unsaved.sqlite");
+        assert!(probe.allow_writes);
+        assert_eq!(original.fields[0].value, "/tmp/original.sqlite");
+        assert!(!original.allow_writes, "Testing must not apply unsaved settings.");
+    }
+
+    /// Reopening should focus the same working window, but closing it permits a fresh one.
+    #[gtk::test]
+    fn manage_connections_reuses_open_window_and_recreates_after_close() {
+        let application = relm4::main_application();
+        application.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let profiles = Rc::new(RefCell::new(Vec::new()));
+        let next_id = Rc::new(Cell::new(1));
+        show_manage_connections_window(profiles.clone(), next_id.clone(), |_| {});
+        let first = existing_manage_connections_window().unwrap();
+
+        /*
+         * A second menu activation must preserve the same live widget and its
+         * callbacks. Keep a strong reference to the first window while closing
+         * it, proving the registry excludes closed windows even before they
+         * are freed and that reopening does not revive destroyed content.
+         */
+        show_manage_connections_window(profiles.clone(), next_id.clone(), |_| {});
+        assert_eq!(existing_manage_connections_window().unwrap(), first);
+        assert_eq!(application.windows().iter().filter(|window| {
+            window.child().is_some_and(|child| child.is::<AkhManageConnectionDialogContent>())
+        }).count(), 1);
+        assert!(first.transient_for().is_none(), "The singleton remains an independent window.");
+        first.close();
+        assert!(existing_manage_connections_window().is_none());
+        show_manage_connections_window(profiles, next_id, |_| {});
+        let reopened = existing_manage_connections_window().unwrap();
+        assert_ne!(reopened, first);
+        reopened.close();
+    }
 
     /// Connection deletion keeps both consequence paragraphs, with cancellation as the safe
     /// default and deletion styled as destructive. A dismissal must not invoke deletion.

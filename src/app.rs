@@ -14,6 +14,7 @@ use relm4::gtk::gio;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
+use sourceview5::prelude::*;
 
 use crate::app_settings::{ExportDialogSettings, PreferenceStore, PreferenceValue};
 use crate::appimage_desktop_integration::{
@@ -36,7 +37,7 @@ use crate::query_execution::{
     ConnectionManager, QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
     QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, ReportExecutionEvent, ReportExecutionUpdate,
-    build_executable_query, build_executable_query_for_query, initial_query_execution_order,
+    build_executable_query_for_query, initial_query_execution_order,
     refresh_query_execution_order,
 };
 use crate::report_storage::{
@@ -223,6 +224,19 @@ fn missing_connection_names_for_report(
     missing
 }
 
+/// Selects open sessions whose explicit access mode changed. Unopened profiles stay disconnected,
+/// while edited open sessions reconnect using the updated definition, even if also renamed.
+fn access_mode_reconnect_profiles(
+    previous: &[ConnectionProfile],
+    updated: &[ConnectionProfile],
+    runtime_states: &HashMap<String, ConnectionRuntimeState>,
+) -> Vec<ConnectionProfile> {
+    updated.iter().filter(|profile| previous.iter().any(|old| {
+        old.id == profile.id && old.allow_writes != profile.allow_writes
+            && runtime_states.get(&old.name).is_some_and(ConnectionRuntimeState::is_connected)
+    })).cloned().collect()
+}
+
 /// Returns enabled schema names for the supplied connection profile.
 fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
     if !profile.supports_schemas {
@@ -273,6 +287,10 @@ pub(crate) struct AppModel {
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
     inflight_query_indices: HashMap<(u64, u64), usize>,
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
+    /// Immutable approved payloads, removed when each query is dispatched or cancelled.
+    approved_execution_queries: HashMap<(u64, u64, usize), crate::query_execution::ApprovedQuery>,
+    /// Revokes requests even after they have moved out of the pending payload map.
+    query_cancellations: HashMap<u64, Vec<crate::query_execution::QueryCancellation>>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
     /// Reports whose user agreed to save widgets from a newer version in this version's format.
@@ -338,13 +356,11 @@ pub(crate) enum AppInput {
         path: PathBuf,
         report_definition: ReportDefinition,
     },
-    /// Continues opening a report after the user accepts unsafe SQL risks.
-    ContinueOpenReportAfterUnsafeReview {
-        path: PathBuf,
-        report_definition: ReportDefinition,
+    /// Continues one run only if its queries and execution inputs still match the review.
+    RunReportAfterUnsafeReview {
+        report_id: u64,
+        consent: ExecutionConsent,
     },
-    /// Continues refreshing an unsafe report after the user accepts the risk.
-    RefreshUnsafeReport { report_id: u64 },
     /// Starts the dirty-close flow for the whole application.
     RequestExitApplication,
     /// Continues closing one dirty report after the prompt choice is known.
@@ -472,6 +488,253 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    use relm4::gtk;
+
+    /// Shared, inactive and query-specific connections retain ownership until their last report closes.
+    #[test]
+    fn report_connection_ownership_counts_all_open_reports_and_query_targets() {
+        let shared = report_with_queries(vec![connected_report_query("Main", "SELECT 1", "Shared")]);
+        let mut reports = vec![
+            OpenReportState::new(1, shared.clone(), Some(String::from("Shared")), None, None, false, HashMap::new()),
+            OpenReportState::new(2, shared, Some(String::from("Shared")), None, None, false, HashMap::new()),
+        ];
+        assert_eq!(super::open_report_connection_names(&reports), std::collections::HashSet::from([String::from("Shared")]));
+        // Closing one tab must not release a database still used by another tab.
+        reports.remove(0);
+        assert!(super::open_report_connection_names(&reports).contains("Shared"));
+        reports.clear();
+        assert!(super::open_report_connection_names(&reports).is_empty());
+
+        let mixed = report_with_queries(vec![
+            connected_report_query("A", "SELECT 1", "Warehouse A"),
+            connected_report_query("B", "SELECT 2", "Warehouse B"),
+        ]);
+        reports.push(OpenReportState::new(3, mixed, Some(String::from("Warehouse A")), None, None, false, HashMap::new()));
+        let single = report_with_queries(vec![connected_report_query("Main", "SELECT 3", "Old target")]);
+        reports.push(OpenReportState::new(4, single, Some(String::from("Runtime override")), None, None, false, HashMap::new()));
+        assert_eq!(super::open_report_connection_names(&reports), std::collections::HashSet::from([
+            String::from("Warehouse A"), String::from("Warehouse B"), String::from("Runtime override"),
+        ]), "Keep inactive/mixed targets, but release a single query's superseded saved target.");
+    }
+
+    /// A timer must not dispatch an old approved request after cancel or replacement.
+    #[gtk::test]
+    fn superseded_run_revokes_requests_already_owned_by_a_dispatch_timer() {
+        use crate::query_execution::{ApprovedQuery, ExecutableQuery};
+        let old = ApprovedQuery::read_only(ExecutableQuery {
+            sql: String::from("SELECT 1"), params: Vec::new(),
+        }, "Generic SQL").unwrap();
+        let unrelated = ApprovedQuery::read_only(ExecutableQuery {
+            sql: String::from("SELECT 2"), params: Vec::new(),
+        }, "Generic SQL").unwrap();
+        let mut handles = HashMap::new();
+        handles.insert(1, vec![old.cancellation_handle()]);
+        handles.insert(2, vec![unrelated.cancellation_handle()]);
+        let timer_ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let dispatched = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let timer_ran = timer_ran.clone();
+            let dispatched = dispatched.clone();
+            gtk::glib::timeout_add_local_once(
+                std::time::Duration::from_millis(super::EXECUTION_START_DELAY_MS), move || {
+                    timer_ran.set(true);
+                    if !old.is_cancelled() { dispatched.set(true); }
+                },
+            );
+        }
+
+        /*
+         * The timer now owns the request, so removing pending payloads alone
+         * would not stop it. Revoke via the independently retained handles and
+         * install a replacement run before the actual GTK timer fires.
+         */
+        super::revoke_report_query_approvals(&mut handles, 1);
+        let replacement = ApprovedQuery::read_only(ExecutableQuery {
+            sql: String::from("SELECT 3"), params: Vec::new(),
+        }, "Generic SQL").unwrap();
+        handles.insert(1, vec![replacement.cancellation_handle()]);
+        let context = gtk::glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !timer_ran.get() && std::time::Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(timer_ran.get(), "The test must exercise the delayed callback, not simply leave it pending.");
+        assert!(!dispatched.get(), "A superseded approved request must not dispatch.");
+        assert!(!replacement.is_cancelled(), "A new run must have fresh cancellation state.");
+        assert!(!unrelated.is_cancelled(), "Cancelling one report must not cancel another.");
+    }
+
+    /// Consent must authorize only the exact prepared statement and parameter values, once.
+    #[test]
+    fn execution_consent_rejects_different_payloads_and_reuse() {
+        use crate::query_execution::{ApprovedQuery, ExecutableQuery, QueryParameter};
+        let definition = report_with_queries(vec![report_query("Write", "UPDATE entries SET value = ?")]);
+        let report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        let mut review = super::UnsafeExecutionReview::for_report(&report);
+        let query = ExecutableQuery {
+            sql: String::from("UPDATE entries SET value = ?"),
+            params: vec![QueryParameter::Number(String::from("2"))],
+        };
+        review.executable_queries = vec![query.clone()];
+        // Only the app module can construct this proof. Tests stand in for the
+        // acknowledgement handler so no database or interactive window is needed.
+        let mut consent = super::ExecutionConsent {
+            remaining_queries: review.executable_queries.clone(), review,
+        };
+
+        /*
+         * Rejected attempts must neither execute nor consume the valid entry.
+         * Compare ordered typed parameters as well as SQL: a changed value or
+         * binding type can change what a write does even when its SQL is identical.
+         */
+        let mut changed = query.clone();
+        changed.params = vec![QueryParameter::Number(String::from("3"))];
+        assert!(ApprovedQuery::after_review(changed, &mut consent).is_err());
+        let mut changed = query.clone();
+        changed.params = vec![QueryParameter::Text(String::from("2"))];
+        assert!(ApprovedQuery::after_review(changed, &mut consent).is_err());
+        let mut changed = query.clone();
+        changed.sql = String::from("DELETE FROM entries");
+        assert!(ApprovedQuery::after_review(changed, &mut consent).is_err());
+        assert!(ApprovedQuery::after_review(query.clone(), &mut consent).is_ok());
+        assert!(ApprovedQuery::after_review(query, &mut consent).is_err(),
+            "The same acknowledgement must not authorize another dispatch.");
+    }
+    /// Consent must not survive a connection edit, even if its visible name and
+    /// SQL are unchanged. The backend dialect also independently gates SQL.
+    #[test]
+    fn execution_review_tracks_connection_configuration() {
+        let definition = report_with_queries(vec![report_query("Main", "SELECT 1")]);
+        let mut report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        let mut profile = test_connection_profile("Audit");
+        report.active_connection_name = Some(profile.name.clone());
+        let first = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
+        profile.allow_writes = !profile.allow_writes;
+        let changed = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
+        assert_ne!(first, changed, "A changed access mode requires fresh consent.");
+        profile.connection_type = crate::state::ConnectionType::Odbc;
+        profile.driver_name = String::from("Unrecognized Audit Driver");
+        assert!(super::execution_context_review_reason(&report, &[profile]).is_some(),
+            "Unknown execution dialects must require acknowledgment.");
+    }
+
+    /// An edited report must be reviewed again, even when it originally contained only SELECT.
+    #[test]
+    fn unsafe_execution_review_is_required_for_each_run_and_each_change() {
+        let definition = report_with_queries(vec![report_query("Main", "SELECT 1")]);
+        let mut report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        assert!(!super::execution_needs_unsafe_review(&report, None));
+
+        /*
+         * This reproduces Apply Changes turning a previously safe report into a
+         * write. Review must depend on the current SQL, not on how it was opened.
+         * The same gate is called by creation, edits, refresh and prompt submission.
+         */
+        report.report.queries[0] = report_query("Main", "UPDATE entries SET value = 2");
+        assert!(super::execution_needs_unsafe_review(&report, None));
+        let review = super::UnsafeExecutionReview::for_report(&report);
+        assert!(!super::execution_needs_unsafe_review(&report, Some(&review)));
+        assert!(super::execution_needs_unsafe_review(&report, None),
+            "Approval passed to one execution must not authorize a later refresh.");
+
+        // A delayed confirmation must not authorize different SQL or different runtime inputs.
+        report.report.queries[0] = report_query("Main", "DELETE FROM entries");
+        assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
+        let review = super::UnsafeExecutionReview::for_report(&report);
+        report.active_connection_name = Some(String::from("Other database"));
+        assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
+        let review = super::UnsafeExecutionReview::for_report(&report);
+        report.prompt_values.insert(String::from("filter"), String::from("changed"));
+        assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
+
+        // Preserve the existing warning when Safe Mode is disabled, even for SELECT-only SQL.
+        report.report.queries[0] = report_query("Main", "SELECT 1");
+        report.report.safe_mode = false;
+        assert!(super::execution_needs_unsafe_review(&report, None));
+
+        // Legacy single-query reports have no stored query UUID. Their adapter
+        // must not generate a different approval identity on every comparison.
+        report.report.queries.clear();
+        let review = super::UnsafeExecutionReview::for_report(&report);
+        assert!(!super::execution_needs_unsafe_review(&report, Some(&review)));
+    }
+
+    /// The risk review must display highlighted SQL without letting users change the approved text.
+    #[gtk::test]
+    fn unsafe_review_uses_read_only_sql_highlighting_and_explicit_acknowledgement() {
+        /// Finds the GtkSourceView nested inside the dialog's scroller.
+        fn find_sql_view(widget: &gtk::Widget) -> Option<sourceview5::View> {
+            if let Some(view) = widget.downcast_ref::<sourceview5::View>() {
+                return Some(view.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if let Some(view) = find_sql_view(&widget) { return Some(view); }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        /// Finds the checkbox which gates the destructive query action.
+        fn find_acknowledgement(widget: &gtk::Widget) -> Option<gtk::CheckButton> {
+            if let Some(check) = widget.downcast_ref::<gtk::CheckButton>() {
+                return Some(check.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if let Some(check) = find_acknowledgement(&widget) { return Some(check); }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        use sourceview5::prelude::*;
+        let parent = gtk::ApplicationWindow::new(&relm4::main_application());
+        let sql = "UPDATE entries SET value = 2 WHERE id = 1";
+        let dialog = super::build_unsafe_report_dialog(
+            &parent, "Unsafe SQL", "Warning", "Review before running.", sql, "Run Anyway",
+        );
+        let view = find_sql_view(dialog.window.upcast_ref()).expect("Review should use GtkSourceView.");
+        let buffer = view.buffer().downcast::<sourceview5::Buffer>().unwrap();
+
+        /*
+         * Merely using a source widget does not activate highlighting. Check the
+         * language and syntax setting as well as the exact SQL being reviewed.
+         * Acknowledgement must start unchecked so Enter cannot run a write immediately.
+         */
+        assert_eq!(buffer.language().unwrap().id(), "sql");
+        assert!(buffer.is_highlight_syntax());
+        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false), sql);
+        assert!(!view.is_editable());
+        assert!(!dialog.accept_button.is_sensitive());
+        assert!(dialog.accept_button.has_css_class("destructive-action"));
+        let check = find_acknowledgement(dialog.window.upcast_ref()).unwrap();
+        check.set_active(true);
+        assert!(dialog.accept_button.is_sensitive());
+        check.set_active(false);
+        assert!(!dialog.accept_button.is_sensitive());
+        dialog.window.close();
+    }
+
+    /// Only already-open sessions should reconnect after an access-mode edit. Name changes
+    /// must not hide the old session, and unrelated or unopened profiles must stay untouched.
+    #[test]
+    fn access_mode_edits_reconnect_only_open_sessions() {
+        let original = test_connection_profile("Old name");
+        let mut updated = original.clone();
+        updated.allow_writes = true;
+        updated.name = String::from("New name");
+        let mut states = std::collections::HashMap::new();
+        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Connected);
+        let reconnect = super::access_mode_reconnect_profiles(&[original.clone()], &[updated.clone()], &states);
+        assert_eq!(reconnect.len(), 1);
+        assert_eq!(reconnect[0].name, "New name");
+        assert!(reconnect[0].allow_writes);
+        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Disconnected);
+        assert!(super::access_mode_reconnect_profiles(&[original.clone()], &[updated], &states).is_empty());
+        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Connected);
+        assert!(super::access_mode_reconnect_profiles(&[original.clone()], &[original], &states).is_empty());
+    }
+
     use super::{
         PostCloseAction, dirty_report_prompt_text, execution_connection_name,
         export_active_report_result, missing_connection_names_for_report,
@@ -555,6 +818,7 @@ mod tests {
             connection_type: ConnectionType::Sqlite,
             driver_name: String::from("SQLite"),
             fields: Vec::new(),
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -1493,6 +1757,8 @@ impl SimpleComponent for AppModel {
             inflight_results: HashMap::new(),
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
+            approved_execution_queries: HashMap::new(),
+            query_cancellations: HashMap::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),
@@ -1500,6 +1766,7 @@ impl SimpleComponent for AppModel {
             undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
+        model.connection_manager.retain_report_connections(&HashSet::new());
         model.sync_accelerators();
 
         /*
@@ -1671,14 +1938,8 @@ impl SimpleComponent for AppModel {
             } => {
                 self.finish_open_report(path, report_definition, &sender);
             }
-            AppInput::ContinueOpenReportAfterUnsafeReview {
-                path,
-                report_definition,
-            } => {
-                self.continue_open_report_after_safety_review(path, report_definition, &sender);
-            }
-            AppInput::RefreshUnsafeReport { report_id } => {
-                self.start_report_execution(report_id, &sender);
+            AppInput::RunReportAfterUnsafeReview { report_id, consent } => {
+                self.start_report_execution_after_review(report_id, Some(consent), &sender);
             }
             AppInput::RequestExitApplication => {
                 self.request_exit_application(&sender);
@@ -1694,6 +1955,10 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
+                let reconnect_profiles = access_mode_reconnect_profiles(
+                    &self.state.connection_profiles, &connection_profiles,
+                    &self.state.connection_runtime_states,
+                );
                 if let Err(error) = self
                     .preference_store
                     .set_connection_profiles(connection_profiles.clone())
@@ -1703,6 +1968,9 @@ impl SimpleComponent for AppModel {
                 self.apply_connection_profile_updates(connection_profiles);
                 self.connection_manager
                     .sync_profiles(&self.state.connection_profiles);
+                for profile in reconnect_profiles {
+                    self.connect_profile(profile, &sender);
+                }
                 self.sql_metadata_cache.borrow_mut().invalidate_all();
                 self.sync_shell_state();
                 self.sync_accelerators();
@@ -1860,6 +2128,8 @@ impl AppModel {
             });
 
             if connection_was_removed || connection_was_renamed {
+                revoke_report_query_approvals(&mut self.query_cancellations, report.id);
+                self.approved_execution_queries.retain(|(id, _, _), _| *id != report.id);
                 report.active_connection_name = None;
                 report.active_schema_name = None;
                 report.active_execution_token = None;
@@ -1893,6 +2163,18 @@ impl AppModel {
                 report.report.selected_schema = resolved_schema.clone();
             }
         }
+        self.sync_report_connection_usage();
+    }
+
+    /// Releases persistent database sessions as soon as their last owning report
+    /// closes or changes connection. Inactive reports and all query-level targets
+    /// still count; footer selection alone never owns a database session.
+    fn sync_report_connection_usage(&mut self) {
+        let names = open_report_connection_names(&self.state.loaded_reports);
+        let ids = self.state.connection_profiles.iter()
+            .filter(|profile| names.contains(&profile.name)).map(|profile| profile.id).collect();
+        self.connection_manager.retain_report_connections(&ids);
+        self.state.connection_runtime_states.retain(|name, _| names.contains(name));
     }
 
     /// Builds the metadata provider used by SQL editor completion dialogs.
@@ -2135,7 +2417,6 @@ impl AppModel {
             ShellCommand::ManageConnections => {
                 let input_sender = sender.input_sender().clone();
                 show_manage_connections_window(
-                    &self.shell_root_window(),
                     self.connection_profiles.clone(),
                     self.next_connection_id.clone(),
                     move |connection_profiles| {
@@ -2456,6 +2737,17 @@ impl AppModel {
             return;
         };
 
+        self.connect_profile(connection_profile, sender);
+    }
+
+    /// Opens or recreates a selected profile session and reports the result through the usual
+    /// connection-status flow. Access-mode edits use this to replace an already-open session.
+    fn connect_profile(&mut self, connection_profile: ConnectionProfile, sender: &ComponentSender<Self>) {
+        self.sync_report_connection_usage();
+        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_profile.name) {
+            return;
+        }
+        let connection_name = connection_profile.name.clone();
         self.state
             .connection_runtime_states
             .insert(connection_name.clone(), ConnectionRuntimeState::Connecting);
@@ -2491,6 +2783,13 @@ impl AppModel {
         connection_name: String,
         result: Result<(), String>,
     ) {
+        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_name) {
+            // A connect response can arrive after its last report has closed.
+            self.sync_report_connection_usage();
+            self.sync_shell_state();
+            self.sync_accelerators();
+            return;
+        }
         let runtime_state = match result {
             Ok(()) => ConnectionRuntimeState::Connected,
             Err(message) => ConnectionRuntimeState::Failed { message },
@@ -2665,6 +2964,7 @@ impl AppModel {
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
         self.state.selected_report_elements.clear();
+        self.sync_report_connection_usage();
         self.sync_shell_state();
         self.sync_accelerators();
         self.start_report_execution(report_id, sender);
@@ -2702,28 +3002,8 @@ impl AppModel {
         );
     }
 
-    /// Starts refresh immediately or asks for confirmation when the report is unsafe.
+    /// Requests a refresh through the same safety gate used by all report runs.
     fn request_report_refresh(&mut self, report_id: u64, sender: &ComponentSender<Self>) {
-        let Some(report) = self
-            .state
-            .loaded_reports
-            .iter()
-            .find(|report| report.id == report_id)
-        else {
-            return;
-        };
-
-        if let Some(reason) = Self::unsafe_report_reason(&report.report) {
-            show_unsafe_report_refresh_dialog(
-                &self.shell_root_window(),
-                report_id,
-                &report.report,
-                reason,
-                sender.input_sender().clone(),
-            );
-            return;
-        }
-
         self.start_report_execution(report_id, sender);
     }
 
@@ -2932,6 +3212,8 @@ impl AppModel {
 
     /// Cancels one in-flight execution logically so later worker updates are ignored.
     fn cancel_report_execution(&mut self, report_id: u64) {
+        revoke_report_query_approvals(&mut self.query_cancellations, report_id);
+        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
         let Some(report_index) = self
             .state
             .loaded_reports
@@ -2994,18 +3276,7 @@ impl AppModel {
 
         match import_report(&path) {
             Ok(report_definition) => {
-                if let Some(reason) = Self::unsafe_report_reason(&report_definition) {
-                    show_unsafe_report_open_dialog(
-                        &self.shell_root_window(),
-                        path,
-                        report_definition,
-                        reason,
-                        sender.input_sender().clone(),
-                    );
-                    return;
-                }
-
-                self.continue_open_report_after_safety_review(path, report_definition, sender);
+                self.check_connections_and_open_report(path, report_definition, sender);
             }
             Err(error) => {
                 show_error_dialog(&self.shell_root_window(), "Open Report", &error);
@@ -3030,8 +3301,8 @@ impl AppModel {
         true
     }
 
-    /// Continues opening after any unsafe-report warning has been resolved.
-    fn continue_open_report_after_safety_review(
+    /// Checks missing connections before loading a report; execution performs the SQL review.
+    fn check_connections_and_open_report(
         &mut self,
         path: PathBuf,
         report_definition: ReportDefinition,
@@ -3089,6 +3360,7 @@ impl AppModel {
         self.state.loaded_reports.push(report);
         self.state.active_report_id = Some(report_id);
         self.state.selected_report_elements.clear();
+        self.sync_report_connection_usage();
         self.sync_shell_state();
 
         if should_run_initial_query {
@@ -3417,11 +3689,14 @@ impl AppModel {
 
     /// Removes one open report from memory and retargets the active window selection.
     fn close_report(&mut self, report_id: u64) {
+        revoke_report_query_approvals(&mut self.query_cancellations, report_id);
+        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
         self.state
             .loaded_reports
             .retain(|report| report.id != report_id);
         self.state.active_report_id = self.state.loaded_reports.first().map(|report| report.id);
         self.state.selected_report_elements.clear();
+        self.sync_report_connection_usage();
         self.sync_shell_state();
         self.sync_accelerators();
     }
@@ -3554,6 +3829,25 @@ impl AppModel {
     /// Starts a background query execution for the supplied report id when a
     /// known saved connection is available.
     fn start_report_execution(&mut self, report_id: u64, sender: &ComponentSender<Self>) {
+        self.sync_report_connection_usage();
+        // A superseded batch must not enqueue edited SQL while the new run is
+        // waiting for consent. Already-dispatched work keeps its original SQL;
+        // invalidating its token prevents its callbacks from scheduling more.
+        if self.state.loaded_reports.iter().any(|report| {
+            report.id == report_id && report.active_execution_token.is_some()
+        }) {
+            self.cancel_report_execution(report_id);
+        }
+        self.start_report_execution_after_review(report_id, None, sender);
+    }
+
+    /// Validates execution inputs and consumes an optional approval for this run only.
+    fn start_report_execution_after_review(
+        &mut self,
+        report_id: u64,
+        mut consent: Option<ExecutionConsent>,
+        sender: &ComponentSender<Self>,
+    ) {
         let Some(report_index) = self
             .state
             .loaded_reports
@@ -3588,6 +3882,21 @@ impl AppModel {
             return;
         }
 
+        // Review after collecting prompt values so their submission cannot bypass
+        // consent or force the user to approve the same run twice. No token or
+        // database work is created until this exact execution has been approved.
+        let report = &self.state.loaded_reports[report_index];
+        let review = UnsafeExecutionReview::for_execution(report, &self.state.connection_profiles);
+        let reason = execution_context_review_reason(report, &self.state.connection_profiles);
+        if reason.is_some() && consent.as_ref().map(|consent| &consent.review) != Some(&review) {
+            show_unsafe_report_execution_dialog(
+                &self.shell_root_window(), report,
+                reason.expect("Unsafe execution needs a reason"), review,
+                sender.input_sender().clone(),
+            );
+            return;
+        }
+
         let execution_token = self.next_execution_token;
         self.next_execution_token += 1;
         let selected_schema = self.state.loaded_reports[report_index]
@@ -3596,6 +3905,39 @@ impl AppModel {
         self.state.loaded_reports[report_index]
             .report
             .selected_schema = selected_schema;
+
+        // Seal the exact prepared SQL and parameters now. Dispatch never rebuilds
+        // SQL from mutable report state after a review has been accepted.
+        let report = &self.state.loaded_reports[report_index];
+        let queries = report_queries_for_review(&report.report);
+        let payloads = prepared_queries_for_review(report);
+        let mut approved = Vec::with_capacity(payloads.len());
+        for (definition, payload) in queries.iter().zip(payloads) {
+            let result = if let Some(consent) = consent.as_mut() {
+                crate::query_execution::ApprovedQuery::after_review(payload, consent)
+            } else {
+                crate::query_execution::ApprovedQuery::read_only(payload, &definition.sql_variant)
+            };
+            match result {
+                Ok(query) => approved.push(query),
+                Err(message) => {
+                    // Fail closed if inputs diverge from the review; no request
+                    // from this run has reached a worker at this point.
+                    let query_name = definition.name.clone();
+                    self.fail_report_execution_before_enqueue(
+                        report_index, execution_token, query_name, message,
+                    );
+                    self.sync_shell_state();
+                    return;
+                }
+            }
+        }
+        revoke_report_query_approvals(&mut self.query_cancellations, report_id);
+        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
+        for (index, query) in approved.into_iter().enumerate() {
+            self.query_cancellations.entry(report_id).or_default().push(query.cancellation_handle());
+            self.approved_execution_queries.insert((report_id, execution_token, index), query);
+        }
 
         let query_count = self.state.loaded_reports[report_index]
             .query_states
@@ -3730,20 +4072,13 @@ impl AppModel {
         };
 
         let host = crate::query_execution::connection_target_label(&connection_profile);
-        let query = {
-            let report = &self.state.loaded_reports[report_index];
-            report
-                .report
-                .queries
-                .get(query_index)
-                .map(|report_query| {
-                    build_executable_query_for_query(
-                        &report.report,
-                        report_query,
-                        &report.prompt_values,
-                    )
-                })
-                .unwrap_or_else(|| build_executable_query(&report.report, &report.prompt_values))
+        let Some(query) = self.approved_execution_queries.remove(&(report_id, execution_token, query_index)) else {
+            self.fail_report_execution_before_enqueue(
+                report_index, execution_token, query_name,
+                String::from("This query has no approval for the current execution."),
+            );
+            self.sync_shell_state();
+            return false;
         };
 
         let running_state = ExecutionState::Running {
@@ -3772,6 +4107,7 @@ impl AppModel {
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(EXECUTION_START_DELAY_MS),
             move || {
+                if query.is_cancelled() { return; }
                 let receiver = connection_manager.enqueue_report_execution(
                     report_id,
                     execution_token,
@@ -3816,6 +4152,10 @@ impl AppModel {
         message: String,
     ) {
         let report_id = self.state.loaded_reports[report_index].id;
+        revoke_report_query_approvals(&mut self.query_cancellations, report_id);
+        self.approved_execution_queries.retain(|(id, token, _), _| {
+            *id != report_id || *token != execution_token
+        });
         clear_pending_execution_batches(
             &mut self.pending_execution_batches,
             &mut self.pending_execution_connection_order,
@@ -4198,6 +4538,12 @@ impl AppModel {
             }
         }
 
+        if report.active_execution_token.is_none() {
+            revoke_report_query_approvals(&mut self.query_cancellations, event.report_id);
+            self.approved_execution_queries.retain(|(id, token, _), _| {
+                *id != event.report_id || *token != event.execution_token
+            });
+        }
         if enqueue_next_query {
             self.enqueue_next_report_query_execution(
                 event.report_id,
@@ -4246,6 +4592,16 @@ fn execution_connection_name(report: &OpenReportState, query_index: usize) -> Op
         .clone()
         .or(query_connection_name)
         .or_else(|| report.report.connection_name.clone())
+}
+
+/// Finds all effective query targets still owned by open reports, including
+/// inactive reports and mixed-connection reports, with runtime overrides applied.
+fn open_report_connection_names(reports: &[OpenReportState]) -> HashSet<String> {
+    reports.iter().flat_map(|report| {
+        (0..report.report.queries.len().max(1))
+            .filter_map(move |index| execution_connection_name(report, index))
+            .filter(|name| !name.trim().is_empty())
+    }).collect()
 }
 
 /// Returns the connection label used to group one query into a batch queue.
@@ -5042,24 +5398,44 @@ fn show_missing_connection_warning_dialog(
     .present();
 }
 
-/// Shows the warning displayed before loading an unsafe report file.
-fn show_unsafe_report_open_dialog(
+/// Shows the SQL review required immediately before an unsafe execution.
+fn show_unsafe_report_execution_dialog(
     parent: &gtk::ApplicationWindow,
-    path: PathBuf,
-    report_definition: ReportDefinition,
+    report: &OpenReportState,
     reason: UnsafeReportReason,
+    review: UnsafeExecutionReview,
     input_sender: relm4::Sender<AppInput>,
 ) {
+    // Show the same resolved SQL that the sealed requests will execute, rather
+    // than the saved text before schema substitution or prompt preparation.
+    let mut displayed_definition = report.report.clone();
+    displayed_definition.queries = report_queries_for_review(&report.report);
+    for (definition, payload) in displayed_definition.queries.iter_mut().zip(&review.executable_queries) {
+        definition.query_text = payload.sql.clone();
+    }
     let dialog = build_unsafe_report_dialog(
         parent,
-        "Unsafe Report",
-        "Warning. This report contains unsafe SQL",
-        &unsafe_open_message(&reason),
-        &report_sql_text_for_review(&report_definition),
-        "Open Anyway",
+        "Unsafe SQL",
+        "Warning. Running this report may modify data",
+        &unsafe_execution_message(&reason),
+        &report_sql_text_for_review(&displayed_definition),
+        "Run Anyway",
     );
 
-    let open_anyway_button = dialog.accept_button.clone();
+    let report_id = report.id;
+    let accepted = Rc::new(Cell::new(false));
+    {
+        let accepted = accepted.clone();
+        let input_sender = input_sender.clone();
+        dialog.window.connect_close_request(move |_| {
+            if !accepted.get() {
+                // Reuse the existing no-data state when a user backs out before a run.
+                input_sender.emit(AppInput::PromptDismissed { report_id });
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    let run_button = dialog.accept_button.clone();
     {
         let window = dialog.window.clone();
         dialog.cancel_button.connect_clicked(move |_| {
@@ -5069,52 +5445,158 @@ fn show_unsafe_report_open_dialog(
 
     {
         let window = dialog.window.clone();
-        open_anyway_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::ContinueOpenReportAfterUnsafeReview {
-                path: path.clone(),
-                report_definition: report_definition.clone(),
-            });
+        run_button.connect_clicked(move |_| {
+            // Consume acceptance before closing so one review cannot enqueue two runs.
+            if accepted.replace(true) { return; }
             window.close();
+            input_sender.emit(AppInput::RunReportAfterUnsafeReview {
+                report_id, consent: ExecutionConsent {
+                    remaining_queries: review.executable_queries.clone(),
+                    review: review.clone(),
+                },
+            });
         });
     }
 
     dialog.window.present();
 }
 
-/// Shows the warning displayed before refreshing an unsafe loaded report.
-fn show_unsafe_report_refresh_dialog(
-    parent: &gtk::ApplicationWindow,
+/// Captures the SQL and execution inputs approved for one run. Comparing the
+/// complete inputs prevents a delayed response from approving changed queries.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UnsafeExecutionReview {
+    /// Ordered target fingerprints prevent delayed consent from authorizing a
+    /// different server, driver, access mode, or advanced-property configuration.
+    execution_targets: Vec<Option<String>>,
+    queries: Vec<ReportQuery>,
+    executable_queries: Vec<crate::query_execution::ExecutableQuery>,
+    safe_mode: bool,
+    connection_name: Option<String>,
+    saved_connection_name: Option<String>,
+    schema_name: Option<String>,
+    prompt_values: HashMap<String, String>,
+}
+
+impl UnsafeExecutionReview {
+    /// Snapshots the loaded report's current execution inputs, excluding display-only state.
+    fn for_report(report: &OpenReportState) -> Self {
+        let mut queries = report_queries_for_review(&report.report);
+        if report.report.queries.is_empty() {
+            // The legacy adapter creates a fresh UUID on every call. It is not
+            // part of the SQL being approved and must not invalidate consent.
+            queries[0].query_uuid = uuid::Uuid::nil();
+        }
+        Self {
+            execution_targets: Vec::new(),
+            queries,
+            executable_queries: prepared_queries_for_review(report),
+            safe_mode: report.report.safe_mode,
+            connection_name: report.active_connection_name.clone(),
+            saved_connection_name: report.report.connection_name.clone(),
+            schema_name: report.active_schema_name.clone(),
+            prompt_values: report.prompt_values.clone(),
+        }
+    }
+
+    /// Includes every resolved query target without storing credentials in the review.
+    fn for_execution(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Self {
+        let mut review = Self::for_report(report);
+        review.execution_targets = review.queries.iter().enumerate().map(|(index, _)| {
+            let name = execution_connection_name(report, index)?;
+            let profile = profiles.iter().find(|profile| profile.name == name)?;
+            let serialized = serde_json::to_vec(profile).expect("Connection profiles serialize");
+            Some(blake3::hash(&serialized).to_hex().to_string())
+        }).collect();
+        review
+    }
+}
+
+/// Determines review requirements using the actual target of each query as well
+/// as its saved SQL dialect. Unknown ODBC dialects cannot establish automatic
+/// safety; changing the editor's dialect must not weaken a backend's checks.
+fn execution_context_review_reason(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Option<UnsafeReportReason> {
+    if let Some(reason) = unsafe_execution_reason(report) { return Some(reason); }
+    let mut reasons = Vec::new();
+    for (index, payload) in prepared_queries_for_review(report).iter().enumerate() {
+        let profile = execution_connection_name(report, index)
+            .and_then(|name| profiles.iter().find(|profile| profile.name == name));
+        let Some(profile) = profile else { continue; };
+        let driver = profile.driver_name.to_ascii_lowercase();
+        let dialect = if profile.connection_type == ConnectionType::Sqlite || driver.contains("sqlite") { "SQLite" }
+            else if driver.contains("postgres") || driver.contains("psql") { "PostgreSQL" }
+            else if driver.contains("mysql") || driver.contains("mariadb") { "MySQL" }
+            else if driver.contains("snowflake") { "Snowflake" }
+            else {
+                reasons.push(String::from("The connection's SQL dialect could not be established"));
+                continue;
+            };
+        reasons.extend(crate::ui::sql_execution_review_reasons(dialect, &payload.sql));
+    }
+    reasons.sort(); reasons.dedup();
+    (!reasons.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected { unsafe_statements: reasons })
+}
+
+/// Revokes every request from one run, including requests owned by timers or workers.
+fn revoke_report_query_approvals(
+    cancellations: &mut HashMap<u64, Vec<crate::query_execution::QueryCancellation>>,
     report_id: u64,
-    report_definition: &ReportDefinition,
-    reason: UnsafeReportReason,
-    input_sender: relm4::Sender<AppInput>,
 ) {
-    let dialog = build_unsafe_report_dialog(
-        parent,
-        "Unsafe Report Refresh",
-        "Warning. Refreshing this report may modify data",
-        &unsafe_refresh_message(&reason),
-        &report_sql_text_for_review(report_definition),
-        "Refresh",
-    );
-
-    let refresh_button = dialog.accept_button.clone();
-    {
-        let window = dialog.window.clone();
-        dialog.cancel_button.connect_clicked(move |_| {
-            window.close();
-        });
+    if let Some(handles) = cancellations.remove(&report_id) {
+        for handle in handles { handle.cancel(); }
     }
+}
 
-    {
-        let window = dialog.window.clone();
-        refresh_button.connect_clicked(move |_| {
-            input_sender.emit(AppInput::RefreshUnsafeReport { report_id });
-            window.close();
-        });
+/// Proof of acknowledgement, minted only by the warning's acceptance handler.
+/// Private state prevents other modules from inventing consent; each prepared
+/// payload can be consumed once, including its ordered bind parameter values.
+#[derive(Debug)]
+pub(crate) struct ExecutionConsent {
+    review: UnsafeExecutionReview,
+    remaining_queries: Vec<crate::query_execution::ExecutableQuery>,
+}
+
+impl ExecutionConsent {
+    /// Removes exactly one reviewed payload. Failed matches do not consume consent.
+    pub(crate) fn take_query_approval(&mut self, query: &crate::query_execution::ExecutableQuery) -> bool {
+        let Some(index) = self.remaining_queries.iter().position(|approved| approved == query) else {
+            return false;
+        };
+        self.remaining_queries.remove(index);
+        true
     }
+}
 
-    dialog.window.present();
+/// Prepares immutable SQL and parameters using the schema that execution will use.
+fn prepared_queries_for_review(report: &OpenReportState) -> Vec<crate::query_execution::ExecutableQuery> {
+    let mut definition = report.report.clone();
+    definition.selected_schema = report.active_schema_name.clone();
+    report_queries_for_review(&definition).iter().map(|query| {
+        build_executable_query_for_query(&definition, query, &report.prompt_values)
+    }).collect()
+}
+
+/// Checks both saved SQL and final SQL, including resolved schema substitutions.
+fn unsafe_execution_reason(report: &OpenReportState) -> Option<UnsafeReportReason> {
+    if let Some(reason) = AppModel::unsafe_report_reason(&report.report) {
+        return Some(reason);
+    }
+    let queries = report_queries_for_review(&report.report);
+    let mut statements = Vec::new();
+    for (definition, query) in queries.iter().zip(prepared_queries_for_review(report)) {
+        for name in crate::ui::sql_execution_review_reasons(&definition.sql_variant, &query.sql) {
+            if !statements.contains(&name) { statements.push(name); }
+        }
+    }
+    (!statements.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected { unsafe_statements: statements })
+}
+
+/// Requires fresh consent for unsafe runs unless this call carries matching approval.
+fn execution_needs_unsafe_review(
+    report: &OpenReportState,
+    review: Option<&UnsafeExecutionReview>,
+) -> bool {
+    unsafe_execution_reason(report).is_some()
+        && review != Some(&UnsafeExecutionReview::for_report(report))
 }
 
 /// Stores the widgets that callers need to wire after building a risk dialog.
@@ -5159,9 +5641,22 @@ fn build_unsafe_report_dialog(
     message_label.set_wrap(true);
     message_label.set_xalign(0.0);
 
-    let sql_buffer = gtk::TextBuffer::new(None);
+    let sql_buffer = sourceview5::Buffer::new(None);
+    let language_manager = sourceview5::LanguageManager::new();
+    sql_buffer.set_language(language_manager.language("sql").as_ref());
+    sql_buffer.set_highlight_syntax(true);
+    crate::ui::apply_editor_style_scheme(&sql_buffer);
+    {
+        let weak = sql_buffer.downgrade();
+        relm4::adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(buffer) = weak.upgrade() {
+                crate::ui::apply_editor_style_scheme(&buffer);
+            }
+        });
+    }
     sql_buffer.set_text(sql_text);
-    let sql_view = gtk::TextView::with_buffer(&sql_buffer);
+    let sql_view = sourceview5::View::with_buffer(&sql_buffer);
+    sql_view.set_show_line_numbers(true);
     sql_view.set_editable(false);
     sql_view.set_cursor_visible(false);
     sql_view.set_monospace(true);
@@ -5182,6 +5677,7 @@ fn build_unsafe_report_dialog(
     ));
     let cancel_button = gtk::Button::with_label(&trc("unsafe_report.warning.cancel", "Cancel"));
     let accept_button = gtk::Button::with_label(accept_label);
+    accept_button.add_css_class("destructive-action");
     accept_button.set_sensitive(false);
 
     {
@@ -5206,26 +5702,8 @@ fn build_unsafe_report_dialog(
     }
 }
 
-/// Returns the message used when opening an unsafe report file.
-fn unsafe_open_message(reason: &UnsafeReportReason) -> String {
-    match reason {
-        UnsafeReportReason::SafeModeDisabled { unsafe_statements } => {
-            let statement_text = unsafe_statement_text_or_examples(unsafe_statements);
-            format!(
-                "This report was created with safe mode disabled. The report may contain unsafe SQL statements ({statement_text}). Opening this report may alter or remove data in the database. Are you sure you want to open the report?"
-            )
-        }
-        UnsafeReportReason::UnsafeSqlDetected { unsafe_statements } => {
-            let statement_text = unsafe_statement_text_or_examples(unsafe_statements);
-            format!(
-                "This report contains unsafe SQL statements ({statement_text}). Opening this report may alter or remove data in the database. Are you sure you want to open the report?"
-            )
-        }
-    }
-}
-
-/// Returns the message used when refreshing an unsafe loaded report.
-fn unsafe_refresh_message(reason: &UnsafeReportReason) -> String {
+/// Explains the risks consistently for every execution entry point.
+fn unsafe_execution_message(reason: &UnsafeReportReason) -> String {
     let prefix = match reason {
         UnsafeReportReason::SafeModeDisabled { .. } => {
             "This report was created with safe mode disabled."
@@ -5241,7 +5719,7 @@ fn unsafe_refresh_message(reason: &UnsafeReportReason) -> String {
     };
 
     format!(
-        "{prefix} The query may contain unsafe SQL statements ({statement_text}). Refreshing this report may remove data from the database or create duplicate data. Are you sure you want to refresh the report?"
+        "{prefix} The query may contain unsafe SQL statements ({statement_text}). Running this report may alter or remove data from the database or create duplicate data. Are you sure you want to run the report?"
     )
 }
 

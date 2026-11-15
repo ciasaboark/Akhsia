@@ -42,6 +42,8 @@ mod imp {
         pub cancel_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub save_button: TemplateChild<gtk::Button>,
+        /// Header action for testing the unsaved form values.
+        pub test_button: gtk::Button,
         /// Notebook shown in the dialog.
         pub notebook: RefCell<Option<gtk::Notebook>>,
         /// Currently active editor widget.
@@ -100,6 +102,7 @@ impl AkhEditConnectionDialogContent {
     pub(crate) fn new(parent: &gtk::Window, existing_profile: &ConnectionProfile) -> Self {
         let obj: AkhEditConnectionDialogContent = glib::Object::new();
         let imp = obj.imp();
+        imp.test_button.set_label("Test Connection");
 
         let notebook = gtk::Notebook::new();
         notebook.set_hexpand(true);
@@ -162,6 +165,10 @@ impl AkhEditConnectionDialogContent {
         } else {
             (None, None, None)
         };
+        if let ConnectionEditorVariant::Odbc(editor) = &connection_editor {
+            let page = editor.advanced_properties_page();
+            notebook.append_page(&page, Some(&gtk::Label::new(Some("Advanced Properties"))));
+        }
         imp.notebook_host.append(&notebook);
 
         imp.notebook.replace(Some(notebook));
@@ -188,6 +195,9 @@ impl AkhEditConnectionDialogContent {
     pub(crate) fn save_button(&self) -> &gtk::Button {
         &self.imp().save_button
     }
+
+    /// Returns the header test action so the caller can validate current form values.
+    pub(crate) fn test_button(&self) -> &gtk::Button { &self.imp().test_button }
 
     /// Returns the cancel button for testing and wiring.
     pub(crate) fn cancel_button(&self) -> &gtk::Button {
@@ -267,6 +277,8 @@ impl AkhEditConnectionDialog {
         let content = AkhEditConnectionDialogContent::new(&window, existing_profile);
         window.set_child(Some(&content));
         crate::ui::dialog_header::move_buttons_to_header(&window, content.cancel_button(), content.save_button());
+        // pack_end places subsequent actions inward, immediately left of Save.
+        window.titlebar().unwrap().downcast::<gtk::HeaderBar>().unwrap().pack_end(content.test_button());
         install_escape_to_close(&window);
         Self { window, content }
     }
@@ -306,6 +318,27 @@ fn install_escape_to_close(window: &gtk::Window) {
 
 #[cfg(test)]
 mod tests {
+    /// The test action belongs immediately left of Save in the edit-window header.
+    #[gtk::test]
+    fn test_connection_button_is_left_of_save() {
+        let parent = gtk::Window::new();
+        let dialog = AkhEditConnectionDialog::new(&parent, &sample_sqlite_profile());
+        dialog.window().present();
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Check actual allocated positions, since pack_end insertion order and
+        // widget-tree order do not by themselves prove the visual placement.
+        let test = dialog.content().test_button();
+        let save = dialog.content().save_button();
+        assert_eq!(test.label().as_deref(), Some("Test Connection"));
+        assert!(test.ancestor(gtk::HeaderBar::static_type()).is_some());
+        assert!(test.compute_bounds(dialog.window()).unwrap().x() < save.compute_bounds(dialog.window()).unwrap().x());
+        dialog.window().close();
+    }
     use super::*;
     use crate::state::{ConnectionFieldValue, ConnectionSchema, ConnectionSchemaSource};
     use crate::state::{ConnectionProfile, ConnectionType};
@@ -325,6 +358,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: vec![ConnectionSchema {
                 name: String::from("public"),
@@ -351,6 +385,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: true,
             schemas: vec![ConnectionSchema {
                 name: String::from("public"),
@@ -430,8 +465,8 @@ mod tests {
         let notebook = dialog.content().notebook();
         assert_eq!(
             notebook.n_pages(),
-            2,
-            "The edit dialog should expose both tabs for schema-capable profiles."
+            3,
+            "Schema-capable ODBC profiles should expose Connection, Schema and Advanced Properties."
         );
 
         let connection_page = notebook
@@ -459,6 +494,10 @@ mod tests {
             .content()
             .odbc_editor()
             .expect("ODBC profiles should render the ODBC editor widget.");
+        let advanced = odbc_editor.advanced_properties_page();
+        assert_eq!(notebook.page_num(&advanced), Some(2));
+        assert_eq!(notebook.tab_label_text(&advanced).as_deref(), Some("Advanced Properties"));
+        assert!(!advanced.is_ancestor(&connection_page), "Advanced controls must not appear in Connection.");
         let schema_editor = dialog.content().schema_editor().expect(
             "The edit dialog should render the schema editor widget when schemas are supported.",
         );

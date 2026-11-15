@@ -1582,7 +1582,9 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         box.workspace-unsafe-report {
             background-image: none;
-            background-color: #fff0f3;
+            /* Retain the theme's contrast while marking unsafe reports. */
+            background-color: mix(@theme_bg_color, @error_color, 0.12);
+            color: @theme_fg_color;
         }
 
         drawingarea.table-minimap {

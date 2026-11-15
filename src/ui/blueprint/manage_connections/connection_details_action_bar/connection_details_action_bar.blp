@@ -29,6 +29,11 @@ template $AkhConnectionDetailsActionBar: Box {
         hexpand: true;
     }
 
+    Button test_button {
+        label: _("Test Connection");
+        tooltip-text: _("Verify this connection without keeping a database session open");
+    }
+
     Button edit_button {
         styles [
             "flat",
