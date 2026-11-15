@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::PromptNumberConfig;
 
@@ -99,7 +99,10 @@ impl AkhNumberPromptInput {
     }
 
     /// Constructs a new number prompt input widget with prompt metadata.
-    pub(crate) fn from_prompt(prompt: &crate::state::ReportPrompt, current_value: Option<&str>) -> Self {
+    pub(crate) fn from_prompt(
+        prompt: &crate::state::ReportPrompt,
+        current_value: Option<&str>,
+    ) -> Self {
         let config = match &prompt.data_type {
             crate::state::PromptDataType::Number(c) => c,
             _ => panic!("Expected Number prompt type"),
@@ -120,7 +123,11 @@ impl AkhNumberPromptInput {
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // Set title and help text
-        input.content.imp().prompt_title_label.set_text(&prompt.prompt_message);
+        input
+            .content
+            .imp()
+            .prompt_title_label
+            .set_text(&prompt.prompt_message);
         if let Some(help_text) = &prompt.help_text {
             input.content.imp().prompt_help_label.set_text(help_text);
             input.content.imp().prompt_help_label.set_visible(true);
@@ -211,17 +218,17 @@ impl AkhNumberPromptInput {
     fn validation_message(&self) -> Option<String> {
         let text = self.raw_value();
         let trimmed = text.trim();
-        
+
         // First check if it parses at all
         let parsed = trimmed.parse::<f64>();
-        
+
         match parsed {
             Ok(value) => {
                 // Check for non-finite values (NaN, Infinity, -Infinity)
                 if !value.is_finite() {
                     return Some(String::from("Value must be a finite number."));
                 }
-                
+
                 // Check min/max bounds
                 if self.min_value.is_some_and(|min| value < min) {
                     return Some(format!(
@@ -268,7 +275,7 @@ impl AkhNumberPromptInput {
     }
 }
 
- impl super::PromptWidgetValidity for AkhNumberPromptInput {
+impl super::PromptWidgetValidity for AkhNumberPromptInput {
     fn is_valid(&self) -> bool {
         self.check_validity()
     }
@@ -396,12 +403,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Value must be at least 5.",
             "The error message should mention the minimum value."
         );
@@ -438,12 +440,7 @@ mod tests {
             "The inline error label should appear when the widget is invalid."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Value must be no more than 10.",
             "The error message should mention the maximum value."
         );
@@ -515,12 +512,7 @@ mod tests {
             "The inline error label should appear for NaN."
         );
         assert_eq!(
-            widget
-                .content()
-                .imp()
-                .prompt_error_label
-                .text()
-                .to_string(),
+            widget.content().imp().prompt_error_label.text().to_string(),
             "Value must be a finite number.",
             "The error message should indicate non-finite values are rejected."
         );
@@ -662,7 +654,7 @@ mod tests {
 
         // Fix the value
         widget.set_text("10");
-        
+
         // The widget should emit content_changed for all value changes:
         // 1. When widget is initialized with invalid value "3"
         // 2. When install_internal_handlers runs sync_validation_feedback

@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::app_settings::TableTextStylePreference;
+use crate::state::column_format::ColumnFormatV1;
+use crate::state::widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
 
 /// Returns all embedded attachment hashes referenced by image widgets in a report.
 pub(crate) fn get_referenced_attachment_hashes(objects: &[PageObjectV1]) -> Vec<String> {
@@ -135,6 +137,43 @@ pub(crate) struct PageLayoutV1 {
     /// Saved page objects in authoring order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) objects: Vec<PageObjectV1>,
+    /// ID of the page set the user was viewing when the report was last saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_page_set_id: Option<String>,
+}
+
+impl PageLayoutV1 {
+    /// Whether any widget was read from a config saved by a newer version of the application, so
+    /// that saving it would drop what this version does not understand.
+    pub(crate) fn has_widgets_from_newer_version(&self) -> bool {
+        self.objects.iter().any(|object| object.load_info.is_from_newer_version())
+    }
+
+    /// The type names of the widgets this build does not know, each once and in order. An empty
+    /// name, for a widget with no type, is listed as \"unnamed\".
+    pub(crate) fn unknown_widget_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .objects
+            .iter()
+            .filter_map(|object| match &object.kind {
+                PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => Some(String::from("unnamed")),
+                PageObjectKindV1::Unknown(unknown) => Some(unknown.type_name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Forgets what loading the widgets found out: that they came from a newer version, and the
+    /// notes about what was upgraded. Called once the report has been saved, after which the
+    /// widgets are in the version this build writes and there is nothing left to warn about.
+    pub(crate) fn clear_load_warnings(&mut self) {
+        for object in &mut self.objects {
+            object.load_info = WidgetLoadInfoV1::default();
+        }
+    }
 }
 
 impl Default for PageLayoutV1 {
@@ -144,6 +183,7 @@ impl Default for PageLayoutV1 {
             page_setup: PageSetupV1::default(),
             page_definitions: Vec::new(),
             objects: Vec::new(),
+            last_page_set_id: None,
         }
     }
 }
@@ -200,6 +240,17 @@ impl ReportAttachmentsV1 {
     pub(crate) fn is_empty(&self) -> bool {
         self.attachments.is_empty()
     }
+
+    /// Adds the attachments of `other` without dropping any already held.
+    ///
+    /// Each page set editor only knows the attachments it has seen, so replacing the report's
+    /// attachments with one editor's copy would lose images used by other page sets.
+    /// Attachments nothing references any more are dropped when the report is saved.
+    pub(crate) fn merge_from(&mut self, other: ReportAttachmentsV1) {
+        for (hash, attachment) in other.attachments {
+            self.attachments.entry(hash).or_insert(attachment);
+        }
+    }
 }
 
 /// Represents a single attachment stored in the report.
@@ -234,20 +285,131 @@ pub(crate) enum ReportAttachmentKindV1 {
     Font,
 }
 
-/// Specifies how an image path should be interpreted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Describes the root of an absolute image path independently of host separators.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ImagePathRootV1 {
+    /// POSIX filesystem root (`/`).
+    Posix,
+    /// Windows drive root, such as `C:\`.
+    Drive { letter: char },
+    /// Windows network share root, such as `\\server\share`.
+    Unc { server: String, share: String },
+}
+
+/// Selects whether an image link is stored relative to its report or absolutely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageLinkPathKindV1 {
-    /// The path is an absolute filesystem path.
+    /// Store a filesystem-rooted path.
     Absolute,
-    /// The path is relative to the report file location.
+    /// Store path components relative to the report directory.
     Relative,
 }
 
-/// Defines where an image's source data comes from.
+/// Stores a linked image path as a root kind and filesystem components.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ImageLinkPathV1 {
+    /// Components resolved from the report's directory. `..` is a parent component.
+    Relative { components: Vec<String> },
+    /// Components rooted at a platform-specific absolute filesystem root.
+    Absolute {
+        root: ImagePathRootV1,
+        components: Vec<String>,
+    },
+}
+
+impl ImageLinkPathV1 {
+    /// Returns whether this path has no components and therefore means no file.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Relative { components } if components.is_empty())
+    }
+
+    /// Resolves the serialized root and components using this host's path rules.
+    pub(crate) fn to_path_buf(&self) -> Result<std::path::PathBuf, String> {
+        use std::path::PathBuf;
+        let (mut path, components) = match self {
+            Self::Relative { components } => (PathBuf::new(), components),
+            Self::Absolute { root, components } => {
+                match root {
+                    ImagePathRootV1::Drive { letter } if !letter.is_ascii_alphabetic() => {
+                        return Err(String::from("Windows drive root must use an ASCII letter"));
+                    }
+                    ImagePathRootV1::Unc { server, share }
+                        if server.is_empty()
+                            || share.is_empty()
+                            || server.chars().any(|character| matches!(character, '\\' | '/' | ':'))
+                            || share.chars().any(|character| matches!(character, '\\' | '/' | ':')) =>
+                    {
+                        return Err(String::from("Invalid Windows network share root"));
+                    }
+                    _ => {}
+                }
+                #[cfg(unix)]
+                let path = match root {
+                    ImagePathRootV1::Posix => PathBuf::from("/"),
+                    _ => return Err(String::from("Image path belongs to a different filesystem root type")),
+                };
+                #[cfg(windows)]
+                let path = match root {
+                    ImagePathRootV1::Drive { letter } => PathBuf::from(format!("{letter}:\\")),
+                    ImagePathRootV1::Unc { server, share } => PathBuf::from(format!(r"\\{server}\{share}")),
+                    ImagePathRootV1::Posix => return Err(String::from("POSIX image path cannot be opened on Windows")),
+                };
+                #[cfg(not(any(unix, windows)))]
+                let path = return Err(String::from("Unsupported host filesystem root"));
+                (path, components)
+            }
+        };
+        for component in components {
+            if component.is_empty() || component == "." || component.contains('/')
+                || (cfg!(windows) && (component.contains('\\') || component.contains(':')))
+            {
+                return Err(format!("Invalid image path component: {component:?}"));
+            }
+            path.push(component);
+        }
+        Ok(path)
+    }
+
+    /// Returns a readable path string using `/` between serialized components.
+    pub(crate) fn display_string(&self) -> String {
+        let (root, components) = match self {
+            Self::Relative { components } => (String::new(), components),
+            Self::Absolute { root, components } => {
+                let root = match root {
+                    ImagePathRootV1::Posix => String::from("/"),
+                    ImagePathRootV1::Drive { letter } => format!("{letter}:/"),
+                    ImagePathRootV1::Unc { server, share } => format!("//{server}/{share}/"),
+                };
+                (root, components)
+            }
+        };
+        format!("{root}{}", components.join("/"))
+    }
+
+    /// Creates a portable path object from a path selected on this host.
+    pub(crate) fn from_path(path: &std::path::Path, kind: ImageLinkPathKindV1) -> Result<Self, String> {
+        match kind {
+            ImageLinkPathKindV1::Relative => legacy_relative_path(&path.to_string_lossy()),
+            ImageLinkPathKindV1::Absolute => legacy_absolute_path(&path.to_string_lossy()),
+        }
+    }
+
+    /// Returns the UI's absolute or relative selection for this path object.
+    pub(crate) fn kind(&self) -> ImageLinkPathKindV1 {
+        match self {
+            Self::Relative { .. } => ImageLinkPathKindV1::Relative,
+            Self::Absolute { .. } => ImageLinkPathKindV1::Absolute,
+        }
+    }
+}
+
+/// Defines where an image's source data comes from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "source_type", rename_all = "snake_case")]
 pub(crate) enum ImageSourceV1 {
+    // See `is_unset` for the "no image chosen yet" state.
     /// Image data is embedded in the report as an attachment.
     Embedded {
         /// Content hash of the attached data.
@@ -255,11 +417,122 @@ pub(crate) enum ImageSourceV1 {
     },
     /// Image is referenced from an external path.
     Linked {
-        /// Path to the image file.
-        path: String,
-        /// How to interpret the path.
-        path_kind: ImageLinkPathKindV1,
+        /// Tagged path object containing a root kind and component array.
+        path: ImageLinkPathV1,
     },
+}
+
+impl<'de> Deserialize<'de> for ImageSourceV1 {
+    /// Reads the component-array path format and upgrades historical string paths.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "source_type", rename_all = "snake_case")]
+        enum Wire {
+            Embedded { attachment_hash: String },
+            Linked {
+                path: serde_json::Value,
+                #[serde(default)]
+                path_kind: Option<LegacyImagePathKind>,
+            },
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyImagePathKind {
+            Absolute,
+            Relative,
+        }
+        let source = match Wire::deserialize(deserializer)? {
+            Wire::Embedded { attachment_hash } => Self::Embedded { attachment_hash },
+            Wire::Linked { path, path_kind } => {
+                let path = if path.is_string() {
+                    let text = path.as_str().unwrap_or_default();
+                    match path_kind {
+                        Some(LegacyImagePathKind::Relative) => legacy_relative_path(text),
+                        Some(LegacyImagePathKind::Absolute) => legacy_absolute_path(text),
+                        None => return Err(serde::de::Error::custom("legacy image path is missing path_kind")),
+                    }
+                    .map_err(serde::de::Error::custom)?
+                } else {
+                    serde_json::from_value(path).map_err(serde::de::Error::custom)?
+                };
+                Self::Linked { path }
+            }
+        };
+        Ok(source)
+    }
+}
+
+/// Converts an old relative path string into components without changing Unix backslashes.
+fn legacy_relative_path(path: &str) -> Result<ImageLinkPathV1, String> {
+    let has_windows_drive_root = path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && path.as_bytes().get(2).is_some_and(|byte| *byte == b'\\' || *byte == b'/');
+    if path.starts_with('/') || path.starts_with("\\\\") || has_windows_drive_root {
+        // Old files could mark a path relative even after the UI fell back to
+        // the selected absolute path. Preserve the path's actual root on load.
+        return legacy_absolute_path(path);
+    }
+    let components = std::path::Path::new(path)
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::CurDir => None,
+            _ => Some(component.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect();
+    Ok(ImageLinkPathV1::Relative { components })
+}
+
+/// Converts an old absolute path string into a platform-aware root and components.
+fn legacy_absolute_path(path: &str) -> Result<ImageLinkPathV1, String> {
+    let (root, remainder, windows_separators) = if path.starts_with("\\\\") || path.starts_with("//") {
+        let mut parts = path[2..].split(['\\', '/']).filter(|part| !part.is_empty());
+        let server = parts.next().ok_or("UNC path is missing a server")?;
+        let share = parts.next().ok_or("UNC path is missing a share")?;
+        (
+            ImagePathRootV1::Unc { server: server.into(), share: share.into() },
+            parts.collect::<Vec<_>>().join("/"),
+            true,
+        )
+    } else if path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && path.as_bytes().get(2).is_some_and(|byte| *byte == b'\\' || *byte == b'/')
+    {
+        let letter = path.chars().next().ok_or("Drive path is missing a letter")?;
+        (
+            ImagePathRootV1::Drive { letter },
+            path[3..].to_owned(),
+            true,
+        )
+    } else if path.starts_with('/') {
+        (ImagePathRootV1::Posix, path[1..].to_owned(), false)
+    } else {
+        return Err(String::from("Legacy absolute image path has an unsupported root"));
+    };
+    let components = if windows_separators {
+        remainder.split(['\\', '/'])
+            .filter(|component| !component.is_empty() && *component != ".")
+            .map(str::to_owned)
+            .collect()
+    } else {
+        remainder.split('/')
+            .filter(|component| !component.is_empty() && *component != ".")
+            .map(str::to_owned)
+            .collect()
+    };
+    Ok(ImageLinkPathV1::Absolute { root, components })
+}
+
+impl ImageSourceV1 {
+    /// Returns true when no image has been chosen for the widget yet.
+    pub(crate) fn is_unset(&self) -> bool {
+        match self {
+            Self::Embedded { attachment_hash } => attachment_hash.is_empty(),
+            Self::Linked { path, .. } => path.is_empty(),
+        }
+    }
 }
 
 impl ImageSourceV1 {
@@ -699,6 +972,9 @@ pub(crate) struct StrokeV1 {
     pub(crate) width: LengthV1,
     /// Dash pattern for the stroke.
     pub(crate) dash: StrokeDashV1,
+    /// Length of one dash when the stroke is dashed; the default proportion of the width when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dash_length: Option<LengthV1>,
     /// Opacity of the stroke (0-255).
     #[serde(default = "default_alpha")]
     pub(crate) alpha: u8,
@@ -710,6 +986,7 @@ impl Default for StrokeV1 {
             color: "#000000".to_string(),
             width: LengthV1::points(1.0),
             dash: StrokeDashV1::Solid,
+            dash_length: None,
             alpha: default_alpha(),
         }
     }
@@ -760,6 +1037,15 @@ impl ImageAssetV1 {
 /// Defines the canvas properties for a page-oriented report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PageDefinitionV1 {
+    /// Page setup for this page set; older files fall back to the layout-wide setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) setup: Option<PageSetupV1>,
+    /// UUID of the report query this page set renders, stored under the historical `query_name` key.
+    ///
+    /// The value is only ever looked up as a UUID; a value that is not the UUID of a current query
+    /// (such as a query name written by an older version) leaves the page set unbound.
+    #[serde(default, rename = "query_name", skip_serializing_if = "Option::is_none")]
+    pub(crate) query_id: Option<String>,
     /// Stable ID for references to this page definition.
     pub(crate) id: String,
     /// User-visible page definition name.
@@ -773,6 +1059,8 @@ pub(crate) struct PageDefinitionV1 {
 impl Default for PageDefinitionV1 {
     fn default() -> Self {
         Self {
+            setup: None,
+            query_id: None,
             id: String::new(),
             name: String::new(),
             width: 612.0,
@@ -787,6 +1075,8 @@ impl PageDefinitionV1 {
     /// The `612.0 x 792.0` dimensions are US Letter size in PDF points.
     pub(crate) fn new_default(id: String, name: String) -> Self {
         Self {
+            setup: None,
+            query_id: None,
             id,
             name,
             width: 612.0,
@@ -811,6 +1101,16 @@ pub(crate) enum PaperSizeV1 {
     A5,
     /// ISO A6, 105 by 148 millimeters.
     A6,
+    /// ISO A3, 297 by 420 millimeters.
+    A3,
+    /// ISO B4, 250 by 353 millimeters.
+    B4,
+    /// ISO B5, 176 by 250 millimeters.
+    B5,
+    /// US Executive, 7.25 by 10.5 inches.
+    Executive,
+    /// US Statement, 5.5 by 8.5 inches.
+    Statement,
     /// Explicit custom paper size.
     Custom {
         /// Custom paper width.
@@ -830,10 +1130,13 @@ impl PaperSizeV1 {
     /// Returns the page-size family used to group options in the editor.
     pub(crate) fn unit_system(&self) -> PageUnitSystemV1 {
         match self {
-            Self::A4 | Self::A5 | Self::A6 => PageUnitSystemV1::Metric,
-            Self::Letter | Self::Legal | Self::Tabloid | Self::Custom { .. } => {
-                PageUnitSystemV1::UsCustomary
-            }
+            Self::A3 | Self::A4 | Self::A5 | Self::A6 | Self::B4 | Self::B5 => PageUnitSystemV1::Metric,
+            Self::Letter
+            | Self::Legal
+            | Self::Tabloid
+            | Self::Executive
+            | Self::Statement
+            | Self::Custom { .. } => PageUnitSystemV1::UsCustomary,
         }
     }
 
@@ -843,6 +1146,11 @@ impl PaperSizeV1 {
             Self::Letter => "Letter".to_string(),
             Self::Legal => "Legal".to_string(),
             Self::Tabloid => "Tabloid".to_string(),
+            Self::Executive => "Executive".to_string(),
+            Self::Statement => "Statement".to_string(),
+            Self::A3 => "A3".to_string(),
+            Self::B4 => "B4".to_string(),
+            Self::B5 => "B5".to_string(),
             Self::A4 => "A4".to_string(),
             Self::A5 => "A5".to_string(),
             Self::A6 => "A6".to_string(),
@@ -860,6 +1168,11 @@ impl PaperSizeV1 {
             Self::Letter => Some((612.0, 792.0)),
             Self::Legal => Some((612.0, 1008.0)),
             Self::Tabloid => Some((792.0, 1224.0)),
+            Self::Executive => Some((522.0, 756.0)),
+            Self::Statement => Some((396.0, 612.0)),
+            Self::A3 => Some((841.8897637795277, 1190.5511811023623)),
+            Self::B4 => Some((708.6614173228347, 1000.6299212598426)),
+            Self::B5 => Some((498.89763779527556, 708.6614173228347)),
             Self::A4 => Some((595.2755905511812, 841.8897637795277)),
             Self::A5 => Some((419.52755905511816, 595.2755905511812)),
             Self::A6 => Some((297.6377952755906, 419.52755905511816)),
@@ -930,11 +1243,6 @@ pub(crate) fn default_watermark_font_size() -> LengthV1 {
     LengthV1::points(30.0)
 }
 
-/// Returns the default opacity percentage for watermark widgets.
-pub(crate) fn default_watermark_opacity_percent() -> u8 {
-    5
-}
-
 /// Returns the default repeat setting for watermark widgets.
 pub(crate) fn default_watermark_repeat() -> bool {
     false
@@ -960,6 +1268,158 @@ impl Default for ImageFitModeV1 {
     }
 }
 
+/// Output resolution used when an image is processed for printing.
+pub(crate) const DEFAULT_IMAGE_RENDER_DPI: u32 = 300;
+
+/// Settings for the grayscale rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct GrayscaleParamsV1 {
+    /// Number of distinct gray levels, from 2 (black and white) to 256.
+    pub(crate) levels: u16,
+}
+
+impl Default for GrayscaleParamsV1 {
+    fn default() -> Self {
+        Self { levels: 256 }
+    }
+}
+
+/// How dithering spreads the error of rounding each pixel to the available colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DitherAlgorithmV1 {
+    /// Diffuses the whole error to neighbouring pixels.
+    #[default]
+    FloydSteinberg,
+    /// Diffuses part of the error, which keeps highlights and shadows cleaner.
+    Atkinson,
+    /// Compares each pixel with a fixed repeating pattern.
+    Ordered,
+}
+
+/// Settings for the dithering rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DitherParamsV1 {
+    pub(crate) algorithm: DitherAlgorithmV1,
+    /// Dither to a palette taken from the image instead of black and white.
+    pub(crate) color: bool,
+    /// Number of palette colors when `color` is on.
+    pub(crate) palette_colors: u16,
+}
+
+impl Default for DitherParamsV1 {
+    fn default() -> Self {
+        Self { algorithm: DitherAlgorithmV1::default(), color: false, palette_colors: 8 }
+    }
+}
+
+/// Shape of the printed dot in a halftone screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HalftoneShapeV1 {
+    #[default]
+    Round,
+    Square,
+    Line,
+}
+
+/// Settings for the halftone rendering method, which uses one ink.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct HalftoneParamsV1 {
+    /// Screen frequency in lines per inch.
+    pub(crate) lpi: f64,
+    /// Angle of the screen in degrees.
+    pub(crate) angle_degrees: f64,
+    pub(crate) shape: HalftoneShapeV1,
+    /// Color of the ink in hex format.
+    pub(crate) ink_color: String,
+}
+
+impl Default for HalftoneParamsV1 {
+    fn default() -> Self {
+        Self { lpi: 100.0, angle_degrees: 45.0, shape: HalftoneShapeV1::Round, ink_color: "#000000".to_string() }
+    }
+}
+
+/// Settings for the newsprint rendering method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct NewsprintParamsV1 {
+    /// Screen frequency in lines per inch; newspapers use a coarse screen.
+    pub(crate) lpi: f64,
+    /// How much printed dots grow in the mid-tones, in percent.
+    pub(crate) dot_gain_percent: f64,
+    /// How far the color plates sit off each other, as a percent of one dot.
+    pub(crate) misregistration_percent: f64,
+    /// Color of the paper in hex format.
+    pub(crate) paper_tone: String,
+    /// Print with cyan, magenta, yellow and black plates; off prints black ink only.
+    pub(crate) color: bool,
+}
+
+impl Default for NewsprintParamsV1 {
+    fn default() -> Self {
+        Self {
+            lpi: 85.0,
+            dot_gain_percent: 20.0,
+            misregistration_percent: 10.0,
+            paper_tone: "#f2efe6".to_string(),
+            color: true,
+        }
+    }
+}
+
+/// How an image is turned into the pixels placed on the page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub(crate) enum ImageRenderMethodV1 {
+    /// Places the image as it is, resampled only when it is far larger than its frame.
+    #[default]
+    Normal,
+    Grayscale(GrayscaleParamsV1),
+    Dither(DitherParamsV1),
+    Halftone(HalftoneParamsV1),
+    Newsprint(NewsprintParamsV1),
+}
+
+impl ImageRenderMethodV1 {
+    /// Returns the name shown in the image panel.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Grayscale(_) => "Grayscale",
+            Self::Dither(_) => "Dithering",
+            Self::Halftone(_) => "Halftone",
+            Self::Newsprint(_) => "Newsprint",
+        }
+    }
+}
+
+/// The rendering method of an image frame and the resolution it is processed at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ImageRenderV1 {
+    pub(crate) method: ImageRenderMethodV1,
+    /// Output resolution in dots per inch for every method except Normal.
+    pub(crate) dpi: u32,
+}
+
+impl Default for ImageRenderV1 {
+    fn default() -> Self {
+        Self { method: ImageRenderMethodV1::Normal, dpi: DEFAULT_IMAGE_RENDER_DPI }
+    }
+}
+
+impl ImageRenderV1 {
+    /// Returns true for the default, which is not written to the file.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Payload for an image frame that points at an image asset by ID.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ImageFrameObjectV1 {
@@ -977,6 +1437,9 @@ pub(crate) struct ImageFrameObjectV1 {
     /// Scaling policy used to fit the image into the frame bounds.
     #[serde(default)]
     pub(crate) fit_mode: ImageFitModeV1,
+    /// How the image is processed into the pixels placed on the page.
+    #[serde(default, skip_serializing_if = "ImageRenderV1::is_default")]
+    pub(crate) render: ImageRenderV1,
 }
 
 #[derive(Deserialize)]
@@ -991,6 +1454,8 @@ struct ImageFrameObjectV1Serde {
     opacity_percent: u8,
     #[serde(default)]
     fit_mode: ImageFitModeV1,
+    #[serde(default)]
+    render: ImageRenderV1,
 }
 
 impl<'de> Deserialize<'de> for ImageFrameObjectV1 {
@@ -1025,6 +1490,7 @@ impl<'de> Deserialize<'de> for ImageFrameObjectV1 {
             background_color: raw.background_color,
             opacity_percent: raw.opacity_percent,
             fit_mode: raw.fit_mode,
+            render: raw.render,
         })
     }
 }
@@ -1039,8 +1505,105 @@ pub(crate) enum TextRunV1 {
     ReportTitle,
     /// Generated report creation or execution date value.
     GeneratedDate { format: Option<String> },
+    /// Name of the database connection a report query uses, with the schema in square brackets
+    /// when the query uses one. Only the query is stored; the text comes from the report.
+    DatabaseName {
+        /// UUID text of the report query; empty when no query is assigned.
+        #[serde(default)]
+        query_id: String,
+        /// The text to show, worked out from the report just before rendering. Never saved.
+        #[serde(skip)]
+        label: Option<String>,
+    },
     /// Generated page number value.
-    PageNumber,
+    PageNumber {
+        /// How the number is written.
+        #[serde(default)]
+        format: PageNumberFormatV1,
+        /// Whether the page set's name is shown in front of the number.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_set_name: bool,
+        /// Whether " of <total pages>" follows the number, written in the same style.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_total: bool,
+    },
+}
+
+/// How a page number is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PageNumberFormatV1 {
+    /// Sheet numbering: the grid row, plus a column letter when the row has several pages
+    /// (1, 1B, 2). Stored as `decimal`, which older files already use.
+    #[default]
+    Decimal,
+    /// Plain numbers in reading order, left to right and top to bottom (1, 2, 3).
+    PlainNumbers,
+    /// i, ii, iii.
+    RomanLower,
+    /// I, II, III.
+    RomanUpper,
+}
+
+impl PageNumberFormatV1 {
+    /// Every format, in the order the UI lists them.
+    pub(crate) const ALL: [Self; 4] = [Self::Decimal, Self::PlainNumbers, Self::RomanUpper, Self::RomanLower];
+
+    /// Whether pages are numbered one after another in reading order, with no column letters.
+    /// Sheet numbering is the only style that numbers by grid row.
+    pub(crate) fn is_sequential(self) -> bool {
+        self != Self::Decimal
+    }
+
+    /// Returns the label shown in the format drop-down.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Decimal => "Sheet numbering (1A, 1B, 2A)",
+            Self::PlainNumbers => "Plain numbers (1, 2, 3)",
+            Self::RomanLower => "Roman, lowercase (i, ii, iii)",
+            Self::RomanUpper => "Roman, uppercase (I, II, III)",
+        }
+    }
+
+    /// Returns a long number in this format, used where the editor previews the widest page number.
+    pub(crate) fn sample_number(self) -> usize {
+        match self {
+            Self::Decimal | Self::PlainNumbers => 9999,
+            // The longest numeral below 4000.
+            Self::RomanLower | Self::RomanUpper => 3888,
+        }
+    }
+
+    /// Writes a one-based number in this format; numbers Roman cannot show stay decimal.
+    pub(crate) fn format(self, number: usize) -> String {
+        match self {
+            // Roman numerals are the same everywhere; digits follow the user's locale.
+            Self::Decimal | Self::PlainNumbers => crate::locale_format::format_count(number),
+            Self::RomanUpper => roman_numeral(number).unwrap_or_else(|| crate::locale_format::format_count(number)),
+            Self::RomanLower => roman_numeral(number)
+                .map(|text| text.to_lowercase())
+                .unwrap_or_else(|| crate::locale_format::format_count(number)),
+        }
+    }
+}
+
+/// Converts 1..=3999 to an uppercase Roman numeral.
+fn roman_numeral(mut number: usize) -> Option<String> {
+    if number == 0 || number > 3999 {
+        return None;
+    }
+    const PARTS: [(usize, &str); 13] = [
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    let mut text = String::new();
+    for (value, symbol) in PARTS {
+        while number >= value {
+            text.push_str(symbol);
+            number -= value;
+        }
+    }
+    Some(text)
 }
 
 /// Runtime values used to render generated text runs into plain text.
@@ -1051,6 +1614,30 @@ pub(crate) struct TextRenderContextV1 {
     pub(crate) generated_date: String,
     /// One-based page number available to page number runs.
     pub(crate) page_number: usize,
+    /// How many grid rows are numbered, the total for sheet numbering.
+    pub(crate) total_pages: usize,
+    /// One-based position of the page in reading order, for the styles that count pages one by one.
+    pub(crate) sequence_number: usize,
+    /// How many pages there are in all, the total for the styles that count pages one by one.
+    pub(crate) total_sequence: usize,
+    /// Column letters such as `B`, appended to the number when a row has several pages.
+    pub(crate) page_label: Option<String>,
+    /// Name of the page set the page belongs to, shown by page number widgets that ask for it.
+    pub(crate) page_set_name: Option<String>,
+}
+
+impl PageObjectV1 {
+    /// Fills in the text of a database name widget from the labels worked out for each query,
+    /// keyed by query UUID text. Other objects are left alone.
+    pub(crate) fn resolve_database_label(&mut self, labels: &std::collections::HashMap<String, String>) {
+        let PageObjectKindV1::TextFrame(frame) = &mut self.kind else { return };
+        let key = frame.database_query_key();
+        for run in &mut frame.runs {
+            if let TextRunV1::DatabaseName { label, .. } = run {
+                *label = labels.get(&key).cloned();
+            }
+        }
+    }
 }
 
 impl TextRunV1 {
@@ -1060,7 +1647,21 @@ impl TextRunV1 {
             Self::Literal { value } => value.clone(),
             Self::ReportTitle => context.report_title.clone(),
             Self::GeneratedDate { .. } => context.generated_date.clone(),
-            Self::PageNumber => context.page_number.to_string(),
+            Self::DatabaseName { label, .. } => label.clone().unwrap_or_default(),
+            Self::PageNumber { format, include_total, .. } => {
+                // Sheet numbering counts grid rows and adds a column letter; the others count pages.
+                let (number, letters, total) = if format.is_sequential() {
+                    (context.sequence_number, "", context.total_sequence)
+                } else {
+                    (context.page_number, context.page_label.as_deref().unwrap_or(""), context.total_pages)
+                };
+                format!(
+                    "{}{}{}",
+                    format.format(number),
+                    letters,
+                    if *include_total && total > 0 { format!(" of {}", format.format(total)) } else { String::new() }
+                )
+            }
         }
     }
 }
@@ -1085,6 +1686,172 @@ pub(crate) struct TextFrameObjectV1 {
 }
 
 impl TextFrameObjectV1 {
+    /// Creates a page number frame: prefix, the number, then suffix.
+    pub(crate) fn page_number(prefix: &str, suffix: &str, format: PageNumberFormatV1) -> Self {
+        let mut runs = Vec::new();
+        if !prefix.is_empty() {
+            runs.push(TextRunV1::Literal { value: prefix.to_string() });
+        }
+        runs.push(TextRunV1::PageNumber { format, include_set_name: false, include_total: false });
+        if !suffix.is_empty() {
+            runs.push(TextRunV1::Literal { value: suffix.to_string() });
+        }
+        Self {
+            runs,
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Returns (prefix, format, suffix) when this frame is a page number widget.
+    pub(crate) fn page_number_parts(&self) -> Option<(String, PageNumberFormatV1, String)> {
+        let position = self
+            .runs
+            .iter()
+            .position(|run| matches!(run, TextRunV1::PageNumber { .. }))?;
+        let TextRunV1::PageNumber { format, .. } = self.runs[position] else {
+            return None;
+        };
+        let literal = |runs: &[TextRunV1]| {
+            runs.iter()
+                .map(|run| match run {
+                    TextRunV1::Literal { value } => value.clone(),
+                    _ => String::new(),
+                })
+                .collect::<String>()
+        };
+        Some((literal(&self.runs[..position]), format, literal(&self.runs[position + 1..])))
+    }
+
+    /// Creates the report title widget a user adds to a page: the report's title, larger and bold
+    /// unless the user changes it.
+    pub(crate) fn report_title_widget() -> Self {
+        Self {
+            runs: vec![TextRunV1::ReportTitle],
+            style: TextStyleV1 {
+                font_size: LengthV1::points(14.0),
+                bold: true,
+                ..TextStyleV1::default()
+            },
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Creates the database name widget a user adds to a page; it has no query until one is chosen.
+    pub(crate) fn database_name_widget() -> Self {
+        Self {
+            runs: vec![TextRunV1::DatabaseName { query_id: String::new(), label: None }],
+            style: TextStyleV1::default(),
+            background_color: None,
+            border: None,
+            overflow: TextOverflowModeV1::default(),
+        }
+    }
+
+    /// Returns whether this frame shows a database name, whose text the user cannot edit.
+    pub(crate) fn is_database_name(&self) -> bool {
+        matches!(self.runs.as_slice(), [TextRunV1::DatabaseName { .. }])
+    }
+
+    /// Returns the stored query reference of a database name frame, which may be empty or stale.
+    pub(crate) fn database_query_id(&self) -> Option<&str> {
+        self.runs.iter().find_map(|run| match run {
+            TextRunV1::DatabaseName { query_id, .. } => Some(query_id.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Returns the key the database name's text is stored under in render plans: the query UUID as
+    /// text, or empty when the frame has no query or its stored value is not a UUID.
+    pub(crate) fn database_query_key(&self) -> String {
+        self.database_query_id()
+            .and_then(parse_query_id)
+            .map(|uuid| uuid.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Points a database name frame at a report query; an empty value clears it.
+    pub(crate) fn set_database_query_id(&mut self, value: String) {
+        for run in &mut self.runs {
+            if let TextRunV1::DatabaseName { query_id, .. } = run {
+                *query_id = value.clone();
+            }
+        }
+    }
+
+    /// Returns whether this frame shows only the report title, whose text the user cannot edit.
+    pub(crate) fn is_report_title(&self) -> bool {
+        matches!(self.runs.as_slice(), [TextRunV1::ReportTitle])
+    }
+
+    /// Returns this page number frame with the page set name switched on or off.
+    pub(crate) fn with_page_set_name(mut self, include: bool) -> Self {
+        self.set_page_set_name(include);
+        self
+    }
+
+    /// Switches the page set name of a page number frame on or off.
+    pub(crate) fn set_page_set_name(&mut self, include: bool) {
+        for run in &mut self.runs {
+            if let TextRunV1::PageNumber { include_set_name, .. } = run {
+                *include_set_name = include;
+            }
+        }
+    }
+
+    /// Switches " of <total pages>" on a page number frame on or off.
+    pub(crate) fn set_total_pages(&mut self, include: bool) {
+        for run in &mut self.runs {
+            if let TextRunV1::PageNumber { include_total, .. } = run {
+                *include_total = include;
+            }
+        }
+    }
+
+    /// Returns this page number frame with the total page count switched on or off.
+    pub(crate) fn with_total_pages(mut self, include: bool) -> Self {
+        self.set_total_pages(include);
+        self
+    }
+
+    /// Returns whether this is a page number frame that shows the total page count.
+    pub(crate) fn page_number_includes_total(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| matches!(run, TextRunV1::PageNumber { include_total: true, .. }))
+    }
+
+    /// Returns whether this is a page number frame that shows the page set name.
+    pub(crate) fn page_number_includes_set_name(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| matches!(run, TextRunV1::PageNumber { include_set_name: true, .. }))
+    }
+
+    /// Splits a page number frame that shows the page set name into its parts.
+    ///
+    /// Returns `None` for other frames, and when the page has no set name to show.
+    pub(crate) fn page_number_text(
+        &self,
+        context: &TextRenderContextV1,
+    ) -> Option<super::page_number_text::PageNumberText> {
+        let set_name = context.page_set_name.as_deref().filter(|name| !name.trim().is_empty())?;
+        let position = self.runs.iter().position(|run| {
+            matches!(run, TextRunV1::PageNumber { include_set_name: true, .. })
+        })?;
+        let render = |runs: &[TextRunV1]| runs.iter().map(|run| run.render_plain_text(context)).collect();
+        Some(super::page_number_text::PageNumberText {
+            set_name: set_name.to_string(),
+            prefix: render(&self.runs[..position]),
+            number: self.runs[position].render_plain_text(context),
+            suffix: render(&self.runs[position + 1..]),
+        })
+    }
+
     /// Creates a text frame containing one literal text run.
     pub(crate) fn literal(value: String) -> Self {
         Self {
@@ -1269,6 +2036,7 @@ impl WatermarkPresetV1 {
 
 /// Watermark payload used to draw a large angled page overlay.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WatermarkObjectV1Serde")]
 pub(crate) struct WatermarkObjectV1 {
     /// Preset watermark choice shown in the editor dropdown.
     #[serde(default)]
@@ -1276,15 +2044,56 @@ pub(crate) struct WatermarkObjectV1 {
     /// Custom text used when the preset is set to `Custom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text: Option<String>,
-    /// Visual styling used when rendering the watermark.
+    /// Visual styling used when rendering the watermark. The font color carries the opacity as
+    /// its alpha channel.
     #[serde(default)]
     pub(crate) style: TextStyleV1,
-    /// Opacity percentage used when drawing the watermark.
-    #[serde(default = "default_watermark_opacity_percent")]
-    pub(crate) opacity_percent: u8,
     /// Whether the watermark text should repeat across the page area.
     #[serde(default = "default_watermark_repeat")]
     pub(crate) repeat: bool,
+}
+
+/// The watermark as stored, including the opacity percentage older files kept apart from the color.
+#[derive(Deserialize)]
+struct WatermarkObjectV1Serde {
+    #[serde(default)]
+    preset: WatermarkPresetV1,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    style: TextStyleV1,
+    #[serde(default)]
+    opacity_percent: Option<u8>,
+    #[serde(default = "default_watermark_repeat")]
+    repeat: bool,
+}
+
+impl From<WatermarkObjectV1Serde> for WatermarkObjectV1 {
+    fn from(raw: WatermarkObjectV1Serde) -> Self {
+        let mut style = raw.style;
+        // Older files kept the opacity in its own field; fold it into the color's alpha.
+        if let Some(percent) = raw.opacity_percent {
+            style.color = color_with_opacity_percent(&style.color, percent);
+        }
+        Self { preset: raw.preset, text: raw.text, style, repeat: raw.repeat }
+    }
+}
+
+/// The font color of a new watermark: black at about 5% opacity.
+pub(crate) const DEFAULT_WATERMARK_COLOR: &str = "#0000000d";
+
+/// Returns `color` as `#rrggbbaa` with its alpha scaled by `percent`; unreadable colors are kept.
+fn color_with_opacity_percent(color: &str, percent: u8) -> String {
+    let Some(hex) = color.strip_prefix('#').filter(|hex| hex.is_ascii()) else {
+        return color.to_owned();
+    };
+    let alpha = match hex.len() {
+        6 => 255.0,
+        8 => f64::from(u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)),
+        _ => return color.to_owned(),
+    };
+    let scaled = (alpha * f64::from(percent.min(100)) / 100.0).round() as u8;
+    format!("#{}{scaled:02x}", &hex[..6])
 }
 
 impl WatermarkObjectV1 {
@@ -1295,10 +2104,12 @@ impl WatermarkObjectV1 {
             text: None,
             style: TextStyleV1 {
                 font_size: default_watermark_font_size(),
+                color: DEFAULT_WATERMARK_COLOR.to_owned(),
                 ..TextStyleV1::default()
             },
-            opacity_percent: default_watermark_opacity_percent(),
-            repeat: default_watermark_repeat(),
+            // A new watermark tiles across the page. Files that do not say keep repeat off, which is
+            // what `default_watermark_repeat` gives them when read.
+            repeat: true,
         }
     }
 
@@ -1338,21 +2149,49 @@ impl LineObjectV1 {
     }
 }
 
-/// Payload for a query table frame that binds it to a report query name.
+/// Reads a stored query reference as a UUID; anything that is not one refers to no query.
+pub(crate) fn parse_query_id(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value.trim()).ok()
+}
+
+impl PageDefinitionV1 {
+    /// Returns the UUID of the query this page set renders, if the stored value is one.
+    pub(crate) fn query_uuid(&self) -> Option<Uuid> {
+        self.query_id.as_deref().and_then(parse_query_id)
+    }
+}
+
+impl QueryTableFrameObjectV1 {
+    /// Returns the UUID of the query this table renders, if the stored value is one.
+    pub(crate) fn query_uuid(&self) -> Option<Uuid> {
+        parse_query_id(&self.query_id)
+    }
+
+    /// Returns the key this table's data is stored under in render plans: the UUID as text.
+    ///
+    /// Empty when the stored value is not a UUID, which no query data is stored under.
+    pub(crate) fn query_key(&self) -> String {
+        self.query_uuid().map(|uuid| uuid.to_string()).unwrap_or_default()
+    }
+}
+
+/// Payload for a query table frame that binds it to a report query by UUID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableFrameObjectV1 {
-    /// Name of the report query to render.
-    pub(crate) query_name: String,
-    /// Stable UUID for the report query when one is available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) query_uuid: Option<Uuid>,
+    /// UUID of the report query to render, stored under the historical `query_name` key.
+    ///
+    /// The value is only ever looked up as a UUID; a value that is not the UUID of a current query
+    /// (such as a query name written by an older version) leaves the table without data.
+    #[serde(rename = "query_name")]
+    pub(crate) query_id: String,
     /// Table layout and column definitions.
     pub(crate) table: QueryTableObjectV1,
 }
 
 /// Represents a generic object placed on a page.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+///
+/// A widget is saved as its type name plus a `config` object it owns; see `widget_config`.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PageObjectKindV1 {
     /// Image frame payload.
     ImageFrame(ImageFrameObjectV1),
@@ -1366,6 +2205,8 @@ pub(crate) enum PageObjectKindV1 {
     Line(LineObjectV1),
     /// Query table frame payload.
     QueryTable(QueryTableFrameObjectV1),
+    /// A widget this build does not know. It is not drawn on pages, and it is saved unchanged.
+    Unknown(UnknownWidgetV1),
 }
 
 /// Shared wrapper around all objects placed on report pages.
@@ -1385,6 +2226,8 @@ pub(crate) struct PageObjectV1 {
     pub(crate) locked: bool,
     /// The specific kind of page object.
     pub(crate) kind: PageObjectKindV1,
+    /// What reading the widget's saved config found out. In memory only; never saved.
+    pub(crate) load_info: WidgetLoadInfoV1,
 }
 
 impl PageObjectV1 {
@@ -1398,6 +2241,7 @@ impl PageObjectV1 {
             visible: true,
             locked: false,
             kind,
+            load_info: WidgetLoadInfoV1::default(),
         }
     }
 
@@ -1408,7 +2252,7 @@ impl PageObjectV1 {
 }
 
 impl Serialize for PageObjectV1 {
-    /// Serializes page objects using the v5 frame representation.
+    /// Serializes a page object as the fields every widget has, its type name and its `config`.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -1424,8 +2268,10 @@ impl Serialize for PageObjectV1 {
             visible: bool,
             #[serde(default, skip_serializing_if = "is_false")]
             locked: bool,
-            #[serde(flatten)]
-            kind: &'a PageObjectKindV1,
+            #[serde(rename = "type")]
+            type_name: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<serde_json::Value>,
         }
 
         PageObjectV1Serialized {
@@ -1435,14 +2281,17 @@ impl Serialize for PageObjectV1 {
             z_index: self.z_index,
             visible: self.visible,
             locked: self.locked,
-            kind: &self.kind,
+            type_name: self.kind.type_name(),
+            config: self.kind.config_value(),
         }
         .serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for PageObjectV1 {
-    /// Deserializes current frame objects and legacy objects that still store bounds.
+    /// Deserializes a page object. Only the fields every widget has are read from the top level;
+    /// anything else there, such as the settings an older format kept beside them, is ignored and
+    /// so is never written back. The widget's own settings come from `config`.
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -1461,8 +2310,14 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             visible: bool,
             #[serde(default)]
             locked: bool,
-            #[serde(flatten)]
-            kind: PageObjectKindV1,
+            /// The widget's type name.
+            #[serde(default, rename = "type")]
+            type_name: Option<String>,
+            /// The older format's name for the type, kept only to read files written with it.
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            config: Option<serde_json::Value>,
         }
 
         let raw = PageObjectV1Raw::deserialize(deserializer)?;
@@ -1470,6 +2325,14 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             .frame
             .or_else(|| raw.bounds.map(PageFrameV1::from_top_left_rect))
             .ok_or_else(|| serde::de::Error::custom("page object is missing frame"))?;
+        // A widget with no `type` is read from the older `kind`; its settings were saved beside the
+        // host's fields, which are no longer read, so it starts from its defaults. A widget with
+        // neither is kept as an unknown one so it cannot stop the page from loading.
+        let (type_name, config) = match raw.type_name {
+            Some(type_name) => (type_name, raw.config),
+            None => (raw.kind.unwrap_or_default(), None),
+        };
+        let (kind, load_info) = PageObjectKindV1::load(&type_name, config.as_ref(), &frame);
 
         Ok(Self {
             id: raw.id,
@@ -1478,7 +2341,8 @@ impl<'de> Deserialize<'de> for PageObjectV1 {
             z_index: raw.z_index,
             visible: raw.visible,
             locked: raw.locked,
-            kind: raw.kind,
+            kind,
+            load_info,
         })
     }
 }
@@ -1502,6 +2366,84 @@ fn is_zero_i32(value: &i32) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct QueryTableObjectV1 {
     pub(crate) columns: Vec<QueryTableColumnV1>,
+    /// Borders drawn around and inside the table.
+    #[serde(default, skip_serializing_if = "TableBordersV1::is_default")]
+    pub(crate) borders: TableBordersV1,
+    /// Height of the header row in points.
+    #[serde(default = "default_table_header_height", skip_serializing_if = "is_default_table_header_height")]
+    pub(crate) header_height: f64,
+    /// Height of every body row in points.
+    #[serde(default = "default_table_row_height", skip_serializing_if = "is_default_table_row_height")]
+    pub(crate) row_height: f64,
+    /// Fill behind the whole table; transparent when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) background_color: Option<String>,
+}
+
+/// Default body row height in points.
+pub(crate) const DEFAULT_TABLE_ROW_HEIGHT_POINTS: f64 = 18.0;
+
+/// Serde default for the body row height.
+fn default_table_row_height() -> f64 {
+    DEFAULT_TABLE_ROW_HEIGHT_POINTS
+}
+
+/// Returns true when the body row height is the default, so it is not written.
+fn is_default_table_row_height(value: &f64) -> bool {
+    (*value - DEFAULT_TABLE_ROW_HEIGHT_POINTS).abs() < f64::EPSILON
+}
+
+/// Default header row height in points.
+pub(crate) const DEFAULT_TABLE_HEADER_HEIGHT_POINTS: f64 = 20.0;
+
+/// Serde default for the header height.
+fn default_table_header_height() -> f64 {
+    DEFAULT_TABLE_HEADER_HEIGHT_POINTS
+}
+
+/// Returns true when the header height is the default, so it is not written.
+fn is_default_table_header_height(value: &f64) -> bool {
+    (*value - DEFAULT_TABLE_HEADER_HEIGHT_POINTS).abs() < f64::EPSILON
+}
+
+/// Border strokes for a table; `None` means that border is not drawn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TableBordersV1 {
+    /// Rectangle around the whole table slice.
+    pub(crate) outer: Option<StrokeV1>,
+    /// Vertical lines between columns.
+    pub(crate) between_columns: Option<StrokeV1>,
+    /// Line between the header row and the body.
+    pub(crate) header_body: Option<StrokeV1>,
+    /// Horizontal lines between body rows.
+    pub(crate) between_rows: Option<StrokeV1>,
+}
+
+impl Default for TableBordersV1 {
+    fn default() -> Self {
+        Self {
+            outer: None,
+            between_columns: None,
+            header_body: Some(StrokeV1 {
+                color: "#6b7280".to_string(),
+                width: LengthV1::points(1.0),
+                ..StrokeV1::default()
+            }),
+            between_rows: Some(StrokeV1 {
+                color: "#c8ccd4".to_string(),
+                width: LengthV1::points(0.5),
+                ..StrokeV1::default()
+            }),
+        }
+    }
+}
+
+impl TableBordersV1 {
+    /// Returns true when the borders match the defaults, so they are not written to files.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl QueryTableObjectV1 {
@@ -1509,6 +2451,10 @@ impl QueryTableObjectV1 {
     pub(crate) fn new() -> Self {
         Self {
             columns: Vec::new(),
+            borders: TableBordersV1::default(),
+            header_height: DEFAULT_TABLE_HEADER_HEIGHT_POINTS,
+            row_height: DEFAULT_TABLE_ROW_HEIGHT_POINTS,
+            background_color: None,
         }
     }
 }
@@ -1561,6 +2507,9 @@ pub(crate) struct QueryTableColumnV1 {
     /// Style applied to the body cells for this column.
     #[serde(default)]
     pub(crate) body_style: TableTextStylePreference,
+    /// How this column's values are formatted (numbers, currency, percent, dates).
+    #[serde(default, skip_serializing_if = "ColumnFormatV1::is_general")]
+    pub(crate) format: ColumnFormatV1,
     /// Explicit display width for this column.
     pub(crate) width: f64,
 }
@@ -1582,6 +2531,7 @@ impl QueryTableColumnV1 {
             last_seen_index: None,
             header_style: TableTextStylePreference::default(),
             body_style: TableTextStylePreference::default(),
+            format: ColumnFormatV1::default(),
             width: 0.0,
         }
     }
@@ -1589,9 +2539,72 @@ impl QueryTableColumnV1 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merging_attachments_keeps_those_other_editors_added() {
+        let attachment = |hash: &str| super::ReportAttachmentV1 {
+            source_hash: hash.to_string(),
+            kind: super::ReportAttachmentKindV1::Image,
+            mime_type: "image/png".to_string(),
+            width: None,
+            height: None,
+            data_base64: String::new(),
+            original_filename: None,
+        };
+        let mut report = super::ReportAttachmentsV1::default();
+        report.attachments.insert("one".into(), attachment("one"));
+        let mut other = super::ReportAttachmentsV1::default();
+        other.attachments.insert("two".into(), attachment("two"));
+        report.merge_from(other);
+        assert!(report.attachments.contains_key("one") && report.attachments.contains_key("two"));
+    }
+
+    #[test]
+    fn decimal_page_numbers_use_locale_digits_and_roman_ones_do_not() {
+        let digits = |text: String| text.chars().filter(char::is_ascii_digit).collect::<String>();
+        assert_eq!(digits(super::PageNumberFormatV1::Decimal.format(9999)), "9999");
+        assert_eq!(super::PageNumberFormatV1::Decimal.format(7), "7");
+        assert_eq!(super::PageNumberFormatV1::RomanUpper.format(1994), "MCMXCIV");
+    }
+
+    #[test]
+    fn page_number_set_name_flag_is_omitted_when_off_and_round_trips_when_on() {
+        let off = TextFrameObjectV1::page_number("Page ", "", super::PageNumberFormatV1::Decimal);
+        assert!(!serde_json::to_string(&off).unwrap().contains("include_set_name"));
+        assert!(!off.page_number_includes_set_name());
+
+        let on = off.clone().with_page_set_name(true);
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("include_set_name"));
+        let back: TextFrameObjectV1 = serde_json::from_str(&json).unwrap();
+        assert!(back.page_number_includes_set_name());
+        assert_eq!(back.page_number_parts(), on.page_number_parts());
+    }
+
+    #[test]
+    fn page_number_text_splits_around_the_number_only_when_asked() {
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
+            page_number: 7,
+            page_label: Some("B".to_string()),
+            page_set_name: Some("Orders".to_string()),
+        };
+        let frame = TextFrameObjectV1::page_number("Page ", " end", super::PageNumberFormatV1::Decimal);
+        assert!(frame.page_number_text(&context).is_none());
+        let parts = frame.with_page_set_name(true).page_number_text(&context).unwrap();
+        assert_eq!(parts.full(), "Orders \u{b7} Page 7B end");
+
+        let unnamed = TextRenderContextV1 { page_set_name: Some("  ".to_string()), ..context };
+        let frame = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::Decimal).with_page_set_name(true);
+        assert!(frame.page_number_text(&unnamed).is_none());
+    }
+
     use super::{
         ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
-        ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
+        ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1,
         InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
         PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
         PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
@@ -1599,9 +2612,168 @@ mod tests {
         StrokeDashV1, StrokeV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
         TextRunV1, VerticalOverflowModeV1, WatermarkObjectV1, WatermarkPresetV1, default_alpha,
         default_page_start_number, default_true, default_watermark_font_size,
-        default_watermark_opacity_percent,
     };
     use crate::app_settings::TableTextStylePreference;
+
+    #[test]
+    fn page_number_formats_and_widget_parts() {
+        use super::PageNumberFormatV1 as F;
+        assert_eq!(F::Decimal.format(7), "7");
+        assert_eq!(F::RomanUpper.format(1994), "MCMXCIV");
+        assert_eq!(F::RomanLower.format(4), "iv");
+        // Roman cannot show zero or huge numbers, so they stay decimal.
+        assert_eq!(F::RomanUpper.format(0), "0");
+        // The digits follow the user's locale, so compare them without separators.
+        assert_eq!(F::RomanUpper.format(4000).replace(|c: char| !c.is_ascii_digit(), ""), "4000");
+        let frame = TextFrameObjectV1::page_number("Page ", " of N", F::RomanLower);
+        assert_eq!(
+            frame.page_number_parts(),
+            Some(("Page ".to_string(), F::RomanLower, " of N".to_string()))
+        );
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            sequence_number: 3,
+            total_sequence: 0,
+            total_pages: 0,
+            page_number: 2,
+            page_label: Some("B".to_string()),
+            page_set_name: None,
+        };
+        let text: String = frame.runs.iter().map(|run| run.render_plain_text(&context)).collect();
+        // Roman numerals count pages one by one, so the column letter is not added.
+        assert_eq!(text, "Page iii of N");
+        // Frames without a page number run are plain text.
+        assert!(TextFrameObjectV1::literal("hi".into()).page_number_parts().is_none());
+    }
+
+    #[test]
+    fn a_page_number_can_show_the_total_in_the_same_style_before_the_suffix() {
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 3,
+            sequence_number: 5,
+            total_sequence: 20,
+            total_pages: 12,
+            page_label: Some("B".to_string()),
+            page_set_name: None,
+        };
+        let render = |frame: &TextFrameObjectV1| -> String { frame.runs.iter().map(|run| run.render_plain_text(&context)).collect() };
+        let off = TextFrameObjectV1::page_number("Page ", " end", super::PageNumberFormatV1::Decimal);
+        assert_eq!(render(&off), "Page 3B end", "the total is off by default");
+        assert!(!off.page_number_includes_total());
+        let decimal = off.clone().with_total_pages(true);
+        assert_eq!(render(&decimal), "Page 3B of 12 end", "sheet numbering counts grid rows");
+        assert!(decimal.page_number_includes_total());
+        let roman = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::RomanLower).with_total_pages(true);
+        assert_eq!(render(&roman), "v of xx", "roman numerals count pages one by one");
+        let plain = TextFrameObjectV1::page_number("", "", super::PageNumberFormatV1::PlainNumbers).with_total_pages(true);
+        assert_eq!(render(&plain), "5 of 20");
+    }
+
+    #[test]
+    fn the_newer_paper_sizes_have_the_right_dimensions_units_and_stored_names() {
+        use super::{PageUnitSystemV1, PaperSizeV1};
+        let mm = |points: f64| points / 72.0 * 25.4;
+        let check = |size: PaperSizeV1, width_mm: f64, height_mm: f64| {
+            let (width, height) = size.points().unwrap();
+            assert!((mm(width) - width_mm).abs() < 0.01 && (mm(height) - height_mm).abs() < 0.01, "{size:?}");
+        };
+        check(PaperSizeV1::A3, 297.0, 420.0);
+        check(PaperSizeV1::B4, 250.0, 353.0);
+        check(PaperSizeV1::B5, 176.0, 250.0);
+        assert_eq!(PaperSizeV1::Executive.points(), Some((522.0, 756.0)));
+        assert_eq!(PaperSizeV1::Statement.points(), Some((396.0, 612.0)));
+        for size in [PaperSizeV1::A3, PaperSizeV1::B4, PaperSizeV1::B5] {
+            assert_eq!(size.unit_system(), PageUnitSystemV1::Metric);
+        }
+        for size in [PaperSizeV1::Executive, PaperSizeV1::Statement] {
+            assert_eq!(size.unit_system(), PageUnitSystemV1::UsCustomary);
+        }
+        // Stored under their lower-case names, and read back.
+        let stored = serde_json::to_string(&PaperSizeV1::Statement).unwrap();
+        assert_eq!(stored, r#"{"kind":"statement"}"#);
+        assert_eq!(serde_json::from_str::<PaperSizeV1>(r#"{"kind":"b4"}"#).unwrap(), PaperSizeV1::B4);
+    }
+
+    #[test]
+    fn a_database_name_widget_shows_its_resolved_label_and_saves_only_its_query() {
+        use super::{LengthV1, PageObjectKindV1, PageObjectV1, RectV1};
+        let query = uuid::Uuid::new_v4();
+        let mut frame = TextFrameObjectV1::database_name_widget();
+        frame.set_database_query_id(query.to_string());
+        assert!(frame.is_database_name());
+        let mut object = PageObjectV1::new(
+            "widget-1".to_string(),
+            "page-1".to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(100.0), LengthV1::points(20.0)),
+            PageObjectKindV1::TextFrame(frame),
+        );
+        let context = TextRenderContextV1 {
+            report_title: String::new(),
+            generated_date: String::new(),
+            page_number: 1,
+            total_pages: 1,
+            sequence_number: 1,
+            total_sequence: 1,
+            page_label: None,
+            page_set_name: None,
+        };
+        let text = |object: &PageObjectV1| match &object.kind {
+            PageObjectKindV1::TextFrame(frame) => frame.render_plain_text(&context),
+            _ => unreachable!(),
+        };
+        assert_eq!(text(&object), "", "nothing shows until the report's labels are filled in");
+
+        let labels = std::collections::HashMap::from([(query.to_string(), "Warehouse [PUBLIC]".to_string())]);
+        let mut resolved = object.clone();
+        resolved.resolve_database_label(&labels);
+        assert_eq!(text(&resolved), "Warehouse [PUBLIC]");
+
+        // The text is worked out from the report each time, so only the query is saved.
+        let saved = serde_json::to_string(&resolved).unwrap();
+        assert!(saved.contains(&query.to_string()));
+        assert!(!saved.contains("Warehouse"));
+
+        // A stale or unassigned reference has no label.
+        if let PageObjectKindV1::TextFrame(frame) = &mut object.kind {
+            frame.set_database_query_id("Orders".to_string());
+        }
+        object.resolve_database_label(&labels);
+        assert_eq!(text(&object), "");
+    }
+
+    /// The stored key of sheet numbering stays `decimal`, so older files keep their numbering.
+    #[test]
+    fn sheet_numbering_keeps_its_stored_key() {
+        let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number","format":"decimal"}"#).unwrap();
+        assert!(matches!(run, TextRunV1::PageNumber { format: super::PageNumberFormatV1::Decimal, .. }));
+        assert_eq!(serde_json::to_string(&super::PageNumberFormatV1::Decimal).unwrap(), "\"decimal\"");
+        assert_eq!(serde_json::to_string(&super::PageNumberFormatV1::PlainNumbers).unwrap(), "\"plain_numbers\"");
+    }
+
+    /// Older files stored the page number run without a format.
+    #[test]
+    fn page_number_runs_without_a_format_load_as_decimal() {
+        let run: TextRunV1 = serde_json::from_str(r#"{"kind":"page_number"}"#).unwrap();
+        assert_eq!(run, TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false });
+    }
+
+    /// Files saved before formats, borders and per-page-set setup existed still load with defaults.
+    #[test]
+    fn older_query_table_json_loads_with_default_format_and_borders() {
+        let json = r##"{"columns":[{"id":"a","source":{"kind":"field","source_id":null,"name":"a"},"label":"A","width":80.0}]}"##;
+        let table: QueryTableObjectV1 = serde_json::from_str(json).expect("older table loads");
+        assert_eq!(table.columns.len(), 1);
+        assert!(table.columns[0].format.is_general());
+        assert!(table.columns[0].visible);
+        assert!(table.borders.is_default());
+        // Defaults are not written back, so unchanged tables keep the old file shape.
+        let written = serde_json::to_string(&table).unwrap();
+        assert!(!written.contains("borders"));
+        assert!(!written.contains("format"));
+    }
 
     /// Confirms v5 layout defaults match the persisted file contract.
     #[test]
@@ -1646,7 +2818,26 @@ mod tests {
         assert_eq!(default_alpha(), 255);
         assert_eq!(default_page_start_number(), 1);
         assert_eq!(default_watermark_font_size(), LengthV1::points(30.0));
-        assert_eq!(default_watermark_opacity_percent(), 5);
+    }
+
+    /// Confirms an older watermark's separate opacity is folded into its font color's alpha.
+    #[test]
+    fn watermark_opacity_from_older_files_becomes_the_color_alpha() {
+        let older: WatermarkObjectV1 = serde_json::from_value(serde_json::json!({
+            "preset": "confidential",
+            "style": { "color": "#336699" },
+            "opacity_percent": 50,
+        }))
+        .expect("older watermark parses");
+        assert_eq!(older.style.color, "#33669980");
+
+        let current: WatermarkObjectV1 = serde_json::from_value(serde_json::json!({
+            "preset": "confidential",
+            "style": { "color": "#336699" },
+        }))
+        .expect("current watermark parses");
+        assert_eq!(current.style.color, "#336699", "no opacity field, so the color is as written");
+        assert_eq!(WatermarkObjectV1::new().style.color, "#0000000d");
     }
 
     /// Confirms layout length convenience constructors set units correctly.
@@ -1756,32 +2947,34 @@ mod tests {
         assert_eq!(stroke.alpha, 255);
     }
 
-    /// Confirms tagged object payloads use stable snake_case names in `.akh` JSON.
+    /// Confirms a saved widget has its type name and a versioned config object.
     #[test]
-    fn page_object_kind_serializes_with_snake_case_kind_tag() {
-        let kind = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
-            asset_id: None,
-            source: ImageSourceV1::Embedded {
-                attachment_hash: "logo".to_string(),
-            },
-            background_color: None,
-            opacity_percent: 100,
-            fit_mode: Default::default(),
-        });
-
-        let value = serde_json::to_value(kind).unwrap();
-
-        assert_eq!(
-            value.get("kind").and_then(|v| v.as_str()),
-            Some("image_frame")
+    fn page_object_serializes_with_a_type_and_a_config() {
+        let object = PageObjectV1::new(
+            "w1".to_string(),
+            "p1".to_string(),
+            RectV1::new(LengthV1::points(1.0), LengthV1::points(2.0), LengthV1::points(3.0), LengthV1::points(4.0)),
+            PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+                asset_id: None,
+                source: ImageSourceV1::Embedded { attachment_hash: "logo".to_string() },
+                background_color: None,
+                opacity_percent: 100,
+                fit_mode: Default::default(),
+                render: Default::default(),
+            }),
         );
+
+        let value = serde_json::to_value(object).unwrap();
+
+        assert_eq!(value.get("type").and_then(|v| v.as_str()), Some("image_frame"));
+        assert!(value.get("kind").is_none(), "the older tag is not written");
+        let config = value.get("config").expect("the widget's settings are under config");
+        assert_eq!(config.get("version").and_then(|v| v.as_u64()), Some(1));
         assert_eq!(
-            value
-                .get("source")
-                .and_then(|v| v.get("attachment_hash"))
-                .and_then(|v| v.as_str()),
+            config.get("source").and_then(|v| v.get("attachment_hash")).and_then(|v| v.as_str()),
             Some("logo")
         );
+        assert!(value.get("source").is_none(), "the widget's settings are not among the host's fields");
     }
 
     /// Confirms a new table frame starts empty so result metadata can populate columns later.
@@ -1867,6 +3060,7 @@ mod tests {
                 background_color: None,
                 opacity_percent: 100,
                 fit_mode: Default::default(),
+                render: Default::default(),
             }),
         );
 
@@ -2071,8 +3265,13 @@ mod tests {
     #[test]
     fn text_run_render_plain_text_uses_context_values() {
         let context = TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
             report_title: "Quarterly Report".to_string(),
             generated_date: "2026-05-30".to_string(),
+            sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
             page_number: 7,
         };
 
@@ -2091,15 +3290,20 @@ mod tests {
             (TextRunV1::GeneratedDate { format: None }).render_plain_text(&context),
             "2026-05-30"
         );
-        assert_eq!(TextRunV1::PageNumber.render_plain_text(&context), "7");
+        assert_eq!(TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false }.render_plain_text(&context), "7");
     }
 
     /// Confirms a text frame concatenates literal and generated runs without separators.
     #[test]
     fn text_frame_render_plain_text_concatenates_runs_in_order() {
         let context = TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
             report_title: "Sales".to_string(),
             generated_date: "2026-05-30".to_string(),
+            sequence_number: 0,
+            total_sequence: 0,
+            total_pages: 0,
             page_number: 3,
         };
         let frame = TextFrameObjectV1 {
@@ -2107,7 +3311,7 @@ mod tests {
                 TextRunV1::Literal {
                     value: "Page ".to_string(),
                 },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
                 TextRunV1::Literal {
                     value: " of report ".to_string(),
                 },
@@ -2149,12 +3353,12 @@ mod tests {
             .expect("Current-date objects should serialize to JSON cleanly.");
 
         assert_eq!(
-            value.get("kind").and_then(|value| value.as_str()),
+            value.get("type").and_then(|value| value.as_str()),
             Some("current_date"),
             "The current-date widget must stay distinct from text frames on disk."
         );
         assert_eq!(
-            value.get("format").and_then(|value| value.as_str()),
+            value.get("config").and_then(|config| config.get("format")).and_then(|value| value.as_str()),
             Some("%Y-%m-%d"),
             "The current-date format should round-trip through its own payload."
         );
@@ -2180,13 +3384,10 @@ mod tests {
             "Watermarks should start larger than ordinary text widgets."
         );
         assert_eq!(
-            watermark.opacity_percent, 5,
+            watermark.style.color, super::DEFAULT_WATERMARK_COLOR,
             "Watermarks should start faint so they behave like overlays."
         );
-        assert!(
-            !watermark.repeat,
-            "Watermarks should not repeat by default so a single overlay stays readable."
-        );
+        assert!(watermark.repeat, "A new watermark tiles across the page.");
         assert!(!watermark.is_custom());
 
         let object = PageObjectV1::new(
@@ -2204,9 +3405,9 @@ mod tests {
             .expect("Watermark objects should serialize to JSON cleanly.");
 
         assert_eq!(
-            value.get("kind").and_then(|value| value.as_str()),
+            value.get("type").and_then(|value| value.as_str()),
             Some("watermark"),
-            "The watermark widget should keep its own persisted kind tag."
+            "The watermark widget should keep its own persisted type name."
         );
     }
 
@@ -2330,8 +3531,10 @@ mod tests {
             attachment_hash: "def456".to_string(),
         };
         let linked = super::ImageSourceV1::Linked {
-            path: "/path/to/image.png".to_string(),
-            path_kind: super::ImageLinkPathKindV1::Absolute,
+            path: super::ImageLinkPathV1::Absolute {
+                root: super::ImagePathRootV1::Posix,
+                components: vec!["path".into(), "to".into(), "image.png".into()],
+            },
         };
 
         let embedded_value = serde_json::to_value(embedded).expect("Embedded should serialize");
@@ -2352,14 +3555,40 @@ mod tests {
             linked_value.get("source_type").and_then(|v| v.as_str()),
             Some("linked")
         );
-        assert_eq!(
-            linked_value.get("path").and_then(|v| v.as_str()),
-            Some("/path/to/image.png")
-        );
-        assert_eq!(
-            linked_value.get("path_kind").and_then(|v| v.as_str()),
-            Some("absolute")
-        );
+        assert_eq!(linked_value["path"]["kind"], "absolute");
+        assert_eq!(linked_value["path"]["root"]["type"], "posix");
+        assert_eq!(linked_value["path"]["components"], serde_json::json!(["path", "to", "image.png"]));
+        assert!(linked_value.get("path_kind").is_none());
+
+        let legacy: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "../images/logo.png",
+            "path_kind": "relative"
+        })).expect("Legacy string paths remain readable");
+        assert_eq!(legacy, super::ImageSourceV1::Linked {
+            path: super::ImageLinkPathV1::Relative {
+                components: vec!["..".into(), "images".into(), "logo.png".into()]
+            }
+        });
+
+        let legacy_windows: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "C:\\Reports\\images\\logo.png",
+            "path_kind": "absolute"
+        })).expect("Legacy Windows absolute paths remain readable on other hosts");
+        assert_eq!(legacy_windows, super::ImageSourceV1::Linked {
+            path: super::ImageLinkPathV1::Absolute {
+                root: super::ImagePathRootV1::Drive { letter: 'C' },
+                components: vec!["Reports".into(), "images".into(), "logo.png".into()]
+            }
+        });
+
+        let legacy_mislabeled: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "C:/Reports/images/logo.png",
+            "path_kind": "relative"
+        })).expect("A legacy absolute path remains absolute even if its kind was stale");
+        assert_eq!(legacy_mislabeled, legacy_windows);
     }
 
     /// Confirms image frame serializes source variants and preserves styling fields.
@@ -2373,17 +3602,21 @@ mod tests {
             background_color: Some("#ffffff".to_string()),
             opacity_percent: 80,
             fit_mode: ImageFitModeV1::Contain,
+            render: Default::default(),
         };
 
         let frame_linked = super::ImageFrameObjectV1 {
             asset_id: None,
             source: super::ImageSourceV1::Linked {
-                path: "/external.png".to_string(),
-                path_kind: ImageLinkPathKindV1::Relative,
+                path: super::ImageLinkPathV1::Absolute {
+                    root: super::ImagePathRootV1::Posix,
+                    components: vec!["external.png".into()],
+                },
             },
             background_color: None,
             opacity_percent: 100,
             fit_mode: ImageFitModeV1::Cover,
+            render: Default::default(),
         };
 
         let embedded_json =
@@ -2489,4 +3722,66 @@ pub(crate) struct QueryPageSetReconciliationResultV1 {
     pub(crate) removed_page_set_names: Vec<String>,
     /// Count of query-table widgets that had their bindings cleared.
     pub(crate) reset_query_table_count: usize,
+}
+
+#[cfg(test)]
+mod image_render_tests {
+    use super::*;
+
+    /// Image rendering settings are saved only when they differ from Normal.
+    #[test]
+    fn image_render_settings_round_trip_and_default_to_normal() {
+        let frame = ImageFrameObjectV1 {
+            asset_id: None,
+            source: ImageSourceV1::Embedded { attachment_hash: "abc".to_string() },
+            background_color: None,
+            opacity_percent: 100,
+            fit_mode: Default::default(),
+            render: Default::default(),
+        };
+        let plain = serde_json::to_value(&frame).expect("frame should serialize");
+        assert!(plain.get("render").is_none());
+
+        let mut halftone = frame.clone();
+        halftone.render = ImageRenderV1 {
+            method: ImageRenderMethodV1::Halftone(HalftoneParamsV1 { lpi: 60.0, ..HalftoneParamsV1::default() }),
+            dpi: 600,
+        };
+        let json = serde_json::to_value(&halftone).expect("frame should serialize");
+        let back: ImageFrameObjectV1 = serde_json::from_value(json).expect("frame should deserialize");
+        assert_eq!(back, halftone);
+
+        let old: ImageFrameObjectV1 = serde_json::from_value(plain).expect("old frames should load");
+        assert_eq!(old.render.method, ImageRenderMethodV1::Normal);
+        assert_eq!(old.render.dpi, DEFAULT_IMAGE_RENDER_DPI);
+    }
+
+    /// Widgets from a newer version are found on the layout, and forgotten once saved.
+    #[test]
+    fn a_layout_knows_whether_it_holds_widgets_from_a_newer_version() {
+        let object = |id: &str, kind: PageObjectKindV1| {
+            PageObjectV1::new(
+                id.to_string(),
+                "p".to_string(),
+                RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(1.0), LengthV1::points(1.0)),
+                kind,
+            )
+        };
+        let mut layout = PageLayoutV1::default();
+        assert!(!layout.has_widgets_from_newer_version());
+        layout.objects.push(object("a", PageObjectKindV1::Watermark(WatermarkObjectV1::new())));
+        layout.objects.push(object(
+            "b",
+            PageObjectKindV1::Unknown(UnknownWidgetV1 { type_name: "x".to_string(), config: None }),
+        ));
+        assert!(!layout.has_widgets_from_newer_version(), "unknown widgets are saved unchanged, so nothing is lost");
+        layout.objects[0].load_info.notes.push("upgraded".to_string());
+        assert!(!layout.has_widgets_from_newer_version(), "upgrade notes are not a loss");
+        layout.objects[0].load_info.newer_version = Some(3);
+        assert!(layout.has_widgets_from_newer_version());
+        assert_eq!(layout.unknown_widget_names(), ["x"]);
+        layout.clear_load_warnings();
+        assert!(!layout.has_widgets_from_newer_version());
+        assert!(layout.objects.iter().all(|object| !object.load_info.has_warnings()), "the notes go too");
+    }
 }

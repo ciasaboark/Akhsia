@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
 
@@ -14,27 +14,32 @@ mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint connection details action bar widget.
+    #[allow(dead_code)]
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/connection_details_action_bar/connection_details_action_bar.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/connection_details_action_bar/connection_details_action_bar.blp"
+    )]
     pub struct AkhConnectionDetailsActionBar {
         #[template_child]
         pub export_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub clone_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub test_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub edit_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub delete_button: TemplateChild<gtk::Button>,
         /// Connection profile associated with the currently visible details pane.
-        pub profile: RefCell<Option<ConnectionProfile>>,
+        pub(super) profile: RefCell<Option<ConnectionProfile>>,
         /// Callback for the export button.
-        pub on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_export_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the clone button.
-        pub on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_clone_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for edit requests from the edit button.
-        pub on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_edit_requested: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
         /// Callback for the delete button.
-        pub on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
+        pub(super) on_delete_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionProfile)>>>>,
     }
 
     #[glib::object_subclass]
@@ -75,39 +80,51 @@ impl AkhConnectionDetailsActionBar {
 
     /// Connects the export button to the supplied callback.
     pub(crate) fn connect_export_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_export_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_export_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the clone button to the supplied callback.
     pub(crate) fn connect_clone_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_clone_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_clone_clicked
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects edit requests from the edit button to the supplied callback.
     pub(crate) fn connect_edit_requested<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_edit_requested.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_edit_requested
+            .replace(Some(Box::new(callback)));
     }
 
     /// Connects the delete button to the supplied callback.
     pub(crate) fn connect_delete_clicked<F: Fn(ConnectionProfile) + 'static>(&self, callback: F) {
-        self.imp().on_delete_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_delete_clicked
+            .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Returns the export button for testing.
     pub(crate) fn export_button(&self) -> &gtk::Button {
         &self.imp().export_button
     }
 
+    #[cfg(test)]
     /// Returns the clone button for testing.
     pub(crate) fn clone_button(&self) -> &gtk::Button {
         &self.imp().clone_button
     }
 
+    #[cfg(test)]
     /// Returns the edit button for testing.
     pub(crate) fn edit_button(&self) -> &gtk::Button {
         &self.imp().edit_button
     }
 
+    #[cfg(test)]
     /// Returns the delete button for testing.
     pub(crate) fn delete_button(&self) -> &gtk::Button {
         &self.imp().delete_button
@@ -116,6 +133,15 @@ impl AkhConnectionDetailsActionBar {
     /// Wires the template buttons to the stored callbacks and visible profile.
     fn configure_button_callbacks(&self) {
         let profile = self.imp().profile.clone();
+        {
+            let profile = profile.clone();
+            self.imp().test_button.connect_clicked(move |button| {
+                let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+                if let (Some(parent), Some(profile)) = (parent, profile.borrow().clone()) {
+                    crate::ui::connection_test::start(&parent, profile, button);
+                }
+            });
+        }
         let export_button = self.imp().export_button.clone();
         let clone_button = self.imp().clone_button.clone();
         let edit_button = self.imp().edit_button.clone();
@@ -184,6 +210,7 @@ mod tests {
             connection_type: crate::state::ConnectionType::Sqlite,
             driver_name: String::from("SQLite"),
             fields: Vec::new(),
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -221,6 +248,10 @@ mod tests {
             action_bar.export_button().has_css_class("flat"),
             "The export button should remain icon-only and flat."
         );
+        assert_eq!(action_bar.imp().test_button.label().as_deref(), Some("Test Connection"));
+        assert_eq!(action_bar.imp().test_button.next_sibling().unwrap(),
+            action_bar.edit_button().clone().upcast::<gtk::Widget>(),
+            "The connection test belongs in the bottom action row immediately before Edit.");
         assert!(
             action_bar.clone_button().has_css_class("flat"),
             "The clone button should remain icon-only and flat."
@@ -230,7 +261,9 @@ mod tests {
             "The edit button should remain icon-only and flat."
         );
         assert!(
-            action_bar.delete_button().has_css_class("destructive-action"),
+            action_bar
+                .delete_button()
+                .has_css_class("destructive-action"),
             "The delete button should use the destructive action style class."
         );
         let delete_content = action_bar

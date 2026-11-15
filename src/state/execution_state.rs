@@ -11,6 +11,18 @@ pub(crate) enum ExecutionErrorAction {
     Retry,
 }
 
+/// A cause of a failed fetch that the error itself identifies, without reading its text.
+///
+/// It is set only where the cause is known from a structured source: an ODBC SQLSTATE class, or
+/// whether a SQLite database file exists. An error with no such source has no kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureKind {
+    /// The database could not be reached, or the connection dropped or timed out.
+    Network,
+    /// The connection's database file does not exist.
+    DatabaseFileMissing,
+}
+
 /// Tracks the runtime execution status of an open report.
 #[derive(Clone, Debug)]
 pub(crate) enum ExecutionState {
@@ -38,6 +50,8 @@ pub(crate) enum ExecutionState {
         message: String,
         /// Action buttons that should be shown on the error card.
         actions: Vec<ExecutionErrorAction>,
+        /// What the failure is known to be, when its source says so.
+        kind: Option<FailureKind>,
     },
 }
 

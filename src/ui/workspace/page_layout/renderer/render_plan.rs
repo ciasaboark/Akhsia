@@ -21,7 +21,7 @@ pub(crate) struct PageRenderPlanV1 {
     /// Report file path used to resolve relative linked images.
     pub(crate) report_file_path: Option<PathBuf>,
     /// Live query results keyed by query name for query-table body rendering.
-    pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    pub(crate) query_results_by_query_id: HashMap<String, QueryResult>,
     /// Derived pages in the same order the report should render or print.
     pub(crate) pages: Vec<PageRenderPageV1>,
 }
@@ -37,6 +37,12 @@ pub(crate) struct PageRenderPageV1 {
     pub(crate) role: PageRenderPageRoleV1,
     /// User-visible label used by the editor and preview UI.
     pub(crate) label: String,
+    /// One-based grid row across the whole plan; zero when unknown.
+    pub(crate) row_number: usize,
+    /// Printed page number: the row number, plus a column letter when the row has several pages.
+    pub(crate) number_label: String,
+    /// Name of the page set this page belongs to; empty when the set is unnamed.
+    pub(crate) page_set_name: String,
     /// Page setup used to determine paper size and margins.
     pub(crate) page_setup: PageSetupV1,
     /// Widgets rendered onto this page.
@@ -115,6 +121,97 @@ impl std::fmt::Display for PageRenderError {
 impl std::error::Error for PageRenderError {}
 
 /// Derives the shared page render plan from the persisted page layout.
+/// Returns spreadsheet-style column letters: A, B, ... Z, AA, AB, ...
+pub(crate) fn column_letters(mut column: usize) -> String {
+    let mut letters = Vec::new();
+    loop {
+        letters.push(char::from(b'A' + (column % 26) as u8));
+        if column < 26 {
+            break;
+        }
+        column = column / 26 - 1;
+    }
+    letters.iter().rev().collect()
+}
+
+/// Returns the printed page number: `3` for a single-page row, `3B` when the row has several pages.
+fn page_number_label(row_number: usize, column: usize, columns_per_row: usize) -> String {
+    if columns_per_row <= 1 {
+        row_number.to_string()
+    } else {
+        format!("{row_number}{}", column_letters(column))
+    }
+}
+
+/// The numbered rows (page numbers) that belong to one page set of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageSetPages {
+    /// Name shown for the page set.
+    pub(crate) name: String,
+    /// One-based number of the set's first row.
+    pub(crate) first_row: usize,
+    /// Index in the plan of the set's first sheet, used to draw its preview.
+    pub(crate) first_sheet: usize,
+    /// How many sheets each of the set's rows prints (more than one when a table spills sideways).
+    pub(crate) row_sheets: Vec<usize>,
+}
+
+impl PageSetPages {
+    /// Returns how many page numbers the set has.
+    pub(crate) fn rows(&self) -> usize {
+        self.row_sheets.len()
+    }
+
+    /// Returns the one-based number of the set's last row.
+    pub(crate) fn last_row(&self) -> usize {
+        self.first_row + self.rows().saturating_sub(1)
+    }
+}
+
+impl PageRenderPlanV1 {
+    /// Splits the plan's page numbers by page set, in plan order.
+    pub(crate) fn page_sets(&self) -> Vec<PageSetPages> {
+        let mut sets: Vec<PageSetPages> = Vec::new();
+        let mut last_page_id: Option<&str> = None;
+        let mut last_row = 0usize;
+        for (sheet, page) in self.pages.iter().enumerate().filter(|(_, page)| page.row_number > 0) {
+            if last_page_id != Some(page.page_id.as_str()) {
+                let name = if page.page_set_name.is_empty() {
+                    format!("Page set {}", sets.len() + 1)
+                } else {
+                    page.page_set_name.clone()
+                };
+                sets.push(PageSetPages { name, first_row: page.row_number, first_sheet: sheet, row_sheets: Vec::new() });
+                last_page_id = Some(page.page_id.as_str());
+                last_row = page.row_number - 1;
+            }
+            let set = sets.last_mut().expect("a set was just pushed");
+            if page.row_number == last_row {
+                *set.row_sheets.last_mut().expect("the row was counted") += 1;
+            } else {
+                set.row_sheets.push(1);
+                last_row = page.row_number;
+            }
+        }
+        sets
+    }
+
+    /// Returns how many numbered rows the plan has.
+    pub(crate) fn row_count(&self) -> usize {
+        self.pages.iter().map(|page| page.row_number).max().unwrap_or(0)
+    }
+
+    /// Returns the plan page indexes belonging to the given zero-based rows, in plan order.
+    pub(crate) fn page_indexes_for_rows(&self, rows: &[usize]) -> Vec<usize> {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| rows.contains(&page.row_number.saturating_sub(1)))
+            .map(|(index, _)| index)
+            .collect()
+    }
+}
+
 pub(crate) fn derive_page_render_plan(
     report_title: &str,
     query_names: &[String],
@@ -129,7 +226,7 @@ pub(crate) fn derive_page_render_plan(
     } else {
         query_names.to_vec()
     };
-    let query_results_by_query_name = query_names
+    let query_results_by_query_id = query_names
         .iter()
         .enumerate()
         .filter_map(|(index, query_name)| {
@@ -141,6 +238,8 @@ pub(crate) fn derive_page_render_plan(
         })
         .collect::<HashMap<_, _>>();
 
+    // Pages are numbered by grid row; a row's pages share the number and add a column letter.
+    let mut row_offset = 0usize;
     let pages = page_layout
         .page_definitions
         .iter()
@@ -149,14 +248,34 @@ pub(crate) fn derive_page_render_plan(
             let widgets = page_layout
                 .objects
                 .iter()
-                .filter(|object| object.page_id == page.id && object.visible)
-                .map(|object| render_widget_from_object(object, &query_results_by_query_name))
+                // A widget this build does not know is not drawn.
+                .filter(|object| object.page_id == page.id && object.visible && !object.kind.is_unknown())
+                .map(|object| render_widget_from_object(object, &query_results_by_query_id))
                 .collect::<Vec<_>>();
             let page_count = widgets
                 .iter()
                 .map(|widget| widget.page_count.max(1))
                 .max()
                 .unwrap_or(1);
+
+            let columns_per_row = widgets
+                .iter()
+                .find_map(|widget| match &widget.source {
+                    PageObjectKindV1::QueryTable(table) => Some(
+                        crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
+                            &table.table.columns,
+                            crate::state::length_to_points(widget.bounds.width),
+                            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
+                        )
+                        .len()
+                        .max(1),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or(1)
+                .min(page_count.max(1));
+            let base_row = row_offset;
+            row_offset += page_count.div_ceil(columns_per_row);
 
             let base_label = if page.name.trim().is_empty() {
                 fallback_page_label(report_title, page_index)
@@ -168,7 +287,11 @@ pub(crate) fn derive_page_render_plan(
             for continuation_index in 0..page_count {
                 let mut page_widgets = widgets
                     .iter()
-                    .filter(|widget| continuation_index < widget.page_count)
+                    // Tables continue across pages; every other widget repeats on each page.
+                    .filter(|widget| {
+                        continuation_index < widget.page_count
+                            || widget.kind != PageRenderWidgetKindV1::QueryTable
+                    })
                     .cloned()
                     .map(|mut widget| {
                         widget.page_index = continuation_index;
@@ -189,6 +312,13 @@ pub(crate) fn derive_page_render_plan(
                 };
 
                 derived_pages.push(PageRenderPageV1 {
+                    row_number: base_row + continuation_index / columns_per_row + 1,
+                    number_label: page_number_label(
+                        base_row + continuation_index / columns_per_row + 1,
+                        continuation_index % columns_per_row,
+                        columns_per_row,
+                    ),
+                    page_set_name: page.name.trim().to_string(),
                     page_id: page.id.clone(),
                     page_index: page_index + continuation_index,
                     role: if continuation_index == 0 {
@@ -197,7 +327,10 @@ pub(crate) fn derive_page_render_plan(
                         PageRenderPageRoleV1::Continuation
                     },
                     label,
-                    page_setup: page_layout.page_setup.clone(),
+                    page_setup: page
+                        .setup
+                        .clone()
+                        .unwrap_or_else(|| page_layout.page_setup.clone()),
                     widgets: page_widgets,
                 });
             }
@@ -214,7 +347,7 @@ pub(crate) fn derive_page_render_plan(
         assets: assets.clone(),
         attachments: attachments.clone(),
         report_file_path: report_file_path.map(PathBuf::from),
-        query_results_by_query_name,
+        query_results_by_query_id,
         pages,
     })
 }
@@ -239,6 +372,7 @@ pub(crate) fn render_plan_pages(plan: &PageRenderPlanV1) -> &[PageRenderPageV1] 
 ///
 /// Returns `Ok(&PageRenderPageV1)` with the matching derived page, or
 /// `Err(PageRenderError)` if the target is invalid.
+#[cfg(test)]
 pub fn page_render_page_for_target<'a>(
     plan: &'a PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
@@ -250,7 +384,9 @@ pub fn page_render_page_for_target<'a>(
 
     // Now that we know the target is valid, find the matching page
     // (This reuses the lookup logic from render_target.rs)
-    Ok(super::render_target::page_render_page_for_target(plan, target)?)
+    Ok(super::render_target::page_render_page_for_target(
+        plan, target,
+    )?)
 }
 
 /// Returns the display label for a valid page render target.
@@ -273,12 +409,14 @@ pub fn page_render_page_for_target<'a>(
 ///
 /// Returns `Ok(String)` with the display label, or `Err(PageRenderError)` if
 /// the target is invalid.
+#[cfg(test)]
 pub fn page_render_target_label(
     plan: &PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
 ) -> Result<String, PageRenderError> {
     use crate::ui::workspace::page_layout::renderer::render_target::{
-        page_render_continuation_count, page_render_target_display_label, validate_page_render_target,
+        page_render_continuation_count, page_render_target_display_label,
+        validate_page_render_target,
     };
 
     // Reuse the validation logic from ticket 024
@@ -302,6 +440,7 @@ pub fn page_render_target_label(
 /// # Returns
 ///
 /// Returns `PageRenderError` if the page target does not exist in the plan.
+#[cfg(test)]
 pub fn render_plan_context_for_target(
     plan: &PageRenderPlanV1,
     target: &super::render_target::PageRenderTargetV1,
@@ -325,10 +464,10 @@ pub fn render_plan_context_for_target(
 /// Returns `Ok(Vec<PageRenderContextV1>)` with all derived render contexts
 /// in the same order as the pages in the plan, or `Err(PageRenderError)` if
 /// any context resolution fails.
+#[cfg(test)]
 pub fn render_plan_contexts_in_render_order(
     plan: &PageRenderPlanV1,
 ) -> Result<Vec<super::render_context::PageRenderContextV1>, PageRenderError> {
-    use crate::ui::workspace::page_layout::renderer::render_context::PageRenderContextV1;
     use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 
     let targets = page_render_targets_for_plan(plan);
@@ -378,16 +517,15 @@ pub fn page_render_widget_slice_context_for_widget(
     // For query-table widgets, resolve column and row slice indexes
     // Find the query result for this widget
     let query_name = match &widget.source {
-        PageObjectKindV1::QueryTable(qt) => qt.query_name.clone(),
+        PageObjectKindV1::QueryTable(qt) => qt.query_key(),
         _ => return Err(PageRenderError::new("Widget is not a query table")),
     };
 
-    let query_result = plan
-        .query_results_by_query_name
-        .get(&query_name)
-        .ok_or_else(|| {
-            PageRenderError::new(format!("Query result not found for '{}'", query_name))
-        })?;
+    // A table with no query, or whose query is gone, has no data and shows only its frame.
+    let Some(query_result) = plan.query_results_by_query_id.get(&query_name) else {
+        let target = PageRenderTargetV1::new(page.page_id.clone(), page.page_index, 0);
+        return Ok(PageRenderWidgetSliceContextV1::new(target, widget.object_id.clone(), 0, 1, 0, 1));
+    };
 
     // Get the table columns from the widget's source
     let table_columns = match &widget.source {
@@ -397,7 +535,15 @@ pub fn page_render_widget_slice_context_for_widget(
 
     // Get the table dimensions from the widget
     let table_width = widget.bounds.width.value;
-    let table_height = widget.bounds.height.value;
+    let table_height = widget.bounds.height.value
+        ;
+    let table_height = match &widget.source {
+        PageObjectKindV1::QueryTable(qt) => {
+            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&qt.table)
+                .rows_height(table_height)
+        }
+        _ => table_height,
+    };
 
     // Calculate total page count using the query table helper
     let total_pages =
@@ -464,17 +610,18 @@ fn fallback_page_label(report_title: &str, page_index: usize) -> String {
 /// Builds one derived widget record from one saved page object.
 fn render_widget_from_object(
     object: &PageObjectV1,
-    query_results_by_query_name: &HashMap<String, QueryResult>,
+    query_results_by_query_id: &HashMap<String, QueryResult>,
 ) -> PageRenderWidgetV1 {
     let page_count = match &object.kind {
-        PageObjectKindV1::QueryTable(table) => query_table_total_page_count(
+        PageObjectKindV1::QueryTable(table) => crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count_fit(
             &table.table.columns,
-            query_results_by_query_name
-                .get(&table.query_name)
+            query_results_by_query_id
+                .get(&table.query_key())
                 .map(|result| result.rows.as_slice())
                 .unwrap_or_default(),
             length_to_points(object.top_left_rect().width),
             length_to_points(object.top_left_rect().height),
+            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
         ),
         _ => 1,
     };
@@ -499,6 +646,8 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
+        // Unknown widgets are filtered out before a render widget is built.
+        PageObjectKindV1::Unknown(_) => unreachable!("unknown widgets are not part of a render plan"),
     }
 }
 
@@ -522,8 +671,7 @@ mod tests {
         ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1, TextRunV1,
     };
     use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
-    use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
-    use relm4::gtk::{pango, pango::Context};
+    use relm4::gtk::pango::Context;
 
     /// Confirms render-plan derivation preserves page order and page IDs.
     #[test]
@@ -730,12 +878,12 @@ mod tests {
         let pdf_bytes =
             crate::export::pdf::render_page_render_plan_to_pdf_bytes(&plan, &pango_context)
                 .unwrap();
-        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
-        let first_label_index = pdf_text.find(&plan.pages[0].label).unwrap();
-        let second_label_index = pdf_text.find(&plan.pages[1].label).unwrap();
 
         assert_eq!(render_plan_pages(&plan).len(), 2);
-        assert!(first_label_index < second_label_index);
+        assert_eq!(
+            crate::ui::workspace::page_layout::renderer::cairo_draw::pdf_page_count(&pdf_bytes),
+            2
+        );
         assert_eq!(plan.pages[0].page_id, "page-1");
         assert_eq!(plan.pages[1].page_id, "page-2");
     }
@@ -747,8 +895,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -773,9 +924,12 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: super::PageRenderPageRoleV1::Primary,
@@ -784,6 +938,9 @@ mod tests {
                     widgets: vec![],
                 },
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: super::PageRenderPageRoleV1::Continuation,
@@ -808,9 +965,12 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: super::PageRenderPageRoleV1::Primary,
@@ -819,6 +979,9 @@ mod tests {
                     widgets: vec![],
                 },
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-2".to_string(),
                     page_index: 1,
                     role: super::PageRenderPageRoleV1::Primary,
@@ -844,8 +1007,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -873,8 +1039,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -943,8 +1112,7 @@ mod tests {
                 LengthV1::points(100.0),
             ),
             PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table,
             }),
         ));
@@ -954,9 +1122,11 @@ mod tests {
             columns: vec![
                 crate::state::ResultColumn {
                     name: "field-a".to_string(),
+                    source: None,
                 },
                 crate::state::ResultColumn {
                     name: "field-b".to_string(),
+                    source: None,
                 },
             ],
             rows: (0..4)
@@ -969,7 +1139,7 @@ mod tests {
                 .collect(),
             row_count: 4,
         };
-        let query_names = vec![String::from("Query 1")];
+        let query_names = vec![String::from("2d0040ad-214e-54bf-88ef-80c9f0c84ebd")];
         let query_results = [Some(&query_result)];
         let attachments = crate::state::ReportAttachmentsV1::default();
         let plan = derive_page_render_plan(
@@ -1003,8 +1173,14 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: std::collections::HashMap::from([(
+                "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
+                crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: 0 },
+            )]),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -1022,8 +1198,7 @@ mod tests {
                     ),
                     editable: true,
                     source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
-                        query_name: "Query 1".to_string(),
-                        query_uuid: None,
+                        query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                         table: crate::state::QueryTableObjectV1::new(),
                     }),
                     page_count: 2,
@@ -1046,9 +1221,12 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: super::PageRenderPageRoleV1::Primary,
@@ -1057,6 +1235,9 @@ mod tests {
                     widgets: vec![],
                 },
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: super::PageRenderPageRoleV1::Continuation,
@@ -1089,8 +1270,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -1118,9 +1302,12 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: super::PageRenderPageRoleV1::Primary,
@@ -1129,6 +1316,9 @@ mod tests {
                     widgets: vec![],
                 },
                 super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: super::PageRenderPageRoleV1::Continuation,
@@ -1157,8 +1347,11 @@ mod tests {
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![super::PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: super::PageRenderPageRoleV1::Primary,
@@ -1177,5 +1370,188 @@ mod tests {
         let target = PageRenderTargetV1::new("page-1", 0, 5);
         let result = page_render_target_label(&plan, &target);
         assert!(result.is_err());
+    }
+
+    /// A widget this build does not know is not part of what is drawn, printed or exported, and
+    /// does not stop the widgets around it from being drawn.
+    #[test]
+    fn unknown_widgets_are_left_out_of_the_render_plan() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string())];
+        let bounds = || RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(50.0), LengthV1::points(20.0));
+        layout.objects = vec![
+            PageObjectV1::new(
+                "known".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("Hello".to_string())),
+            ),
+            PageObjectV1::new(
+                "chart".to_string(),
+                "page-1".to_string(),
+                bounds(),
+                PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                    type_name: "bar_chart".to_string(),
+                    config: Some(serde_json::json!({ "version": 2 })),
+                }),
+            ),
+        ];
+        let plan = derive_page_render_plan(
+            "Report",
+            &[],
+            &layout,
+            &ReportAssetsV1::default(),
+            &crate::state::ReportAttachmentsV1::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+        let widgets = &render_plan_pages(&plan)[0].widgets;
+        assert_eq!(widgets.len(), 1);
+        assert_eq!(widgets[0].object_id, "known");
+    }
+}
+
+#[cfg(test)]
+mod row_numbering_tests {
+    #[test]
+    fn page_sets_group_rows_by_page_definition() {
+        let mut plan = plan_with_rows(&[(1, ""), (2, "A"), (2, "B"), (3, ""), (4, "")]);
+        for (index, page) in plan.pages.iter_mut().enumerate() {
+            page.page_id = if index < 3 { "one" } else { "two" }.to_string();
+        }
+        plan.pages[0].page_set_name = "Orders".to_string();
+        let sets = plan.page_sets();
+        assert_eq!(sets.len(), 2);
+        assert_eq!((sets[0].name.as_str(), sets[0].first_row, sets[0].row_sheets.clone()), ("Orders", 1, vec![1, 2]));
+        assert_eq!((sets[1].name.as_str(), sets[1].first_row, sets[1].last_row()), ("Page set 2", 3, 4));
+    }
+
+    use super::{PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, column_letters, page_number_label};
+    use std::collections::HashMap;
+
+    fn plan_with_rows(rows: &[(usize, &str)]) -> PageRenderPlanV1 {
+        PageRenderPlanV1 {
+            report_title: "t".to_string(),
+            assets: Default::default(),
+            attachments: Default::default(),
+            report_file_path: None,
+            query_results_by_query_id: HashMap::new(),
+            pages: rows
+                .iter()
+                .enumerate()
+                .map(|(index, (row, label))| PageRenderPageV1 {
+                    page_id: "p".to_string(),
+                    page_index: index,
+                    role: PageRenderPageRoleV1::Primary,
+                    label: "p".to_string(),
+                    row_number: *row,
+                    page_set_name: String::new(),
+                    number_label: label.to_string(),
+                    page_setup: Default::default(),
+                    widgets: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A table wide enough to run past Z and AZ keeps spreadsheet-style labels on every row.
+    #[test]
+    fn very_wide_tables_label_pages_like_spreadsheet_columns() {
+        use super::derive_page_render_plan;
+        use crate::state::{
+            LengthV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, RectV1,
+        };
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions =
+            vec![PageDefinitionV1::new_default("page-1".to_string(), "Page 1".to_string())];
+        let mut table = crate::state::QueryTableObjectV1::new();
+        for index in 0..60 {
+            let mut column = crate::state::QueryTableColumnV1::field(
+                format!("c{index}"),
+                format!("f{index}"),
+                format!("F{index}"),
+            );
+            // Wider than the table, so every column sits on its own page.
+            column.width = 300.0;
+            table.columns.push(column);
+        }
+        layout.objects.push(PageObjectV1::new(
+            "table".to_string(),
+            "page-1".to_string(),
+            RectV1::new(
+                LengthV1::points(0.0),
+                LengthV1::points(0.0),
+                LengthV1::points(200.0),
+                LengthV1::points(100.0),
+            ),
+            PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
+                table,
+            }),
+        ));
+        let result = crate::state::QueryResult {
+            columns: (0..60)
+                .map(|index| crate::state::ResultColumn { name: format!("f{index}"), source: None })
+                .collect(),
+            rows: (0..30)
+                .map(|row| crate::state::ResultRow {
+                    values: (0..60)
+                        .map(|col| crate::state::ResultCell::value(format!("{row}-{col}")))
+                        .collect(),
+                })
+                .collect(),
+            row_count: 30,
+        };
+        let plan = derive_page_render_plan(
+            "Wide",
+            &["2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string()],
+            &layout,
+            &Default::default(),
+            &Default::default(),
+            None,
+            &[Some(&result)],
+        )
+        .unwrap();
+        let labels: Vec<&str> = plan.pages.iter().map(|p| p.number_label.as_str()).collect();
+        assert!(labels.len() >= 120, "expected at least two rows of 60 pages");
+        assert_eq!(&labels[..3], ["1A", "1B", "1C"]);
+        assert_eq!(labels[25], "1Z");
+        assert_eq!(labels[26], "1AA");
+        assert_eq!(labels[51], "1AZ");
+        assert_eq!(labels[52], "1BA");
+        assert_eq!(labels[59], "1BH");
+        assert_eq!(labels[60], "2A");
+        assert_eq!(plan.pages[60].row_number, 2);
+        assert_eq!(plan.page_indexes_for_rows(&[1]).len(), 60);
+    }
+
+    #[test]
+    fn selecting_a_row_selects_every_sheet_in_it() {
+        let plan = plan_with_rows(&[(1, "1A"), (1, "1B"), (2, "2A"), (2, "2B"), (3, "3A"), (3, "3B")]);
+        assert_eq!(plan.row_count(), 3);
+        assert_eq!(plan.page_indexes_for_rows(&[0, 2]), vec![0, 1, 4, 5]);
+        assert_eq!(plan.page_indexes_for_rows(&[1]), vec![2, 3]);
+    }
+
+    #[test]
+    fn column_letters_follow_spreadsheet_naming() {
+        assert_eq!(column_letters(0), "A");
+        assert_eq!(column_letters(25), "Z");
+        assert_eq!(column_letters(26), "AA");
+        assert_eq!(column_letters(27), "AB");
+        assert_eq!(column_letters(52), "BA");
+        assert_eq!(column_letters(51), "AZ");
+        assert_eq!(column_letters(53), "BB");
+        assert_eq!(column_letters(701), "ZZ");
+        assert_eq!(column_letters(702), "AAA");
+        assert_eq!(column_letters(18277), "ZZZ");
+    }
+
+    #[test]
+    fn single_page_rows_use_plain_numbers_and_wide_rows_add_letters() {
+        assert_eq!(page_number_label(3, 0, 1), "3");
+        assert_eq!(page_number_label(3, 0, 3), "3A");
+        assert_eq!(page_number_label(3, 2, 3), "3C");
     }
 }

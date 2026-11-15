@@ -10,7 +10,7 @@ pub(crate) fn page_labels_for_page_set(
     };
     let assets = page_set.assets.borrow();
     let attachments = page_set.attachments.borrow();
-    let query_names = vec![page_set.query_name.clone()];
+    let query_names = vec![crate::ui::workspace::page_layout::common::layout_adapter::query_key(page_set.query_uuid)];
     let query_results = [page_set.query_result.as_ref()];
     let plan = crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan(
         report_title,

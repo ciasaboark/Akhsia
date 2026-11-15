@@ -1,33 +1,51 @@
-use std::rc::Rc;
+//! Confirms page layout measurement conversions before changing units or paper size.
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
 
-/// Builds the warning text shown before converting a page layout to a different page size.
+/// Explains the small precision risk without implying that conversion is irreversible.
+const ROUNDING_WARNING: &str = "Conversion may introduce small rounding differences in the layout.";
+
+/// Builds the warning shown when a new page size normally uses different measurement units.
 pub(crate) fn page_size_conversion_warning_text(
     current_unit_system: &str,
     new_page_size: &str,
     new_unit_system: &str,
 ) -> String {
     format!(
-        "This page is currently using {current_unit_system} as the unit system. The {new_page_size} page size is typically used with the {new_unit_system} unit system.\n\nDo you want to convert the page layout to {new_unit_system}? Note, there may be small rounding errors in the layout after conversion."
+        "Convert the page layout to {new_unit_system}?\n\n{new_page_size} pages typically use {new_unit_system} measurements. This layout currently uses {current_unit_system} measurements.\n\n{ROUNDING_WARNING}"
     )
 }
 
-/// Builds the warning text shown before changing the unit system for one page layout.
+/// Builds the warning shown when the user changes a layout's measurement units directly.
 pub(crate) fn unit_system_conversion_warning_text(
     current_page_size: &str,
     current_page_unit_system: &str,
     new_unit_system: &str,
 ) -> String {
     format!(
-        "This page is currently using the {current_page_size} page size. This page size is typically used with the {current_page_unit_system} unit system.\n\nDo you want to convert the page layout to {new_unit_system}? Note, there may be small rounding errors in the layout after conversion."
+        "Convert the page layout to {new_unit_system}?\n\nThis layout uses {current_page_size} paper, which typically uses {current_page_unit_system} measurements.\n\n{ROUNDING_WARNING}"
     )
 }
 
-/// Shows the warning dialog used when a page size change implies a different unit system.
+/// Builds the shared conversion confirmation. Every dismissal keeps the current units; only
+/// Convert requests conversion. The callbacks run once even if the window is closed again.
+fn build_conversion_dialog(
+    parent: &gtk::Window,
+    new_unit_system: &str,
+    message: &str,
+    on_convert: impl Fn() + 'static,
+    on_keep_current: impl Fn() + 'static,
+) -> ConfirmationDialog {
+    let body = message.split("\n\n").skip(1).collect::<Vec<_>>().join("\n\n");
+    build_confirmation(Some(parent), &format!("Convert the page layout to {new_unit_system}?"),
+        &body, "Convert", false, on_convert, on_keep_current)
+}
+
+/// Shows the warning used when a page size change implies a different unit system.
 pub(crate) fn show_page_size_conversion_warning<W: IsA<gtk::Widget>>(
     source_widget: &W,
     current_unit_system: &str,
@@ -36,32 +54,19 @@ pub(crate) fn show_page_size_conversion_warning<W: IsA<gtk::Widget>>(
     on_convert: impl Fn() + 'static,
     on_keep_current: impl Fn() + 'static,
 ) {
-    let Some(parent) = source_widget
-        .root()
-        .and_then(|root| root.downcast::<gtk::Window>().ok())
+    let Some(parent) = source_widget.root().and_then(|root| root.downcast::<gtk::Window>().ok())
     else {
         on_keep_current();
         return;
     };
-
-    let dialog = AkhAlertDialog::new()
-        .with_title("Convert Page Layout")
-        .with_message(&page_size_conversion_warning_text(
-            current_unit_system,
-            new_page_size,
-            new_unit_system,
-        ))
-        .with_cancel_button("Cancel", move || {
-            on_keep_current();
-        })
-        .with_primary_button("Convert", move || {
-            on_convert();
-        });
-
-    dialog.present();
+    build_conversion_dialog(
+        &parent, new_unit_system,
+        &page_size_conversion_warning_text(current_unit_system, new_page_size, new_unit_system),
+        on_convert, on_keep_current,
+    ).window.present();
 }
 
-/// Shows the warning dialog used when a page layout's unit system is changed directly.
+/// Shows the warning used when a page layout's unit system is changed directly.
 pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
     source_widget: &W,
     current_page_size: &str,
@@ -70,94 +75,68 @@ pub(crate) fn show_unit_system_conversion_warning<W: IsA<gtk::Widget>>(
     on_convert: impl Fn() + 'static,
     on_keep_current: impl Fn() + 'static,
 ) {
-    let Some(parent) = source_widget
-        .root()
-        .and_then(|root| root.downcast::<gtk::Window>().ok())
+    let Some(parent) = source_widget.root().and_then(|root| root.downcast::<gtk::Window>().ok())
     else {
         on_keep_current();
         return;
     };
-
-    let dialog = AkhAlertDialog::new()
-        .with_title("Convert Page Layout")
-        .with_message(&unit_system_conversion_warning_text(
-            current_page_size,
-            current_page_unit_system,
-            new_unit_system,
-        ))
-        .with_cancel_button("Cancel", move || {
-            on_keep_current();
-        })
-        .with_primary_button("Convert", move || {
-            on_convert();
-        });
-
-    dialog.present();
-}
-
-/// Builds one simple modal warning window with standard sizing.
-fn build_warning_window(parent: &gtk::Window, title: &str) -> gtk::Window {
-    let dialog = gtk::Window::builder()
-        .application(&relm4::main_application())
-        .title(title)
-        .default_width(560)
-        .default_height(220)
-        .modal(true)
-        .transient_for(parent)
-        .build();
-
-    dialog
+    build_conversion_dialog(
+        &parent, new_unit_system,
+        &unit_system_conversion_warning_text(current_page_size, current_page_unit_system, new_unit_system),
+        on_convert, on_keep_current,
+    ).window.present();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{page_size_conversion_warning_text, unit_system_conversion_warning_text};
+    use std::{cell::Cell, rc::Rc};
+    use super::*;
 
-    /// Verifies the page-size warning text keeps the requested calm wording intact.
+    /// Each trigger needs its own context, but both must explain the destination and rounding risk.
     #[test]
-    fn page_size_conversion_warning_text_includes_units_and_primary_convert_copy() {
-        let message = page_size_conversion_warning_text("US Customary System", "A4", "Metric");
-        assert!(
-            message
-                .contains("This page is currently using US Customary System as the unit system."),
-            "The warning must describe the current unit system in plain language."
-        );
-        assert!(
-            message.contains("The A4 page size is typically used with the Metric unit system."),
-            "The warning must explain why the selected page size and unit system are mismatched."
-        );
-        assert!(
-            message.contains("Do you want to convert the page layout to Metric?"),
-            "The primary action text must clearly say that the layout will be converted."
-        );
-        assert!(
-            message.contains("there may be small rounding errors in the layout after conversion"),
-            "The warning should mention that conversion may introduce minor rounding differences."
-        );
+    fn conversion_warning_text_describes_both_triggers() {
+        let size = page_size_conversion_warning_text("US Customary System", "A4", "Metric");
+        assert!(size.starts_with("Convert the page layout to Metric?"));
+        assert!(size.contains("A4 pages typically use Metric measurements."));
+        assert!(size.contains("This layout currently uses US Customary System measurements."));
+        assert!(size.ends_with(ROUNDING_WARNING));
+
+        let units = unit_system_conversion_warning_text("US Letter", "US Customary System", "Metric");
+        assert!(units.starts_with("Convert the page layout to Metric?"));
+        assert!(units.contains("This layout uses US Letter paper, which typically uses US Customary System measurements."));
+        assert!(units.ends_with(ROUNDING_WARNING));
     }
 
-    /// Verifies the unit-system warning text keeps the requested calm wording intact.
-    #[test]
-    fn unit_system_conversion_warning_text_includes_page_size_and_keep_current_copy() {
-        let message =
-            unit_system_conversion_warning_text("US Letter", "US Customary System", "Metric");
-        assert!(
-            message.contains("This page is currently using the US Letter page size."),
-            "The warning must name the current page size in plain language."
-        );
-        assert!(
-            message.contains(
-                "This page size is typically used with the US Customary System unit system."
-            ),
-            "The warning must explain why the current page size normally matches the existing unit system."
-        );
-        assert!(
-            message.contains("Do you want to convert the page layout to Metric?"),
-            "The warning must describe the requested unit-system change."
-        );
-        assert!(
-            message.contains("there may be small rounding errors in the layout after conversion"),
-            "The warning should mention the small precision risk without sounding alarming."
-        );
+    /// Cancel must restore the current choice, whereas Convert must invoke only conversion.
+    /// Checking both paths protects the selector callbacks that depend on this distinction.
+    #[gtk::test]
+    fn conversion_requires_confirmation_and_dismissal_keeps_current_units() {
+        adw::init().unwrap();
+        let parent = gtk::Window::new();
+        for confirm in [false, true] {
+            let conversions = Rc::new(Cell::new(0));
+            let cancellations = Rc::new(Cell::new(0));
+            let converted = conversions.clone();
+            let kept = cancellations.clone();
+            let dialog = build_conversion_dialog(
+                &parent, "Metric", &page_size_conversion_warning_text("US Customary System", "A4", "Metric"),
+                move || converted.set(converted.get() + 1),
+                move || kept.set(kept.get() + 1),
+            );
+            dialog.window.present();
+            assert_eq!(dialog.window.transient_for().as_ref(), Some(&parent));
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Convert the page layout to Metric?"));
+            assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
+            if confirm {
+                let convert = crate::ui::confirmation_dialog::response_button(&dialog.window, "Convert");
+                assert_eq!(convert.label().as_deref(), Some("Convert"));
+                convert.emit_clicked();
+            } else {
+                crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").emit_clicked();
+            }
+            assert_eq!(conversions.get(), u32::from(confirm));
+            assert_eq!(cancellations.get(), u32::from(!confirm));
+            assert!(!dialog.window.is_visible());
+        }
     }
 }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::state::{
-    PageDefinitionV1, PageLayoutV1, PageOrientationV1, PageSetupV1, QueryResult,
-    QueryPageSetReconciliationResultV1, ReportAssetsV1, ReportAttachmentsV1, ReportQuery,
+    PageDefinitionV1, PageLayoutV1, PageSetupV1, QueryPageSetReconciliationResultV1, QueryResult,
+    ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use uuid::Uuid;
@@ -23,9 +23,9 @@ pub(crate) struct PageSetSummary {
     pub(crate) page_id: String,
     /// User-visible page set name.
     pub(crate) name: String,
-    /// Query name this generated page set is bound to.
+    /// Current name of the query this page set is bound to, for display only.
     pub(crate) query_name: String,
-    /// Query UUID this generated page set is bound to.
+    /// Query UUID this page set is bound to; nil when it refers to no current query.
     pub(crate) query_uuid: Uuid,
     /// Page definition used for first-page preview rendering.
     pub(crate) page: PageDefinitionV1,
@@ -41,13 +41,92 @@ pub(crate) struct PageSetSummary {
     pub(crate) report_file_path: Option<PathBuf>,
     /// Live query result column names for the page set's bound query.
     pub(crate) query_result_column_names: Vec<String>,
-    /// Live query result column names keyed by report query name.
-    pub(crate) query_result_column_names_by_query_name:
+    /// Live query result column names keyed by report query UUID text.
+    pub(crate) query_result_column_names_by_query_id:
         std::collections::HashMap<String, Vec<String>>,
     /// Live query result rows for the page set's bound query, if available.
     pub(crate) query_result: Option<QueryResult>,
     /// Total number of pages in this page set (derived from render plan).
     pub(crate) page_count: usize,
+}
+
+/// One report query a query table widget can be bound to.
+#[derive(Clone, Debug)]
+pub(crate) struct AvailableQuery {
+    /// Query name shown to the user and stored in query table widgets.
+    pub(crate) name: String,
+    /// Stable query UUID.
+    pub(crate) uuid: Uuid,
+    /// Latest fetched result, when the query has been run.
+    pub(crate) result: Option<Rc<QueryResult>>,
+    /// What a database name widget shows for this query; `None` when it has no connection.
+    pub(crate) database_label: Option<String>,
+}
+
+/// Returns the database name text of every query that has one, keyed by query UUID text.
+pub(crate) fn available_database_labels() -> HashMap<String, String> {
+    available_queries()
+        .iter()
+        .filter_map(|query| query.database_label.clone().map(|label| (query_key(query.uuid), label)))
+        .collect()
+}
+
+/// Returns copies of the objects with the text of any database name widget filled in, ready to
+/// be rendered.
+pub(crate) fn objects_with_database_labels(objects: &[crate::state::PageObjectV1]) -> Vec<crate::state::PageObjectV1> {
+    let labels = available_database_labels();
+    objects
+        .iter()
+        .cloned()
+        .map(|mut object| {
+            object.resolve_database_label(&labels);
+            object
+        })
+        .collect()
+}
+
+/// Records the report's queries so editors and viewers can resolve any table's query.
+pub(crate) fn set_available_queries(queries: Vec<AvailableQuery>) {
+    AVAILABLE_QUERIES.with(|slot| *slot.borrow_mut() = Rc::new(queries));
+}
+
+/// Returns the report's queries in report order.
+pub(crate) fn available_queries() -> Rc<Vec<AvailableQuery>> {
+    AVAILABLE_QUERIES.with(|slot| slot.borrow().clone())
+}
+
+/// Returns the key a query's data is stored under in render plans and runtimes: its UUID as text.
+pub(crate) fn query_key(query_uuid: Uuid) -> String {
+    query_uuid.to_string()
+}
+
+/// Returns the current name of the query a table is bound to, for display.
+///
+/// `None` when the table is unbound or its stored value is not the UUID of a current query.
+pub(crate) fn query_display_name(table: &crate::state::QueryTableFrameObjectV1) -> Option<String> {
+    let query_uuid = table.query_uuid()?;
+    available_queries()
+        .iter()
+        .find(|query| query.uuid == query_uuid)
+        .map(|query| query.name.clone())
+}
+
+/// Returns the query keys and results a render plan needs for one page set.
+///
+/// Every report query is included so tables bound to a different query than the page set's own
+/// still render; without known queries it falls back to the page set's single query.
+pub(crate) fn plan_queries_for_page_set(page_set: &PageSetSummary) -> (Vec<String>, Vec<Option<QueryResult>>) {
+    let queries = available_queries();
+    if queries.is_empty() {
+        return (vec![query_key(page_set.query_uuid)], vec![page_set.query_result.clone()]);
+    }
+    (
+        queries.iter().map(|query| query_key(query.uuid)).collect(),
+        queries
+            .iter()
+            .map(|query| query.result.as_deref().cloned())
+            .collect(),
+    )
 }
 
 /// Describes the data needed to synthesize one default page set for a query.
@@ -65,6 +144,22 @@ pub(crate) struct DefaultQueryPageSetSpecV1 {
     pub(crate) report_file_path: Option<PathBuf>,
 }
 
+thread_local! {
+    /// ID of the page set most recently shown in the viewer, saved with the report.
+    static AVAILABLE_QUERIES: RefCell<Rc<Vec<AvailableQuery>>> = RefCell::new(Rc::new(Vec::new()));
+    static LAST_PAGE_SET_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Remembers which page set the user is viewing so it can be saved with the report.
+pub(crate) fn set_last_page_set_id(page_set_id: &str) {
+    LAST_PAGE_SET_ID.with(|id| *id.borrow_mut() = Some(page_set_id.to_string()));
+}
+
+/// Returns the page set most recently shown in the viewer, if any.
+pub(crate) fn last_page_set_id() -> Option<String> {
+    LAST_PAGE_SET_ID.with(|id| id.borrow().clone())
+}
+
 /// Builds one browser-ready default page set for a query.
 pub(crate) fn build_default_page_set_for_query(
     spec: &DefaultQueryPageSetSpecV1,
@@ -73,10 +168,11 @@ pub(crate) fn build_default_page_set_for_query(
 ) -> PageSetSummary {
     let page_set_name = default_page_set_name(&spec.query_name, spec.page_set_index);
     let page_id = format!("page-{}", spec.page_set_index + 1);
-    let mut layout = crate::state::default_page_report::build_default_page_layout_for_query_with_uuid(
-        spec.query_name.clone(),
-        Some(spec.query_uuid),
-    );
+    let mut layout =
+        crate::state::default_page_report::build_default_page_layout_for_query_with_uuid(
+            spec.query_name.clone(),
+            Some(spec.query_uuid),
+        );
     let runtime_query_result = spec.query_result.as_ref();
 
     if let Some(page_definition) = layout.page_definitions.first_mut() {
@@ -96,7 +192,6 @@ pub(crate) fn build_default_page_set_for_query(
             None
         }
     }) {
-        query_table_object.query_uuid = Some(spec.query_uuid);
         let current_columns = runtime_query_result
             .map(|query_result| query_result.current_query_columns())
             .unwrap_or_default();
@@ -111,10 +206,10 @@ pub(crate) fn build_default_page_set_for_query(
                 &crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
                 estimate_default_text_width,
             );
-            let mut table = crate::state::QueryTableObjectV1 { columns };
+            let mut table = crate::state::QueryTableObjectV1 {
+header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: crate::state::DEFAULT_TABLE_ROW_HEIGHT_POINTS, columns, borders: Default::default(), background_color: None };
             crate::ui::workspace::page_layout::common::query_table::apply_query_table_column_widths(
-                &mut table,
-                widths,
+                &mut table, widths,
             );
             query_table_object.table = table;
         }
@@ -131,16 +226,17 @@ pub(crate) fn build_default_page_set_for_query(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let query_result_column_names_by_query_name =
-        std::collections::HashMap::from([(spec.query_name.clone(), query_result_column_names.clone())]);
-    let page = layout
-        .page_definitions
-        .first()
-        .cloned()
-        .unwrap_or_else(|| PageDefinitionV1::new_default(page_id.clone(), page_set_name.clone()));
+    let query_result_column_names_by_query_id = std::collections::HashMap::from([(
+        query_key(spec.query_uuid),
+        query_result_column_names.clone(),
+    )]);
+    let page =
+        layout.page_definitions.first().cloned().unwrap_or_else(|| {
+            PageDefinitionV1::new_default(page_id.clone(), page_set_name.clone())
+        });
     let page_count = page_count_for_page_set(
         &page,
-        &spec.query_name,
+        &query_key(spec.query_uuid),
         spec.query_result.as_ref(),
         &layout.page_setup,
         &layout.objects,
@@ -162,7 +258,7 @@ pub(crate) fn build_default_page_set_for_query(
         attachments: Rc::new(RefCell::new(attachments.clone())),
         report_file_path: spec.report_file_path.clone(),
         query_result_column_names,
-        query_result_column_names_by_query_name,
+        query_result_column_names_by_query_id,
         query_result: spec.query_result.clone(),
         page_count,
     }
@@ -193,10 +289,7 @@ pub(crate) fn generated_page_sets_for_queries(
         .enumerate()
         .map(|(index, query_name)| {
             let query_uuid = query_uuids.get(index).copied().unwrap_or_else(Uuid::nil);
-            let query_result = query_results
-                .get(index)
-                .and_then(|result| *result)
-                .cloned();
+            let query_result = query_results.get(index).and_then(|result| *result).cloned();
             let spec = DefaultQueryPageSetSpecV1 {
                 query_name,
                 query_uuid,
@@ -218,18 +311,6 @@ fn default_page_set_name(query_name: &str, page_set_index: usize) -> String {
     }
 }
 
-/// Looks up the UUID for one query name from a parallel name/UUID list.
-fn query_uuid_by_name(
-    query_names: &[String],
-    query_uuids: &[Uuid],
-    query_name: &str,
-) -> Option<Uuid> {
-    query_names
-        .iter()
-        .position(|name| name == query_name)
-        .and_then(|index| query_uuids.get(index).copied())
-}
-
 /// Estimates a deterministic width for text when no backend font metrics are available.
 fn estimate_default_text_width(text: &str, font_size: f64) -> f64 {
     (text.chars().count() as f64 * font_size * 0.6).max(font_size)
@@ -245,8 +326,6 @@ fn estimate_default_text_width(text: &str, font_size: f64) -> f64 {
 /// Returns a summary of changes made during reconciliation.
 pub(crate) fn reconcile_query_page_sets(
     page_sets: &mut Vec<PageSetSummary>,
-    old_queries: &[ReportQuery],
-    report_queries: &[ReportQuery],
     diff: &crate::ui::new_report_dialog::ReportEditorQueryDiffV2,
     assets: &ReportAssetsV1,
     attachments: &ReportAttachmentsV1,
@@ -254,21 +333,9 @@ pub(crate) fn reconcile_query_page_sets(
 ) -> QueryPageSetReconciliationResultV1 {
     let added_query_uuids: Vec<Uuid> = diff.added_query_uuids.clone();
     let removed_query_uuids: HashSet<Uuid> = diff.removed_query_uuids.iter().copied().collect();
-    let old_query_uuids_by_name = query_uuids_by_name(old_queries);
-    let current_query_uuids_by_name = query_uuids_by_name(report_queries);
-    let current_query_names_by_uuid = query_names_by_uuid(report_queries);
-    let added_query_names: Vec<String> = diff
-        .added_query_uuids
-        .iter()
-        .filter_map(|query_uuid| current_query_names_by_uuid.get(query_uuid).cloned())
-        .collect();
+    let added_query_names: Vec<String> = Vec::new();
 
-    let mut created_page_set_names: Vec<String> = Vec::new();
-    let mut removed_page_set_names: Vec<String> = Vec::new();
-    let mut reset_query_table_count: usize = 0;
-
-    // Create default page sets for newly added queries
-    created_page_set_names = append_default_page_sets_for_added_queries(
+    let created_page_set_names: Vec<String> = append_default_page_sets_for_added_queries(
         page_sets,
         &added_query_uuids,
         &added_query_names,
@@ -276,15 +343,14 @@ pub(crate) fn reconcile_query_page_sets(
         attachments,
         report_file_path,
     );
+    let mut removed_page_set_names: Vec<String> = Vec::new();
+    let mut reset_query_table_count: usize = 0;
 
     // Process existing page sets
     let mut surviving_page_sets: Vec<PageSetSummary> = Vec::new();
     for page_set in page_sets.iter() {
-        let references_only_removed = page_set_references_only_removed_queries(
-            page_set,
-            &removed_query_uuids,
-            &old_query_uuids_by_name,
-        );
+        let references_only_removed =
+            page_set_references_only_removed_queries(page_set, &removed_query_uuids);
 
         if references_only_removed {
             removed_page_set_names.push(page_set.name.clone());
@@ -292,13 +358,8 @@ pub(crate) fn reconcile_query_page_sets(
         } else {
             let mut page_set = page_set.clone();
             page_set.index = surviving_page_sets.len();
-            reset_query_table_count += reset_removed_query_bindings(
-                &mut page_set,
-                &removed_query_uuids,
-                &old_query_uuids_by_name,
-                &current_query_uuids_by_name,
-                &current_query_names_by_uuid,
-            );
+            reset_query_table_count +=
+                reset_removed_query_bindings(&mut page_set, &removed_query_uuids);
             recompute_page_count_for_page_set(&mut page_set);
             surviving_page_sets.push(page_set);
         }
@@ -323,7 +384,8 @@ fn append_default_page_sets_for_added_queries(
     attachments: &ReportAttachmentsV1,
     report_file_path: Option<&Path>,
 ) -> Vec<String> {
-    if added_query_uuids.is_empty() || added_query_names.is_empty() {
+    // Page sets are created by the user (from a template or Add Page Set), never automatically.
+    if true || added_query_uuids.is_empty() || added_query_names.is_empty() {
         return Vec::new();
     }
 
@@ -350,14 +412,13 @@ fn append_default_page_sets_for_added_queries(
 fn page_set_references_only_removed_queries(
     page_set: &PageSetSummary,
     removed_query_uuids: &HashSet<Uuid>,
-    old_query_uuids_by_name: &HashMap<String, Uuid>,
 ) -> bool {
     let mut saw_query_table = false;
 
     for object in &page_set.objects {
         if let crate::state::PageObjectKindV1::QueryTable(query_table) = &object.kind {
             saw_query_table = true;
-            let Some(query_uuid) = resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name) else {
+            let Some(query_uuid) = query_table.query_uuid() else {
                 return false;
             };
             if !removed_query_uuids.contains(&query_uuid) {
@@ -374,33 +435,17 @@ fn page_set_references_only_removed_queries(
 fn reset_removed_query_bindings(
     page_set: &mut PageSetSummary,
     removed_query_uuids: &HashSet<Uuid>,
-    old_query_uuids_by_name: &HashMap<String, Uuid>,
-    current_query_uuids_by_name: &HashMap<String, Uuid>,
-    current_query_names_by_uuid: &HashMap<Uuid, String>,
 ) -> usize {
     let mut reset_count: usize = 0;
 
     for object in &mut page_set.objects {
-        if let crate::state::PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
-            let Some(query_uuid) =
-                resolve_legacy_query_table_uuid(query_table, old_query_uuids_by_name)
-            else {
-                continue;
-            };
-            if removed_query_uuids.contains(&query_uuid) {
-                query_table.query_name = String::new();
-                query_table.query_uuid = None;
-                reset_count += 1;
-            } else if let Some((current_query_uuid, current_query_name)) =
-                resolve_current_query_table_binding(
-                    query_table,
-                    current_query_uuids_by_name,
-                    current_query_names_by_uuid,
-                )
-            {
-                query_table.query_name = current_query_name;
-                query_table.query_uuid = Some(current_query_uuid);
-            }
+        if let crate::state::PageObjectKindV1::QueryTable(query_table) = &mut object.kind
+            && query_table
+                .query_uuid()
+                .is_some_and(|query_uuid| removed_query_uuids.contains(&query_uuid))
+        {
+            query_table.query_id = String::new();
+            reset_count += 1;
         }
     }
 
@@ -414,59 +459,6 @@ fn count_query_tables_in_page_set(page_set: &PageSetSummary) -> usize {
         .iter()
         .filter(|object| matches!(object.kind, crate::state::PageObjectKindV1::QueryTable(_)))
         .count()
-}
-
-/// Builds a name-to-UUID lookup for a report's query list.
-fn query_uuids_by_name(queries: &[ReportQuery]) -> HashMap<String, Uuid> {
-    queries
-        .iter()
-        .map(|query| (query.name.clone(), query.query_uuid))
-        .collect()
-}
-
-/// Builds a UUID-to-name lookup for a report's query list.
-fn query_names_by_uuid(queries: &[ReportQuery]) -> HashMap<Uuid, String> {
-    queries
-        .iter()
-        .map(|query| (query.query_uuid, query.name.clone()))
-        .collect()
-}
-
-/// Resolves the legacy UUID for one query-table frame using the historical binding first.
-fn resolve_legacy_query_table_uuid(
-    query_table: &crate::state::QueryTableFrameObjectV1,
-    old_query_uuids_by_name: &HashMap<String, Uuid>,
-) -> Option<Uuid> {
-    if let Some(query_uuid) = query_table.query_uuid {
-        return Some(query_uuid);
-    }
-
-    old_query_uuids_by_name
-        .get(&query_table.query_name)
-        .copied()
-}
-
-/// Resolves the current UUID and display name for one query-table frame after removal checks.
-fn resolve_current_query_table_binding(
-    query_table: &crate::state::QueryTableFrameObjectV1,
-    current_query_uuids_by_name: &HashMap<String, Uuid>,
-    current_query_names_by_uuid: &HashMap<Uuid, String>,
-) -> Option<(Uuid, String)> {
-    if let Some(query_uuid) = query_table.query_uuid {
-        if let Some(query_name) = current_query_names_by_uuid.get(&query_uuid) {
-            return Some((query_uuid, query_name.clone()));
-        }
-    }
-
-    current_query_uuids_by_name
-        .get(&query_table.query_name)
-        .copied()
-        .and_then(|query_uuid| {
-            current_query_names_by_uuid
-                .get(&query_uuid)
-                .cloned()
-                .map(|query_name| (query_uuid, query_name))
-        })
 }
 
 /// Builds page-set summaries from a concrete saved page layout.
@@ -493,14 +485,20 @@ pub(crate) fn page_sets_from_layout(
         .iter()
         .enumerate()
         .map(|(index, page)| {
-            let query_name = query_names
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string());
-            let query_uuid = query_uuids.get(index).copied().unwrap_or_else(Uuid::nil);
+            // The stored value is a query UUID; one that matches no current query leaves the page
+            // set unbound, with no search by name.
+            let bound_index = page
+                .query_uuid()
+                .and_then(|query_uuid| query_uuids.iter().position(|uuid| *uuid == query_uuid));
+            let query_uuid = bound_index.map(|index| query_uuids[index]).unwrap_or_else(Uuid::nil);
+            let query_name = bound_index
+                .and_then(|index| query_names.get(index).cloned())
+                .unwrap_or_default();
+            let query_key = query_key(query_uuid);
+            let page_setup = page.setup.clone().unwrap_or_else(|| layout.page_setup.clone());
             let query_result_column_names = runtime
-                .query_result_column_names_by_query_name
-                .get(&query_name)
+                .query_result_column_names_by_query_id
+                .get(&query_key)
                 .cloned()
                 .unwrap_or_default();
             let objects = runtime.reconcile_query_table_objects(
@@ -512,22 +510,15 @@ pub(crate) fn page_sets_from_layout(
                     .collect(),
                 &query_result_column_names,
             );
-            let mut objects = objects;
-            for object in &mut objects {
-                if let crate::state::PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
-                    query_table.query_uuid =
-                        query_uuid_by_name(&query_names, query_uuids, &query_table.query_name);
-                }
-            }
             let query_result = runtime
-                .query_results_by_query_name
-                .get(&query_name)
+                .query_results_by_query_id
+                .get(&query_key)
                 .cloned();
             let page_count = page_count_for_page_set(
                 page,
-                &query_name,
+                &query_key,
                 query_result.as_ref(),
-                &layout.page_setup,
+                &page_setup,
                 &objects,
                 assets,
                 attachments,
@@ -541,14 +532,14 @@ pub(crate) fn page_sets_from_layout(
                 query_name,
                 query_uuid,
                 page: page.clone(),
-                setup: layout.page_setup.clone(),
+                setup: page_setup,
                 objects,
                 assets: shared_assets.clone(),
                 attachments: shared_attachments.clone(),
                 report_file_path: report_file_path.map(PathBuf::from),
                 query_result_column_names,
-                query_result_column_names_by_query_name: runtime
-                    .query_result_column_names_by_query_name
+                query_result_column_names_by_query_id: runtime
+                    .query_result_column_names_by_query_id
                     .clone(),
                 query_result,
                 page_count,
@@ -559,7 +550,7 @@ pub(crate) fn page_sets_from_layout(
 
 pub(crate) fn page_count_for_page_set(
     page: &PageDefinitionV1,
-    query_name: &str,
+    query_key: &str,
     query_result: Option<&QueryResult>,
     setup: &PageSetupV1,
     objects: &[crate::state::PageObjectV1],
@@ -575,7 +566,7 @@ pub(crate) fn page_count_for_page_set(
     };
     let plan = crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan(
         "",
-        &[query_name.to_string()],
+        &[query_key.to_string()],
         &layout,
         assets,
         attachments,
@@ -596,7 +587,7 @@ pub(crate) fn page_count_for_page_set(
 pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -> usize {
     let page_count = page_count_for_page_set(
         &page_set.page,
-        &page_set.query_name,
+        &query_key(page_set.query_uuid),
         page_set.query_result.as_ref(),
         &page_set.setup,
         &page_set.objects,
@@ -608,51 +599,57 @@ pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -
     page_count
 }
 
+/// Converts reconciled page sets back into a concrete PageLayoutV1 for persistence.
+///
+/// This function reconstructs the page layout from the reconciled page set summaries,
+/// preserving the layout version and page setup from the original layout when available.
+pub(crate) fn page_layout_from_page_sets(
+    page_sets: &[PageSetSummary],
+    previous_layout: Option<&PageLayoutV1>,
+) -> PageLayoutV1 {
+    let default_layout = PageLayoutV1::default();
+    let previous_layout = previous_layout.unwrap_or(&default_layout);
 
+    let mut page_definitions: Vec<PageDefinitionV1> = Vec::new();
+    let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
 
-/// Builds a generated default page layout with one page set per query name.
-fn generated_page_layout_for_queries(query_names: &[String]) -> PageLayoutV1 {
-    let mut layout = PageLayoutV1::default();
-    layout.page_setup = PageSetupV1::default_letter_portrait();
-
-    for (index, query_name) in query_names.iter().enumerate() {
-        let page_number = index + 1;
-        let page_id = format!("page-{page_number}");
-        let page_name = if query_name.trim().is_empty() {
-            format!("Page Set {page_number}")
-        } else {
-            query_name.clone()
-        };
-        let mut query_layout =
-            crate::state::default_page_report::build_default_page_layout_for_query(
-                query_name.clone(),
-            );
-
-        layout
-            .page_definitions
-            .push(PageDefinitionV1::new_default(page_id.clone(), page_name));
-
-        for object in &mut query_layout.objects {
-            object.page_id = page_id.clone();
-            object.id = format!("{}-{page_number}", object.id);
+    for page_set in page_sets {
+        // Keep each page set's own setup and query binding with its definition.
+        let mut page = page_set.page.clone();
+        page.setup = Some(page_set.setup.clone());
+        if !page_set.query_uuid.is_nil() {
+            page.query_id = Some(page_set.query_uuid.to_string());
         }
-        layout.objects.extend(query_layout.objects);
+        page_definitions.push(page);
+
+        // Collect objects from this page set, assigning correct page_id
+        for mut object in page_set.objects.clone() {
+            object.page_id = page_set.page_id.clone();
+            objects.push(object);
+        }
     }
 
-    layout
+    PageLayoutV1 {
+        layout_version: previous_layout.layout_version,
+        page_setup: previous_layout.page_setup.clone(),
+        page_definitions,
+        objects,
+        last_page_set_id: last_page_set_id().or_else(|| previous_layout.last_page_set_id.clone()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        generated_page_sets_for_queries, length_to_points, page_sets_from_layout, page_count_for_page_set,
-        page_size_points, reconcile_query_page_sets, recompute_page_count_for_page_set,
+        generated_page_sets_for_queries, length_to_points, page_count_for_page_set,
+        page_sets_from_layout, page_size_points, recompute_page_count_for_page_set,
+        reconcile_query_page_sets,
     };
     use crate::state::{
         LengthV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
-        QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
-        ReportAssetsV1, ReportAttachmentsV1, ResultCell, ResultColumn, ResultRow, ReportQuery,
-        QueryPart,
+        QueryPart, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
+        RectV1, ReportAssetsV1, ReportAttachmentsV1, ReportQuery, ResultCell, ResultColumn,
+        ResultRow,
     };
     use crate::state::{PageDefinitionV1, PageLayoutV1};
     use crate::ui::new_report_dialog::ReportEditorQueryDiffV2;
@@ -705,7 +702,7 @@ mod tests {
         let attachments = ReportAttachmentsV1::default();
         let page_sets = generated_page_sets_for_queries(
             &["sales".to_string(), "inventory".to_string()],
-            &[],
+            &[uuid::Uuid::new_v4(), uuid::Uuid::new_v4()],
             &[None, None],
             &assets,
             &attachments,
@@ -757,8 +754,7 @@ mod tests {
                 LengthV1::points(120.0),
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table: {
                     let mut table = QueryTableObjectV1::new();
                     table.columns.push(QueryTableColumnV1::field(
@@ -775,22 +771,24 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: "first".to_string(),
+                    source: None,
                 },
                 ResultColumn {
                     name: "second".to_string(),
+                    source: None,
                 },
             ],
             rows: Vec::new(),
             row_count: 0,
         };
         let runtime = PageLayoutQueryRuntime::from_query_results(
-            &["Query 1".to_string()],
+            &["2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string()],
             &[Some(&query_result)],
         );
         let page_sets = page_sets_from_layout(
             &layout,
             &["Query 1".to_string()],
-            &[],
+            &[uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap()],
             &runtime,
             &ReportAssetsV1::default(),
             &ReportAttachmentsV1::default(),
@@ -813,6 +811,34 @@ mod tests {
         assert_eq!(query_table.table.columns.len(), 2);
     }
 
+    /// Confirms a page set follows its query by UUID, so renaming the query keeps it bound, while a
+    /// stored value that is not a current query UUID (such as an old query name) leaves it unbound.
+    #[test]
+    fn page_sets_bind_to_queries_by_uuid_only() {
+        let query_uuid = uuid::Uuid::new_v4();
+        let mut layout = PageLayoutV1::default();
+        let mut bound = PageDefinitionV1::new_default("page-1".to_string(), "Bound".to_string());
+        bound.query_id = Some(query_uuid.to_string());
+        let mut by_name = PageDefinitionV1::new_default("page-2".to_string(), "By name".to_string());
+        by_name.query_id = Some("Sales".to_string());
+        layout.page_definitions = vec![bound, by_name];
+        let runtime = PageLayoutQueryRuntime::from_query_results(&[super::query_key(query_uuid)], &[None]);
+
+        let page_sets = page_sets_from_layout(
+            &layout,
+            &["Renamed Sales".to_string()],
+            &[query_uuid],
+            &runtime,
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+            None,
+        );
+
+        assert_eq!(page_sets[0].query_uuid, query_uuid);
+        assert_eq!(page_sets[0].query_name, "Renamed Sales");
+        assert!(page_sets[1].query_uuid.is_nil(), "A name is not looked up as a query.");
+    }
+
     /// Confirms the cached page count can be recomputed after the page set changes.
     #[test]
     fn recompute_page_count_for_page_set_updates_after_layout_growth() {
@@ -825,7 +851,7 @@ mod tests {
         let attachments = ReportAttachmentsV1::default();
         let mut page_sets = generated_page_sets_for_queries(
             &["Query 1".to_string()],
-            &[uuid::Uuid::new_v4()],
+            &[uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap()],
             &[None],
             &assets,
             &attachments,
@@ -839,6 +865,7 @@ mod tests {
         let query_result = QueryResult {
             columns: vec![ResultColumn {
                 name: "col-1".to_string(),
+                source: None,
             }],
             rows: (0..48)
                 .map(|index| ResultRow {
@@ -859,7 +886,7 @@ mod tests {
         assert_eq!(
             page_count_for_page_set(
                 &page_set.page,
-                &page_set.query_name,
+                &super::query_key(page_set.query_uuid),
                 page_set.query_result.as_ref(),
                 &page_set.setup,
                 &page_set.objects,
@@ -902,18 +929,15 @@ mod tests {
 
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            &old_queries,
-            &queries,
             &diff,
             &assets,
             &attachments,
             None,
         );
 
-        assert_eq!(result.created_page_set_names.len(), 1);
-        assert_eq!(result.created_page_set_names[0], "new_query");
-        assert_eq!(page_sets.len(), 1);
-        assert_eq!(page_sets[0].query_name, "new_query");
+        // Page sets are created by the user, never automatically for new queries.
+        assert!(result.created_page_set_names.is_empty());
+        assert!(page_sets.is_empty());
     }
 
     /// Tests reconciliation when a query is removed and its page set is deleted.
@@ -945,13 +969,8 @@ mod tests {
             edited_query_uuids: Vec::new(),
         };
 
-        let queries = Vec::new();
-        let old_queries = vec![removed_query];
-
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            &old_queries,
-            &queries,
             &diff,
             &assets,
             &attachments,
@@ -1003,8 +1022,6 @@ mod tests {
 
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            &old_queries,
-            &queries,
             &diff,
             &assets,
             &attachments,
@@ -1055,8 +1072,6 @@ mod tests {
 
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            &original_queries,
-            &queries,
             &diff,
             &assets,
             &attachments,
@@ -1090,21 +1105,19 @@ mod tests {
         let attachments = ReportAttachmentsV1::default();
 
         page_sets[0].name = "static_page".to_string();
-        page_sets[0].objects.retain(|object| {
-            !matches!(object.kind, PageObjectKindV1::QueryTable(_))
-        });
+        page_sets[0]
+            .objects
+            .retain(|object| !matches!(object.kind, PageObjectKindV1::QueryTable(_)));
 
         let diff = ReportEditorQueryDiffV2 {
             added_query_uuids: Vec::new(),
             removed_query_uuids: vec![static_query.query_uuid],
             edited_query_uuids: Vec::new(),
         };
-        let old_queries = vec![static_query];
+        let _ = static_query;
 
         let result = reconcile_query_page_sets(
             &mut page_sets,
-            &old_queries,
-            &[],
             &diff,
             &assets,
             &attachments,
@@ -1117,124 +1130,4 @@ mod tests {
         assert_eq!(page_sets[0].name, "static_page");
     }
 
-    /// Tests that UUID-less legacy query tables do not get rebound to a same-name replacement query.
-    #[test]
-    fn reconcile_query_page_sets_prefers_legacy_binding_over_same_name_current_query() {
-        let assets = ReportAssetsV1::default();
-        let attachments = ReportAttachmentsV1::default();
-        let surviving_query = ReportQuery::default_from_legacy(
-            "Generic SQL".to_string(),
-            "SELECT 1".to_string(),
-            QueryPart::from_query_text("SELECT 1".to_string()),
-            None,
-        );
-        let removed_query = ReportQuery::default_from_legacy(
-            "Generic SQL".to_string(),
-            "SELECT 2".to_string(),
-            QueryPart::from_query_text("SELECT 2".to_string()),
-            None,
-        );
-        let mut replacement_query = ReportQuery::default_from_legacy(
-            "Generic SQL".to_string(),
-            "SELECT 3".to_string(),
-            QueryPart::from_query_text("SELECT 3".to_string()),
-            None,
-        );
-        replacement_query.name = removed_query.name.clone();
-
-        let mut page_sets = generated_page_sets_for_queries(
-            &[surviving_query.name.clone(), removed_query.name.clone()],
-            &[surviving_query.query_uuid, removed_query.query_uuid],
-            &[None, None],
-            &assets,
-            &attachments,
-            None,
-        );
-        for object in &mut page_sets[1].objects {
-            if let PageObjectKindV1::QueryTable(query_table) = &mut object.kind {
-                query_table.query_uuid = None;
-            }
-        }
-
-        let old_queries = vec![surviving_query.clone(), removed_query.clone()];
-        let current_queries = vec![surviving_query.clone(), replacement_query.clone()];
-        let diff = ReportEditorQueryDiffV2 {
-            added_query_uuids: vec![replacement_query.query_uuid],
-            removed_query_uuids: vec![removed_query.query_uuid],
-            edited_query_uuids: Vec::new(),
-        };
-
-        let result = reconcile_query_page_sets(
-            &mut page_sets,
-            &old_queries,
-            &current_queries,
-            &diff,
-            &assets,
-            &attachments,
-            None,
-        );
-
-        assert_eq!(
-            result.created_page_set_names,
-            vec![removed_query.name.clone()],
-            "The replacement query should still create one new page set."
-        );
-        assert_eq!(
-            result.removed_page_set_names,
-            vec![removed_query.name.clone()],
-            "The legacy page set should be removed using the historical binding."
-        );
-        assert_eq!(page_sets.len(), 2);
-        assert!(
-            page_sets
-                .iter()
-                .any(|page_set| page_set.query_uuid == surviving_query.query_uuid),
-            "The surviving query page set should remain bound to the original UUID."
-        );
-        assert!(
-            page_sets
-                .iter()
-                .any(|page_set| page_set.query_uuid == replacement_query.query_uuid),
-            "The newly added same-name query should get its own page set."
-        );
-        assert!(
-            page_sets
-                .iter()
-                .all(|page_set| page_set.query_uuid != removed_query.query_uuid),
-            "The removed query UUID should not remain attached to any page set."
-        );
-    }
-}
-
-/// Converts reconciled page sets back into a concrete PageLayoutV1 for persistence.
-///
-/// This function reconstructs the page layout from the reconciled page set summaries,
-/// preserving the layout version and page setup from the original layout when available.
-pub(crate) fn page_layout_from_page_sets(
-    page_sets: &[PageSetSummary],
-    previous_layout: Option<&PageLayoutV1>,
-) -> PageLayoutV1 {
-    let default_layout = PageLayoutV1::default();
-    let previous_layout = previous_layout.unwrap_or(&default_layout);
-
-    let mut page_definitions: Vec<PageDefinitionV1> = Vec::new();
-    let mut objects: Vec<crate::state::PageObjectV1> = Vec::new();
-
-    for page_set in page_sets {
-        // Use the page definition from the page set
-        page_definitions.push(page_set.page.clone());
-
-        // Collect objects from this page set, assigning correct page_id
-        for mut object in page_set.objects.clone() {
-            object.page_id = page_set.page_id.clone();
-            objects.push(object);
-        }
-    }
-
-    PageLayoutV1 {
-        layout_version: previous_layout.layout_version,
-        page_setup: previous_layout.page_setup.clone(),
-        page_definitions,
-        objects,
-    }
 }

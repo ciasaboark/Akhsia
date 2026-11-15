@@ -2,6 +2,9 @@
 
 pub(crate) mod current_date;
 pub(crate) mod image;
+pub(crate) mod image_broken_link_dialog;
+pub(crate) mod image_render_dialog;
+pub(crate) mod line;
 pub(crate) mod query_table;
 pub(crate) mod text;
 pub(crate) mod watermark;

@@ -6,80 +6,129 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
+pub(crate) mod align;
 pub(crate) mod canvas;
+pub(crate) mod color_section;
+pub(crate) mod column_drag;
+pub(crate) mod context_menu;
 pub(crate) mod geometry_controls;
 pub(crate) mod input;
 pub(crate) mod inspector;
 pub(crate) mod interaction;
+pub(crate) mod origin_picker;
 pub(crate) mod page_set_card;
 pub(crate) mod page_sets;
 pub(crate) mod selection;
+pub(crate) mod stack_order;
 pub(crate) mod widget_tree;
 pub(crate) mod widgets;
 pub(crate) mod windows;
 
-use crate::image_support::{
-    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
-};
-use crate::state::FrameOriginV1;
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthUnitV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit,
-    PageObjectKindV1, PageObjectV1, PageSetupV1, PageUnitSystemV1, QueryResult,
-    QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentsV1,
-    StrokeV1, TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1,
-    TextRunV1, TextStyleV1, WatermarkObjectV1, WatermarkPresetV1,
+    ImageSourceV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit, PageObjectKindV1,
+    PageObjectV1, PageSetupV1, QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
+    ReportAssetsV1, ReportAttachmentsV1, StrokeV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 use crate::ui::WorkspaceInput;
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, parse_hex_color, rgba_from_hex,
-};
 use crate::ui::workspace::page_layout::common::layout_adapter::{
     PageSetSummary, length_to_points, page_size_points,
 };
 use crate::ui::workspace::page_layout::editor::canvas::{
-    draw_editor_view, draw_page, ordered_page_objects_for_draw,
-    update_editor_canvas_extent as canvas_update_editor_canvas_extent,
+    draw_editor_view, update_editor_canvas_extent as canvas_update_editor_canvas_extent,
 };
 use crate::ui::workspace::page_layout::editor::input::{
     EditorInputProfile, install_editor_input_handlers,
 };
-use crate::ui::workspace::page_layout::editor::interaction::{
-    PointRect, clear_box_children, cursor_names_for_drag_mode, drag_snap_point_for_rect,
-    handle_size_points, hit_test_objects, nearby_object_edges, page_height_points,
-    page_width_points, rect_contains_point, rect_from_points, rect_to_points,
-    resize_handle_centers, resized_rect, select_object_at, selected_object_drag_mode,
-    selected_object_interaction, selected_resize_handle, set_cursor_from_names, set_pan_cursor,
-    snap_drag_rect, snap_margin_axis, snap_moving_rect, snap_position_to_object_edges,
-    snap_resizing_rect, snap_value_to_step, transformed_drag_rect, update_object_frame_from_drag,
-    update_object_frame_from_inspector,
-};
-use crate::ui::workspace::page_layout::editor::selection::{
-    SelectionPropertyStateV1, SelectionStateV1, SelectionTargetV1,
-};
+use crate::ui::workspace::page_layout::editor::interaction::clear_box_children;
+use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 use crate::ui::workspace::page_layout::editor::widget_tree::PageWidgetCreationKindV1;
-use crate::ui::workspace::page_layout::editor::widgets::image::{
-    build_image_frame_inspector, set_image_frame_snapshot,
-};
+use crate::ui::workspace::page_layout::editor::widgets::image::set_image_frame_snapshot;
 use crate::ui::workspace::page_layout::editor::widgets::query_table::child::set_query_table_frame_snapshot;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::page_continuation_count;
-use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::build_query_table_inspector_for_selection;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::set_watermark_snapshot;
 
+#[cfg(test)]
+use crate::state::FrameOriginV1;
+#[cfg(test)]
+use crate::ui::workspace::page_layout::editor::interaction::{
+    PointRect, drag_snap_point_for_rect, hit_test_objects, rect_from_points, select_object_at,
+    snap_margin_axis, snap_moving_rect,
+};
+
 const FIT_MARGIN_PX: f64 = 32.0;
-const HANDLE_SIZE_PX: f64 = 8.0;
 const INSPECTOR_WIDTH_PX: i32 = 280;
 const MAX_ZOOM: f64 = 5.0;
 pub(crate) const MIN_OBJECT_SIZE_PT: f64 = 4.0;
 const MIN_ZOOM: f64 = 0.10;
 const PAN_KEY_STEP_PX: f64 = 32.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
-const CONTINUATION_PAGE_GAP_PX: f64 = 28.0;
 const ZOOM_STEP: f64 = 1.12;
 
 thread_local! {
+    /// Rebuilds the widget tree and inspector of the open editor.
+    static SIDEBAR_REFRESH: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Stores callbacks for the currently rendered page editor.
     static ACTIVE_PAGE_EDITOR: RefCell<Option<ActivePageEditor>> = const { RefCell::new(None) };
+    /// Undo history of the editor opened last, so a rebuilt view can carry on with it.
+    static LAST_EDIT_HISTORY: RefCell<Option<KeptEditHistory>> = const { RefCell::new(None) };
+    /// Set while the view is rebuilt, so the next editor for the same page set reuses its history.
+    static REUSE_EDIT_HISTORY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether deleting a widget from its context menu asks first (the saved preference).
+    static CONFIRM_WIDGET_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Sets whether deleting a widget from the context menu asks for confirmation.
+pub(crate) fn set_confirm_widget_delete(enabled: bool) {
+    CONFIRM_WIDGET_DELETE.with(|flag| flag.set(enabled));
+}
+
+/// Whether deleting a widget from the context menu asks for confirmation.
+pub(crate) fn confirm_widget_delete() -> bool {
+    CONFIRM_WIDGET_DELETE.with(std::cell::Cell::get)
+}
+
+/// An editor's undo history together with the page set it belongs to.
+struct KeptEditHistory {
+    report_id: u64,
+    page_id: String,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+}
+
+/// Drops the undo history kept for a rebuilt editor; leaving the editor does not keep it.
+pub(crate) fn discard_edit_history() {
+    LAST_EDIT_HISTORY.with(|slot| slot.replace(None));
+    REUSE_EDIT_HISTORY.with(|flag| flag.set(false));
+}
+
+/// Makes the next editor opened for the same page set continue the previous editor's undo history.
+///
+/// Used when the view is rebuilt behind the user's back, such as after a data refresh.
+pub(crate) fn reuse_edit_history_for_next_editor() {
+    REUSE_EDIT_HISTORY.with(|flag| flag.set(true));
+}
+
+/// Returns the undo history for a new editor: the previous one when a rebuild asked for it.
+fn edit_history_for_new_editor(
+    report_id: u64,
+    page_id: &str,
+) -> Rc<RefCell<EditHistory<PageEditorEdit>>> {
+    let reuse = REUSE_EDIT_HISTORY.with(|flag| flag.replace(false));
+    let kept = LAST_EDIT_HISTORY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|kept| reuse && kept.report_id == report_id && kept.page_id == page_id)
+            .map(|kept| kept.history.clone())
+    });
+    let history = kept
+        .unwrap_or_else(|| Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT))));
+    LAST_EDIT_HISTORY.with(|slot| {
+        slot.replace(Some(KeptEditHistory {
+            report_id,
+            page_id: page_id.to_string(),
+            history: history.clone(),
+        }));
+    });
+    history
 }
 
 /// Builds the basic page-set editor view for one logical page set.
@@ -101,7 +150,7 @@ pub(crate) fn build(
     widget_tree_host.set_size_request(260, -1);
     widget_tree_host.set_hexpand(false);
     widget_tree_host.set_vexpand(true);
-    widget_tree_host.set_halign(gtk::Align::Start);
+    widget_tree_host.set_halign(gtk::Align::Fill);
     widget_tree_host.add_css_class("page-layout-sidebar");
 
     let scroller = gtk::ScrolledWindow::new();
@@ -112,13 +161,13 @@ pub(crate) fn build(
     inspector_host.set_width_request(INSPECTOR_WIDTH_PX);
     inspector_host.set_size_request(INSPECTOR_WIDTH_PX, -1);
     inspector_host.set_hexpand(false);
-    inspector_host.set_halign(gtk::Align::End);
+    inspector_host.set_halign(gtk::Align::Fill);
     inspector_host.add_css_class("page-layout-editor-sidebar");
     inspector_host.set_vexpand(true);
     inspector::show_empty_inspector(&inspector_host);
     let assets = page_set.assets.clone();
-    let query_result_column_names_by_query_name =
-        page_set.query_result_column_names_by_query_name.clone();
+    let query_result_column_names_by_query_id =
+        page_set.query_result_column_names_by_query_id.clone();
     let query_result = page_set.query_result.clone();
     let page = build_editor_page(
         page_set,
@@ -129,21 +178,41 @@ pub(crate) fn build(
         &widget_tree_host,
         &inspector_host,
         assets,
-        query_result_column_names_by_query_name,
+        query_result_column_names_by_query_id,
         query_result,
         input_sender,
         on_objects_changed,
     );
     scroller.set_child(Some(&page));
-    root.append(&widget_tree_host);
-    root.append(&scroller);
-    root.append(&inspector_host);
+    // Both side panels can be widened by dragging their dividers, and keep at least their width.
+    let with_inspector =
+        crate::ui::workspace::split_panel::split_with_side_panel("editor-properties", &scroller, &inspector_host, true);
+    let with_components = crate::ui::workspace::split_panel::split_with_side_panel(
+        "editor-components",
+        &with_inspector,
+        &widget_tree_host,
+        false,
+    );
+    root.append(&with_components);
 
     root.upcast()
 }
 
 /// Clears the active page editor command target when the editor view is not rendered.
+pub(crate) fn request_sidebar_refresh() -> bool {
+    let refresh = SIDEBAR_REFRESH.with(|slot| slot.borrow().clone());
+    match refresh {
+        Some(refresh) => {
+            refresh();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Forgets the open editor so shell-level commands stop targeting it.
 pub(crate) fn clear_active_page_editor() {
+    SIDEBAR_REFRESH.with(|slot| slot.replace(None));
     ACTIVE_PAGE_EDITOR.with(|active_editor| active_editor.replace(None));
 }
 
@@ -197,7 +266,7 @@ fn build_editor_page(
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     assets: Rc<RefCell<ReportAssetsV1>>,
-    query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: HashMap<String, Vec<String>>,
     query_result: Option<QueryResult>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
@@ -205,15 +274,17 @@ fn build_editor_page(
     let attachments = page_set.attachments.clone();
     let report_file_path = page_set.report_file_path.clone();
     let query_result_column_names = page_set.query_result_column_names.clone();
-    let query_result_column_names_by_query_name = query_result_column_names_by_query_name.clone();
+    let query_result_column_names_by_query_id = query_result_column_names_by_query_id.clone();
     let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
     let state = Rc::new(RefCell::new(EditorViewportState::new(
         page_set.setup.clone(),
         page_width,
         page_height,
     )));
+    state.borrow_mut().query_result = query_result.clone().map(Rc::new);
+    state.borrow_mut().page_set_name = page_set.name.clone();
     let objects = Rc::new(RefCell::new(page_set.objects));
-    let selection_state = Rc::new(RefCell::new(SelectionStateV1::new()));
+    let selection_state = Rc::new(RefCell::new(SelectionState::new()));
     let assets_changed: Rc<dyn Fn()> = {
         let assets = assets.clone();
         let input_sender = input_sender.clone();
@@ -253,7 +324,9 @@ fn build_editor_page(
             )
         }
     });
-    let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
+    let history = edit_history_for_new_editor(report_id, &page_id);
+    // The editor also reports changes of its own settings back through this sender.
+    let settings_sender = input_sender.clone();
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
         Rc::new(move |can_undo: bool, can_redo: bool, is_dirty: bool| {
             input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
@@ -273,7 +346,6 @@ fn build_editor_page(
     {
         let state = state.clone();
         let objects = objects.clone();
-        let assets = assets.clone();
         let attachments = attachments.clone();
         let report_file_path = report_file_path.clone();
         let report_title = report_title.clone();
@@ -314,8 +386,8 @@ fn build_editor_page(
         let attachments_changed = attachments_changed.clone();
         let report_file_path = report_file_path.clone();
         let query_result_column_names = query_result_column_names.clone();
-        let query_result_column_names_by_query_name =
-            query_result_column_names_by_query_name.clone();
+        let query_result_column_names_by_query_id =
+            query_result_column_names_by_query_id.clone();
         let area = area.clone();
         let page_id = page_id.clone();
         let report_title = report_title.clone();
@@ -338,11 +410,16 @@ fn build_editor_page(
                 page_id.clone(),
                 report_file_path.clone(),
                 query_result_column_names.clone(),
-                query_result_column_names_by_query_name.clone(),
+                query_result_column_names_by_query_id.clone(),
                 &report_title,
             );
         })
     };
+
+    {
+        let refresh: Rc<dyn Fn()> = refresh_sidebars.clone();
+        SIDEBAR_REFRESH.with(|slot| slot.replace(Some(refresh)));
+    }
 
     install_editor_input_handlers(
         input_profile,
@@ -360,6 +437,18 @@ fn build_editor_page(
         history_changed.clone(),
         objects_changed.clone(),
         refresh_sidebars.clone(),
+    );
+    // Right-clicking the selected widget opens its menu.
+    context_menu::install_widget_context_menu(
+        &area,
+        state.clone(),
+        objects.clone(),
+        selection_state.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        refresh_sidebars.clone(),
+        settings_sender,
     );
     refresh_sidebars();
     register_active_page_editor(
@@ -392,6 +481,22 @@ pub(crate) struct EditorViewportState {
     fit_initialized: bool,
     pub(crate) selected_object_id: Option<String>,
     drag_snap_point: Option<(f64, f64)>,
+    /// Insertion line shown while a column header is being dragged.
+    pub(crate) column_drop: Option<column_drag::ColumnDropIndicator>,
+    /// The copy of the column being dragged by its header.
+    pub(crate) column_ghost: Option<column_drag::ColumnGhost>,
+    /// Header cells or body columns currently selected in a table.
+    pub(crate) selected_cells: Option<column_drag::SelectedCells>,
+    /// Whether each axis of a line is locked (start and end equal), by object ID: (X, Y).
+    pub(crate) line_axis_locks: HashMap<String, (bool, bool)>,
+    /// Result of the previous Ctrl+A in a table, so repeated presses keep cycling.
+    /// Viewport size at the last draw, to scale the view when the window is resized.
+    last_viewport: Option<(f64, f64)>,
+    pub(crate) last_select_all: Option<(column_drag::CellGroups, bool)>,
+    /// Query result used to measure content for auto-sizing.
+    pub(crate) query_result: Option<Rc<QueryResult>>,
+    /// Name of the page set being edited, shown by page number widgets that ask for it.
+    pub(crate) page_set_name: String,
 }
 
 /// Stores page-set editor behavior toggles that control snapping and guides.
@@ -405,16 +510,20 @@ pub(crate) struct EditorBehaviorState {
     pub(crate) snap_to_margins: bool,
     /// Shows the page grid overlay in the editor viewport.
     pub(crate) show_grid_overlay: bool,
+    /// Shows L-shaped marks at the page margins, like a word processor's text boundaries.
+    pub(crate) show_margins: bool,
 }
 
 impl Default for EditorBehaviorState {
-    /// Creates a new editor behavior state with all optional helpers disabled.
+    /// Creates a new editor behavior state: snapping to the grid and the margins is on, so new
+    /// objects line up by default, and everything else is off.
     fn default() -> Self {
         Self {
-            snap_to_grid: false,
+            snap_to_grid: true,
             snap_to_objects: false,
-            snap_to_margins: false,
+            snap_to_margins: true,
             show_grid_overlay: false,
+            show_margins: true,
         }
     }
 }
@@ -530,6 +639,7 @@ fn register_active_page_editor(
 
     let canvas_for_redo = canvas.clone();
     let history_for_mark_saved = history.clone();
+    let objects_for_mark_saved = objects.clone();
     let objects_changed_for_redo = objects_changed.clone();
     let assets_for_redo = assets.clone();
     let attachments_for_redo = attachments.clone();
@@ -557,8 +667,27 @@ fn register_active_page_editor(
         None
     });
     let mark_saved = Rc::new(move || {
-        let mut history = history_for_mark_saved.borrow_mut();
-        history.mark_saved();
+        {
+            let mut history = history_for_mark_saved.borrow_mut();
+            history.mark_saved();
+        }
+        // The widgets are saved in this version's format now, so the warnings about how they were
+        // loaded (upgrade notes, and that they came from a newer version) no longer apply.
+        let had_warnings = {
+            let mut widgets = objects_for_mark_saved.borrow_mut();
+            let had = widgets.iter().any(|object| object.load_info.has_warnings());
+            for object in widgets.iter_mut() {
+                object.load_info = crate::state::WidgetLoadInfoV1::default();
+            }
+            had
+        };
+        if had_warnings {
+            let refresh = SIDEBAR_REFRESH.with(|slot| slot.borrow().clone());
+            if let Some(refresh) = refresh {
+                refresh();
+            }
+        }
+        let history = history_for_mark_saved.borrow();
         (history.can_undo(), history.can_redo(), history.is_dirty())
     });
     let redraw = {
@@ -592,6 +721,14 @@ impl EditorViewportState {
             fit_initialized: false,
             selected_object_id: None,
             drag_snap_point: None,
+            column_drop: None,
+            column_ghost: None,
+            selected_cells: None,
+            line_axis_locks: HashMap::new(),
+            last_select_all: None,
+            last_viewport: None,
+            query_result: None,
+            page_set_name: String::new(),
         }
     }
 
@@ -610,6 +747,40 @@ impl EditorViewportState {
             .clamp(MIN_ZOOM, MAX_ZOOM);
         self.center_page(viewport_width, viewport_height);
         self.fit_initialized = true;
+    }
+
+    /// Zoom at which the whole page fits a viewport.
+    fn fit_zoom_for(&self, viewport_width: f64, viewport_height: f64) -> f64 {
+        let available_width = (viewport_width - FIT_MARGIN_PX).max(1.0);
+        let available_height = (viewport_height - FIT_MARGIN_PX).max(1.0);
+        (available_width / (self.page_width + PAGE_SHADOW_OFFSET_PX))
+            .min(available_height / (self.page_height + PAGE_SHADOW_OFFSET_PX))
+    }
+
+    /// Keeps the page the same relative size when the viewport changes (resize, maximize, restore).
+    ///
+    /// The zoom scales with the fit zoom, and the page point at the viewport center stays there.
+    fn follow_viewport_resize(&mut self, viewport_width: f64, viewport_height: f64) {
+        let Some((old_width, old_height)) = self.last_viewport.replace((viewport_width, viewport_height)) else {
+            return;
+        };
+        if !self.fit_initialized
+            || (old_width - viewport_width).abs() < 1.0 && (old_height - viewport_height).abs() < 1.0
+            || old_width <= 0.0
+            || old_height <= 0.0
+        {
+            return;
+        }
+        let old_fit = self.fit_zoom_for(old_width, old_height);
+        let new_fit = self.fit_zoom_for(viewport_width, viewport_height);
+        if old_fit <= 0.0 {
+            return;
+        }
+        let anchor_x = (old_width / 2.0 - self.pan_x) / self.zoom;
+        let anchor_y = (old_height / 2.0 - self.pan_y) / self.zoom;
+        self.zoom = (self.zoom * new_fit / old_fit).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan_x = viewport_width / 2.0 - anchor_x * self.zoom;
+        self.pan_y = viewport_height / 2.0 - anchor_y * self.zoom;
     }
 
     /// Centers the page in the current editor viewport.
@@ -647,6 +818,18 @@ impl EditorViewportState {
     }
 
     /// Converts a screen coordinate in the editor viewport into page points.
+    pub(crate) fn screen_to_page_index(&self, x: f64, y: f64) -> (usize, f64, f64) {
+        let stride = (self.page_width + canvas::CONTINUATION_PAGE_GAP_PX) * self.zoom;
+        let page_index = if stride > 0.0 {
+            (((x - self.pan_x) / stride).floor().max(0.0)) as usize
+        } else {
+            0
+        };
+        let (page_x, page_y) = self.screen_to_page(x - stride * page_index as f64, y);
+        (page_index, page_x, page_y)
+    }
+
+    /// Converts a screen point to page coordinates on the first page.
     pub(crate) fn screen_to_page(&self, x: f64, y: f64) -> (f64, f64) {
         ((x - self.pan_x) / self.zoom, (y - self.pan_y) / self.zoom)
     }
@@ -657,7 +840,7 @@ fn refresh_editor_sidebars(
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     assets: &Rc<RefCell<ReportAssetsV1>>,
     attachments: &Rc<RefCell<ReportAttachmentsV1>>,
     assets_changed: &Rc<dyn Fn()>,
@@ -671,7 +854,7 @@ fn refresh_editor_sidebars(
     page_id: String,
     report_file_path: Option<PathBuf>,
     query_result_column_names: Vec<String>,
-    query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
+    query_result_column_names_by_query_id: HashMap<String, Vec<String>>,
     report_title: &str,
 ) {
     let (page_width, page_height) = {
@@ -684,6 +867,26 @@ fn refresh_editor_sidebars(
         .borrow()
         .primary_widget_id()
         .map(ToString::to_string);
+    // Remember which header cells or columns are selected so the canvas can draw their handles.
+    let selected_cells = state.borrow().selected_object_id.clone().and_then(|object_id| {
+        let mut cells = column_drag::SelectedCells { object_id: object_id.clone(), headers: Vec::new(), bodies: Vec::new() };
+        for target in selection_state.borrow().selected_targets() {
+            let SelectionTargetV1::SubComponent { widget_id, component_id } = target else {
+                continue;
+            };
+            if *widget_id != object_id {
+                continue;
+            }
+            match component_id.split_once(':') {
+                Some(("header", index)) => cells.headers.extend(index.parse::<usize>().ok()),
+                Some(("column", index)) => cells.bodies.extend(index.parse::<usize>().ok()),
+                _ => {}
+            }
+        }
+        (!cells.headers.is_empty() || !cells.bodies.is_empty()).then_some(cells)
+    });
+    state.borrow_mut().selected_cells = selected_cells;
+    canvas.queue_draw();
 
     let page_id_for_widgets = page_id.clone();
     let query_result_column_names_for_refresh = query_result_column_names.clone();
@@ -705,8 +908,8 @@ fn refresh_editor_sidebars(
         let report_title = report_title.to_string();
         let report_file_path = report_file_path.clone();
         let query_result_column_names_for_refresh = query_result_column_names_for_refresh.clone();
-        let query_result_column_names_by_query_name_for_refresh =
-            query_result_column_names_by_query_name.clone();
+        let query_result_column_names_by_query_id_for_refresh =
+            query_result_column_names_by_query_id.clone();
         Rc::new(move || {
             refresh_editor_sidebars(
                 &widget_tree_host,
@@ -726,7 +929,7 @@ fn refresh_editor_sidebars(
                 page_id.clone(),
                 report_file_path.clone(),
                 query_result_column_names_for_refresh.clone(),
-                query_result_column_names_by_query_name_for_refresh.clone(),
+                query_result_column_names_by_query_id_for_refresh.clone(),
                 &report_title,
             );
         })
@@ -744,7 +947,7 @@ fn refresh_editor_sidebars(
             report_title,
             &objects_snapshot,
             &query_result_column_names,
-            &query_result_column_names_by_query_name,
+            &query_result_column_names_by_query_id,
             selection_state.clone(),
             expanded_widget_ids.clone(),
             {
@@ -797,6 +1000,29 @@ fn refresh_editor_sidebars(
                 let refresh_again = refresh_again_for_tree.clone();
                 move || refresh_again()
             },
+            {
+                let (host, selection_state) = (widget_tree_host.clone(), selection_state.clone());
+                let refresh_again = refresh_again.clone();
+                move |target: SelectionTargetV1, row: &gtk::Widget, x: f64, y: f64| {
+                    // Work out where the menu goes before the list is rebuilt under the row.
+                    let host_widget: &gtk::Widget = host.upcast_ref();
+                    let Some(point) = row.compute_point(host_widget, &gtk::graphene::Point::new(x as f32, y as f32))
+                    else {
+                        return;
+                    };
+                    let selected = selection_state.borrow().selected_targets().iter().any(|t| *t == target);
+                    if !selected {
+                        selection_state.borrow_mut().replace(target.clone());
+                        refresh_again();
+                    }
+                    context_menu::show_menu_for_list_row(
+                        target.widget_id(),
+                        host_widget,
+                        f64::from(point.x()),
+                        f64::from(point.y()),
+                    );
+                }
+            },
         ));
     }
 
@@ -818,13 +1044,32 @@ fn refresh_editor_sidebars(
 }
 
 /// Records one completed page edit and publishes the updated undo/redo state.
+///
+/// A run of similar edits to the same widget within a second of each other, such as clicking a
+/// number field's arrow repeatedly, shares one undo step.
 pub(crate) fn record_page_editor_edit(
     history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: &Rc<dyn Fn(bool, bool, bool)>,
     edit: PageEditorEdit,
 ) {
-    history.borrow_mut().record(edit);
+    history.borrow_mut().record_merging(
+        edit,
+        std::time::Instant::now(),
+        crate::state::EDIT_MERGE_WINDOW,
+        PageEditorEdit::merged_with,
+    );
     notify_history_changed(history, history_changed);
+}
+
+/// Records the edits one action made as a single undo step.
+pub(crate) fn record_page_editor_edits(
+    history: &Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: &Rc<dyn Fn(bool, bool, bool)>,
+    edits: Vec<PageEditorEdit>,
+) {
+    if let Some(edit) = PageEditorEdit::batch(edits) {
+        record_page_editor_edit(history, history_changed, edit);
+    }
 }
 
 /// Publishes the current local edit-history availability.
@@ -945,12 +1190,30 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateWatermark {
             object_id, after, ..
         } => set_watermark_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::UpdateLine {
+            object_id, after, ..
+        } => widgets::line::set_line_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, after, ..
         } => set_image_frame_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::UpdateQueryTable {
             object_id, after, ..
         } => set_query_table_frame_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::Batch(edits) => {
+            for edit in edits {
+                apply_page_editor_edit(objects, state, edit);
+            }
+        }
+        PageEditorEdit::SetLocked { object_id, after, .. } => set_object_locked(objects, object_id, *after),
+        PageEditorEdit::ReorderStack { changes, .. } => {
+            for (object_id, _, after) in changes {
+                set_object_z_index(objects, object_id, *after);
+            }
+        }
+        PageEditorEdit::AddObject { object, index, .. } => {
+            insert_object_at(objects, object.clone(), *index);
+            state.borrow_mut().selected_object_id = Some(object.id.clone());
+        }
         PageEditorEdit::DeleteObject { object, .. } => {
             remove_object_by_id(objects, &object.id);
             if state.borrow().selected_object_id.as_deref() == Some(object.id.as_str()) {
@@ -987,12 +1250,36 @@ fn undo_page_editor_edit(
         PageEditorEdit::UpdateWatermark {
             object_id, before, ..
         } => set_watermark_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::UpdateLine {
+            object_id, before, ..
+        } => widgets::line::set_line_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::UpdateImageFrame {
             object_id, before, ..
         } => set_image_frame_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::UpdateQueryTable {
             object_id, before, ..
         } => set_query_table_frame_snapshot(objects, object_id, before.clone()),
+        PageEditorEdit::Batch(edits) => {
+            // The last change is taken back first.
+            for edit in edits.iter().rev() {
+                undo_page_editor_edit(objects, state, edit);
+            }
+        }
+        PageEditorEdit::SetLocked { object_id, before, .. } => set_object_locked(objects, object_id, *before),
+        PageEditorEdit::ReorderStack { changes, .. } => {
+            for (object_id, before, _) in changes {
+                set_object_z_index(objects, object_id, *before);
+            }
+        }
+        PageEditorEdit::AddObject { object, .. } => {
+            // Taking the object away is not blocked by its lock, as the lock came after it was added.
+            let mut objects = objects.borrow_mut();
+            objects.retain(|existing| existing.id != object.id);
+            let mut state = state.borrow_mut();
+            if state.selected_object_id.as_deref() == Some(object.id.as_str()) {
+                state.selected_object_id = None;
+            }
+        }
         PageEditorEdit::DeleteObject { object, index, .. } => {
             insert_object_at(objects, object.clone(), *index);
             state.borrow_mut().selected_object_id = Some(object.id.clone());
@@ -1022,7 +1309,7 @@ fn refresh_selected_object_inspector(
             .iter()
             .any(|object| object.id == selected_object_id);
         if selected_exists {
-            let mut selection_state = SelectionStateV1::new();
+            let mut selection_state = SelectionState::new();
             selection_state.replace(SelectionTargetV1::Widget {
                 widget_id: selected_object_id.to_string(),
             });
@@ -1051,17 +1338,36 @@ fn refresh_selected_object_inspector(
 }
 
 /// Removes one page object by ID while preserving the data needed to undo deletion.
+///
+/// A locked object is never removed.
 fn remove_object_by_id(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
     object_id: &str,
 ) -> Option<(usize, PageObjectV1)> {
     let mut objects = objects.borrow_mut();
     let index = objects.iter().position(|object| object.id == object_id)?;
+    if objects[index].locked {
+        return None;
+    }
     Some((index, objects.remove(index)))
 }
 
+/// Locks or unlocks one page object.
+pub(crate) fn set_object_locked(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, locked: bool) {
+    if let Some(object) = objects.borrow_mut().iter_mut().find(|object| object.id == object_id) {
+        object.locked = locked;
+    }
+}
+
+/// Sets the stacking value of one page object.
+pub(crate) fn set_object_z_index(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str, z_index: i32) {
+    if let Some(object) = objects.borrow_mut().iter_mut().find(|object| object.id == object_id) {
+        object.z_index = z_index;
+    }
+}
+
 /// Inserts an object at its original index, clamping when the object list has changed.
-fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObjectV1, index: usize) {
+pub(crate) fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObjectV1, index: usize) {
     let mut objects = objects.borrow_mut();
     let insert_index = index.min(objects.len());
     objects.insert(insert_index, object);
@@ -1070,7 +1376,7 @@ fn insert_object_at(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object: PageObject
 /// Appends a newly created page widget to the current page and refreshes the editor state.
 fn add_widget_to_page(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     objects_changed: &Rc<dyn Fn()>,
     area: &gtk::DrawingArea,
     page_id: &str,
@@ -1101,7 +1407,7 @@ fn add_widget_to_page(
 /// Moves the selected widget up or down in z order.
 fn move_selected_widget_z_index(
     objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: &Rc<RefCell<SelectionStateV1>>,
+    selection_state: &Rc<RefCell<SelectionState>>,
     objects_changed: &Rc<dyn Fn()>,
     area: &gtk::DrawingArea,
     delta: i32,
@@ -1120,6 +1426,10 @@ fn move_selected_widget_z_index(
     let Some(current_index) = objects.iter().position(|object| object.id == widget_id) else {
         return false;
     };
+    // Where a locked widget sits in the stack is one of the things that cannot change.
+    if objects[current_index].locked {
+        return false;
+    }
     let mut order = objects.clone();
     order.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
     let Some(position) = order.iter().position(|object| object.id == widget_id) else {
@@ -1172,6 +1482,24 @@ fn create_new_page_widget(
             LengthV1::points(180.0),
             LengthV1::points(36.0),
         ),
+        PageWidgetCreationKindV1::DatabaseName => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(72.0),
+            LengthV1::points(240.0),
+            LengthV1::points(24.0),
+        ),
+        PageWidgetCreationKindV1::ReportTitle => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(36.0),
+            LengthV1::points((page_width - 72.0).max(72.0)),
+            LengthV1::points(36.0),
+        ),
+        PageWidgetCreationKindV1::PageNumber => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points((page_height - 36.0 - 24.0).max(36.0)),
+            LengthV1::points((page_width - 72.0).max(72.0)),
+            LengthV1::points(24.0),
+        ),
         PageWidgetCreationKindV1::CurrentDate => RectV1::new(
             LengthV1::points(396.0),
             LengthV1::points(24.0),
@@ -1204,6 +1532,15 @@ fn create_new_page_widget(
         PageWidgetCreationKindV1::Text => {
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::new()))
         }
+        PageWidgetCreationKindV1::ReportTitle => PageObjectKindV1::TextFrame(TextFrameObjectV1::report_title_widget()),
+        PageWidgetCreationKindV1::DatabaseName => PageObjectKindV1::TextFrame(TextFrameObjectV1::database_name_widget()),
+        PageWidgetCreationKindV1::PageNumber => PageObjectKindV1::TextFrame(TextFrameObjectV1 {
+            style: crate::state::TextStyleV1 {
+                alignment: crate::state::TextAlignmentV1::Center,
+                ..crate::state::TextStyleV1::default()
+            },
+            ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::PlainNumbers)
+        }),
         PageWidgetCreationKindV1::CurrentDate => PageObjectKindV1::CurrentDate(
             CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string())),
         ),
@@ -1221,14 +1558,14 @@ fn create_new_page_widget(
             background_color: None,
             opacity_percent: 100,
             fit_mode: Default::default(),
+            render: Default::default(),
         }),
         PageWidgetCreationKindV1::Watermark => {
             PageObjectKindV1::Watermark(WatermarkObjectV1::new())
         }
         PageWidgetCreationKindV1::QueryTable => {
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: String::new(),
-                query_uuid: None,
+                query_id: String::new(),
                 table: QueryTableObjectV1::new(),
             })
         }
@@ -1297,28 +1634,32 @@ pub(crate) fn set_object_frame(
     }
 }
 
-/// Replaces the current-date payload for one object when it is still a current-date widget.
-fn set_current_date_snapshot(
-    objects: &Rc<RefCell<Vec<PageObjectV1>>>,
-    object_id: &str,
-    current_date: CurrentDateObjectV1,
-) {
-    let mut objects = objects.borrow_mut();
-    let Some(object) = objects.iter_mut().find(|object| object.id == object_id) else {
-        return;
-    };
-    if let PageObjectKindV1::CurrentDate(saved_current_date) = &mut object.kind {
-        *saved_current_date = current_date;
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    /// Resizing the window scales the zoom so the page keeps its relative size and position.
+    #[test]
+    fn viewport_resize_scales_zoom_and_keeps_the_page_centered() {
+        let mut state = EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0);
+        state.fit_page_if_needed(1000.0, 900.0);
+        state.follow_viewport_resize(1000.0, 900.0);
+        let page_center = |state: &EditorViewportState, w: f64, h: f64| {
+            ((w / 2.0 - state.pan_x) / state.zoom, (h / 2.0 - state.pan_y) / state.zoom)
+        };
+        let before = (state.zoom, page_center(&state, 1000.0, 900.0));
+        state.follow_viewport_resize(500.0, 450.0);
+        assert!(state.zoom < before.0 * 0.6, "zoom {} should shrink with the window", state.zoom);
+        let after = page_center(&state, 500.0, 450.0);
+        assert!((after.0 - before.1.0).abs() < 1e-6 && (after.1 - before.1.1).abs() < 1e-6);
+        state.follow_viewport_resize(1000.0, 900.0);
+        assert!((state.zoom - before.0).abs() < 1e-6, "restoring the size restores the zoom");
+    }
+
     use super::PageWidgetCreationKindV1;
     use super::*;
     use crate::state::{LengthV1, PageObjectKindV1, PageSetupV1, PaperSizeV1, TextFrameObjectV1};
+    use crate::state::{PageUnitSystemV1, WatermarkPresetV1};
     use crate::ui::workspace::page_layout::editor::canvas::{
-        editor_grid_step_points, frame_origin_point,
+        editor_grid_step_points, frame_origin_point, ordered_page_objects_for_draw,
     };
     use crate::ui::workspace::page_layout::editor::windows::image_source_wizard::{
         clamp_dimensions_to_source, estimate_embedded_png_bytes_from_dimensions,
@@ -1335,6 +1676,115 @@ mod tests {
         );
         object.z_index = z_index;
         object
+    }
+
+    #[test]
+    fn a_locked_widget_cannot_be_deleted_or_restacked_until_it_is_unlocked() {
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 2, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        set_object_locked(&objects, "a", true);
+        assert!(remove_object_by_id(&objects, "a").is_none(), "a locked widget stays");
+        assert_eq!(objects.borrow().len(), 2);
+        assert!(remove_object_by_id(&objects, "b").is_some(), "other widgets are not affected");
+
+        // Locking is an edit that undoes and redoes like any other.
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![test_object("c", 1, point_rect(0.0, 0.0, 10.0, 10.0))]));
+        let edit = PageEditorEdit::SetLocked {
+            page_id: "page-1".to_string(),
+            object_id: "c".to_string(),
+            before: false,
+            after: true,
+        };
+        apply_page_editor_edit(&objects, &state, &edit);
+        assert!(objects.borrow()[0].locked);
+        undo_page_editor_edit(&objects, &state, &edit);
+        assert!(!objects.borrow()[0].locked);
+        assert!(remove_object_by_id(&objects, "c").is_some(), "an unlocked widget can be deleted again");
+    }
+
+    #[test]
+    fn deleting_several_widgets_undoes_and_redoes_as_one_step() {
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 2, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("c", 3, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        let mut history = EditHistory::new(300);
+        let mut deletions = Vec::new();
+        for id in ["a", "b", "c"] {
+            let (index, object) = remove_object_by_id(&objects, id).unwrap();
+            deletions.push(PageEditorEdit::DeleteObject { page_id: object.page_id.clone(), object, index });
+        }
+        history.record(PageEditorEdit::batch(deletions).unwrap());
+        assert!(objects.borrow().is_empty());
+
+        assert!(history.undo_with(|edit| undo_page_editor_edit(&objects, &state, edit)));
+        let ids: Vec<String> = objects.borrow().iter().map(|object| object.id.clone()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"], "one undo brings all three back in their old order");
+        assert!(!history.can_undo());
+
+        assert!(history.redo_with(|edit| apply_page_editor_edit(&objects, &state, edit)));
+        assert!(objects.borrow().is_empty(), "one redo removes all three again");
+    }
+
+    #[test]
+    fn moving_in_the_stack_and_adding_a_widget_undo_and_redo() {
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        let objects = Rc::new(RefCell::new(vec![
+            test_object("a", 0, point_rect(0.0, 0.0, 10.0, 10.0)),
+            test_object("b", 1, point_rect(0.0, 0.0, 10.0, 10.0)),
+        ]));
+        let z = |objects: &Rc<RefCell<Vec<PageObjectV1>>>, id: &str| {
+            objects.borrow().iter().find(|object| object.id == id).unwrap().z_index
+        };
+
+        // Sending "b" to the back swaps the two.
+        let reorder = PageEditorEdit::ReorderStack {
+            page_id: "page-1".to_string(),
+            changes: vec![("a".to_string(), 0, 1), ("b".to_string(), 1, 0)],
+        };
+        apply_page_editor_edit(&objects, &state, &reorder);
+        assert_eq!((z(&objects, "a"), z(&objects, "b")), (1, 0));
+        undo_page_editor_edit(&objects, &state, &reorder);
+        assert_eq!((z(&objects, "a"), z(&objects, "b")), (0, 1));
+
+        // A duplicate is added with an edit, and taking it back removes it, even once locked.
+        let copy = super::context_menu::duplicate_of(&objects.borrow(), "a").unwrap();
+        let add = PageEditorEdit::AddObject { page_id: "page-1".to_string(), object: copy.clone(), index: 2 };
+        apply_page_editor_edit(&objects, &state, &add);
+        assert_eq!(objects.borrow().len(), 3);
+        assert_eq!(state.borrow().selected_object_id.as_deref(), Some(copy.id.as_str()));
+        set_object_locked(&objects, &copy.id, true);
+        undo_page_editor_edit(&objects, &state, &add);
+        assert_eq!(objects.borrow().len(), 2);
+        assert_eq!(state.borrow().selected_object_id, None);
+    }
+
+    #[test]
+    fn repeated_changes_to_one_widget_merge_but_changes_to_two_widgets_do_not() {
+        let frame = |x: f64| test_object("a", 1, point_rect(x, 0.0, 10.0, 10.0)).frame;
+        let update = |id: &str, from: f64, to: f64| PageEditorEdit::UpdateObjectFrame {
+            page_id: "page-1".to_string(),
+            object_id: id.to_string(),
+            before: frame(from),
+            after: frame(to),
+        };
+        let merged = update("a", 1.0, 2.0).merged_with(&update("a", 2.0, 3.0)).unwrap();
+        assert_eq!(merged, update("a", 1.0, 3.0), "it runs from the first before to the last after");
+        assert!(update("a", 1.0, 2.0).merged_with(&update("b", 2.0, 3.0)).is_none());
+        let delete = PageEditorEdit::DeleteObject {
+            page_id: "page-1".to_string(),
+            object: test_object("a", 1, point_rect(0.0, 0.0, 1.0, 1.0)),
+            index: 0,
+        };
+        assert!(delete.merged_with(&delete.clone()).is_none(), "deletions never merge");
+        // The same group nudged twice is still one step.
+        let group = |from, to| PageEditorEdit::batch(vec![update("a", from, to), update("b", from, to)]).unwrap();
+        assert_eq!(group(1.0, 2.0).merged_with(&group(2.0, 5.0)), Some(group(1.0, 5.0)));
     }
 
     /// Creates a point-backed rectangle so tests can read like page coordinates.
@@ -1482,6 +1932,17 @@ mod tests {
         );
     }
 
+    /// Confirms a new editor snaps to the grid and the margins, and to nothing else.
+    #[test]
+    fn editor_behavior_snaps_to_grid_and_margins_by_default() {
+        let behavior = EditorBehaviorState::default();
+        assert!(behavior.snap_to_grid);
+        assert!(behavior.snap_to_margins);
+        assert!(!behavior.snap_to_objects);
+        assert!(!behavior.show_grid_overlay);
+        assert!(behavior.show_margins);
+    }
+
     /// Confirms move snapping uses the selected origin point instead of the
     /// widget's top-left corner.
     #[test]
@@ -1493,6 +1954,7 @@ mod tests {
          */
         let behavior = EditorBehaviorState {
             snap_to_grid: true,
+            snap_to_margins: false,
             ..EditorBehaviorState::default()
         };
         let rect = PointRect {
@@ -1611,8 +2073,8 @@ mod tests {
             "Watermark widgets should start with the larger overlay font size."
         );
         assert_eq!(
-            watermark.opacity_percent, 5,
-            "Watermark widgets should start with a faint overlay opacity."
+            watermark.style.color, crate::state::DEFAULT_WATERMARK_COLOR,
+            "Watermark widgets should start with a faint overlay color."
         );
         let left = length_to_points(setup.margins.left);
         let right = length_to_points(setup.margins.right);
@@ -1745,6 +2207,7 @@ mod tests {
 
     /// Confirms linked image selection falls back to absolute paths until the report has been saved.
     #[test]
+    #[cfg(unix)]
     fn linked_image_selection_path_falls_back_to_absolute_when_report_is_unsaved() {
         /*
          * Unsaved reports do not have a stable base directory, so the wizard
@@ -1758,8 +2221,11 @@ mod tests {
                 selected_path,
                 None,
                 crate::state::ImageLinkPathKindV1::Relative
-            ),
-            "/home/user/images/photo.png",
+            ).expect("the unsaved selection is stored as an absolute path"),
+            crate::state::ImageLinkPathV1::Absolute {
+                root: crate::state::ImagePathRootV1::Posix,
+                components: vec!["home".into(), "user".into(), "images".into(), "photo.png".into()],
+            },
             "Without a saved report path, the helper should keep the absolute path."
         );
     }

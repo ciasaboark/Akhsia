@@ -61,6 +61,39 @@ fn main() {
         .unwrap_or_else(|error| panic!("{error}"));
     build_support::generate_about_credits_json().unwrap_or_else(|error| panic!("{error}"));
     compile_expected_translations(&manifest_dir, &locale_dir);
+    compile_icon_resources(&manifest_dir, &generated_dir);
+}
+
+/// Bundles the custom icons into a GResource file that the application embeds.
+fn compile_icon_resources(manifest_dir: &Path, generated_dir: &Path) {
+    let resource_dir = manifest_dir.join("resources");
+    let xml_path = resource_dir.join("akhsia.gresource.xml");
+    let output_path = generated_dir.join("akhsia.gresource");
+    println!("cargo:rerun-if-changed=resources");
+    println!("cargo:rustc-env=AKHSIA_GRESOURCE={}", output_path.display());
+    fs::create_dir_all(generated_dir).expect("generated resource directory should be creatable");
+
+    /*
+     * glib-compile-resources ships with the GLib development files that building
+     * the GTK application already needs, so it is available wherever this builds.
+     */
+    let output = Command::new("glib-compile-resources")
+        .arg("--sourcedir")
+        .arg(&resource_dir)
+        .arg("--target")
+        .arg(&output_path)
+        .arg(&xml_path)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap_or_else(|error| {
+            panic!("unable to run glib-compile-resources while bundling icons: {error}. Install the GLib development tools.")
+        });
+    if !output.status.success() {
+        panic!(
+            "glib-compile-resources failed:\n{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
 }
 
 /// Returns the stable generated target path used by both dev runs and packaging.

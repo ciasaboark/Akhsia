@@ -1,15 +1,22 @@
 mod about_window;
 pub(crate) mod blueprint;
-mod blueprint_pipeline;
 mod blueprint_smoke_test;
+pub(crate) mod color_picker;
 mod desktop_integration;
+pub(crate) mod dialog_header;
+pub(crate) mod icon_dialog;
+pub(crate) mod confirmation_dialog;
+#[cfg(test)]
+mod dialog_header_shots;
 mod error_dialog;
 mod font_selector;
 mod font_style_widget;
 mod main_toolbar;
 mod manage_connections;
+pub(super) mod connection_test;
 mod manage_prompts;
 mod menu_bar;
+pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
 mod preferences_window;
 mod prompt_editor;
@@ -17,6 +24,10 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
+pub(crate) mod templates_window;
+pub(crate) mod unsaved_changes_dialog;
+pub(crate) mod undrawn_widgets_dialog;
+pub(crate) mod version_mismatch_dialog;
 pub(crate) mod workspace;
 
 use crate::state::ReportLayout;
@@ -26,26 +37,25 @@ pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use error_dialog::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
 pub(crate) use manage_connections::{show_edit_connection_window, show_manage_connections_window};
-pub(crate) use manage_prompts::show_manage_prompts_window;
 pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBarState};
+#[cfg(test)]
+pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
-    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV1,
-    ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, compute_report_editor_query_diff,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog,
-    show_new_report_dialog, unsafe_sql_statement_names,
+    EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
+    SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    show_new_report_dialog, unsafe_sql_statement_names, apply_editor_style_scheme,
+    sql_execution_review_reasons,
 };
 pub(crate) use preferences_window::show_preferences_window;
+pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
+pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
 pub(crate) use workspace::{
     ReportViewActionState, ReportViewCapabilities, WorkspaceHostComponent, WorkspaceInput,
     WorkspaceOutput, action_state_for_state, capabilities_for_state,
 };
-pub(crate) use workspace::page_layout::common::layout_adapter::reconcile_query_page_sets;
-
-pub(crate) use blueprint_pipeline::init as init_blueprint_pipeline;
 
 /// Identifies shell actions that are already wired in the UI even when they are still stubs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,10 +73,10 @@ pub(crate) enum ShellCommand {
     Redo,
     Cut,
     Copy,
+    CopyWithFormatting,
     Paste,
     Find,
     Preferences,
-    Zoom,
     EditQuery,
     EditQueryAtTab(ReportDialogInitialTab),
     RefreshData,
@@ -79,11 +89,16 @@ pub(crate) enum ShellCommand {
     ConnectionInfo,
     Manual,
     About,
-    ApplyZoomPercent(String),
     ActivateWindow(u64),
-    SelectConnection(Option<String>),
     SelectSchema(Option<String>),
     SetReportLayout(ReportLayout),
+    /// Saves whether table headers stay in view while rows scroll.
+    SetFreezeHeader(bool),
+    SetShowRowNumbers(bool),
+    /// Saves whether deleting a widget from the page editor's menu asks for confirmation.
+    SetConfirmWidgetDelete(bool),
+    /// Saves the colors the color picker remembers: saved and recent colors, tab and color space.
+    SetColorSettings(crate::app_settings::ColorSettings),
     CycleNextReport,
     CancelRefresh,
 }

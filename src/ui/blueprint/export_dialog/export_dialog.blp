@@ -12,8 +12,12 @@ template $AkhExportDialogContent: Window {
     resizable: false;
 
     titlebar: HeaderBar {
-        show-title-buttons: true;
-        decoration-layout: "close:";
+        show-title-buttons: false;
+
+        [start]
+        Button cancel_button {
+            label: _("Cancel");
+        }
 
         [end]
         Box titlebar_action_box {
@@ -110,6 +114,31 @@ template $AkhExportDialogContent: Window {
 
                     Label {
                         label: _("XLSX");
+                        xalign: 0.5;
+                        halign: center;
+                    }
+                };
+            }
+
+            ToggleButton pdf_format_button {
+                hexpand: true;
+
+                child: Box {
+                    orientation: horizontal;
+                    spacing: 8;
+                    margin-top: 8;
+                    margin-bottom: 8;
+                    margin-start: 30;
+                    margin-end: 30;
+
+                    Image pdf_format_icon_image {
+                        pixel-size: 32;
+                        halign: center;
+                        margin-end: 16;
+                    }
+
+                    Label {
+                        label: _("PDF");
                         xalign: 0.5;
                         halign: center;
                     }

@@ -16,7 +16,7 @@ pub(crate) enum PreviewClickActionV1 {
 pub(crate) fn resolve_click_action(modifiers: gtk::gdk::ModifierType) -> PreviewClickActionV1 {
     if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
         PreviewClickActionV1::SelectRange
-    } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+    } else if modifiers.contains(crate::platform::primary_modifier()) {
         PreviewClickActionV1::ToggleSelection
     } else {
         PreviewClickActionV1::SelectSingle
@@ -79,6 +79,7 @@ pub(crate) fn select_page_range(
     state.selection.selection_anchor = Some(anchor.clone());
 }
 
+#[cfg(test)]
 pub(crate) fn clear_selection_keep_focus(state: &mut PreviewCanvasStateV1) {
     state.selection.selected_pages.clear();
     state.selection.selection_anchor = None;

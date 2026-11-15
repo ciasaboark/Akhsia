@@ -9,13 +9,13 @@ if ! cargo about --version >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! cargo packager --version >/dev/null 2>&1; then
-    echo "Missing required Cargo subcommand: cargo-packager"
-    echo "Install it with: cargo install cargo-packager"
+if ! command -v makensis >/dev/null 2>&1; then
+    echo "Missing NSIS compiler: install NSIS and add makensis to PATH." >&2
     exit 1
 fi
 
 export AKHSIA_BUILD_TIMESTAMP_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 export AKHSIA_RELEASE_TARGET="windows-nsis-x64"
 
-cargo packager --formats nsis
+cargo run --bin package_windows_portable -- --installed
+makensis packaging/windows.nsi

@@ -1,16 +1,13 @@
 use std::collections::HashMap;
 
-use crate::export::pdf::render_page_render_plan_to_pdf_bytes;
 use crate::image_support::{
     decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
-    PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextAlignmentV1,
-    TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextStyleV1, WatermarkObjectV1,
-    length_to_points,
+    PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
+    TextRenderContextV1, TextStyleV1, WatermarkObjectV1, length_to_points,
 };
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use relm4::gtk;
 use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
@@ -24,20 +21,24 @@ use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
 };
 use crate::ui::workspace::page_layout::renderer::page_renderer::render_page_layout_target;
-use crate::ui::workspace::page_layout::renderer::pdf::render_page_result_to_pdf_bytes;
+use crate::ui::workspace::page_layout::renderer::cairo_draw::{PageBitmapV1, render_page_bitmap};
 use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 use crate::ui::workspace::page_layout::renderer::render_result::PageRenderResultV1;
 use crate::ui::workspace::page_layout::renderer::render_target::page_render_targets_for_plan;
 use crate::ui::workspace::page_layout::renderer::widget_dispatch::{
-    clear_legacy_render_date_texts, install_legacy_render_date_texts,
-    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1,
+    LegacyRenderDateTextsV1, PageRenderableWidgetRegistryV1, clear_legacy_render_date_texts,
+    install_legacy_render_date_texts,
 };
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawSinkRecordingV1;
-use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
-use uuid::Uuid;
 use pangocairo::functions as pangocairo;
+use uuid::Uuid;
+
+#[cfg(test)]
+use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
+/// Thumbnails are rasterized at twice their logical width so they stay sharp on HiDPI displays.
+const THUMBNAIL_RENDER_SCALE: f64 = 2.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
 
 /// Snapshot of one browser tile render request.
@@ -72,15 +73,7 @@ pub(crate) struct PageThumbnailRenderRequestV1 {
 }
 
 /// Rasterized thumbnail image produced by the async renderer.
-#[derive(Clone, Debug)]
-pub(crate) struct ThumbnailBitmapV1 {
-    /// Pixel width of the image.
-    pub(crate) width: i32,
-    /// Pixel height of the image.
-    pub(crate) height: i32,
-    /// Raw RGBA bytes in row-major order.
-    pub(crate) rgba: Vec<u8>,
-}
+pub(crate) type ThumbnailBitmapV1 = PageBitmapV1;
 
 /// Builds a thumbnail renderer for the first physical page in a page set.
 pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
@@ -108,7 +101,7 @@ pub(crate) fn build_page_thumbnail_request(
         page_layout: PageLayoutV1 {
             page_setup: page_set.setup.clone(),
             page_definitions: vec![page_set.page.clone()],
-            objects: page_set.objects.clone(),
+            objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
             ..PageLayoutV1::default()
         },
         assets: page_set.assets.borrow().clone(),
@@ -128,7 +121,7 @@ pub(crate) fn render_page_thumbnail_result(
     let query_results = [request.query_result.as_ref()];
     let plan = derive_page_render_plan(
         request.report_title.as_str(),
-        &[request.query_name.clone()],
+        &[crate::ui::workspace::page_layout::common::layout_adapter::query_key(request.query_uuid)],
         &request.page_layout,
         &request.assets,
         &request.attachments,
@@ -172,9 +165,9 @@ fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDate
             continue;
         };
 
-        current_date_texts_by_format.entry(current_date.format.clone()).or_insert_with(|| {
-            legacy_current_date_text_for_gtk(&current_date.format)
-        });
+        current_date_texts_by_format
+            .entry(current_date.format.clone())
+            .or_insert_with(|| legacy_current_date_text_for_gtk(&current_date.format));
     }
 
     LegacyRenderDateTextsV1 {
@@ -204,67 +197,75 @@ fn legacy_current_date_text_for_gtk(format: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Converts one shared render result into a rasterized thumbnail bitmap.
-pub(crate) fn render_page_result_to_thumbnail_bitmap(
-    result: &PageRenderResultV1,
+/// Renders one browser page tile into a rasterized thumbnail bitmap.
+///
+/// This runs on a worker thread and never touches GTK widgets.
+pub(crate) fn render_page_thumbnail_bitmap(
+    request: &PageThumbnailRenderRequestV1,
 ) -> Result<ThumbnailBitmapV1, String> {
-    let pango_context = pango::Context::new();
-    let pdf_bytes = render_page_result_to_pdf_bytes(result, &pango_context)
-        .map_err(|error| format!("{error:?}"))?;
-    let pdfium = Pdfium::new(
-        Pdfium::bind_to_system_library().map_err(|error| format!("{error:?}"))?,
-    );
-    let document = pdfium
-        .load_pdf_from_byte_vec(pdf_bytes, None)
-        .map_err(|error| format!("{error:?}"))?;
-    let page = document
-        .pages()
-        .get(0)
-        .map_err(|error| format!("{error:?}"))?;
-    let image = page
-        .render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
-                .set_maximum_height(1024),
-        )
-        .map_err(|error| format!("{error:?}"))?
-        .as_image();
-    let rgba = image.to_rgba8();
+    let query_results = [request.query_result.as_ref()];
+    let plan = derive_page_render_plan(
+        request.report_title.as_str(),
+        &[crate::ui::workspace::page_layout::common::layout_adapter::query_key(request.query_uuid)],
+        &request.page_layout,
+        &request.assets,
+        &request.attachments,
+        request.report_file_path.as_deref(),
+        &query_results,
+    )
+    .map_err(|error| error.to_string())?;
 
-    Ok(ThumbnailBitmapV1 {
-        width: rgba.width() as i32,
-        height: rgba.height() as i32,
-        rgba: rgba.into_raw(),
-    })
+    render_page_bitmap(
+        &plan,
+        request.page_index,
+        THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE,
+    )
 }
 
 /// Converts rasterized thumbnail data into a GTK widget.
 pub(crate) fn thumbnail_bitmap_to_widget(bitmap: ThumbnailBitmapV1) -> gtk::Widget {
-    let width = bitmap.width;
-    let height = bitmap.height;
-    let stride = width.saturating_mul(4);
-    let bytes = gtk::glib::Bytes::from_owned(bitmap.rgba);
-    let texture = gtk::gdk::MemoryTexture::new(
-        width,
-        height,
-        gtk::gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        stride as usize,
-    );
-
-    let picture = gtk::Picture::for_paintable(&texture);
-    picture.add_css_class("page-layout-thumbnail");
-    picture.set_can_shrink(false);
-    picture.set_width_request(width);
-    picture.set_height_request(height);
-
+    let area = bitmap_to_drawing_area(bitmap);
     let frame = gtk::Frame::new(None);
     frame.add_css_class("page-layout-thumbnail-frame");
-    frame.set_child(Some(&picture));
+    frame.set_child(Some(&area));
     frame.upcast()
 }
 
+/// Wraps a rasterized page in a drawing area sized at its logical (non-HiDPI) dimensions.
+fn bitmap_to_drawing_area(bitmap: ThumbnailBitmapV1) -> gtk::DrawingArea {
+    let logical_width = (f64::from(bitmap.width) / THUMBNAIL_RENDER_SCALE).round() as i32;
+    let logical_height = (f64::from(bitmap.height) / THUMBNAIL_RENDER_SCALE).round() as i32;
+    let surface = gtk::cairo::ImageSurface::create_for_data(
+        bitmap.pixels,
+        gtk::cairo::Format::ARgb32,
+        bitmap.width,
+        bitmap.height,
+        bitmap.stride as i32,
+    )
+    .ok();
+    if let Some(surface) = &surface {
+        surface.set_device_scale(THUMBNAIL_RENDER_SCALE, THUMBNAIL_RENDER_SCALE);
+    }
+
+    let area = gtk::DrawingArea::new();
+    area.add_css_class("page-layout-thumbnail");
+    area.set_content_width(logical_width);
+    area.set_content_height(logical_height);
+    area.set_halign(gtk::Align::Center);
+    area.set_valign(gtk::Align::Center);
+    area.set_draw_func(move |_, context, _, _| {
+        if let Some(surface) = &surface
+            && context.set_source_surface(surface, 0.0, 0.0).is_ok()
+        {
+            let _ = context.paint();
+        }
+    });
+    area
+}
+
 /// Builds a preview widget from one shared render result.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn render_page_result_to_preview_widget(result: &PageRenderResultV1) -> gtk::Widget {
     let (page_width, page_height) = page_size_points(
         &result.page_setup,
@@ -291,13 +292,15 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
     let layout = PageLayoutV1 {
         page_setup: page_set.setup.clone(),
         page_definitions: vec![page_set.page.clone()],
-        objects: page_set.objects.clone(),
+        objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
         ..PageLayoutV1::default()
     };
     let assets = page_set.assets.borrow();
     let attachments = page_set.attachments.borrow();
-    let query_names = vec![page_set.query_name.clone()];
-    let query_results = [page_set.query_result.as_ref()];
+    let (query_names, owned_results) =
+        crate::ui::workspace::page_layout::common::layout_adapter::plan_queries_for_page_set(page_set);
+    let query_results: Vec<Option<&crate::state::QueryResult>> =
+        owned_results.iter().map(Option::as_ref).collect();
     let plan = derive_page_render_plan(
         report_title,
         &query_names,
@@ -308,42 +311,8 @@ fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<
         &query_results,
     )
     .ok()?;
-    let pango_context = pango::Context::new();
-    let pdf_bytes = render_page_render_plan_to_pdf_bytes(&plan, &pango_context).ok()?;
-    let pdfium = Pdfium::new(Pdfium::bind_to_system_library().ok()?);
-    let document = pdfium.load_pdf_from_byte_vec(pdf_bytes, None).ok()?;
-    let page = document.pages().get(0).ok()?;
-    let image = page
-        .render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(THUMBNAIL_WIDTH_PX as i32)
-                .set_maximum_height(1024),
-        )
-        .ok()?
-        .as_image();
-    let rgba = image.to_rgba8();
-    let width = rgba.width() as i32;
-    let height = rgba.height() as i32;
-    let stride = width.saturating_mul(4);
-    let bytes = gtk::glib::Bytes::from_owned(rgba.into_raw());
-    let texture = gtk::gdk::MemoryTexture::new(
-        width,
-        height,
-        gtk::gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        stride as usize,
-    );
-
-    let picture = gtk::Picture::for_paintable(&texture);
-    picture.add_css_class("page-layout-thumbnail");
-    picture.set_can_shrink(false);
-    picture.set_width_request(width);
-    picture.set_height_request(height);
-
-    let frame = gtk::Frame::new(None);
-    frame.add_css_class("page-layout-thumbnail-frame");
-    frame.set_child(Some(&picture));
-    Some(frame.upcast())
+    let bitmap = render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE).ok()?;
+    Some(thumbnail_bitmap_to_widget(bitmap))
 }
 
 /// Builds the fallback Cairo thumbnail when PDF rendering is unavailable.
@@ -398,6 +367,8 @@ fn draw_page_set(
 }
 
 /// Replays one shared render result into the supplied Cairo context.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn render_page_result_to_preview_cairo(
     context: &gtk::cairo::Context,
     result: &PageRenderResultV1,
@@ -413,19 +384,20 @@ pub(crate) fn render_page_result_to_preview_cairo(
 }
 
 /// Applies the result page background color, or white if none is configured.
+#[cfg(test)]
 fn draw_page_result_background(
     context: &gtk::cairo::Context,
     page_setup: &crate::state::PageSetupV1,
     page_width: f64,
     page_height: f64,
 ) {
-    if let Some(color) = &page_setup.background_color {
-        if let Some((red, green, blue, _alpha)) = parse_hex_color(color) {
-            context.set_source_rgb(red, green, blue);
-            context.rectangle(0.0, 0.0, page_width, page_height);
-            let _ = context.fill();
-            return;
-        }
+    if let Some(color) = &page_setup.background_color
+        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+    {
+        context.set_source_rgb(red, green, blue);
+        context.rectangle(0.0, 0.0, page_width, page_height);
+        let _ = context.fill();
+        return;
     }
 
     context.set_source_rgb(1.0, 1.0, 1.0);
@@ -434,6 +406,7 @@ fn draw_page_result_background(
 }
 
 /// Draws the result page border.
+#[cfg(test)]
 fn draw_page_result_border(context: &gtk::cairo::Context, page_width: f64, page_height: f64) {
     context.set_source_rgb(0.72, 0.72, 0.72);
     context.rectangle(0.0, 0.0, page_width, page_height);
@@ -441,6 +414,7 @@ fn draw_page_result_border(context: &gtk::cairo::Context, page_width: f64, page_
 }
 
 /// Draws the result page label in the upper-left corner.
+#[cfg(test)]
 fn draw_page_result_label(context: &gtk::cairo::Context, label: &str, page_height: f64) {
     context.set_source_rgb(0.12, 0.13, 0.14);
     context.select_font_face(
@@ -454,6 +428,7 @@ fn draw_page_result_label(context: &gtk::cairo::Context, label: &str, page_heigh
 }
 
 /// Replays recorded shared draw operations into the Cairo preview context.
+#[cfg(test)]
 fn replay_page_render_operations(
     context: &gtk::cairo::Context,
     operations: &[PageRenderDrawOperationV1],
@@ -585,6 +560,8 @@ fn draw_page_object(
     pango_context: &gtk::pango::Context,
 ) {
     match &object.kind {
+        // A widget this build does not know is not drawn.
+        PageObjectKindV1::Unknown(_) => {}
         PageObjectKindV1::TextFrame(text_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
             draw_text_frame(
@@ -614,7 +591,10 @@ fn draw_page_object(
             context.set_line_width(1.0);
             let _ = context.stroke();
             context.move_to(rect.x + 4.0, rect.y + 12.0);
-            let _ = context.show_text(&query_table.query_name);
+            let _ = context.show_text(
+                &crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(query_table)
+                    .unwrap_or_default(),
+            );
         }
         PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
@@ -643,10 +623,10 @@ fn draw_pango_text_layout(
     context.rectangle(rect.x, rect.y, rect.width, rect.height);
     context.clip();
 
-    let (layout_width, layout_height) = layout.pixel_size();
+    let (_layout_width, layout_height) = layout.pixel_size();
     let y = rect.y + pango_text_vertical_offset(rect.height, f64::from(layout_height));
     context.move_to(rect.x, y);
-    let _ = pangocairo::show_layout(context, &layout);
+    pangocairo::show_layout(context, &layout);
 
     context.restore().ok();
 }
@@ -685,9 +665,14 @@ fn draw_text_frame(
     pango_context: &gtk::pango::Context,
 ) {
     let text = text_frame.render_plain_text(&TextRenderContextV1 {
+page_label: None,
+page_set_name: None,
         report_title: report_title.to_string(),
         generated_date: current_generated_date_text(),
         page_number: 1,
+            total_pages: 1,
+        sequence_number: 1,
+        total_sequence: 1,
     });
     if text.is_empty() {
         return;
@@ -738,10 +723,9 @@ fn draw_watermark(
     context.clip();
     context.translate(rect.x + (rect.width / 2.0), rect.y + (rect.height / 2.0));
     context.rotate((-45.0_f64).to_radians());
-    let opacity = f64::from(watermark.opacity_percent.min(100)) / 100.0;
     let (red, green, blue, alpha) =
         parse_hex_color(&watermark.style.color).unwrap_or((0.12, 0.13, 0.14, 1.0));
-    context.set_source_rgba(red, green, blue, alpha * opacity);
+    context.set_source_rgba(red, green, blue, alpha);
     for tile in watermark_tile_positions(
         rect.width,
         rect.height,
@@ -751,7 +735,7 @@ fn draw_watermark(
         font_size,
     ) {
         context.move_to(tile.x - (text_width / 2.0), tile.y + (text_height / 2.0));
-        let _ = pangocairo::show_layout(context, &layout);
+        pangocairo::show_layout(context, &layout);
     }
     let _ = context.restore();
 }
@@ -785,9 +769,9 @@ fn draw_image_frame(
     report_file_path: Option<&std::path::Path>,
 ) {
     if let Some(color) = &image_frame.background_color
-        && let Some((red, green, blue, _alpha)) = parse_hex_color(color)
+        && let Some((red, green, blue, alpha)) = parse_hex_color(color)
     {
-        context.set_source_rgb(red, green, blue);
+        context.set_source_rgba(red, green, blue, alpha);
         context.rectangle(rect.x, rect.y, rect.width, rect.height);
         let _ = context.fill();
     }
@@ -903,11 +887,9 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 mod tests {
     use super::*;
     use crate::state::{
-        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextOverflowModeV1,
-        TextStyleV1, WatermarkPresetV1,
+        LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextStyleV1, WatermarkPresetV1,
     };
     use relm4::gtk;
-    use relm4::gtk::prelude::*;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -932,7 +914,7 @@ mod tests {
             attachments: Rc::new(RefCell::new(ReportAttachmentsV1::default())),
             report_file_path: None,
             query_result_column_names: Vec::new(),
-            query_result_column_names_by_query_name: Default::default(),
+            query_result_column_names_by_query_id: Default::default(),
             query_result: None,
             page_count: 1,
         }
@@ -940,22 +922,6 @@ mod tests {
 
     #[test]
     fn preview_text_frame_clips_text_to_widget_bounds() {
-        let text_frame = TextFrameObjectV1 {
-            runs: vec![],
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -971,22 +937,6 @@ mod tests {
 
     #[test]
     fn preview_current_date_preserves_alignment_with_clipped_bounds() {
-        let current_date = CurrentDateObjectV1 {
-            format: Some("%Y-%m-%d".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(10.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Right,
-                color: "#000000".to_string(),
-            },
-            background_color: None,
-            border: None,
-            overflow: TextOverflowModeV1::Clip,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),
@@ -1014,14 +964,13 @@ mod tests {
                 alignment: TextAlignmentV1::Center,
                 color: "#000000".to_string(),
             },
-            opacity_percent: 50,
             repeat: true,
         };
 
         let text = watermark.resolved_text();
         let font_size = 24.0;
         let layout_spec = PangoTextLayoutSpec {
-            text: text,
+            text,
             width_points: f64::INFINITY,
             font_family: Some(watermark.style.font_family),
             font_size_pt: font_size,
@@ -1045,22 +994,6 @@ mod tests {
 
     #[test]
     fn preview_watermark_clips_rotated_text_to_the_frame() {
-        let watermark = WatermarkObjectV1 {
-            preset: WatermarkPresetV1::Custom,
-            text: Some("CLIP TEST".to_string()),
-            style: TextStyleV1 {
-                font_family: "Arial".to_string(),
-                font_size: make_length(12.0, LengthUnitV1::Pt),
-                bold: false,
-                italic: false,
-                underline: false,
-                alignment: TextAlignmentV1::Center,
-                color: "#000000".to_string(),
-            },
-            opacity_percent: 100,
-            repeat: false,
-        };
-
         let rect = RectV1 {
             x: make_length(0.0, LengthUnitV1::Pt),
             y: make_length(0.0, LengthUnitV1::Pt),

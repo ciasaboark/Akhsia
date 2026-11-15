@@ -13,12 +13,19 @@ use crate::state::{
     ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
-const CURRENT_REPORT_FORMAT_VERSION: u32 = 7;
+/// Version 8 has the same file structure as version 7. What changed is how a page widget is saved:
+/// the fields every widget has, its `type`, and a `config` that the widget owns and versions.
+const CURRENT_REPORT_FORMAT_VERSION: u32 = 8;
 
 /// Cleans up unreferenced attachments from the report.
 pub(crate) fn cleanup_unreferenced_attachments(report: &ReportDefinition) -> ReportAttachmentsV1 {
     let mut referenced_hashes = Vec::new();
     if let Some(layout) = &report.page_layout {
+        // A widget this build does not know may use embedded files, and there is no way to tell
+        // which, so none are removed while there is one.
+        if layout.objects.iter().any(|object| object.kind.is_unknown()) {
+            return report.attachments.clone();
+        }
         for object in &layout.objects {
             if let PageObjectKindV1::ImageFrame(image_frame) = &object.kind {
                 if let ImageSourceV1::Embedded { attachment_hash } = &image_frame.source {
@@ -142,7 +149,13 @@ pub(crate) fn save_report(
     let json = serde_json::to_string_pretty(&stored_report)
         .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
     write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
-        .map_err(|error| format!("Unable to write report file {}: {error:?}", path.display()))
+        .map_err(|error| match error {
+            crate::akh_wrapper::WrapperError::Io => format!(
+                "The file could not be written. Check that the folder and file are writable and the disk has free space ({}).",
+                path.display()
+            ),
+            other => format!("Unable to write report file {}: {other:?}", path.display()),
+        })
 }
 
 /// Returns the v5 layout payload to persist for the supplied report definition.
@@ -150,15 +163,18 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
     match report.layout {
         ReportLayout::Table => ReportLayoutV5::Table(TableLayoutV1::default()),
         ReportLayout::Page => {
-            if let Some(page_layout) = report.page_layout.clone() {
+            if let Some(mut page_layout) = report.page_layout.clone() {
+                // Remember which page set was showing so reopening lands on it.
+                if let Some(id) = crate::ui::workspace::page_layout::common::layout_adapter::last_page_set_id()
+                    && page_layout.page_definitions.iter().any(|page| page.id == id)
+                {
+                    page_layout.last_page_set_id = Some(id);
+                }
                 return ReportLayoutV5::Page(page_layout);
             }
 
-            let query_names: Vec<String> = report.queries.iter().map(|query| query.name.clone()).collect();
-            let query_uuids: Vec<uuid::Uuid> = report.queries.iter().map(|query| query.query_uuid).collect();
-
-            // Older in-memory reports may not yet have a concrete page layout.
-            ReportLayoutV5::Page(build_default_page_layout_for_queries(&query_names, &query_uuids))
+            // New page-layout reports start with no page sets; the user adds them.
+            ReportLayoutV5::Page(crate::state::PageLayoutV1::default())
         }
     }
 }
@@ -192,6 +208,13 @@ impl<'a> PersistedReportPreview<'a> {
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     let wrapped = read_unversioned_akh(path)
         .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    // The header flag, not the extension, says what the file is.
+    if wrapped.flags & crate::akh_wrapper::AKH_FLAG_TEMPLATE != 0 {
+        return Err(format!(
+            "{} is a page set template, not a report. Add it to a report from the page sets view.",
+            path.display()
+        ));
+    }
     let json = std::str::from_utf8(&wrapped.payload)
         .map_err(|error| format!("Report file {} is not valid UTF-8: {error}", path.display()))?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
@@ -202,7 +225,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| String::from("Report file is missing an integer format_version."))?;
 
-    match format_version {
+    let report = match format_version {
         1 => import_report_v1(raw_value)
             .map_err(|error| legacy_upgrade_error(path, format_version, error)),
         2 => import_report_v2(raw_value)
@@ -212,11 +235,27 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         4 => import_report_v4(raw_value),
         5 => import_report_v5(raw_value),
         6 => import_report_v6(raw_value),
-        7 => import_report_v7(raw_value),
+        // Version 7 widgets keep their settings among the fields every widget has. Those are not
+        // read, so a version 7 widget keeps its place and starts from its default settings.
+        7 | 8 => import_report_v7(raw_value),
         _ => Err(format!(
             "Report format version {format_version} is not supported by this build."
         )),
-    }
+    }?;
+
+    // The schema token is represented by QueryPart::SelectedSchema, not by a
+    // user-entered prompt. Remove legacy definitions before exposing the report
+    // to the rest of the application so they cannot be shown or saved again.
+    let mut report = report;
+    remove_reserved_schema_prompts(&mut report);
+    Ok(report)
+}
+
+/// Removes legacy user prompts whose names are now reserved by the schema token.
+fn remove_reserved_schema_prompts(report: &mut ReportDefinition) {
+    report
+        .prompts
+        .retain(|prompt| !prompt.variable_name.eq_ignore_ascii_case("schema"));
 }
 
 /// Formats a legacy upgrade failure with the source file and starting version.
@@ -314,7 +353,7 @@ impl From<ReportBodyV6> for ReportBodyV5 {
             layout: v6.layout,
             prompts: v6.prompts,
             assets: v6.assets,
-            attachments: ReportAttachmentsV1::default(),
+            attachments: v6.attachments,
         }
     }
 }
@@ -1005,21 +1044,37 @@ mod tests {
         AkhFileV5, CreatedWith, PersistedReportPreview, ReportBodyV5, StoredReportBodyImported,
         StoredReportBodyV2Imported, StoredReportV1Imported, StoredReportV2Imported,
         cleanup_unreferenced_attachments, import_report_v1, import_report_v2, import_report_v3,
-        import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3, save_report,
-        saved_layout_for_report,
+        import_report_v4, import_report_v5, open_akh_v1_to_v2, open_akh_v2_to_v3,
+        remove_reserved_schema_prompts, save_report, saved_layout_for_report,
     };
     use crate::akh_wrapper::read_unversioned_akh;
     use crate::state::{
-        FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1, InsetsV1,
+        FrameOriginV1, ImageFrameObjectV1, ImageLinkPathV1, ImagePathRootV1, ImageSourceV1, InsetsV1,
         LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         PromptDataType, PromptStringConfig, QueryColumnSourceV1, QueryPart, QueryTableColumnV1,
         QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,
         ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1, ReportDefinition,
-        ReportLayout, ReportLayoutV5, ReportQuery, StrokeV1, TableLayoutV1, TextAlignmentV1,
-        TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1, TextStyleV1,
-        length_to_points,
+        ReportLayout, ReportLayoutV5, ReportPrompt, ReportQuery, StrokeV1, TableLayoutV1,
+        TextAlignmentV1, TextFrameObjectV1, TextOverflowModeV1, TextRenderContextV1, TextRunV1,
+        TextStyleV1, length_to_points,
     };
+
+    /// A template is not a report: the header flag says so, whatever the file is called.
+    #[test]
+    fn a_template_file_is_refused_as_a_report() {
+        let path = std::env::temp_dir().join(format!("akhsia-template-as-report-{}.akh", std::process::id()));
+        crate::akh_wrapper::write_v1_akh_with_flags(
+            &path,
+            br#"{"format_version": 7, "report": {}}"#,
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+            crate::akh_wrapper::AKH_FLAG_TEMPLATE,
+        )
+        .expect("the file is written");
+        let error = super::import_report(&path).expect_err("a template is not a report");
+        assert!(error.contains("page set template"), "{error}");
+        let _ = fs::remove_file(&path);
+    }
 
     /// Reads a saved `.akh` file through the wrapper layer and parses the inner JSON payload.
     fn saved_report_json_value(path: &std::path::Path) -> serde_json::Value {
@@ -1031,6 +1086,67 @@ mod tests {
             .expect("Saved report should be readable through the wrapper layer.");
         serde_json::from_slice(&wrapped.payload)
             .expect("The wrapped report payload should decode as JSON.")
+    }
+
+    /// Confirms opening cleanup removes only legacy prompts named schema.
+    #[test]
+    fn removes_reserved_schema_prompt_from_loaded_report() {
+        /*
+         * The schema token is now represented structurally in query_parts. A
+         * legacy prompt with that name must disappear from the in-memory copy,
+         * while ordinary report prompts remain available to the user.
+         */
+        let mut report = ReportDefinition {
+            title: String::from("Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic SQL"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: vec![
+                ReportPrompt {
+                    variable_name: String::from("schema"),
+                    prompt_message: String::from("Legacy schema"),
+                    help_text: None,
+                    data_type: PromptDataType::String(PromptStringConfig {
+                        default_value: None,
+                        min_length: None,
+                        max_length: None,
+                    }),
+                },
+                ReportPrompt {
+                    variable_name: String::from("customer_id"),
+                    prompt_message: String::from("Customer ID"),
+                    help_text: None,
+                    data_type: PromptDataType::String(PromptStringConfig {
+                        default_value: None,
+                        min_length: None,
+                        max_length: None,
+                    }),
+                },
+            ],
+        };
+
+        remove_reserved_schema_prompts(&mut report);
+
+        assert_eq!(
+            report
+                .prompts
+                .iter()
+                .map(|prompt| prompt.variable_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["customer_id"],
+            "Only the legacy reserved prompt should be removed during report loading."
+        );
     }
 
     /// Confirms legacy v1 reports default into the table renderer.
@@ -1269,16 +1385,9 @@ mod tests {
             panic!("Page reports should save a page layout payload.");
         };
 
-        assert_eq!(page_layout.page_definitions.len(), 1);
-        let query_table = page_layout
-            .objects
-            .iter()
-            .find_map(|object| match &object.kind {
-                PageObjectKindV1::QueryTable(query_table) => Some(query_table),
-                _ => None,
-            })
-            .expect("Default page layout should include a query table object.");
-        assert_eq!(query_table.query_name, "sales");
+        // New page-layout reports start empty; the user adds page sets.
+        assert!(page_layout.page_definitions.is_empty());
+        assert!(page_layout.objects.is_empty());
     }
 
     /// Confirms edited page layouts are saved instead of regenerated defaults.
@@ -1292,7 +1401,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("edited-title"),
             String::from("custom-page"),
@@ -1342,6 +1452,96 @@ mod tests {
         assert_eq!(saved_layout.page_definitions[0].id, "custom-page");
         assert_eq!(saved_layout.objects.len(), 1);
         assert_eq!(saved_layout.objects[0].id, "edited-title");
+    }
+
+    /// Confirms page sets keep their own setup and query, and the last viewed page set, across save and open.
+    #[test]
+    fn page_layout_round_trips_page_set_setup_query_and_last_viewed_page_set() {
+        use crate::state::{PageOrientationV1, PaperSizeV1};
+        let mut tabloid = PageDefinitionV1::new_default("page-1".to_string(), "Wide".to_string());
+        tabloid.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::Tabloid,
+            orientation: PageOrientationV1::Landscape,
+            ..PageSetupV1::default()
+        });
+        tabloid.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
+        let mut a4 = PageDefinitionV1::new_default("page-2".to_string(), "A4".to_string());
+        a4.setup = Some(PageSetupV1 {
+            paper_size: PaperSizeV1::A4,
+            ..PageSetupV1::default()
+        });
+        a4.query_id = Some("0f0f0f0f-0000-4000-8000-000000000001".to_string());
+        let page_layout = PageLayoutV1 {
+            page_definitions: vec![tabloid, a4],
+            last_page_set_id: Some("page-2".to_string()),
+            ..PageLayoutV1::default()
+        };
+        let report = ReportDefinition {
+            title: String::from("Round Trip"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("sales"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(page_layout.clone()),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "akhsia-roundtrip-{}.akh",
+            std::process::id()
+        ));
+
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(reopened.layout, ReportLayout::Page, "the last view must be restored");
+        let reopened_layout = reopened.page_layout.expect("page layout should be restored");
+        assert_eq!(reopened_layout.page_definitions, page_layout.page_definitions);
+        assert_eq!(reopened_layout.last_page_set_id.as_deref(), Some("page-2"));
+    }
+
+    /// Confirms a table-view report reopens in the table view.
+    #[test]
+    fn table_view_is_restored_when_a_report_is_reopened() {
+        let report = ReportDefinition {
+            title: String::from("Table View"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Table,
+            page_layout: None,
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        let path = std::env::temp_dir().join(format!("akhsia-table-view-{}.akh", std::process::id()));
+        save_report(&path, &report, None).expect("saving should succeed");
+        let reopened = super::import_report(&path).expect("reopening should succeed");
+        let _ = fs::remove_file(&path);
+        assert_eq!(reopened.layout, ReportLayout::Table);
     }
 
     /// Confirms v3 reports are upgraded into one named query.
@@ -1561,20 +1761,27 @@ mod tests {
                 matches!(
                     &object.kind,
                     PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
+                        if query_table.query_id.is_empty() && query_table.table.columns.is_empty()
                 )
             }),
-            "The fixture should include a query table bound to the sales query."
+            "The fixture's widgets keep their kind, but their settings, saved beside the fields every \
+             widget has, are not read, so the table starts empty."
         );
         assert!(
             page_layout.objects.iter().any(|object| {
                 matches!(
                     &object.kind,
-                    PageObjectKindV1::TextFrame(text_frame)
-                        if text_frame.runs.contains(&TextRunV1::ReportTitle)
+                    PageObjectKindV1::TextFrame(text_frame) if text_frame.runs.is_empty()
                 )
             }),
-            "The fixture should include a generated report title text frame."
+            "The fixture's text frame keeps its kind and starts with no text."
+        );
+        assert!(
+            page_layout
+                .objects
+                .iter()
+                .all(|object| !object.load_info.has_warnings()),
+            "The older format's widgets reset without a note."
         );
     }
 
@@ -1647,42 +1854,9 @@ mod tests {
             panic!("A page workspace report should save a page layout payload.");
         };
 
-        assert_eq!(
-            page_layout.page_definitions.len(),
-            1,
-            "The default saved page report should contain one page definition."
-        );
-
-        let object_ids = page_layout
-            .objects
-            .iter()
-            .map(|object| object.id.as_str())
-            .collect::<Vec<_>>();
         assert!(
-            object_ids.contains(&"report-title-1"),
-            "The default saved page layout should include the title frame object."
-        );
-        assert!(
-            object_ids.contains(&"generated-date-1"),
-            "The default saved page layout should include the generated-date frame object."
-        );
-        assert!(
-            object_ids.contains(&"header-divider-1"),
-            "The default saved page layout should include the header divider object."
-        );
-        assert!(
-            object_ids.contains(&"query-table-1-1"),
-            "The default saved page layout should include the query table object."
-        );
-        assert!(
-            page_layout.objects.iter().any(|object| {
-                matches!(
-                    &object.kind,
-                    PageObjectKindV1::QueryTable(query_table)
-                        if query_table.query_name == "sales"
-                )
-            }),
-            "The saved query table should remain bound to the report's sales query."
+            page_layout.page_definitions.is_empty() && page_layout.objects.is_empty(),
+            "A new saved page report should contain no page sets."
         );
     }
 
@@ -1709,7 +1883,8 @@ mod tests {
                 String::from("Edited Page"),
             )],
             objects: Vec::new(),
-        };
+        last_page_set_id: None,
+};
         page_layout.objects.push(PageObjectV1::new(
             String::from("saved-edited-title"),
             String::from("edited-page"),
@@ -1869,8 +2044,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(
-            json["format_version"], 7,
-            "Saving should write the new v7 report format."
+            json["format_version"], 8,
+            "Saving should write the newest report format."
         );
         assert_eq!(
             json["preview"]["mime_type"], "image/png",
@@ -2024,7 +2199,7 @@ mod tests {
         let json = saved_report_json_value(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(json["format_version"], 7);
+        assert_eq!(json["format_version"], 8);
         assert_eq!(json["report"]["queries"][0]["name"], "Query 1");
         assert_eq!(json["report"]["queries"][1]["name"], "Audit");
         assert_eq!(
@@ -2094,11 +2269,11 @@ mod tests {
                 description: None,
                 author: None,
                 safe_mode: true,
-            queries: vec![ReportQuery {
-                query_uuid: ReportQuery::new_uuid(),
-                name: String::from("Query 1"),
-                sql_variant: String::from("SQLite"),
-                query_text: String::from("select 1"),
+                queries: vec![ReportQuery {
+                    query_uuid: ReportQuery::new_uuid(),
+                    name: String::from("Query 1"),
+                    sql_variant: String::from("SQLite"),
+                    query_text: String::from("select 1"),
                     query_parts: QueryPart::from_query_text(String::from("select 1")),
                     connection_name: None,
                 }],
@@ -2170,13 +2345,16 @@ mod tests {
                         ..PageSetupV1::default()
                     },
                     page_definitions: vec![PageDefinitionV1 {
+ setup: None,
+ query_id: None,
                         id: String::from("page-1"),
                         name: String::from("Page 1"),
                         width: 612.0,
                         height: 792.0,
                     }],
                     objects: Vec::new(),
-                }),
+                last_page_set_id: None,
+}),
                 prompts: None,
                 assets: ReportAssetsV1::default(),
                 attachments: ReportAttachmentsV1::default(),
@@ -2276,9 +2454,11 @@ mod tests {
                         background_color: None,
                         opacity_percent: 100,
                         fit_mode: Default::default(),
+                        render: Default::default(),
                     }),
                 )],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2300,6 +2480,36 @@ mod tests {
             1,
             "Only one attachment should remain after cleanup"
         );
+    }
+
+    /// Reopening a version 6 file keeps its embedded attachments, so saving it again still validates.
+    #[test]
+    fn version_six_import_keeps_embedded_attachments() {
+        let mut attachments = ReportAttachmentsV1::default();
+        attachments.attachments.insert(
+            "logo-hash".to_string(),
+            ReportAttachmentV1 {
+                source_hash: "logo-hash".to_string(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: "image/png".to_string(),
+                width: None,
+                height: None,
+                data_base64: "logo-data".to_string(),
+                original_filename: None,
+            },
+        );
+        let mut body = serde_json::json!({
+            "title": "Version Six",
+            "safe_mode": true,
+            "queries": [],
+            "layout": serde_json::to_value(ReportLayoutV5::default()).expect("layout should serialize"),
+        });
+        body["attachments"] = serde_json::to_value(&attachments).expect("attachments should serialize");
+        let body_v6: super::ReportBodyV6 = serde_json::from_value(body).expect("v6 body should decode");
+
+        let converted = super::ReportBodyV5::from(body_v6);
+
+        assert!(converted.attachments.attachments.contains_key("logo-hash"));
     }
 
     #[test]
@@ -2355,6 +2565,7 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                     PageObjectV1::new(
@@ -2374,10 +2585,12 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2450,6 +2663,7 @@ mod tests {
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                     PageObjectV1::new(
@@ -2464,16 +2678,20 @@ mod tests {
                         PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
                             asset_id: None,
                             source: ImageSourceV1::Linked {
-                                path: "/path/to/image.png".to_string(),
-                                path_kind: ImageLinkPathKindV1::Absolute,
+                                path: ImageLinkPathV1::Absolute {
+                                    root: ImagePathRootV1::Posix,
+                                    components: vec!["path".into(), "to".into(), "image.png".into()],
+                                },
                             },
                             background_color: None,
                             opacity_percent: 100,
                             fit_mode: Default::default(),
+                            render: Default::default(),
                         }),
                     ),
                 ],
-            }),
+            last_page_set_id: None,
+}),
             assets: ReportAssetsV1::default(),
             attachments,
             zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
@@ -2491,5 +2709,269 @@ mod tests {
             1,
             "Only the embedded attachment should remain"
         );
+    }
+
+    // --- Widgets saved as a type plus a versioned config ---
+
+    /// A saved file's page objects, wherever the layout keeps them.
+    fn objects_of(value: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.get("objects").is_some_and(serde_json::Value::is_array) {
+                    return map.get_mut("objects").and_then(serde_json::Value::as_array_mut);
+                }
+                map.values_mut().find_map(objects_of)
+            }
+            serde_json::Value::Array(items) => items.iter_mut().find_map(objects_of),
+            _ => None,
+        }
+    }
+
+    fn temp_akh(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("akhsia-{name}-{}-{}.akh", std::process::id(), std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the epoch")
+            .as_nanos()))
+    }
+
+    fn page_report(objects: Vec<PageObjectV1>) -> ReportDefinition {
+        let mut layout = PageLayoutV1 {
+            layout_version: 1,
+            page_setup: PageSetupV1::default_letter_portrait(),
+            page_definitions: vec![PageDefinitionV1::new_default(String::from("page-1"), String::from("Page"))],
+            objects: Vec::new(),
+            last_page_set_id: None,
+        };
+        layout.objects = objects;
+        ReportDefinition {
+            title: String::from("Widgets"),
+            description: None,
+            author: None,
+            sql_variant: String::from("SQLite"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: vec![ReportQuery {
+                query_uuid: ReportQuery::new_uuid(),
+                name: String::from("q"),
+                sql_variant: String::from("SQLite"),
+                query_text: String::from("select 1"),
+                query_parts: QueryPart::from_query_text(String::from("select 1")),
+                connection_name: None,
+            }],
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(layout),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        }
+    }
+
+    fn rect(x: f64) -> RectV1 {
+        RectV1::new(LengthV1::points(x), LengthV1::points(10.0), LengthV1::points(100.0), LengthV1::points(20.0))
+    }
+
+    /// Saves a report with one widget, then writes the file back with `edit` applied to its JSON.
+    fn file_with_edited_objects(
+        name: &str,
+        format_version: u64,
+        edit: impl FnOnce(&mut Vec<serde_json::Value>),
+    ) -> std::path::PathBuf {
+        let path = temp_akh(name);
+        let report = page_report(vec![PageObjectV1::new(
+            String::from("w1"),
+            String::from("page-1"),
+            rect(5.0),
+            PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()),
+        )]);
+        save_report(&path, &report, None).expect("the report is saved");
+        let mut json = saved_report_json_value(&path);
+        json["format_version"] = serde_json::json!(format_version);
+        edit(objects_of(&mut json).expect("the file has page objects"));
+        crate::akh_wrapper::write_v1_akh(
+            &path,
+            &serde_json::to_vec(&json).unwrap(),
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+        )
+        .expect("the edited file is written");
+        path
+    }
+
+    #[test]
+    fn a_saved_widget_has_a_type_and_a_versioned_config_and_reads_back_equal() {
+        let path = temp_akh("widget-round-trip");
+        let report = page_report(vec![
+            PageObjectV1::new(
+                String::from("a"),
+                String::from("page-1"),
+                rect(5.0),
+                PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()),
+            ),
+            PageObjectV1::new(
+                String::from("b"),
+                String::from("page-1"),
+                rect(50.0),
+                PageObjectKindV1::TextFrame(TextFrameObjectV1::literal(String::from("Hello"))),
+            ),
+        ]);
+        save_report(&path, &report, None).expect("saved");
+        let mut json = saved_report_json_value(&path);
+        assert_eq!(json["format_version"], 8);
+        let objects = objects_of(&mut json).expect("objects");
+        assert_eq!(objects[0]["type"], "watermark");
+        assert_eq!(objects[0]["config"]["version"], 1);
+        assert!(objects[0].get("kind").is_none() && objects[0].get("preset").is_none());
+        let reloaded = super::import_report(&path).expect("reloads");
+        let _ = fs::remove_file(&path);
+        assert_eq!(reloaded.page_layout.unwrap().objects, report.page_layout.unwrap().objects);
+    }
+
+    #[test]
+    fn a_version_7_widget_keeps_its_place_and_starts_from_default_settings() {
+        let path = file_with_edited_objects("v7-widgets", 7, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![
+                serde_json::json!({ "id": "a", "page_id": "page-1", "frame": frame, "z_index": 3,
+                    "kind": "watermark", "preset": "draft", "repeat": true }),
+                serde_json::json!({ "id": "b", "page_id": "page-1", "frame": frame, "locked": true,
+                    "kind": "text_frame", "runs": [{ "kind": "literal", "value": "old text" }] }),
+            ];
+        });
+        let imported = super::import_report(&path).expect("a version 7 file still opens");
+        let _ = fs::remove_file(&path);
+        let objects = imported.page_layout.expect("a page layout").objects;
+        assert_eq!(objects.len(), 2);
+        assert_eq!((objects[0].id.as_str(), objects[0].z_index), ("a", 3));
+        assert_eq!(objects[0].kind, PageObjectKindV1::Watermark(crate::state::WatermarkObjectV1::new()));
+        assert!(objects[1].locked, "the host's own fields are kept");
+        let PageObjectKindV1::TextFrame(text) = &objects[1].kind else { panic!("a text frame") };
+        assert!(text.runs.is_empty(), "the old settings are not read");
+        assert!(objects.iter().all(|object| !object.load_info.has_warnings()), "the reset is silent");
+    }
+
+    #[test]
+    fn saving_a_version_7_report_never_writes_its_old_settings_back() {
+        let path = file_with_edited_objects("v7-resave", 7, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({
+                "id": "b", "page_id": "page-1", "frame": frame, "kind": "text_frame",
+                "runs": [{ "kind": "literal", "value": "old text to forget" }], "mystery": 1,
+            })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(json["format_version"], 8);
+        let text = json.to_string();
+        assert!(!text.contains("old text to forget") && !text.contains("mystery"), "{text}");
+        let object = &objects_of(&mut json).unwrap()[0];
+        let mut keys: Vec<&str> = object.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["config", "frame", "id", "page_id", "type"]);
+        assert_eq!(object["type"], "text_frame");
+    }
+
+    #[test]
+    fn a_widget_from_a_newer_version_is_flagged_and_saved_in_this_versions_format() {
+        let path = file_with_edited_objects("newer-widget", 8, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({
+                "id": "a", "page_id": "page-1", "frame": frame, "type": "watermark",
+                "config": { "version": 7, "preset": "draft", "repeat": true, "added_later": { "x": 1 } },
+            })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        let layout = imported.page_layout.clone().expect("layout");
+        assert!(layout.has_widgets_from_newer_version());
+        assert_eq!(layout.objects[0].load_info.newer_version, Some(7));
+        let PageObjectKindV1::Watermark(watermark) = &layout.objects[0].kind else { panic!("a watermark") };
+        assert!(watermark.repeat, "the settings this version understands are kept");
+
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        let config = &objects_of(&mut json).unwrap()[0]["config"];
+        assert_eq!(config["version"], 1, "written in the version this build understands");
+        assert!(config.get("added_later").is_none(), "what it does not understand is dropped");
+        assert_eq!(config["repeat"], true);
+    }
+
+    #[test]
+    fn a_widget_of_an_unknown_type_survives_open_and_save_unchanged() {
+        let widget = serde_json::json!({
+            "id": "chart-1", "page_id": "page-1", "z_index": 2,
+            "frame": {
+                "origin": "top_left",
+                "x": { "value": 1.0, "unit": "pt" }, "y": { "value": 2.0, "unit": "pt" },
+                "width": { "value": 300.0, "unit": "pt" }, "height": { "value": 200.0, "unit": "pt" }
+            },
+            "type": "bar_chart",
+            "config": { "version": 4, "series": [{ "field": "amount", "color": "#336699" }], "stacked": true },
+        });
+        let original = widget.clone();
+        let path = file_with_edited_objects("unknown-widget", 8, move |objects| objects.push(widget));
+        let imported = super::import_report(&path).expect("a file with an unknown widget opens");
+        let layout = imported.page_layout.clone().expect("layout");
+        assert_eq!(layout.objects.len(), 2, "the known widget is still there");
+        assert!(layout.objects.iter().any(|object| object.kind.is_unknown()));
+        assert!(!layout.has_widgets_from_newer_version(), "nothing is lost by saving an unknown widget");
+
+        save_report(&path, &imported, None).expect("saves");
+        let mut json = saved_report_json_value(&path);
+        let _ = fs::remove_file(&path);
+        let saved = objects_of(&mut json).unwrap().iter().find(|object| object["id"] == "chart-1").cloned();
+        assert_eq!(saved, Some(original));
+    }
+
+    #[test]
+    fn embedded_files_are_not_removed_while_an_unknown_widget_could_use_them() {
+        let mut report = page_report(vec![PageObjectV1::new(
+            String::from("chart"),
+            String::from("page-1"),
+            rect(0.0),
+            PageObjectKindV1::Unknown(crate::state::UnknownWidgetV1 {
+                type_name: String::from("picture_chart"),
+                config: Some(serde_json::json!({ "version": 1, "image": "abc" })),
+            }),
+        )]);
+        report.attachments.attachments.insert(
+            String::from("abc"),
+            crate::state::ReportAttachmentV1 {
+                source_hash: String::from("abc"),
+                kind: crate::state::ReportAttachmentKindV1::Image,
+                mime_type: String::from("image/png"),
+                width: Some(1),
+                height: Some(1),
+                data_base64: String::from("AAAA"),
+                original_filename: None,
+            },
+        );
+        assert_eq!(cleanup_unreferenced_attachments(&report).attachments.len(), 1);
+        // With only known widgets, an unused file is still dropped.
+        report.page_layout.as_mut().unwrap().objects.clear();
+        assert!(cleanup_unreferenced_attachments(&report).attachments.is_empty());
+    }
+
+    #[test]
+    fn a_report_with_a_widget_that_has_no_type_still_opens() {
+        let path = file_with_edited_objects("no-type", 8, |objects| {
+            let frame = objects[0]["frame"].clone();
+            *objects = vec![serde_json::json!({ "id": "x", "page_id": "page-1", "frame": frame })];
+        });
+        let imported = super::import_report(&path).expect("opens");
+        let _ = fs::remove_file(&path);
+        assert!(imported.page_layout.unwrap().objects[0].kind.is_unknown());
+    }
+
+    #[test]
+    fn version_9_files_are_still_refused_as_a_whole() {
+        let path = file_with_edited_objects("format-9", 9, |_| {});
+        let error = super::import_report(&path).expect_err("a newer file format is not read at all");
+        let _ = fs::remove_file(&path);
+        assert!(error.contains("not supported"), "{error}");
     }
 }

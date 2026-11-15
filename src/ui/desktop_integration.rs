@@ -43,15 +43,12 @@ pub(crate) fn show_desktop_integration_prompt<F, G>(
     spacer.set_vexpand(true);
     root.append(&spacer);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_halign(gtk::Align::End);
+    // "Not now" is this window's Cancel.
     let not_now_button = gtk::Button::with_label("Not now");
     let install_button = gtk::Button::with_label("Install integration");
-    footer.append(&not_now_button);
-    footer.append(&install_button);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&footer);
+    install_button.add_css_class("suggested-action");
     dialog.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&dialog, &not_now_button, &install_button);
 
     {
         let dialog = dialog.clone();

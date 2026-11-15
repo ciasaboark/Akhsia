@@ -1,6 +1,5 @@
 //! Shared Pango text layout helpers used by editor and renderer preview paths.
 
-use relm4::gtk;
 use relm4::gtk::pango;
 
 use crate::state::TextAlignmentV1;
@@ -93,6 +92,14 @@ pub(crate) fn build_pango_text_layout(
     }
 
     layout.set_font_description(Some(&font_description));
+
+    if spec.underline {
+        let attributes = pango::AttrList::new();
+        attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+        layout.set_attributes(Some(&attributes));
+    } else {
+        layout.set_attributes(None);
+    }
 
     let pango_alignment = match spec.alignment {
         TextAlignmentV1::Left => pango::Alignment::Left,

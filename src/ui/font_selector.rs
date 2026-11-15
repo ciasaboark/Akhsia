@@ -78,12 +78,18 @@ fn build_font_family_dropdown(
 fn build_selected_font_factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let label = gtk::Label::new(None);
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         list_item.set_child(Some(&label));
     });
     factory.connect_bind(|_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let Some(label) = list_item.child().and_downcast::<gtk::Label>() else {
             return;
         };
@@ -102,6 +108,9 @@ fn build_selected_font_factory() -> gtk::SignalListItemFactory {
 fn build_popup_font_factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
         row.set_margin_top(4);
         row.set_margin_bottom(4);
@@ -119,6 +128,9 @@ fn build_popup_font_factory() -> gtk::SignalListItemFactory {
         list_item.set_child(Some(&row));
     });
     factory.connect_bind(|_, list_item| {
+        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
         let Some(row) = list_item.child().and_downcast::<gtk::Box>() else {
             return;
         };

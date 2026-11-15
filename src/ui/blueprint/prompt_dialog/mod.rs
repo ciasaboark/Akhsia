@@ -3,23 +3,23 @@
 //! This module will host the reusable runtime prompt shell and the
 //! type-specific prompt input widgets that the shell inserts on the fly.
 
+pub(crate) mod date_prompt_input;
+pub(crate) mod date_time_prompt_input;
+pub(crate) mod number_prompt_input;
+pub(crate) mod predefined_values_prompt_input;
 pub(crate) mod prompt_dialog_shell;
 pub(crate) mod string_prompt_input;
-pub(crate) mod number_prompt_input;
-pub(crate) mod date_prompt_input;
 pub(crate) mod time_prompt_input;
-pub(crate) mod date_time_prompt_input;
-pub(crate) mod predefined_values_prompt_input;
 
 pub(crate) use prompt_dialog_shell::AkhPromptDialogShell;
 
 // Re-export widget types for the wrapper enum
-pub(crate) use string_prompt_input::AkhStringPromptInput;
-pub(crate) use number_prompt_input::AkhNumberPromptInput;
 pub(crate) use date_prompt_input::AkhDatePromptInput;
-pub(crate) use time_prompt_input::AkhTimePromptInput;
 pub(crate) use date_time_prompt_input::AkhDateTimePromptInput;
+pub(crate) use number_prompt_input::AkhNumberPromptInput;
 pub(crate) use predefined_values_prompt_input::AkhPredefinedValuesPromptInput;
+pub(crate) use string_prompt_input::AkhStringPromptInput;
+pub(crate) use time_prompt_input::AkhTimePromptInput;
 
 /// Trait for prompt widgets that can report validity and content changes.
 pub(crate) trait PromptWidgetValidity {
@@ -80,7 +80,9 @@ impl PromptWidgetWrapper {
             PromptWidgetWrapper::Date(w) => w.connect_validity_changed_listener(callback),
             PromptWidgetWrapper::Time(w) => w.connect_validity_changed_listener(callback),
             PromptWidgetWrapper::DateTime(w) => w.connect_validity_changed_listener(callback),
-            PromptWidgetWrapper::PredefinedValues(w) => w.connect_validity_changed_listener(callback),
+            PromptWidgetWrapper::PredefinedValues(w) => {
+                w.connect_validity_changed_listener(callback)
+            }
         }
     }
 
@@ -92,7 +94,9 @@ impl PromptWidgetWrapper {
             PromptWidgetWrapper::Date(w) => w.connect_content_changed_listener(callback),
             PromptWidgetWrapper::Time(w) => w.connect_content_changed_listener(callback),
             PromptWidgetWrapper::DateTime(w) => w.connect_content_changed_listener(callback),
-            PromptWidgetWrapper::PredefinedValues(w) => w.connect_content_changed_listener(callback),
+            PromptWidgetWrapper::PredefinedValues(w) => {
+                w.connect_content_changed_listener(callback)
+            }
         }
     }
 }

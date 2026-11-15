@@ -4,7 +4,7 @@
 //! a Blueprint-defined content widget. The wrapper stays small so later rename
 //! flows can reuse the same entry point without rebuilding the window layout.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 const DEFAULT_TITLE: &str = "Rename Item";
 const DEFAULT_DESCRIPTION: &str = "Enter a new name for the item.";
@@ -93,7 +93,9 @@ impl AkhRenameItemDialogContent {
         // 2. Current text differs from original
         let is_non_empty = !current.trim().is_empty();
         let is_different = current != original;
-        self.imp().rename_button.set_sensitive(is_non_empty && is_different);
+        self.imp()
+            .rename_button
+            .set_sensitive(is_non_empty && is_different);
     }
 
     /// Sets the optional subtitle shown above the description and entry.
@@ -172,12 +174,16 @@ impl AkhRenameItemDialogContent {
 
     /// Connects the cancel button to the provided callback.
     pub(crate) fn connect_cancel_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().cancel_button.connect_clicked(move |_| callback());
+        self.imp()
+            .cancel_button
+            .connect_clicked(move |_| callback());
     }
 
     /// Connects the rename button to the provided callback.
     pub(crate) fn connect_rename_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().rename_button.connect_clicked(move |_| callback());
+        self.imp()
+            .rename_button
+            .connect_clicked(move |_| callback());
     }
 
     /// Connects entry text changes to update the rename button sensitivity.
@@ -216,9 +222,17 @@ impl AkhRenameItemDialog {
         content.set_description_text(Some(DEFAULT_DESCRIPTION));
         content.set_original_name(&current_name.into());
         content.select_all_name();
-        content.imp().rename_button.add_css_class("suggested-action");
+        content
+            .imp()
+            .rename_button
+            .add_css_class("suggested-action");
 
         window.set_child(Some(&content));
+        crate::ui::dialog_header::move_buttons_to_header(
+            &window,
+            &content.imp().cancel_button,
+            &content.imp().rename_button,
+        );
 
         let dialog = Self { window, content };
         dialog.install_close_handler();
@@ -287,7 +301,7 @@ impl AkhRenameItemDialog {
         let content = self.content.clone();
         let window = self.window.clone();
         let on_rename = std::rc::Rc::new(std::cell::RefCell::new(on_rename));
-        
+
         let activate_closure = {
             let content = content.clone();
             let window = window.clone();
@@ -302,7 +316,7 @@ impl AkhRenameItemDialog {
             }
         };
         content.connect_entry_activate_rename(activate_closure);
-        
+
         let clicked_closure = {
             let content = content.clone();
             let window = window.clone();

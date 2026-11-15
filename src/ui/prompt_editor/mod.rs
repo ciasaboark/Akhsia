@@ -209,13 +209,6 @@ fn show_prompt_editor_window(
     validation_label.add_css_class("error");
     content.append(&validation_label);
 
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(8);
-    footer.set_margin_bottom(8);
-    footer.set_margin_start(8);
-    footer.set_margin_end(8);
-    let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer_spacer.set_hexpand(true);
     let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(if is_edit {
         "Save Prompt"
@@ -224,13 +217,10 @@ fn show_prompt_editor_window(
     });
     create_button.add_css_class("suggested-action");
     create_button.set_sensitive(false);
-    footer.append(&footer_spacer);
-    footer.append(&cancel_button);
-    footer.append(&create_button);
 
     root.append(&content);
-    root.append(&footer);
     window.set_child(Some(&root));
+    crate::ui::dialog_header::set_header_buttons(&window, &cancel_button, &create_button);
 
     let update_validation = build_validation_updater(
         variable_name_entry.clone(),
@@ -429,6 +419,9 @@ fn validate_prompt_inputs(
     if variable_name.is_empty() {
         return Some(String::from("Variable name is required."));
     }
+    if let Some(error) = reserved_prompt_name_error(variable_name) {
+        return Some(error);
+    }
     if existing_names.contains(&variable_name.to_lowercase()) {
         return Some(String::from(
             "Variable name must be unique for this report.",
@@ -479,8 +472,38 @@ fn validate_prompt_inputs(
     None
 }
 
+/// Returns the validation error for a prompt name reserved by the query editor.
+fn reserved_prompt_name_error(variable_name: &str) -> Option<String> {
+    variable_name
+        .eq_ignore_ascii_case("schema")
+        .then(|| String::from("'schema' is a reserved word"))
+}
+
 /// Converts empty strings into absent optional values.
 fn optional_trimmed_text(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserved_prompt_name_error;
+
+    /// Confirms the reserved schema name is rejected regardless of input casing.
+    #[test]
+    fn schema_is_a_reserved_prompt_name() {
+        /*
+         * Prompt names are case-insensitive for uniqueness, so the reserved
+         * name must follow the same rule instead of allowing Schema or SCHEMA.
+         */
+        assert_eq!(
+            reserved_prompt_name_error("schema").as_deref(),
+            Some("'schema' is a reserved word")
+        );
+        assert_eq!(
+            reserved_prompt_name_error("SCHEMA").as_deref(),
+            Some("'schema' is a reserved word")
+        );
+        assert!(reserved_prompt_name_error("customer_id").is_none());
+    }
 }

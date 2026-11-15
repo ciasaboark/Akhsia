@@ -1,14 +1,7 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-use crate::state::{PageLayoutV1, QueryResult};
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::render_plan::{
-    derive_page_render_plan, render_plan_pages,
-};
 use crate::ui::workspace::page_layout::renderer::viewer_labels::page_labels_for_page_set;
 use crate::ui::workspace::page_layout::renderer::viewer_state::{
     PreviewViewportStateV1, PreviewZoomPresetV1,
@@ -92,7 +85,7 @@ pub(crate) fn fit_set_zoom_percent(
             let page_count = page_labels_for_page_set(page_set, report_title)
                 .len()
                 .max(1);
-            page_count.min(5).max(1)
+            page_count.clamp(1, 5)
         })
         .max()
         .unwrap_or(1);
@@ -122,6 +115,8 @@ pub(crate) fn page_card_size_px(page_set: &PageSetSummary, zoom_percent: f64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[test]
     fn fit_width_zoom_percent_uses_the_scroller_width() {
@@ -162,7 +157,7 @@ mod tests {
             objects: Vec::new(),
             report_file_path: None,
             query_result_column_names: Vec::new(),
-            query_result_column_names_by_query_name: std::collections::HashMap::new(),
+            query_result_column_names_by_query_id: std::collections::HashMap::new(),
             query_result: None,
             assets: Rc::new(RefCell::new(crate::state::ReportAssetsV1::default())),
             attachments: Rc::new(RefCell::new(crate::state::ReportAttachmentsV1::default())),

@@ -1,23 +1,24 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
 mod batch;
+mod approval;
 mod connection_manager;
+mod connection_test;
 pub(crate) mod odbc;
+mod odbc_text;
 mod parameters;
 mod schedule;
+pub(crate) mod select_sources;
 pub(crate) mod sqlite;
 
 pub(crate) use batch::{
-    QueryExecutionBatchLabelV1, QueryExecutionBatchViewModelV1,
-    QueryExecutionConnectionGroupV1, QueryExecutionConnectionSectionV1,
-    QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
+    DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, QueryExecutionBatchViewModelV1,
+    QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
-    DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, group_queries_by_connection,
 };
-pub(crate) use connection_manager::{
-    ConnectionBatchGateStateV1, ConnectionManager, ConnectionQueryBatchQueueV1,
-    ConnectionQueryWorkItemV1,
-};
+pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use connection_test::test_connection;
+pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
 };
@@ -30,6 +31,21 @@ pub(crate) enum QueryExecutionFailurePolicyV1 {
     FailOnlyThisQuery,
     /// Fail the remainder of the current batch.
     FailBatch,
+}
+
+/// A failure to open a connection, with the cause when the connection layer identifies it.
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectFailure {
+    /// User-facing failure text.
+    pub(crate) message: String,
+    /// What the failure is known to be, from a structured source rather than from the text.
+    pub(crate) kind: Option<crate::state::FailureKind>,
+}
+
+impl From<String> for ConnectFailure {
+    fn from(message: String) -> Self {
+        Self { message, kind: None }
+    }
 }
 
 /// Carries one worker-thread update for an in-flight report execution.
@@ -84,6 +100,8 @@ pub(crate) enum ReportExecutionUpdate {
         message: String,
         /// Policy telling the app whether later queued queries in this batch must fail too.
         failure_policy: QueryExecutionFailurePolicyV1,
+        /// What the failure is known to be, when its source identifies it.
+        kind: Option<crate::state::FailureKind>,
     },
     /// Reports that the query was cancelled without treating it as a report error.
     QueryCancelled,
@@ -126,6 +144,7 @@ mod tests {
                 ConnectionType::Sqlite => String::from("SQLite"),
             },
             fields,
+            allow_writes: false,
             supports_schemas: connection_type == ConnectionType::Odbc,
             schemas: Vec::new(),
             schemas_fetched: false,

@@ -1,12 +1,15 @@
 use std::collections::VecDeque;
 
 use super::{
-    CurrentDateObjectV1, ImageFrameObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
+    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
     TextFrameObjectV1, WatermarkObjectV1,
 };
 
 /// Default number of reversible edits retained for one report editing session.
-pub(crate) const DEFAULT_EDIT_HISTORY_LIMIT: usize = 100;
+pub(crate) const DEFAULT_EDIT_HISTORY_LIMIT: usize = 300;
+
+/// How long after one edit a similar one still folds into the same undo step.
+pub(crate) const EDIT_MERGE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Reversible edits that can be tracked for one open report.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +66,17 @@ pub(crate) enum PageLayoutEdit {
         /// Watermark payload after the edit.
         after: WatermarkObjectV1,
     },
+    /// Changed one line's end points or stroke.
+    UpdateLine {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Line payload before the edit.
+        before: LineObjectV1,
+        /// Line payload after the edit.
+        after: LineObjectV1,
+    },
     /// Changed one image frame's asset or visual style.
     UpdateImageFrame {
         /// Page definition that owns the changed object.
@@ -85,6 +99,35 @@ pub(crate) enum PageLayoutEdit {
         /// Query-table payload after the edit.
         after: QueryTableFrameObjectV1,
     },
+    /// Locked or unlocked one page object, which stops it being moved, changed or deleted.
+    SetLocked {
+        /// Page definition that owns the object.
+        page_id: String,
+        /// Stable ID of the page object.
+        object_id: String,
+        /// Whether the object was locked before the edit.
+        before: bool,
+        /// Whether the object is locked after the edit.
+        after: bool,
+    },
+    /// Several edits made by one action, undone and redone together.
+    Batch(Vec<PageLayoutEdit>),
+    /// Moved widgets in the stack of widgets that overlap on a page.
+    ReorderStack {
+        /// Page definition that owns the widgets.
+        page_id: String,
+        /// Each widget that changed place, with its stacking value before and after.
+        changes: Vec<(String, i32, i32)>,
+    },
+    /// Added an object to the page layout, such as a duplicate of another widget.
+    AddObject {
+        /// Page definition the object was added to.
+        page_id: String,
+        /// The object that was added.
+        object: PageObjectV1,
+        /// Index the object was inserted at.
+        index: usize,
+    },
     /// Removed an object from the page layout.
     DeleteObject {
         /// Page definition that owned the deleted object.
@@ -94,6 +137,56 @@ pub(crate) enum PageLayoutEdit {
         /// Original object index used to restore authoring order on undo.
         index: usize,
     },
+}
+
+impl PageLayoutEdit {
+    /// Returns one edit standing for `self` followed by `next`, when they change the same thing
+    /// and so can share an undo step: it starts from `self`'s "before" and ends at `next`'s "after".
+    pub(crate) fn merged_with(&self, next: &Self) -> Option<Self> {
+        macro_rules! merge {
+            ($variant:ident) => {
+                if let (
+                    Self::$variant { page_id, object_id, before, .. },
+                    Self::$variant { object_id: next_id, after, .. },
+                ) = (self, next)
+                    && object_id == next_id
+                {
+                    return Some(Self::$variant {
+                        page_id: page_id.clone(),
+                        object_id: object_id.clone(),
+                        before: before.clone(),
+                        after: after.clone(),
+                    });
+                }
+            };
+        }
+        merge!(UpdateObjectFrame);
+        merge!(UpdateTextFrame);
+        merge!(UpdateCurrentDate);
+        merge!(UpdateWatermark);
+        merge!(UpdateLine);
+        merge!(UpdateImageFrame);
+        merge!(UpdateQueryTable);
+        // A batch continues another batch that touched the same things, such as nudging the same
+        // group of widgets again.
+        if let (Self::Batch(first), Self::Batch(second)) = (self, next)
+            && first.len() == second.len()
+        {
+            let merged: Option<Vec<Self>> =
+                first.iter().zip(second).map(|(first, second)| first.merged_with(second)).collect();
+            return merged.map(Self::Batch);
+        }
+        None
+    }
+
+    /// Bundles edits made by one action into a single edit; one edit stands for itself.
+    pub(crate) fn batch(mut edits: Vec<Self>) -> Option<Self> {
+        match edits.len() {
+            0 => None,
+            1 => edits.pop(),
+            _ => Some(Self::Batch(edits)),
+        }
+    }
 }
 
 /// Stores bounded in-memory undo and redo stacks for one editable document.
@@ -111,6 +204,8 @@ pub(crate) struct EditHistory<T> {
     next_revision: u64,
     /// Maximum number of undo entries retained in memory.
     limit: usize,
+    /// When the newest undo entry was last recorded or merged into, for folding rapid edits.
+    last_recorded: Option<std::time::Instant>,
 }
 
 /// Stores one reversible edit and the revision transition it represents.
@@ -140,6 +235,7 @@ impl<T> EditHistory<T> {
             saved_revision: 0,
             next_revision: 1,
             limit: limit.max(1),
+            last_recorded: None,
         }
     }
 
@@ -154,9 +250,39 @@ impl<T> EditHistory<T> {
         });
         self.current_revision = after_revision;
         self.redo.clear();
+        self.last_recorded = None;
         while self.undo.len() > self.limit {
             self.undo.pop_front();
         }
+    }
+
+    /// Records an edit, or folds it into the newest entry when `merge` says they belong together
+    /// and the newest one was recorded within `window` of `now`.
+    ///
+    /// A run of small edits, such as clicking a number field's arrow ten times, then undoes in one
+    /// step and uses up one entry of the history instead of ten.
+    pub(crate) fn record_merging<F>(&mut self, edit: T, now: std::time::Instant, window: std::time::Duration, merge: F)
+    where
+        F: Fn(&T, &T) -> Option<T>,
+    {
+        let recent = self.last_recorded.is_some_and(|at| now.saturating_duration_since(at) <= window);
+        let merged = recent
+            .then(|| self.undo.back().and_then(|entry| merge(&entry.edit, &edit)))
+            .flatten();
+        match merged {
+            Some(merged) => {
+                let after_revision = self.next_revision;
+                self.next_revision += 1;
+                if let Some(entry) = self.undo.back_mut() {
+                    entry.edit = merged;
+                    entry.after_revision = after_revision;
+                }
+                self.current_revision = after_revision;
+                self.redo.clear();
+            }
+            None => self.record(edit),
+        }
+        self.last_recorded = Some(now);
     }
 
     /// Returns whether an undo operation can be performed.
@@ -196,6 +322,7 @@ impl<T> EditHistory<T> {
          * command while reversing it.
          */
         undo(&entry.edit);
+        self.last_recorded = None;
         self.current_revision = entry.before_revision;
         self.redo.push(entry);
         true
@@ -211,6 +338,7 @@ impl<T> EditHistory<T> {
         };
 
         redo(&entry.edit);
+        self.last_recorded = None;
         self.current_revision = entry.after_revision;
         self.undo.push_back(entry);
         true
@@ -220,6 +348,40 @@ impl<T> EditHistory<T> {
 #[cfg(test)]
 mod tests {
     use super::EditHistory;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rapid_similar_edits_share_one_undo_step_until_a_pause() {
+        let mut history: EditHistory<(u32, u32)> = EditHistory::new(300);
+        let merge = |first: &(u32, u32), next: &(u32, u32)| Some((first.0, next.1));
+        let window = Duration::from_secs(1);
+        let start = Instant::now();
+        history.record_merging((0, 1), start, window, merge);
+        history.record_merging((1, 2), start + Duration::from_millis(400), window, merge);
+        history.record_merging((2, 3), start + Duration::from_millis(1300), window, merge);
+        // More than a second after the last one, so this starts a new step.
+        history.record_merging((3, 4), start + Duration::from_millis(2600), window, merge);
+        let mut undone = Vec::new();
+        while history.undo_with(|edit| undone.push(*edit)) {}
+        assert_eq!(undone, vec![(3, 4), (0, 3)], "0 to 3 is one step, 3 to 4 another");
+    }
+
+    #[test]
+    fn edits_that_do_not_merge_and_undo_in_between_start_new_steps() {
+        let mut history: EditHistory<(u32, u32)> = EditHistory::new(300);
+        let never = |_: &(u32, u32), _: &(u32, u32)| None;
+        let window = Duration::from_secs(1);
+        let start = Instant::now();
+        history.record_merging((0, 1), start, window, never);
+        history.record_merging((1, 2), start, window, never);
+        assert!(history.undo_with(|_| {}));
+        // After an undo the next edit never folds into what is left.
+        let merge = |first: &(u32, u32), next: &(u32, u32)| Some((first.0, next.1));
+        history.record_merging((5, 6), start, window, merge);
+        let mut undone = Vec::new();
+        while history.undo_with(|edit| undone.push(*edit)) {}
+        assert_eq!(undone, vec![(5, 6), (0, 1)]);
+    }
 
     #[test]
     fn record_limits_undo_entries_and_discards_oldest_edits() {

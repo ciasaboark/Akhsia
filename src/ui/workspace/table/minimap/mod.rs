@@ -1,7 +1,8 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::app_settings::NullDisplayMode;
@@ -52,7 +53,8 @@ pub(super) fn build(
             tiles,
         ),
     };
-    minimap.set_halign(gtk::Align::End);
+    // It fills its panel, so a panel made wider gets a wider minimap.
+    minimap.set_halign(gtk::Align::Fill);
     if matches!(mode, TableMinimapMode::TrueLayout) {
         minimap.set_valign(gtk::Align::Fill);
     } else {
@@ -104,77 +106,113 @@ fn install_pointer_scroll(
      * GtkGestureDrag handles follow-up motion. Both share the same pointer
      * mapping so click and drag stay behaviorally identical.
      */
-    let click = gtk::GestureClick::new();
-    click.set_button(gtk::gdk::BUTTON_PRIMARY);
-    let click_horizontal_adjustment = horizontal_adjustment.clone();
-    let click_vertical_adjustment = vertical_adjustment.clone();
-    click.connect_pressed(move |gesture, _, x, y| {
-        scroll_to_pointer_position(
-            gesture,
-            mode,
-            &click_horizontal_adjustment,
-            &click_vertical_adjustment,
-            x,
-            y,
-        );
-    });
-    minimap.add_controller(click);
-
     let drag = gtk::GestureDrag::new();
     drag.set_button(gtk::gdk::BUTTON_PRIMARY);
     let drag_start_x = Rc::new(Cell::new(0.0));
     let drag_start_y = Rc::new(Cell::new(0.0));
+    // Pressing outside the shaded view jumps there once, animated, and then does nothing more;
+    // pressing inside it drags the view around, as in the page layout's minimap.
+    let jumped = Rc::new(Cell::new(false));
+    let animation: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     {
-        let drag_horizontal_adjustment = horizontal_adjustment.clone();
-        let drag_vertical_adjustment = vertical_adjustment.clone();
-        let drag_start_x = drag_start_x.clone();
-        let drag_start_y = drag_start_y.clone();
+        let (horizontal_adjustment, vertical_adjustment) = (horizontal_adjustment.clone(), vertical_adjustment.clone());
+        let (drag_start_x, drag_start_y) = (drag_start_x.clone(), drag_start_y.clone());
+        let (jumped, animation) = (jumped.clone(), animation.clone());
         drag.connect_drag_begin(move |gesture, x, y| {
             drag_start_x.set(x);
             drag_start_y.set(y);
-            scroll_to_pointer_position(
-                gesture,
-                mode,
-                &drag_horizontal_adjustment,
-                &drag_vertical_adjustment,
-                x,
-                y,
-            );
+            // A finished animation has already cleared its own entry, so this only ever removes one
+            // that is still running.
+            if let Some(source) = animation.borrow_mut().take() {
+                source.remove();
+            }
+            let Some((target_x, target_y)) =
+                pointer_scroll_targets(gesture, mode, &horizontal_adjustment, &vertical_adjustment, x, y)
+            else {
+                return;
+            };
+            // Inside the shaded view the target is within half a page of where the view is.
+            let outside = (target_x - horizontal_adjustment.value()).abs() > horizontal_adjustment.page_size() / 2.0
+                || (target_y - vertical_adjustment.value()).abs() > vertical_adjustment.page_size() / 2.0;
+            jumped.set(outside);
+            if outside {
+                let source = animate_scroll(&horizontal_adjustment, &vertical_adjustment, &animation, target_x, target_y);
+                *animation.borrow_mut() = Some(source);
+            } else {
+                set_adjustment_value(&horizontal_adjustment, target_x);
+                set_adjustment_value(&vertical_adjustment, target_y);
+            }
         });
     }
     {
-        let drag_horizontal_adjustment = horizontal_adjustment.clone();
-        let drag_vertical_adjustment = vertical_adjustment.clone();
+        let (horizontal_adjustment, vertical_adjustment) = (horizontal_adjustment.clone(), vertical_adjustment.clone());
         drag.connect_drag_update(move |gesture, offset_x, offset_y| {
-            scroll_to_pointer_position(
+            if jumped.get() {
+                return;
+            }
+            if let Some((target_x, target_y)) = pointer_scroll_targets(
                 gesture,
                 mode,
-                &drag_horizontal_adjustment,
-                &drag_vertical_adjustment,
+                &horizontal_adjustment,
+                &vertical_adjustment,
                 drag_start_x.get() + offset_x,
                 drag_start_y.get() + offset_y,
-            );
+            ) {
+                set_adjustment_value(&horizontal_adjustment, target_x);
+                set_adjustment_value(&vertical_adjustment, target_y);
+            }
         });
     }
     minimap.add_controller(drag);
 }
 
-/// Scrolls the table to the minimap position under one pointer coordinate.
-fn scroll_to_pointer_position<W: IsA<gtk::EventController>>(
+/// Scrolls both adjustments to a target over `SCROLL_ANIMATION_SECONDS`, easing out; the
+/// returned source stops it when removed.
+fn animate_scroll(
+    horizontal_adjustment: &gtk::Adjustment,
+    vertical_adjustment: &gtk::Adjustment,
+    slot: &Rc<RefCell<Option<glib::SourceId>>>,
+    target_x: f64,
+    target_y: f64,
+) -> glib::SourceId {
+    let (h, v) = (horizontal_adjustment.clone(), vertical_adjustment.clone());
+    let slot = slot.clone();
+    let (start_x, start_y) = (h.value(), v.value());
+    let started = std::time::Instant::now();
+    glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+        // Progress follows the clock, so a slow frame does not stretch the animation.
+        let t = (started.elapsed().as_secs_f64()
+            / crate::ui::workspace::page_layout::renderer::grid_viewer::SCROLL_ANIMATION_SECONDS)
+            .min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        set_adjustment_value(&h, start_x + (target_x - start_x) * eased);
+        set_adjustment_value(&v, start_y + (target_y - start_y) * eased);
+        if t >= 1.0 {
+            // The source ends itself by returning Break, so forget its id without removing it:
+            // removing a source that no longer exists is an error.
+            slot.borrow_mut().take();
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    })
+}
+
+/// Returns where the table should scroll to for the minimap position under one pointer
+/// coordinate, as a horizontal and a vertical scroll value.
+fn pointer_scroll_targets<W: IsA<gtk::EventController>>(
     controller: &W,
     mode: TableMinimapMode,
     horizontal_adjustment: &gtk::Adjustment,
     vertical_adjustment: &gtk::Adjustment,
     x: f64,
     y: f64,
-) {
-    let Some(widget) = controller.widget() else {
-        return;
-    };
+) -> Option<(f64, f64)> {
+    let widget = controller.widget()?;
     let width = f64::from(widget.width());
     let height = f64::from(widget.height());
     if width <= 0.0 || height <= 0.0 {
-        return;
+        return None;
     }
 
     let horizontal = common::AxisMetrics {
@@ -188,19 +226,13 @@ fn scroll_to_pointer_position<W: IsA<gtk::EventController>>(
         upper: vertical_adjustment.upper(),
     };
 
-    match mode {
-        TableMinimapMode::Simplified => {
-            let vertical_value =
-                simplified_layout::scroll_value_for_click(horizontal, vertical, width, height, y);
-            set_adjustment_value(vertical_adjustment, vertical_value);
-        }
-        TableMinimapMode::TrueLayout => {
-            let (horizontal_value, vertical_value) =
-                scaled_layout::scroll_values_for_click(horizontal, vertical, width, height, x, y);
-            set_adjustment_value(horizontal_adjustment, horizontal_value);
-            set_adjustment_value(vertical_adjustment, vertical_value);
-        }
-    }
+    Some(match mode {
+        TableMinimapMode::Simplified => (
+            horizontal_adjustment.value(),
+            simplified_layout::scroll_value_for_click(horizontal, vertical, width, height, y),
+        ),
+        TableMinimapMode::TrueLayout => scaled_layout::scroll_values_for_click(horizontal, vertical, width, height, x, y),
+    })
 }
 
 /// Sets a GTK adjustment value while respecting its scrollable range.

@@ -4,18 +4,15 @@ use std::rc::Rc;
 
 use crate::state::{
     ColumnValueTypeV1, CurrentQueryColumnV1, PageObjectKindV1, PageObjectV1, QueryResult,
-    QueryTableFrameObjectV1, reconcile_query_table_columns,
+    QueryTableFrameObjectV1,
 };
+use crate::ui::workspace::page_layout::common::query_table_matching::reconcile_query_table_columns;
 
 /// Reasons a page-set browser preview may need to refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PageSetRefreshReasonV1 {
-    /// The report query list changed after an editor apply action.
-    QueryDelta,
     /// A query result changed after a rerun or refresh.
     QueryResultUpdate,
-    /// A thumbnail request should be retried after an earlier failure.
-    ThumbnailRetry,
 }
 
 /// Payload published when page-set rendering needs to be invalidated.
@@ -29,15 +26,19 @@ pub(crate) struct ReportRefreshInvalidationV1 {
     pub(crate) reason: PageSetRefreshReasonV1,
 }
 
+/// Callback used to publish report refresh invalidations during tests and live refresh flows.
+type ReportRefreshInvalidationHookV1 = Rc<dyn Fn(ReportRefreshInvalidationV1)>;
+
 thread_local! {
     /// Stores the currently installed report refresh invalidation hook.
-    static REPORT_REFRESH_INVALIDATION_HOOK: RefCell<Option<Rc<dyn Fn(ReportRefreshInvalidationV1)>>> =
+    static REPORT_REFRESH_INVALIDATION_HOOK: RefCell<Option<ReportRefreshInvalidationHookV1>> =
         const { RefCell::new(None) };
 }
 
 /// Installs the callback used to publish report refresh invalidations.
+#[allow(dead_code)]
 pub(crate) fn install_report_refresh_invalidation_hooks(
-    on_invalidate: Rc<dyn Fn(ReportRefreshInvalidationV1)>,
+    on_invalidate: ReportRefreshInvalidationHookV1,
 ) {
     REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
         hook.replace(Some(on_invalidate));
@@ -45,6 +46,7 @@ pub(crate) fn install_report_refresh_invalidation_hooks(
 }
 
 /// Clears the current report refresh invalidation hook.
+#[allow(dead_code)]
 pub(crate) fn clear_report_refresh_invalidation_hooks() {
     REPORT_REFRESH_INVALIDATION_HOOK.with(|hook| {
         hook.replace(None);
@@ -68,22 +70,24 @@ pub(crate) fn publish_report_refresh_invalidation(
 /// Captures the live query-result metadata needed to build page-layout previews.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageLayoutQueryRuntime {
-    /// Live query result column names keyed by report query name.
-    pub(crate) query_result_column_names_by_query_name: HashMap<String, Vec<String>>,
-    /// Live query result rows keyed by report query name.
-    pub(crate) query_results_by_query_name: HashMap<String, QueryResult>,
+    /// Live query result column names keyed by report query UUID text.
+    pub(crate) query_result_column_names_by_query_id: HashMap<String, Vec<String>>,
+    /// Live query result rows keyed by report query UUID text.
+    pub(crate) query_results_by_query_id: HashMap<String, QueryResult>,
+    /// Live result column metadata, including SQL source expressions, by query UUID text.
+    pub(crate) query_result_columns_by_query_id: HashMap<String, Vec<CurrentQueryColumnV1>>,
 }
 
 impl PageLayoutQueryRuntime {
-    /// Builds a runtime metadata snapshot from the current ordered query names and results.
+    /// Builds a runtime metadata snapshot from the current ordered query UUID texts and results.
     pub(crate) fn from_query_results(
-        query_names: &[String],
+        query_ids: &[String],
         query_results: &[Option<&QueryResult>],
     ) -> Self {
-        let query_result_column_names_by_query_name = query_names
+        let query_result_column_names_by_query_id = query_ids
             .iter()
             .enumerate()
-            .map(|(index, query_name)| {
+            .map(|(index, query_id)| {
                 let query_result_column_names = query_results
                     .get(index)
                     .and_then(|result| result.as_ref())
@@ -95,24 +99,30 @@ impl PageLayoutQueryRuntime {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                (query_name.clone(), query_result_column_names)
+                (query_id.clone(), query_result_column_names)
             })
             .collect::<HashMap<_, _>>();
-        let query_results_by_query_name = query_names
+        let query_results_by_query_id = query_ids
             .iter()
             .enumerate()
-            .filter_map(|(index, query_name)| {
+            .filter_map(|(index, query_id)| {
                 query_results
                     .get(index)
                     .and_then(|result| *result)
                     .cloned()
-                    .map(|result| (query_name.clone(), result))
+                    .map(|result| (query_id.clone(), result))
             })
             .collect::<HashMap<_, _>>();
 
+        let query_result_columns_by_query_id = query_results_by_query_id
+            .iter()
+            .map(|(name, result)| (name.clone(), result.current_query_columns()))
+            .collect();
+
         Self {
-            query_result_column_names_by_query_name,
-            query_results_by_query_name,
+            query_result_column_names_by_query_id,
+            query_results_by_query_id,
+            query_result_columns_by_query_id,
         }
     }
 
@@ -122,14 +132,13 @@ impl PageLayoutQueryRuntime {
         query_table_frame: &QueryTableFrameObjectV1,
         fallback_query_result_column_names: &[String],
     ) -> Vec<String> {
-        let query_name = query_table_frame.query_name.trim();
-        if !query_name.is_empty() {
-            if let Some(names) = self.query_result_column_names_by_query_name.get(query_name) {
-                return names.clone();
-            }
-        }
-
-        fallback_query_result_column_names.to_vec()
+        let Some(query_uuid) = query_table_frame.query_uuid() else {
+            return fallback_query_result_column_names.to_vec();
+        };
+        self.query_result_column_names_by_query_id
+            .get(&query_uuid.to_string())
+            .cloned()
+            .unwrap_or_else(|| fallback_query_result_column_names.to_vec())
     }
 
     /// Converts the live query result names for one query table into runtime metadata.
@@ -138,7 +147,16 @@ impl PageLayoutQueryRuntime {
         query_table_frame: &QueryTableFrameObjectV1,
         fallback_query_result_column_names: &[String],
     ) -> Vec<CurrentQueryColumnV1> {
-        self.live_query_result_column_names(query_table_frame, fallback_query_result_column_names)
+        let names = self
+            .live_query_result_column_names(query_table_frame, fallback_query_result_column_names);
+        if let Some(columns) = self
+            .query_result_columns_by_query_id
+            .get(&query_table_frame.query_uuid().map(|uuid| uuid.to_string()).unwrap_or_default())
+            && columns.len() == names.len()
+        {
+            return columns.clone();
+        }
+        names
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
@@ -187,16 +205,14 @@ mod tests {
 
     use super::PageLayoutQueryRuntime;
     use super::{
+        PageSetRefreshReasonV1, ReportRefreshInvalidationV1,
         clear_report_refresh_invalidation_hooks, install_report_refresh_invalidation_hooks,
-        publish_report_refresh_invalidation, PageSetRefreshReasonV1,
-        ReportRefreshInvalidationV1,
+        publish_report_refresh_invalidation,
     };
     use crate::state::{
-        LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1,
-        PaperSizeV1, QueryResult, QueryTableColumnV1, QueryTableFrameObjectV1, QueryTableObjectV1,
-        RectV1, ReportAssetsV1, ReportAttachmentsV1, ResultColumn,
+        LengthV1, PageObjectKindV1, PageObjectV1, QueryResult, QueryTableColumnV1,
+        QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ResultColumn,
     };
-    use crate::state::{PageDefinitionV1, PageLayoutV1};
 
     /// Confirms the runtime keeps query results keyed by the saved query name.
     #[test]
@@ -207,6 +223,7 @@ mod tests {
                 Some(&QueryResult {
                     columns: vec![ResultColumn {
                         name: "amount".to_string(),
+                        source: None,
                     }],
                     rows: Vec::new(),
                     row_count: 0,
@@ -217,7 +234,7 @@ mod tests {
 
         assert_eq!(
             runtime
-                .query_result_column_names_by_query_name
+                .query_result_column_names_by_query_id
                 .get("Sales")
                 .cloned()
                 .unwrap_or_default(),
@@ -225,7 +242,7 @@ mod tests {
         );
         assert!(
             runtime
-                .query_result_column_names_by_query_name
+                .query_result_column_names_by_query_id
                 .get("Inventory")
                 .map(|names| names.is_empty())
                 .unwrap_or(false),
@@ -237,14 +254,16 @@ mod tests {
     #[test]
     fn runtime_reconciles_query_tables_against_live_results() {
         let runtime = PageLayoutQueryRuntime::from_query_results(
-            &["Query 1".to_string()],
+            &["2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string()],
             &[Some(&QueryResult {
                 columns: vec![
                     ResultColumn {
                         name: "first".to_string(),
+                        source: None,
                     },
                     ResultColumn {
                         name: "second".to_string(),
+                        source: None,
                     },
                 ],
                 rows: Vec::new(),
@@ -261,8 +280,7 @@ mod tests {
                 LengthV1::points(120.0),
             ),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
-                query_name: "Query 1".to_string(),
-                query_uuid: None,
+                query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                 table: {
                     let mut table = QueryTableObjectV1::new();
                     table.columns.push(QueryTableColumnV1::field(
@@ -319,7 +337,7 @@ mod tests {
         let published = publish_report_refresh_invalidation(ReportRefreshInvalidationV1 {
             report_id: 1,
             changed_query_names: vec![],
-            reason: PageSetRefreshReasonV1::QueryDelta,
+            reason: PageSetRefreshReasonV1::QueryResultUpdate,
         });
 
         assert!(!published);

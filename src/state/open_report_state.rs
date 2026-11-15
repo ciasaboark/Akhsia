@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{
-    EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult,
-    ReportAttachmentsV1, ReportDefinition, ReportEdit, ReportPreview, ReportSelection,
+    EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult, ReportDefinition,
+    ReportEdit, ReportPreview, ReportSelection,
 };
-use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::prompt_validation::PromptValidationStatus;
+use crate::query_execution::QueryExecutionBatchViewModelV1;
 
 /// Default runtime zoom applied when an open report has not been adjusted.
 pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;
@@ -37,6 +37,25 @@ impl OpenReportQueryState {
             selection: Vec::new(),
         }
     }
+}
+
+/// Where a report stands in getting its data on screen.
+///
+/// The "no data" card is shown only once the user has backed out, so a report that is on its way
+/// to showing data (being checked, asking for prompts, fetching) never flashes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DataLoadStage {
+    /// The report was just loaded and nothing has been decided yet.
+    #[default]
+    NotStarted,
+    /// Checking whether prompt values are needed and whether anything blocks the run.
+    Checking,
+    /// The prompt dialog is open.
+    PromptShowing,
+    /// A fetch has been started.
+    Fetching,
+    /// The prompt was closed without running, or the fetch was cancelled, and there is no data.
+    BackedOut,
 }
 
 /// Stores the runtime state for one report currently opened in the application.
@@ -70,6 +89,8 @@ pub(crate) struct OpenReportState {
     pub(crate) last_refreshed_at: Option<SystemTime>,
     /// Tracks the runtime execution status of the report query.
     pub(crate) execution_state: ExecutionState,
+    /// Tracks how far the report has got in showing its data.
+    pub(crate) data_load_stage: DataLoadStage,
     /// Stores the latest captured screenshot-like preview for this open report.
     pub(crate) preview: Option<ReportPreview>,
     /// Stores runtime prompt values entered during this application session.
@@ -116,6 +137,7 @@ impl OpenReportState {
             runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             last_refreshed_at: None,
             execution_state: ExecutionState::Idle,
+            data_load_stage: DataLoadStage::NotStarted,
             preview: None,
             prompt_values: HashMap::new(),
             prompt_validation,
@@ -158,6 +180,14 @@ impl OpenReportState {
         }
 
         format!("{}.akh", self.report.title)
+    }
+
+    /// Stores a page layout changed from the page set list and marks the report as having unsaved
+    /// changes. Those changes (a name, size, orientation, units, margins, order, a new or deleted
+    /// page set) are not in the page editor's undo history, so nothing else would mark them.
+    pub(crate) fn apply_page_set_edit(&mut self, page_layout: crate::state::PageLayoutV1) {
+        self.report.page_layout = Some(page_layout);
+        self.mark_model_dirty();
     }
 
     /// Marks the report dirty for a model edit that is not currently undoable.
@@ -433,5 +463,30 @@ mod tests {
             state.dirty,
             "A clean view history should not clear unrelated unsaved model edits."
         );
+    }
+
+    /// A change made from the page set list is an unsaved change, and a clean editor history, which
+    /// the page editor reports when it opens, does not hide it.
+    #[test]
+    fn a_page_set_list_edit_marks_the_report_dirty_until_it_is_saved() {
+        let report = report_with_query_count(1);
+        let mut state = OpenReportState::new(1, report, None, None, None, false, HashMap::new());
+        assert!(!state.dirty);
+
+        let mut layout = crate::state::PageLayoutV1::default();
+        layout.page_definitions = vec![crate::state::PageDefinitionV1::new_default(
+            "page-1".to_string(),
+            "Renamed".to_string(),
+        )];
+        state.apply_page_set_edit(layout.clone());
+
+        assert!(state.dirty, "renaming or resizing a page set is an unsaved change");
+        assert_eq!(state.report.page_layout, Some(layout));
+
+        state.set_view_history_dirty(false);
+        assert!(state.dirty, "opening the editor later does not hide it");
+
+        state.mark_saved();
+        assert!(!state.dirty);
     }
 }

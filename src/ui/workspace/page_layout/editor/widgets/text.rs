@@ -11,16 +11,17 @@ use crate::app_settings::TextStyleConfig;
 use crate::ui::font_style_widget::{
     TextStylePatch, TextStyleWidgetCapabilities, build_text_style_widget,
 };
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, parse_hex_color, rgba_from_hex,
-};
+use crate::ui::workspace::page_layout::common::color::parse_hex_color;
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+use crate::ui::workspace::page_layout::editor::color_section::{
+    background_color_row, colors_section, font_color_row,
+};
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label,
+    build_delete_object_button, pinned_footer, field_label,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::selection::SelectionStateV1;
+use crate::ui::workspace::page_layout::editor::selection::SelectionState;
 use crate::ui::workspace::page_layout::editor::{
     EditorViewportState, MIN_OBJECT_SIZE_PT, PageEditorEdit, record_page_editor_edit,
 };
@@ -94,7 +95,8 @@ pub(crate) fn editable_text_value(text_frame: &TextFrameObjectV1) -> String {
             TextRunV1::Literal { value } => value.clone(),
             TextRunV1::ReportTitle => "Report Title".to_string(),
             TextRunV1::GeneratedDate { .. } => "Generated Date".to_string(),
-            TextRunV1::PageNumber => "Page Number".to_string(),
+            TextRunV1::DatabaseName { .. } => "Database Name".to_string(),
+            TextRunV1::PageNumber { .. } => "Page Number".to_string(),
         })
         .collect()
 }
@@ -114,7 +116,7 @@ pub(crate) fn build_text_frame_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
-    selection_state: Rc<RefCell<SelectionStateV1>>,
+    selection_state: Rc<RefCell<SelectionState>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
@@ -136,7 +138,15 @@ pub(crate) fn build_text_frame_inspector(
     root.set_margin_end(14);
     scroller.set_child(Some(&root));
 
-    let title = gtk::Label::new(Some("Text Frame"));
+    let title = gtk::Label::new(Some(if text_frame.page_number_parts().is_some() {
+        "Page Number"
+    } else if text_frame.is_report_title() {
+        "Report Title"
+    } else if text_frame.is_database_name() {
+        "Database Name"
+    } else {
+        "Text Frame"
+    }));
     title.add_css_class("heading");
     title.set_xalign(0.0);
     root.append(&title);
@@ -147,7 +157,7 @@ pub(crate) fn build_text_frame_inspector(
     let geometry_history_changed = history_changed.clone();
     let geometry_objects_changed = objects_changed.clone();
     let geometry_canvas = canvas.clone();
-    root.append(&geometry_controls::build(
+    let alignment = geometry_controls::build(
         &object_frame,
         MIN_OBJECT_SIZE_PT,
         move |frame| {
@@ -161,9 +171,24 @@ pub(crate) fn build_text_frame_inspector(
             );
             geometry_canvas.queue_draw();
         },
-    ));
+    );
 
-    if let Some(format) = generated_date_format(&text_frame) {
+    if let Some((prefix, number_format, suffix)) = text_frame.page_number_parts() {
+        append_page_number_controls(
+            &root,
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            prefix,
+            number_format,
+            suffix,
+            text_frame.page_number_includes_set_name(),
+            text_frame.page_number_includes_total(),
+            canvas.clone(),
+        );
+    } else if let Some(format) = generated_date_format(&text_frame) {
         append_date_format_controls(
             &root,
             objects.clone(),
@@ -174,6 +199,24 @@ pub(crate) fn build_text_frame_inspector(
             format,
             canvas.clone(),
         );
+    } else if text_frame.is_database_name() {
+        append_database_query_controls(
+            &root,
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            text_frame.database_query_id().unwrap_or_default().to_string(),
+            canvas.clone(),
+        );
+    } else if text_frame.is_report_title() {
+        // The text is the report's title, which is changed in the report's own settings.
+        let note = gtk::Label::new(Some("Shows the report title. Change it in Edit Report."));
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.add_css_class("dim-label");
+        root.append(&note);
     } else {
         append_literal_text_controls(
             &root,
@@ -197,17 +240,16 @@ pub(crate) fn build_text_frame_inspector(
         object_id.clone(),
         canvas.clone(),
     );
-    append_optional_color_button_row(
+    root.append(&alignment);
+    append_colors_section(
         &root,
-        "Background Color",
-        text_frame.background_color.as_deref().unwrap_or(""),
+        &text_frame,
         objects.clone(),
         history.clone(),
         history_changed.clone(),
         objects_changed.clone(),
         object_id.clone(),
         canvas.clone(),
-        |frame, value| frame.background_color = value,
     );
     append_border_controls(
         &root,
@@ -221,7 +263,8 @@ pub(crate) fn build_text_frame_inspector(
     );
 
     content.append(&scroller);
-    content.append(&build_delete_object_button(
+    let footer = pinned_footer();
+    footer.append(&build_delete_object_button(
         state,
         objects,
         selection_state,
@@ -231,7 +274,63 @@ pub(crate) fn build_text_frame_inspector(
         host.clone(),
         canvas,
     ));
+    content.append(&footer);
     host.append(&content);
+}
+
+/// Appends the query selector of a database name widget.
+///
+/// A stored query that no longer exists is reported in red and the selector falls back to
+/// "No query assigned", which clears the reference.
+fn append_database_query_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    current_query_id: String,
+    canvas: gtk::DrawingArea,
+) {
+    use crate::ui::workspace::page_layout::common::layout_adapter::{available_queries, query_key};
+    let queries = available_queries();
+    root.append(&field_label("Query"));
+    let current = crate::state::parse_query_id(&current_query_id);
+    let exists = queries.iter().any(|query| Some(query.uuid) == current);
+    if !current_query_id.trim().is_empty() && !exists {
+        let warning = gtk::Label::new(Some("Assigned query no longer exists"));
+        warning.add_css_class("error");
+        warning.set_xalign(0.0);
+        root.append(&warning);
+    }
+    let mut names: Vec<&str> = vec!["No query assigned"];
+    names.extend(queries.iter().map(|query| query.name.as_str()));
+    let drop = gtk::DropDown::from_strings(&names);
+    let selected = queries
+        .iter()
+        .position(|query| Some(query.uuid) == current)
+        .map_or(0, |position| position + 1);
+    drop.set_selected(selected as u32);
+    drop.set_tooltip_text(Some("The report query whose database connection this widget names"));
+    let previous = Rc::new(std::cell::Cell::new(selected));
+    drop.connect_selected_notify(move |drop| {
+        let index = drop.selected() as usize;
+        if index == previous.replace(index) {
+            return;
+        }
+        let value = index
+            .checked_sub(1)
+            .and_then(|position| queries.get(position))
+            .map(|query| query_key(query.uuid))
+            .unwrap_or_default();
+        update_text_frame(&objects, &history, &history_changed, &objects_changed, &object_id, |frame| {
+            frame.set_database_query_id(value.clone());
+        });
+        canvas.queue_draw();
+        // The warning, if there was one, goes away with the old reference.
+        crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
+    });
+    root.append(&drop);
 }
 
 /// Appends text content controls for literal text frames.
@@ -264,6 +363,110 @@ fn append_literal_text_controls(
         canvas.queue_draw();
     });
     root.append(&entry);
+}
+
+/// Appends the prefix, suffix and numbering style controls of a page number widget.
+fn append_page_number_controls(
+    root: &gtk::Box,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    prefix: String,
+    number_format: crate::state::PageNumberFormatV1,
+    suffix: String,
+    include_set_name: bool,
+    include_total: bool,
+    canvas: gtk::DrawingArea,
+) {
+    use crate::state::PageNumberFormatV1;
+    let current = Rc::new(RefCell::new((prefix.clone(), number_format, suffix.clone(), include_set_name, include_total)));
+    let total_check = gtk::CheckButton::with_label("Show total page count");
+    total_check.set_active(include_total);
+    let set_name_check = gtk::CheckButton::with_label("Show the page set name before the number");
+    set_name_check.set_active(include_set_name);
+    let prefix_entry = gtk::Entry::new();
+    prefix_entry.set_text(&prefix);
+    prefix_entry.set_placeholder_text(Some("Text before the number"));
+    let suffix_entry = gtk::Entry::new();
+    suffix_entry.set_text(&suffix);
+    suffix_entry.set_placeholder_text(Some("Text after the number"));
+    let labels: Vec<&str> = PageNumberFormatV1::ALL.iter().map(|format| format.label()).collect();
+    let format_drop = gtk::DropDown::from_strings(&labels);
+    format_drop.set_selected(
+        PageNumberFormatV1::ALL
+            .iter()
+            .position(|format| *format == number_format)
+            .unwrap_or(0) as u32,
+    );
+
+    // Any control rebuilds the runs from the three current values, keeping the text style.
+    let apply = Rc::new({
+        let current = current.clone();
+        move || {
+            let (prefix, format, suffix, include_set_name, include_total) = current.borrow().clone();
+            update_text_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.runs = TextFrameObjectV1::page_number(&prefix, &suffix, format)
+                        .with_page_set_name(include_set_name)
+                        .with_total_pages(include_total)
+                        .runs
+                },
+            );
+            canvas.queue_draw();
+        }
+    });
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        prefix_entry.connect_changed(move |entry| {
+            current.borrow_mut().0 = entry.text().to_string();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        suffix_entry.connect_changed(move |entry| {
+            current.borrow_mut().2 = entry.text().to_string();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        set_name_check.connect_toggled(move |check| {
+            current.borrow_mut().3 = check.is_active();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        total_check.connect_toggled(move |check| {
+            current.borrow_mut().4 = check.is_active();
+            apply();
+        });
+    }
+    {
+        let (current, apply) = (current.clone(), apply.clone());
+        format_drop.connect_selected_notify(move |drop| {
+            if let Some(format) = PageNumberFormatV1::ALL.get(drop.selected() as usize) {
+                current.borrow_mut().1 = *format;
+                apply();
+            }
+        });
+    }
+    root.append(&field_label("Text Before"));
+    root.append(&prefix_entry);
+    root.append(&field_label("Number Style"));
+    root.append(&format_drop);
+    root.append(&field_label("Text After"));
+    root.append(&suffix_entry);
+    root.append(&set_name_check);
+    root.append(&total_check);
 }
 
 /// Appends date format controls for generated date frames.
@@ -330,7 +533,11 @@ fn append_text_style_widget(
     let style_widget = build_text_style_widget(
         root,
         text_style_config_from_frame_style(style),
-        TextStyleWidgetCapabilities::all(),
+        // The font color is in the panel's "Colors" section, next to the background color.
+        TextStyleWidgetCapabilities {
+            text_color: false,
+            ..TextStyleWidgetCapabilities::all()
+        },
         {
             let objects = objects.clone();
             let history = history.clone();
@@ -356,43 +563,55 @@ fn append_text_style_widget(
     root.append(&style_widget);
 }
 
-/// Appends an optional color swatch row for text frames.
-fn append_optional_color_button_row<F>(
+/// Appends the font and background color rows for text frames under one "Colors" heading.
+fn append_colors_section(
     root: &gtk::Box,
-    label: &str,
-    value: &str,
+    text_frame: &TextFrameObjectV1,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
     object_id: String,
     canvas: gtk::DrawingArea,
-    apply: F,
-) where
-    F: Fn(&mut TextFrameObjectV1, Option<String>) + 'static,
-{
-    let row = inspector_setting_row(label);
-    let button = gtk::ColorButton::new();
-    let initial_color = if value.trim().is_empty() {
-        "#ffffff"
-    } else {
-        value
-    };
-    button.set_rgba(&rgba_from_hex(initial_color));
-    button.connect_rgba_notify(move |button| {
-        let value = hex_from_rgba(&button.rgba());
+) {
+    let font = font_color_row(&text_frame.style.color);
+    let background = background_color_row(text_frame.background_color.as_deref());
+    {
+        let (objects, history, history_changed, objects_changed, object_id, canvas) = (
+            objects.clone(),
+            history.clone(),
+            history_changed.clone(),
+            objects_changed.clone(),
+            object_id.clone(),
+            canvas.clone(),
+        );
+        font.connect_hex_changed(move |hex| {
+            let Some(color) = hex else {
+                return;
+            };
+            update_text_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| frame.style.color = color.clone(),
+            );
+            canvas.queue_draw();
+        });
+    }
+    background.connect_hex_changed(move |color| {
         update_text_frame(
             &objects,
             &history,
             &history_changed,
             &objects_changed,
             &object_id,
-            |frame| apply(frame, Some(value.clone())),
+            |frame| frame.background_color = color.clone(),
         );
         canvas.queue_draw();
     });
-    row.append(&button);
-    root.append(&row);
+    root.append(&colors_section(&[&font, &background]));
 }
 
 /// Converts a saved frame style into the reusable widget's style model.
@@ -647,7 +866,7 @@ mod tests {
                 },
                 TextRunV1::ReportTitle,
                 TextRunV1::GeneratedDate { format: None },
-                TextRunV1::PageNumber,
+                TextRunV1::PageNumber { format: Default::default(), include_set_name: false, include_total: false },
             ],
             ..TextFrameObjectV1::literal(String::new())
         };

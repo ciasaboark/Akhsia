@@ -4,7 +4,7 @@
 //! sidebar. The row preserves the current name/description/driver summary and
 //! the selected styling that the imperative sidebar code applied directly.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -15,7 +15,9 @@ mod imp {
 
     /// Private GTK subclass backing the Blueprint connection list row widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/connection_list_row/connection_list_row.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/connection_list_row/connection_list_row.blp"
+    )]
     pub struct AkhConnectionListRow {
         #[template_child]
         pub row_padding: TemplateChild<gtk::Box>,
@@ -89,36 +91,14 @@ impl AkhConnectionListRow {
         }
     }
 
-    /// Returns the row content container for testing.
-    pub(crate) fn row_content(&self) -> &gtk::Box {
-        &self.imp().row_content
-    }
-
-    /// Returns the row padding container for testing.
-    pub(crate) fn row_padding(&self) -> &gtk::Box {
-        &self.imp().row_padding
-    }
-
-    /// Returns the name label for testing.
-    pub(crate) fn name_value(&self) -> &gtk::Label {
-        &self.imp().name_value
-    }
-
-    /// Returns the description label for testing.
-    pub(crate) fn description_value(&self) -> &gtk::Label {
-        &self.imp().description_value
-    }
-
-    /// Returns the driver label for testing.
-    pub(crate) fn driver_value(&self) -> &gtk::Label {
-        &self.imp().driver_value
-    }
-
     /// Connects the row's double-click activation to the supplied callback.
     pub(crate) fn connect_double_clicked<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().on_double_clicked.replace(Some(Box::new(callback)));
+        self.imp()
+            .on_double_clicked
+            .replace(Some(Box::new(callback)));
     }
 
+    #[cfg(test)]
     /// Triggers the row's double-click activation path for tests.
     pub(crate) fn emit_double_clicked_for_test(&self) {
         self.emit_double_click_activation();
@@ -153,7 +133,11 @@ fn connection_profile_row_texts(profile: &ConnectionProfile) -> (String, String,
         .as_deref()
         .unwrap_or("No description")
         .to_string();
-    (profile.name.clone(), description, profile.driver_name.clone())
+    (
+        profile.name.clone(),
+        description,
+        profile.driver_name.clone(),
+    )
 }
 
 /// Returns the CSS class used to mark the selected connection row.
@@ -164,8 +148,11 @@ fn selected_connection_row_css_class() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{
+        ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
+        ConnectionType,
+    };
     use std::cell::Cell;
-    use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType};
 
     fn sample_connection_profile() -> ConnectionProfile {
         ConnectionProfile {
@@ -182,11 +169,13 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: true,
             schemas: vec![ConnectionSchema {
                 name: String::from("public"),
                 enabled: true,
                 source: ConnectionSchemaSource::User,
+                alias: None,
             }],
             schemas_fetched: true,
         }

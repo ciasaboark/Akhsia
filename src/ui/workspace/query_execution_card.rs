@@ -35,7 +35,6 @@ pub(crate) fn build_query_execution_connection_row(
     label.set_halign(gtk::Align::Start);
     label.set_xalign(0.0);
     label.set_wrap(true);
-    label.set_selectable(true);
     row.append(&label);
 
     row.upcast()
@@ -67,7 +66,6 @@ pub(crate) fn build_query_execution_query_row(
     label.set_wrap(true);
     label.set_single_line_mode(true);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_selectable(true);
     row_shell.append(&label);
 
     row_shell.append(&build_query_execution_query_status_widget(&row.status));
@@ -110,15 +108,15 @@ pub(crate) fn build_query_execution_query_status_widget(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_query_execution_card, build_query_execution_query_row,
-        QUERY_ROW_LABEL_CHARACTER_BUDGET, truncate_connection_and_query_label,
+        QUERY_ROW_LABEL_CHARACTER_BUDGET, build_query_execution_card,
+        build_query_execution_query_row, truncate_connection_and_query_label,
     };
-    use relm4::gtk;
-    use relm4::gtk::prelude::*;
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
         QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
     };
+    use relm4::gtk;
+    use relm4::gtk::prelude::*;
 
     /// Collects the label text from one widget tree for shell-card assertions.
     fn collect_label_texts(widget: &gtk::Widget, labels: &mut Vec<String>) {
@@ -231,7 +229,9 @@ mod tests {
         );
         let expected_label = format!("{}: {}", expected.connection_name, expected.query_name);
         assert!(
-            truncated_labels.iter().any(|label| label == &expected_label),
+            truncated_labels
+                .iter()
+                .any(|label| label == &expected_label),
             "The query row label should use the shared truncation helper output."
         );
 
@@ -270,7 +270,9 @@ mod tests {
                 );
             } else {
                 assert!(
-                    icon_names.iter().any(|icon_name| icon_name == expected_icon),
+                    icon_names
+                        .iter()
+                        .any(|icon_name| icon_name == expected_icon),
                     "The query row should show the expected status icon."
                 );
             }

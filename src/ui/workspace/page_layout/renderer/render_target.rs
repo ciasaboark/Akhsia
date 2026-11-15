@@ -32,11 +32,13 @@ impl PageRenderTargetV1 {
     }
 
     /// Returns `true` if this target is the primary slice (continuation index is zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_primary(&self) -> bool {
         self.continuation_index == 0
     }
 
     /// Returns `true` if this target is a continuation slice (continuation index is non-zero).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_continuation(&self) -> bool {
         self.continuation_index > 0
     }
@@ -138,7 +140,7 @@ fn continuation_index_to_label(index: usize) -> String {
 ///     assets: Default::default(),
 ///     attachments: Default::default(),
 ///     report_file_path: None,
-///     query_results_by_query_name: Default::default(),
+///     query_results_by_query_id: Default::default(),
 ///     pages: vec![
 ///         PageRenderPageV1 {
 ///             page_id: "page-1".to_string(),
@@ -210,7 +212,7 @@ pub fn page_render_page_for_target<'a>(
 ///     assets: Default::default(),
 ///     attachments: Default::default(),
 ///     report_file_path: None,
-///     query_results_by_query_name: Default::default(),
+///     query_results_by_query_id: Default::default(),
 ///     pages: vec![
 ///         PageRenderPageV1 {
 ///             page_id: "page-1".to_string(),
@@ -432,9 +434,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -443,6 +448,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-2".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Primary,
@@ -471,8 +479,11 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                 page_id: "page-1".to_string(),
                 page_index: 0,
                 role: PageRenderPageRoleV1::Primary,
@@ -494,9 +505,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -505,6 +519,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-2".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Primary,
@@ -530,9 +547,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -541,6 +561,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -568,9 +591,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -579,6 +605,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -638,9 +667,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -649,6 +681,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -689,9 +724,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -700,6 +738,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -736,9 +777,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -747,6 +791,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -773,17 +820,18 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
-            pages: vec![
-                PageRenderPageV1 {
-                    page_id: "page-1".to_string(),
-                    page_index: 0,
-                    role: PageRenderPageRoleV1::Primary,
-                    label: "Page 1".to_string(),
-                    page_setup: Default::default(),
-                    widgets: vec![],
-                },
-            ],
+            query_results_by_query_id: Default::default(),
+            pages: vec![PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
+                page_id: "page-1".to_string(),
+                page_index: 0,
+                role: PageRenderPageRoleV1::Primary,
+                label: "Page 1".to_string(),
+                page_setup: Default::default(),
+                widgets: vec![],
+            }],
         };
 
         // Missing page ID
@@ -806,9 +854,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -817,6 +868,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,
@@ -825,6 +879,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-2".to_string(),
                     page_index: 2,
                     role: PageRenderPageRoleV1::Primary,
@@ -847,9 +904,12 @@ mod tests {
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
-            query_results_by_query_name: Default::default(),
+            query_results_by_query_id: Default::default(),
             pages: vec![
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 0,
                     role: PageRenderPageRoleV1::Primary,
@@ -858,6 +918,9 @@ mod tests {
                     widgets: vec![],
                 },
                 PageRenderPageV1 {
+number_label:  String::new(),
+row_number: 0,
+page_set_name: String::new(),
                     page_id: "page-1".to_string(),
                     page_index: 1,
                     role: PageRenderPageRoleV1::Continuation,

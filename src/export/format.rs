@@ -11,6 +11,8 @@ pub(crate) enum ExportFormat {
     Csv,
     /// Microsoft Excel workbook output.
     Xlsx,
+    /// Paginated PDF of the page layout.
+    Pdf,
 }
 
 impl ExportFormat {
@@ -32,6 +34,7 @@ impl ExportFormat {
             {
                 Some(Self::Xlsx)
             }
+            Some(extension) if extension.eq_ignore_ascii_case("pdf") => Some(Self::Pdf),
             _ => None,
         }
     }

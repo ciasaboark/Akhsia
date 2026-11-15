@@ -8,24 +8,26 @@
 
 use std::cell::RefCell;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::ConnectionProfile;
-use crate::ui::manage_connections::sqlite::{
-    calculate_sqlite_header_size_state, database_file_path, inspect_database,
-    SqliteHeaderSizeStateV1,
-};
-use crate::ui::manage_connections::update_file_path_display;
 use crate::ui::blueprint::manage_connections::sqlite_table_list::{
     AkhSqliteTableList, SqliteTableListRowV1,
 };
+use crate::ui::manage_connections::sqlite::{
+    SqliteHeaderSizeStateV1, calculate_sqlite_header_size_state, database_file_path,
+    inspect_database,
+};
+use crate::ui::manage_connections::update_file_path_display;
 
 mod imp {
     use super::*;
 
     /// Private GTK subclass backing the Blueprint SQLite connection display widget.
     #[derive(Default, gtk::CompositeTemplate)]
-    #[template(file = "src/ui/blueprint/manage_connections/sqlite_connection_display/sqlite_connection_display.blp")]
+    #[template(
+        file = "src/ui/blueprint/manage_connections/sqlite_connection_display/sqlite_connection_display.blp"
+    )]
     pub struct AkhSqliteConnectionDisplay {
         #[template_child]
         pub summary_list: TemplateChild<gtk::ListBox>,
@@ -35,6 +37,8 @@ mod imp {
         pub description_value: TemplateChild<gtk::Label>,
         #[template_child]
         pub driver_value: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub access_mode_value: TemplateChild<gtk::Label>,
         #[template_child]
         pub file_path_display: TemplateChild<gtk::Label>,
         #[template_child]
@@ -104,6 +108,7 @@ impl AkhSqliteConnectionDisplay {
         imp.description_value
             .set_text(profile.description.as_deref().unwrap_or("No description"));
         imp.driver_value.set_text(&profile.driver_name);
+        crate::ui::manage_connections::set_access_mode_label(&imp.access_mode_value, profile);
 
         let database_path = database_file_path(profile).unwrap_or_default();
         update_file_path_display(imp.file_path_display.upcast_ref(), &database_path);
@@ -113,51 +118,61 @@ impl AkhSqliteConnectionDisplay {
         }
     }
 
+    #[cfg(test)]
     /// Returns the summary list widget for testing.
     pub(crate) fn summary_list(&self) -> &gtk::ListBox {
         &self.imp().summary_list
     }
 
+    #[cfg(test)]
     /// Returns the connection name label for testing.
     pub(crate) fn name_value(&self) -> &gtk::Label {
         &self.imp().name_value
     }
 
+    #[cfg(test)]
     /// Returns the connection description label for testing.
     pub(crate) fn description_value(&self) -> &gtk::Label {
         &self.imp().description_value
     }
 
+    #[cfg(test)]
     /// Returns the driver label for testing.
     pub(crate) fn driver_value(&self) -> &gtk::Label {
         &self.imp().driver_value
     }
 
+    #[cfg(test)]
     /// Returns the database-file display label for testing.
     pub(crate) fn file_path_display(&self) -> &gtk::Label {
         &self.imp().file_path_display
     }
 
+    #[cfg(test)]
     /// Returns the file size label for testing.
     pub(crate) fn file_size_value(&self) -> &gtk::Label {
         &self.imp().file_size_value
     }
 
+    #[cfg(test)]
     /// Returns the file size spinner for testing.
     pub(crate) fn file_size_spinner(&self) -> &gtk::Spinner {
         &self.imp().file_size_spinner
     }
 
+    #[cfg(test)]
     /// Returns the file size error label for testing.
     pub(crate) fn file_size_error(&self) -> &gtk::Label {
         &self.imp().file_size_error
     }
 
+    #[cfg(test)]
     /// Returns the reusable SQLite table list widget for testing.
     pub(crate) fn table_list(&self) -> Option<AkhSqliteTableList> {
         self.imp().table_list.borrow().clone()
     }
 
+    #[cfg(test)]
     /// Returns the host box that contains the reusable table list widget.
     pub(crate) fn tables_host(&self) -> &gtk::Box {
         &self.imp().tables_host
@@ -197,6 +212,7 @@ impl AkhSqliteConnectionDisplay {
     }
 }
 
+#[cfg(test)]
 fn widget_contains_edit_control(widget: &gtk::Widget) -> bool {
     if widget.is::<gtk::Entry>()
         || widget.is::<gtk::Button>()
@@ -244,9 +260,28 @@ fn update_sqlite_table_section(table_list: &AkhSqliteTableList, database_path: &
 
 #[cfg(test)]
 mod tests {
+    /// The summary must tell the user which mode the saved connection requests, and updating
+    /// a displayed profile must refresh that mode rather than leave an obsolete label.
+    #[gtk::test]
+    fn access_mode_summary_refreshes_with_profile() {
+        let mut profile = sample_sqlite_profile();
+        let display = AkhSqliteConnectionDisplay::new(&profile);
+        assert_eq!(display.imp().access_mode_value.text(), "Read Only");
+        profile.allow_writes = true;
+        display.set_profile(&profile);
+        assert_eq!(display.imp().access_mode_value.text(), "Allow writes");
+        assert!(display.imp().access_mode_value.has_css_class("error"));
+        // Reusing the details pane must clear the danger color after writes are disabled.
+        profile.allow_writes = false;
+        display.set_profile(&profile);
+        assert!(!display.imp().access_mode_value.has_css_class("error"));
+        let row = display.summary_list().row_at_index(4).unwrap();
+        assert!(display.imp().access_mode_value.is_ancestor(&row));
+    }
+
     use super::*;
-    use crate::ui::manage_connections::sqlite::human_readable_file_size;
     use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
+    use crate::ui::manage_connections::sqlite::human_readable_file_size;
     use rusqlite::Connection;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -269,6 +304,7 @@ mod tests {
                 mask_in_ui: false,
                 exclude_from_export: false,
             }],
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -372,10 +408,11 @@ mod tests {
             "The display should hand the sampled SQLite rows to the reusable table list widget."
         );
         assert!(
-            table_list.shows_size_column() == summary
-                .sampled_tables
-                .iter()
-                .any(|table| table.table_size_bytes.is_some()),
+            table_list.shows_size_column()
+                == summary
+                    .sampled_tables
+                    .iter()
+                    .any(|table| table.table_size_bytes.is_some()),
             "The table list widget should reflect whether the sampled tables carry size data."
         );
         assert!(
@@ -389,7 +426,10 @@ mod tests {
             "-",
             "The missing state should show a dash."
         );
-        assert!(widget.file_size_value().is_visible(), "The missing state should show the value label.");
+        assert!(
+            widget.file_size_value().is_visible(),
+            "The missing state should show the value label."
+        );
         assert!(
             !widget.file_size_spinner().is_visible(),
             "The missing state should hide the spinner."

@@ -13,13 +13,15 @@ use relm4::gtk::prelude::*;
 pub(crate) mod common;
 pub(crate) mod editor;
 pub(crate) mod renderer;
+pub(crate) mod template_preview;
 
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
 use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1};
 use crate::ui::workspace::page_layout::common::layout_adapter;
+use crate::ui::workspace::page_layout::common::page_templates;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
-use editor::page_sets::append_new_page_set;
+use crate::ui::workspace::page_layout::renderer::page_set_intro;
 
 /// Capability declaration owned by the future print-oriented page layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
@@ -33,6 +35,16 @@ pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
     ..ReportViewCapabilities::NONE
 };
 
+/// Query data the add-page-set flow needs to create a page set.
+struct PageSetFactoryContext {
+    query_names: Vec<String>,
+    query_uuids: Vec<uuid::Uuid>,
+    query_results: Vec<Option<QueryResult>>,
+    assets: ReportAssetsV1,
+    attachments: ReportAttachmentsV1,
+    report_file_path: Option<std::path::PathBuf>,
+}
+
 /// Builds the top-level page-layout workspace for the active report.
 pub(crate) fn build_page_layout_widget(
     report_id: u64,
@@ -43,13 +55,31 @@ pub(crate) fn build_page_layout_widget(
     report_title: &str,
     query_names: &[String],
     query_uuids: &[uuid::Uuid],
+    database_labels: &[Option<String>],
     query_results: &[Option<&QueryResult>],
-    _zoom_percent: f64,
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> relm4::gtk::Widget {
+    layout_adapter::set_available_queries(
+        query_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| layout_adapter::AvailableQuery {
+                name: name.clone(),
+                uuid: query_uuids.get(index).copied().unwrap_or_else(uuid::Uuid::nil),
+                result: query_results
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|result| Rc::new(result.clone())),
+                database_label: database_labels.get(index).cloned().flatten(),
+            })
+            .collect(),
+    );
     let page_sets = Rc::new(RefCell::new(match page_layout {
         Some(page_layout) => {
-            let runtime = PageLayoutQueryRuntime::from_query_results(query_names, query_results);
+            let query_ids: Vec<String> =
+                query_uuids.iter().map(|uuid| layout_adapter::query_key(*uuid)).collect();
+            let runtime = PageLayoutQueryRuntime::from_query_results(&query_ids, query_results);
             layout_adapter::page_sets_from_layout(
                 page_layout,
                 query_names,
@@ -60,160 +90,454 @@ pub(crate) fn build_page_layout_widget(
                 report_file_path,
             )
         }
-        None => layout_adapter::generated_page_sets_for_queries(
-            query_names,
-            query_uuids,
-            query_results,
-            report_assets,
-            report_attachments,
-            report_file_path,
-        ),
+        None => Vec::new(),
     }));
+    register_page_sets(report_id, &page_sets);
+    let initial_page_set_id = page_layout.and_then(|layout| layout.last_page_set_id.clone());
+    let factory = Rc::new(PageSetFactoryContext {
+        query_names: if query_names.is_empty() {
+            vec![crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string()]
+        } else {
+            query_names.to_vec()
+        },
+        query_uuids: query_uuids.to_vec(),
+        query_results: query_results.iter().map(|result| result.cloned()).collect(),
+        assets: report_assets.clone(),
+        attachments: report_attachments.clone(),
+        report_file_path: report_file_path.map(Path::to_path_buf),
+    });
     let root = relm4::gtk::Box::new(relm4::gtk::Orientation::Vertical, 0);
     root.set_hexpand(true);
     root.set_vexpand(true);
 
-    let editor_behavior = Rc::new(RefCell::new(editor::EditorBehaviorState::default()));
-    show_page_layout_preview(
-        &root,
+    let host = Rc::new(PageLayoutHost {
+        root: root.clone(),
         page_sets,
         report_id,
-        report_title.to_string(),
-        editor_behavior,
+        report_title: report_title.to_string(),
+        editor_behavior: Rc::new(RefCell::new(editor::EditorBehaviorState::default())),
         input_sender,
-    );
+        factory,
+        initial_page_set_id: RefCell::new(initial_page_set_id),
+    });
+    restore_remembered_screen(&host);
     root.upcast()
 }
 
-pub(crate) use renderer::render_plan::derive_page_render_plan;
-pub(crate) use renderer::render_plan::{
-    PageRenderPageRoleV1, PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1,
-    PageRenderWidgetV1,
-};
-
-pub(crate) use editor::{
-    mark_active_page_editor_saved, redo_active_page_editor, undo_active_page_editor,
-};
-
-/// Shows the preview shell for the active page sets and wires the edit button back into the editor.
-fn show_page_layout_preview(
-    root: &relm4::gtk::Box,
-    page_sets: Rc<RefCell<Vec<layout_adapter::PageSetSummary>>>,
-    report_id: u64,
-    report_title: String,
-    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
-    input_sender: relm4::Sender<WorkspaceInput>,
-) {
-    clear_box_children(root);
-
-    let root_for_edit = root.clone();
-    let page_sets_for_edit = page_sets.clone();
-    let report_title_for_edit = report_title.clone();
-    let editor_behavior_for_edit = editor_behavior.clone();
-    let input_sender_for_edit = input_sender.clone();
-    let open_editor = Rc::new(move || {
-        show_page_layout_editor(
-            &root_for_edit,
-            page_sets_for_edit.clone(),
-            report_id,
-            report_title_for_edit.clone(),
-            editor_behavior_for_edit.clone(),
-            input_sender_for_edit.clone(),
-        );
-    });
-
-    let viewer = renderer::viewer::build(page_sets, &report_title, open_editor);
-    root.append(&viewer);
+/// The screen of the page-layout view the user was last on.
+#[derive(Clone)]
+enum RememberedScreen {
+    Viewer,
+    PageSetList,
+    Editor { page_id: String },
 }
 
-/// Shows the page-set editor shell, including the shared breadcrumb-style toolbar.
-fn show_page_layout_editor(
-    root: &relm4::gtk::Box,
+thread_local! {
+    /// The page sets each report's page-layout view holds, so a save can clear their warnings.
+    static REPORT_PAGE_SETS: RefCell<std::collections::HashMap<u64, std::rc::Weak<RefCell<Vec<layout_adapter::PageSetSummary>>>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Remembers the page sets of a report's page-layout view.
+fn register_page_sets(report_id: u64, page_sets: &Rc<RefCell<Vec<layout_adapter::PageSetSummary>>>) {
+    REPORT_PAGE_SETS.with(|registry| {
+        registry.borrow_mut().insert(report_id, Rc::downgrade(page_sets));
+    });
+}
+
+/// Clears the warnings about how the widgets of every page set of a report were loaded: the
+/// upgrade notes, and that they came from a newer version. Called when the report has been saved,
+/// after which the widgets are in this version's format. A page set that is not open in the
+/// editor holds its own widgets, so clearing the open editor's alone would leave the rest.
+pub(crate) fn clear_page_set_load_warnings(report_id: u64) {
+    let page_sets = REPORT_PAGE_SETS.with(|registry| registry.borrow().get(&report_id).and_then(std::rc::Weak::upgrade));
+    let Some(page_sets) = page_sets else { return };
+    for page_set in page_sets.borrow_mut().iter_mut() {
+        for object in &mut page_set.objects {
+            object.load_info = crate::state::WidgetLoadInfoV1::default();
+        }
+    }
+}
+
+thread_local! {
+    /// Last screen shown for each report, so rebuilding the view keeps the user where they were.
+    static REMEMBERED_SCREENS: RefCell<std::collections::HashMap<u64, RememberedScreen>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Records which screen a report's page-layout view is showing.
+fn remember_screen(report_id: u64, screen: RememberedScreen) {
+    REMEMBERED_SCREENS.with(|screens| {
+        screens.borrow_mut().insert(report_id, screen);
+    });
+}
+
+/// Shows the screen the user was last on, or the viewer for a report not shown before.
+fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
+    let remembered = REMEMBERED_SCREENS.with(|screens| screens.borrow().get(&host.report_id).cloned());
+    match remembered {
+        Some(RememberedScreen::PageSetList) => show_page_set_list_screen(host),
+        Some(RememberedScreen::Editor { page_id }) => {
+            let index = host
+                .page_sets
+                .borrow()
+                .iter()
+                .position(|page_set| page_set.page_id == page_id);
+            match index {
+                Some(index) => {
+                    // The view is being rebuilt, not reopened, so undo must keep working.
+                    editor::reuse_edit_history_for_next_editor();
+                    show_page_set_editor_screen(host, index);
+                }
+                None => show_page_layout_preview(host, None),
+            }
+        }
+        Some(RememberedScreen::Viewer) | None => show_page_layout_preview(host, None),
+    }
+}
+
+pub(crate) use editor::{
+    mark_active_page_editor_saved, redo_active_page_editor, set_confirm_widget_delete,
+    undo_active_page_editor,
+};
+
+/// Shared handles for every screen of the page-layout view.
+struct PageLayoutHost {
+    root: relm4::gtk::Box,
     page_sets: Rc<RefCell<Vec<layout_adapter::PageSetSummary>>>,
     report_id: u64,
     report_title: String,
     editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
-) {
-    clear_box_children(root);
+    factory: Rc<PageSetFactoryContext>,
+    initial_page_set_id: RefCell<Option<String>>,
+}
 
+impl PageLayoutHost {
+    /// Saves the current page sets into the report.
+    fn persist(&self) {
+        // Creating a page set is a change made from the page set list, not in the editor.
+        self.input_sender.emit(WorkspaceInput::PageSetsEdited {
+            report_id: self.report_id,
+            page_layout: editor::page_sets::page_layout_from_page_sets(&self.page_sets.borrow()),
+        });
+    }
+
+    /// Creates a page set from a user choice and returns its index.
+    fn create_page_set(&self, choice: &page_set_intro::NewPageSetChoice) -> usize {
+        let query_index = choice
+            .query_index
+            .min(self.factory.query_names.len().saturating_sub(1));
+        let request = page_templates::NewPageSetRequestV1 {
+            index: self.page_sets.borrow().len(),
+            name: page_templates::unique_page_set_name(&choice.name, &self.page_sets.borrow()),
+            setup: choice.setup.clone(),
+            with_template_content: choice.with_template_content,
+            query_name: self.factory.query_names[query_index].clone(),
+            query_uuid: self
+                .factory
+                .query_uuids
+                .get(query_index)
+                .copied()
+                .unwrap_or_else(uuid::Uuid::nil),
+            query_result: self.factory.query_results.get(query_index).cloned().flatten(),
+            assets: &self.factory.assets,
+            attachments: &self.factory.attachments,
+            report_file_path: self.factory.report_file_path.clone(),
+        };
+        let mut page_set = match &choice.user_template {
+            Some(template) => {
+                page_templates::build_page_set_from_template(request, template, &self.page_sets.borrow())
+            }
+            None => page_templates::build_new_page_set(request, &self.page_sets.borrow()),
+        };
+        if let Some(template) = &choice.user_template {
+            self.share_template_images(&mut page_set, template);
+        }
+        self.bind_query_tables(&mut page_set);
+        let index = page_set.index;
+        layout_adapter::set_last_page_set_id(&page_set.page_id);
+        self.page_sets.borrow_mut().push(page_set);
+        self.persist();
+        index
+    }
+
+    /// Adds a template's images to the attachments the page sets share, so the report keeps them.
+    fn share_template_images(
+        &self,
+        page_set: &mut layout_adapter::PageSetSummary,
+        template: &crate::state::template::AktFileV1,
+    ) {
+        if template.attachments.attachments.is_empty() {
+            return;
+        }
+        let shared = self
+            .page_sets
+            .borrow()
+            .first()
+            .map(|existing| existing.attachments.clone())
+            .unwrap_or_else(|| page_set.attachments.clone());
+        {
+            let mut attachments = shared.borrow_mut();
+            for (hash, attachment) in &template.attachments.attachments {
+                attachments.attachments.entry(hash.clone()).or_insert_with(|| attachment.clone());
+            }
+        }
+        self.input_sender.emit(WorkspaceInput::PageAttachmentsChanged {
+            report_id: self.report_id,
+            attachments: shared.borrow().clone(),
+        });
+        page_set.attachments = shared;
+    }
+
+    /// Binds each query table of a new page set to the next report query no table uses yet.
+    ///
+    /// Queries are taken in report order, skipping those already bound by a table in another page
+    /// set or earlier in this one. Tables left over when every query is taken stay unbound.
+    fn bind_query_tables(&self, page_set: &mut layout_adapter::PageSetSummary) {
+        let queries = layout_adapter::available_queries();
+        if queries.is_empty() {
+            return;
+        }
+        let mut used: std::collections::HashSet<uuid::Uuid> = self
+            .page_sets
+            .borrow()
+            .iter()
+            .flat_map(|existing| existing.objects.iter())
+            .filter_map(|object| match &object.kind {
+                crate::state::PageObjectKindV1::QueryTable(table) => table.query_uuid(),
+                _ => None,
+            })
+            .collect();
+        let mut first_bound: Option<layout_adapter::AvailableQuery> = None;
+        for object in page_set.objects.iter_mut() {
+            let rect = object.top_left_rect();
+            let (width, height) = (crate::state::length_to_points(rect.width), crate::state::length_to_points(rect.height));
+            let crate::state::PageObjectKindV1::QueryTable(table) = &mut object.kind else {
+                continue;
+            };
+            match queries.iter().find(|query| !used.contains(&query.uuid)) {
+                Some(query) => {
+                    used.insert(query.uuid);
+                    editor::widgets::query_table::table_controls::rebind_table_to_query(table, query, width, height);
+                    first_bound.get_or_insert_with(|| query.clone());
+                }
+                None => {
+                    table.query_id = String::new();
+                    table.table.columns.clear();
+                }
+            }
+        }
+        if let Some(query) = first_bound {
+            page_set.query_name = query.name.clone();
+            page_set.query_uuid = query.uuid;
+            page_set.query_result = query.result.as_deref().cloned();
+        }
+    }
+
+    /// Returns the window that hosts the view, for dialogs.
+    fn parent_window(&self) -> Option<relm4::gtk::Window> {
+        self.root
+            .root()
+            .and_then(|root| root.downcast::<relm4::gtk::Window>().ok())
+    }
+
+    /// Suggests an unused page-set name.
+    fn default_name(&self) -> String {
+        let count = self.page_sets.borrow().len();
+        format!("Page Set {}", count + 1)
+    }
+}
+
+/// Opens the New Page Set dialog. The page set list is shown again once the page set is added.
+fn prompt_for_new_page_set(host: &Rc<PageLayoutHost>) {
+    let host_for_create = host.clone();
+    page_set_intro::show_new_page_set_dialog(
+        host.parent_window().as_ref(),
+        host.default_name(),
+        Rc::new(move |choice| {
+            host_for_create.create_page_set(&choice);
+            show_page_set_list_screen(&host_for_create);
+        }),
+    );
+}
+
+/// Shows the viewer, or the intro and empty state when no page sets exist.
+fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
+    remember_screen(host.report_id, RememberedScreen::Viewer);
+    clear_box_children(&host.root);
+    editor::clear_active_page_editor();
+    // Leaving the editor drops its undo history.
+    editor::discard_edit_history();
+    host.input_sender.emit(WorkspaceInput::PageEditHistoryChanged {
+        report_id: host.report_id,
+        can_undo: false,
+        can_redo: false,
+        is_dirty: None,
+    });
+
+    if host.page_sets.borrow().is_empty() {
+        let host_for_create = host.clone();
+        let view = page_set_intro::build_empty_view(Rc::new(move |choice| {
+            host_for_create.create_page_set(&choice);
+            show_page_set_list_screen(&host_for_create);
+        }));
+        host.root.append(&view);
+        return;
+    }
+
+    let initial_id = match focus {
+        Some(index) => host
+            .page_sets
+            .borrow()
+            .get(index)
+            .map(|page_set| page_set.page_id.clone()),
+        None => host
+            .initial_page_set_id
+            .borrow()
+            .clone()
+            .or_else(layout_adapter::last_page_set_id),
+    };
+    let host_for_add = host.clone();
+    let viewer = renderer::grid_viewer::build(renderer::grid_viewer::GridViewerConfig {
+        page_sets: host.page_sets.clone(),
+        report_title: host.report_title.clone(),
+        initial_page_set_id: initial_id,
+        on_show_list: Rc::new(move || show_page_set_list_screen(&host_for_add)),
+        on_page_set_changed: Rc::new(|page_set_id| layout_adapter::set_last_page_set_id(&page_set_id)),
+    });
+    host.root.append(&viewer);
+}
+
+/// Builds the top bar and content area shared by the list and editor screens.
+fn screen_shell(host: &Rc<PageLayoutHost>) -> (relm4::gtk::Box, relm4::gtk::Box) {
+    clear_box_children(&host.root);
     let breadcrumb = relm4::gtk::Box::new(relm4::gtk::Orientation::Horizontal, 4);
     breadcrumb.set_hexpand(true);
     breadcrumb.set_margin_top(8);
     breadcrumb.set_margin_bottom(8);
     breadcrumb.set_margin_start(16);
     breadcrumb.set_margin_end(16);
-
     let content_host = relm4::gtk::Box::new(relm4::gtk::Orientation::Vertical, 0);
     content_host.set_hexpand(true);
     content_host.set_vexpand(true);
+    host.root.append(&breadcrumb);
+    host.root.append(&content_host);
+    (breadcrumb, content_host)
+}
 
-    let close_view = {
-        let root = root.clone();
-        let page_sets = page_sets.clone();
-        let report_title = report_title.clone();
-        let editor_behavior = editor_behavior.clone();
-        let input_sender = input_sender.clone();
-        Rc::new(move || {
-            show_page_layout_preview(
-                &root,
-                page_sets.clone(),
-                report_id,
-                report_title.clone(),
-                editor_behavior.clone(),
-                input_sender.clone(),
-            );
-        })
-    };
-
-    let add_page_set_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let add_page_set = {
-        let content_host = content_host.clone();
-        let breadcrumb = breadcrumb.clone();
-        let page_sets = page_sets.clone();
-        let report_title = report_title.clone();
-        let editor_behavior = editor_behavior.clone();
-        let input_sender = input_sender.clone();
-        let close_view = close_view.clone();
-        let add_page_set_slot = add_page_set_slot.clone();
-        Rc::new(move || {
-            append_new_page_set(&page_sets);
-            if let Some(add_page_set) = add_page_set_slot.borrow().as_ref() {
-                editor::page_sets::show_page_set_list(
-                    &content_host,
-                    &breadcrumb,
-                    page_sets.clone(),
-                    report_id,
-                    report_title.clone(),
-                    editor_behavior.clone(),
-                    input_sender.clone(),
-                    add_page_set.clone(),
-                    close_view.clone(),
-                );
-            }
-        })
-    };
-    add_page_set_slot.replace(Some(add_page_set.clone()));
-
+/// Root of the page layout view: every page set as a card, or the add-a-page-set prompt.
+fn show_page_set_list_screen(host: &Rc<PageLayoutHost>) {
+    if host.page_sets.borrow().is_empty() {
+        show_page_layout_preview(host, None);
+        return;
+    }
+    remember_screen(host.report_id, RememberedScreen::PageSetList);
+    let (breadcrumb, content_host) = screen_shell(host);
+    let host_for_add = host.clone();
+    let host_for_edit = host.clone();
+    let host_for_open = host.clone();
+    let host_for_empty = host.clone();
     editor::page_sets::show_page_set_list(
         &content_host,
         &breadcrumb,
-        page_sets.clone(),
-        report_id,
-        report_title.clone(),
-        editor_behavior.clone(),
-        input_sender.clone(),
-        add_page_set,
-        close_view,
+        host.page_sets.clone(),
+        host.report_id,
+        host.report_title.clone(),
+        host.input_sender.clone(),
+        Rc::new(move || prompt_for_new_page_set(&host_for_add)),
+        Rc::new(move |index| show_page_set_editor_screen(&host_for_edit, index)),
+        Rc::new(move |index| show_page_layout_preview(&host_for_open, Some(index))),
+        Rc::new(move || show_page_layout_preview(&host_for_empty, None)),
     );
+}
 
-    root.append(&breadcrumb);
-    root.append(&content_host);
+/// Editor for one page set; its close button returns to viewing that page set.
+fn show_page_set_editor_screen(host: &Rc<PageLayoutHost>, index: usize) {
+    let Some(page_set) = host.page_sets.borrow().get(index).cloned() else {
+        show_page_set_list_screen(host);
+        return;
+    };
+    remember_screen(
+        host.report_id,
+        RememberedScreen::Editor { page_id: page_set.page_id.clone() },
+    );
+    let (breadcrumb, content_host) = screen_shell(host);
+    let host_for_close = host.clone();
+    editor::page_sets::show_page_set_editor(
+        &content_host,
+        &breadcrumb,
+        host.page_sets.clone(),
+        host.report_id,
+        host.report_title.clone(),
+        host.editor_behavior.clone(),
+        host.input_sender.clone(),
+        page_set,
+        Rc::new(move || show_page_layout_preview(&host_for_close, Some(index))),
+    );
 }
 
 /// Removes all child widgets from one GTK box before rebuilding its contents.
 fn clear_box_children(container: &relm4::gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{
+        LengthV1, PageDefinitionV1, PageObjectKindV1, PageObjectV1, RectV1, ReportAssetsV1, ReportAttachmentsV1,
+        WatermarkObjectV1,
+    };
+
+    fn flagged_page_set(id: &str) -> layout_adapter::PageSetSummary {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(id.to_string(), id.to_string())];
+        let mut object = PageObjectV1::new(
+            format!("w-{id}"),
+            id.to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(10.0), LengthV1::points(10.0)),
+            PageObjectKindV1::Watermark(WatermarkObjectV1::new()),
+        );
+        object.load_info.newer_version = Some(9);
+        object.load_info.notes.push("changed".to_string());
+        layout.objects = vec![object];
+        let runtime = PageLayoutQueryRuntime::from_query_results(&[], &[]);
+        layout_adapter::page_sets_from_layout(
+            &layout,
+            &[],
+            &[],
+            &runtime,
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+            None,
+        )
+        .remove(0)
+    }
+
+    /// A save clears the warnings of every page set, not only the one open in the editor.
+    #[test]
+    fn saving_clears_the_load_warnings_of_every_page_set_of_the_report() {
+        let page_sets = Rc::new(RefCell::new(vec![flagged_page_set("one"), flagged_page_set("two")]));
+        let other = Rc::new(RefCell::new(vec![flagged_page_set("elsewhere")]));
+        register_page_sets(7001, &page_sets);
+        register_page_sets(7002, &other);
+        assert!(page_sets.borrow().iter().all(|set| set.objects[0].load_info.is_from_newer_version()));
+
+        clear_page_set_load_warnings(7001);
+
+        assert!(page_sets.borrow().iter().all(|set| !set.objects[0].load_info.has_warnings()));
+        assert!(other.borrow()[0].objects[0].load_info.has_warnings(), "another report is not touched");
+    }
+
+    #[test]
+    fn clearing_for_a_report_with_no_page_layout_view_does_nothing() {
+        clear_page_set_load_warnings(7999);
+        let dropped = Rc::new(RefCell::new(vec![flagged_page_set("gone")]));
+        register_page_sets(7003, &dropped);
+        drop(dropped);
+        clear_page_set_load_warnings(7003);
     }
 }

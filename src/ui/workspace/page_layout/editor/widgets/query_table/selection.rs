@@ -19,7 +19,7 @@ pub(crate) fn build_query_table_inspector_for_selection(
     state: Rc<RefCell<EditorViewportState>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     selection_state: Rc<
-        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionStateV1>,
+        RefCell<crate::ui::workspace::page_layout::editor::selection::SelectionState>,
     >,
     assets: Rc<RefCell<crate::state::ReportAssetsV1>>,
     attachments: Rc<RefCell<crate::state::ReportAttachmentsV1>>,

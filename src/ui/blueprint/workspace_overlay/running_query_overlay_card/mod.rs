@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*, TemplateChild};
+use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::ui::workspace::query_execution_card::{
@@ -70,7 +70,10 @@ glib::wrapper! {
 
 impl AkhRunningQueryOverlayCard {
     /// Creates a new running-query overlay card and fills it from the supplied batch.
-    pub(crate) fn new<F: Fn() + 'static>(batch: &QueryExecutionBatchViewModelV1, on_cancel_clicked: F) -> Self {
+    pub(crate) fn new<F: Fn() + 'static>(
+        batch: &QueryExecutionBatchViewModelV1,
+        on_cancel_clicked: F,
+    ) -> Self {
         let card: Self = glib::Object::new();
         card.set_widget_name("query-execution-card");
         card.set_hexpand(true);

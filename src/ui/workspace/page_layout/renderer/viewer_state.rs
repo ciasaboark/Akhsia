@@ -56,7 +56,9 @@ impl PreviewZoomPresetV1 {
 pub(crate) struct PreviewViewportStateV1 {
     pub(crate) zoom_preset: PreviewZoomPresetV1,
     pub(crate) custom_zoom_percent: f64,
+    #[cfg(test)]
     pub(crate) scroll_x: f64,
+    #[cfg(test)]
     pub(crate) scroll_y: f64,
 }
 
@@ -65,7 +67,9 @@ impl Default for PreviewViewportStateV1 {
         Self {
             zoom_preset: PreviewZoomPresetV1::Custom,
             custom_zoom_percent: 100.0,
+            #[cfg(test)]
             scroll_x: 0.0,
+            #[cfg(test)]
             scroll_y: 0.0,
         }
     }
@@ -119,7 +123,9 @@ mod tests {
 
         assert_eq!(state.viewport.zoom_preset, PreviewZoomPresetV1::Custom);
         assert_eq!(state.viewport.custom_zoom_percent, 100.0);
+        #[cfg(test)]
         assert_eq!(state.viewport.scroll_x, 0.0);
+        #[cfg(test)]
         assert_eq!(state.viewport.scroll_y, 0.0);
 
         assert!(state.selection.focused_page.is_none());

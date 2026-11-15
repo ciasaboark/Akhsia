@@ -43,6 +43,8 @@ pub(crate) mod imp {
         pub scrolling_prompt_content_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub run_report_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub cancel_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -144,6 +146,7 @@ impl AkhPromptDialogShell {
             body_layout_mode: Rc::new(RefCell::new(PromptBodyLayoutMode::Compact)),
         };
         shell.install_run_report_shortcut();
+        shell.install_escape_to_close();
         shell
     }
 
@@ -213,22 +216,23 @@ impl AkhPromptDialogShell {
 
     /// Returns whether the shell is currently using the scrolling body layout.
     fn is_scrolling_layout(&self) -> bool {
-        matches!(*self.body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling)
+        matches!(
+            *self.body_layout_mode.borrow(),
+            PromptBodyLayoutMode::Scrolling
+        )
     }
 
     /// Creates and inserts a prompt widget for the given prompt type.
-    pub(crate) fn load_prompt_widget(
-        &self,
-        prompt: &ReportPrompt,
-        current_value: Option<&str>,
-    ) {
+    pub(crate) fn load_prompt_widget(&self, prompt: &ReportPrompt, current_value: Option<&str>) {
         let (widget_wrapper, widget_ref) = match &prompt.data_type {
             PromptDataType::String(_) => {
                 let widget = crate::ui::blueprint::prompt_dialog::string_prompt_input::AkhStringPromptInput::from_prompt(
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::String(widget.clone());
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::String(
+                    widget.clone(),
+                );
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -238,7 +242,9 @@ impl AkhPromptDialogShell {
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Number(widget.clone());
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Number(
+                    widget.clone(),
+                );
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -248,7 +254,8 @@ impl AkhPromptDialogShell {
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Date(widget.clone());
+                let widget_ref =
+                    crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Date(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -258,7 +265,8 @@ impl AkhPromptDialogShell {
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Time(widget.clone());
+                let widget_ref =
+                    crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::Time(widget.clone());
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -268,7 +276,9 @@ impl AkhPromptDialogShell {
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::DateTime(widget.clone());
+                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::DateTime(
+                    widget.clone(),
+                );
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -278,7 +288,10 @@ impl AkhPromptDialogShell {
                     prompt,
                     current_value,
                 );
-                let widget_ref = crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::PredefinedValues(widget.clone());
+                let widget_ref =
+                    crate::ui::blueprint::prompt_dialog::PromptWidgetWrapper::PredefinedValues(
+                        widget.clone(),
+                    );
                 self.attach_widget_validity_handler(&widget, prompt);
                 self.attach_widget_content_change_handler(&widget);
                 (widget.widget().clone(), widget_ref)
@@ -288,25 +301,27 @@ impl AkhPromptDialogShell {
         // Route the widget into the active body container so compact and
         // scrolling layouts both receive the same prompt set.
         self.prompt_content_box().append(&widget_wrapper);
-        
+
         // Track variable name for later value collection
         {
             let mut names = self.variable_names.borrow_mut();
             names.push(prompt.variable_name.clone());
         }
-        
+
         // Store widget reference for later value collection
         {
             let mut widgets = self.prompt_widgets.borrow_mut();
             widgets.push(widget_ref);
         }
-        
+
         // Reset window to natural size after widgets are loaded
         self.reset_window_to_natural_size();
     }
 
     /// Attaches a validity change handler to a prompt widget.
-    fn attach_widget_validity_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(
+    fn attach_widget_validity_handler<
+        T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity,
+    >(
         &self,
         widget: &T,
         prompt: &ReportPrompt,
@@ -333,7 +348,10 @@ impl AkhPromptDialogShell {
     }
 
     /// Helper that upgrades a weak window reference and applies the resize logic.
-    fn upgrade_weak_window_and_resize(weak_window: &glib::WeakRef<gtk::Window>, body_layout_mode: &Rc<RefCell<PromptBodyLayoutMode>>) {
+    fn upgrade_weak_window_and_resize(
+        weak_window: &glib::WeakRef<gtk::Window>,
+        body_layout_mode: &Rc<RefCell<PromptBodyLayoutMode>>,
+    ) {
         if let Some(window) = weak_window.upgrade() {
             if matches!(*body_layout_mode.borrow(), PromptBodyLayoutMode::Scrolling) {
                 window.set_default_width(MIN_PROMPT_WINDOW_WIDTH_PX);
@@ -346,7 +364,12 @@ impl AkhPromptDialogShell {
     }
 
     /// Attaches a content change handler to a prompt widget.
-    fn attach_widget_content_change_handler<T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity>(&self, widget: &T) {
+    fn attach_widget_content_change_handler<
+        T: crate::ui::blueprint::prompt_dialog::PromptWidgetValidity,
+    >(
+        &self,
+        widget: &T,
+    ) {
         // Use glib::WeakRef to track window lifetime without keeping it alive
         let weak_window = self.window.downgrade();
         let body_layout_mode = self.body_layout_mode.clone();
@@ -383,7 +406,7 @@ impl AkhPromptDialogShell {
         let run_button = self.run_report_button().clone();
         key_controller.connect_key_pressed(move |_, key, _, modifiers| {
             let is_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-            if is_enter && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            if is_enter && modifiers.contains(crate::platform::primary_modifier()) {
                 if run_button.is_sensitive() {
                     run_button.emit_clicked();
                     return glib::Propagation::Stop;
@@ -392,6 +415,26 @@ impl AkhPromptDialogShell {
             glib::Propagation::Proceed
         });
         self.window.add_controller(key_controller);
+    }
+
+    /// Closes the dialog when Escape is pressed.
+    ///
+    /// A control that uses Escape itself, such as an open date picker, handles it first.
+    fn install_escape_to_close(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let window = self.window.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key_controller);
+
+        // The Cancel button in the header does what Escape does.
+        let window = self.window.clone();
+        self.content.imp().cancel_button.connect_clicked(move |_| window.close());
     }
 
     /// Validates all prompt widgets.
@@ -406,7 +449,7 @@ impl AkhPromptDialogShell {
         let validity_state = self.validity_state.clone();
         let variable_names = self.variable_names.clone();
         let prompt_widgets = self.prompt_widgets.clone();
-        
+
         run_button.connect_clicked(move |_| {
             // Validate all widgets before submission
             let all_valid = prompt_widgets
@@ -416,12 +459,12 @@ impl AkhPromptDialogShell {
             if !all_valid {
                 return;
             }
-            
+
             // Collect values from all prompt widgets
             let mut result = PromptRunResult::new();
             let var_names = variable_names.borrow().clone();
             let widgets = prompt_widgets.borrow().clone();
-            
+
             for (index, widget) in widgets.iter().enumerate() {
                 // Get the value from the widget
                 let text = widget.value();
@@ -431,7 +474,7 @@ impl AkhPromptDialogShell {
                     result.insert(var_name, text);
                 }
             }
-            
+
             callback(result);
             window_clone.close();
         });

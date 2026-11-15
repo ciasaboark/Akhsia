@@ -20,9 +20,9 @@ use crate::sql_completion::{SqlMetadata, complete_sql};
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
-use crate::ui::blueprint::alert_dialog::AkhAlertDialog;
-use crate::ui::blueprint::discard_dialog::AkhDiscardDialog;
-use crate::ui::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
+use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
+use adw::prelude::*;
+
 
 use super::manage_prompts::build_prompt_manager_panel;
 use super::report_editor::query_tab::{
@@ -84,6 +84,7 @@ pub(crate) struct NewReportDraft {
 ///
 /// This payload is computed only when the user clicks Apply Changes and carries
 /// the query delta back to the main window without doing field-level diffing.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct ReportEditorQueryDiffV1 {
     /// Names of queries that were added in the editor.
@@ -99,6 +100,7 @@ pub(crate) struct ReportEditorQueryDiffV1 {
 /// - Names present only in `current` go into `added_query_names`
 /// - Names present only in `original` go into `removed_query_names`
 /// - Names present in both but with a different `ReportQuery` value go into `edited_query_names`
+#[cfg(test)]
 pub(crate) fn compute_report_editor_query_diff(
     original: &[ReportQuery],
     current: &[ReportQuery],
@@ -147,6 +149,7 @@ pub(crate) fn compute_report_editor_query_diff(
 /// persisted UUID migration field. UUIDs are therefore ignored here so the
 /// legacy Apply Changes path does not treat a stable query as edited merely
 /// because the UUID was introduced later in the file format.
+#[cfg(test)]
 fn report_queries_match_for_legacy_diff(original: &ReportQuery, current: &ReportQuery) -> bool {
     original.name == current.name
         && original.sql_variant == current.sql_variant
@@ -171,10 +174,14 @@ pub(crate) fn compute_report_editor_query_diff_by_uuid(
     original: &[ReportQuery],
     current: &[ReportQuery],
 ) -> ReportEditorQueryDiffV2 {
-    let original_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
-        original.iter().map(|query| (query.query_uuid, query)).collect();
-    let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> =
-        current.iter().map(|query| (query.query_uuid, query)).collect();
+    let original_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> = original
+        .iter()
+        .map(|query| (query.query_uuid, query))
+        .collect();
+    let current_by_uuid: std::collections::HashMap<uuid::Uuid, &ReportQuery> = current
+        .iter()
+        .map(|query| (query.query_uuid, query))
+        .collect();
     let original_uuids: HashSet<uuid::Uuid> = original_by_uuid.keys().copied().collect();
     let current_uuids: HashSet<uuid::Uuid> = current_by_uuid.keys().copied().collect();
 
@@ -463,6 +470,26 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
 pub(crate) fn unsafe_sql_statement_names(sql_variant: &str, sql_text: &str) -> Vec<String> {
     let dialect = dialect_from_name(sql_variant);
     unsafe_sql_statements(dialect.as_ref(), sql_text)
+}
+
+/// Classifies executable SQL for automatic approval. Unlike editor diagnostics,
+/// unknown syntax requires review because a driver's dialect may accept it.
+pub(crate) fn sql_execution_review_reasons(sql_variant: &str, sql_text: &str) -> Vec<String> {
+    if sql_text.contains('\0') {
+        return vec![String::from("SQL contains an embedded NUL character")];
+    }
+    let dialect = dialect_from_name(sql_variant);
+    let Ok(statements) = Parser::parse_sql(dialect.as_ref(), sql_text) else {
+        return vec![String::from("SQL that could not be classified")];
+    };
+    let mut reasons = Vec::new();
+    for statement in statements {
+        collect_unsafe_statement(&statement, &mut reasons);
+    }
+    collect_conservative_review_reasons(sql_text, &mut reasons);
+    reasons.sort();
+    reasons.dedup();
+    reasons
 }
 
 /// Opens the shared report-query editor used by both create and edit flows.
@@ -784,10 +811,15 @@ fn show_report_query_dialog(
     );
     notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
     install_notebook_tab_shortcuts(&dialog, &notebook, &editor_buffer, &editor_view);
+    // Cancel asks to close the window the same way Escape does, so unsaved changes are checked.
+    let cancel_request = request_dialog_close.clone();
     install_report_dialog_close_handlers(&dialog, request_dialog_close, close_allowed.clone());
     root.append(&notebook);
-    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    root.append(&action_bar);
+    // Cancel at the left; the action at the right, with Safe Mode to its left.
+    let header = gtk::HeaderBar::new();
+    crate::ui::dialog_header::add_cancel_button(&header, move || cancel_request());
+    header.pack_end(&action_bar);
+    dialog.set_titlebar(Some(&header));
 
     dialog.set_child(Some(&root));
 
@@ -822,7 +854,6 @@ fn show_report_query_dialog(
          * so keyboard users can begin reviewing from the top of the statement.
          */
         let title_entry = title_entry.clone();
-        let initial_tab = initial_tab;
         let notebook = notebook.clone();
         let buffer = editor_buffer.clone();
         let view = editor_view.clone();
@@ -971,22 +1002,22 @@ fn install_report_dialog_close_handlers(
 
 /// Confirms discarding unsaved edits made in the report editor.
 fn show_discard_report_changes_dialog(dialog: &gtk::Window, close_allowed: Rc<Cell<bool>>) {
-    let dialog_for_closure = dialog.clone();
-    let dialog_for_show = dialog.clone();
-    AkhDiscardDialog::new("This report has been changed. Are you sure you want to discard the changes?")
-        .with_title("Discard Changes")
-        .with_cancel_label("Cancel")
-        .with_discard_label("Discard Changes")
-        .with_save_button_visible(false)
-        .with_esc_closable(true)
-        .on_cancel(move || {
-            // Just close the discard prompt
-        })
-        .on_discard(move || {
+    build_discard_report_changes_dialog(dialog, close_allowed).window.present();
+}
+
+/// Builds the discard confirmation. Only explicit confirmation enables the editor's close guard;
+/// Cancel, Escape and window close leave the unsaved draft open.
+fn build_discard_report_changes_dialog(
+    editor: &gtk::Window,
+    close_allowed: Rc<Cell<bool>>,
+) -> ConfirmationDialog {
+    let editor_for_close = editor.clone();
+    build_confirmation(Some(editor), "Discard your changes to this report?",
+        "All edits made since opening the report editor will be lost. This action cannot be undone.",
+        "Discard Changes", true, move || {
             close_allowed.set(true);
-            dialog_for_closure.close();
-        })
-        .show_modal(&dialog_for_show);
+            editor_for_close.close();
+        }, || {})
 }
 
 /// Places the SQL editor cursor at the beginning and focuses the editor widget.
@@ -1319,6 +1350,20 @@ fn build_connection_selector(connection_profiles: &[ConnectionProfile]) -> gtk::
     selector
 }
 
+/// Picks the light or dark source style scheme matching the current theme.
+pub(crate) fn apply_editor_style_scheme(buffer: &sourceview5::Buffer) {
+    let dark = relm4::adw::StyleManager::default().is_dark();
+    let manager = sourceview5::StyleSchemeManager::default();
+    let candidates: &[&str] = if dark {
+        &["Adwaita-dark", "oblivion", "classic-dark"]
+    } else {
+        &["Adwaita", "classic"]
+    };
+    if let Some(scheme) = candidates.iter().find_map(|id| manager.scheme(id)) {
+        buffer.set_style_scheme(Some(&scheme));
+    }
+}
+
 /// Builds the SQL editor overlay using GtkSourceView for syntax highlighting.
 fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) {
     let buffer = sourceview5::Buffer::new(None);
@@ -1335,6 +1380,16 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     buffer.set_highlight_syntax(true);
     buffer.set_highlight_matching_brackets(true);
     buffer.set_enable_undo(true);
+    // Follow the app's light or dark style so the editor and its syntax colours match the theme.
+    apply_editor_style_scheme(&buffer);
+    {
+        let weak = buffer.downgrade();
+        relm4::adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(buffer) = weak.upgrade() {
+                apply_editor_style_scheme(&buffer);
+            }
+        });
+    }
     ensure_error_tag(&buffer);
     ensure_find_highlight_tag(&buffer);
     ensure_prompt_token_tag(&buffer);
@@ -1478,19 +1533,17 @@ fn update_schema_prompt_completion_availability(
     connection_profiles: &[ConnectionProfile],
     connection_selector: &gtk::ComboBoxText,
 ) {
-    let has_enabled_schema = active_connection_name(connection_selector)
+    let connection_supports_schemas = active_connection_name(connection_selector)
         .and_then(|connection_name| {
             connection_profiles
                 .iter()
                 .find(|profile| profile.name == connection_name)
-                .map(|profile| {
-                    profile.supports_schemas && profile.schemas.iter().any(|schema| schema.enabled)
-                })
+                .map(|profile| profile.supports_schemas)
         })
         .unwrap_or(false);
     completion
         .schema_prompt_available
-        .replace(has_enabled_schema);
+        .replace(connection_supports_schemas);
 }
 
 /// Installs keyboard navigation for the SQL keyword completion popover.
@@ -1511,7 +1564,7 @@ fn install_keyword_completion_key_handling(
             return glib::Propagation::Stop;
         }
 
-        if state.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space {
+        if state.contains(crate::platform::primary_modifier()) && key == gdk::Key::space {
             update_keyword_completion_popup(
                 &editor_buffer,
                 &editor_view_for_keys,
@@ -1606,11 +1659,17 @@ fn delete_prompt_token_near_cursor(
             false,
         )
         .to_string();
-    let Some((start_offset, end_offset)) =
-        prompt_token_span_around_offset(&sql_text, cursor_offset, prompt_names, true)
-    else {
+    // GTK offsets are characters; the span helper works on byte offsets.
+    let Some((start_byte, end_byte)) = prompt_token_span_around_offset(
+        &sql_text,
+        char_offset_to_byte_offset(&sql_text, cursor_offset),
+        prompt_names,
+        true,
+    ) else {
         return false;
     };
+    let start_offset = sql_text[..start_byte].chars().count();
+    let end_offset = sql_text[..end_byte].chars().count();
 
     let mut start = editor_buffer.iter_at_offset(start_offset as i32);
     let mut end = editor_buffer.iter_at_offset(end_offset as i32);
@@ -1786,7 +1845,15 @@ fn current_prompt_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Opti
             false,
         )
         .to_string();
-    prompt_completion_prefix_at(&sql_text, cursor_offset)
+    // GTK reports the cursor in characters; the prefix helper works on byte offsets.
+    prompt_completion_prefix_at(&sql_text, char_offset_to_byte_offset(&sql_text, cursor_offset))
+}
+
+/// Converts a character offset into a byte offset, clamping to the end of the text.
+fn char_offset_to_byte_offset(text: &str, char_offset: usize) -> usize {
+    text.char_indices()
+        .nth(char_offset)
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Returns the active prompt-completion prefix at one byte offset.
@@ -2261,7 +2328,7 @@ fn install_find_replace_shortcuts(
     let editor_view_for_shortcuts = editor_view.clone();
     let dialog_for_shortcuts = dialog.clone();
     key_controller.connect_key_pressed(move |_, key, _, state| {
-        if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+        if !state.contains(crate::platform::primary_modifier()) {
             if key == gdk::Key::Escape
                 && bar_for_shortcuts.root.is_visible()
                 && editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts)
@@ -2643,11 +2710,19 @@ fn install_sql_editor_css() {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "
+        button.sql-validation-warning {
+            background-color: #e5a50a;
+            color: rgba(0, 0, 0, 0.8);
+        }
+
         textview.unsafe-sql-editor,
         textview.unsafe-sql-editor text,
         sourceview.unsafe-sql-editor,
         sourceview.unsafe-sql-editor text {
-            background-color: #fff0f3;
+            /* A subtle theme-derived tint preserves syntax highlighting in
+             * both light and dark editor schemes, including live changes. */
+            background-image: none;
+            background-color: mix(@theme_base_color, @error_color, 0.08);
         }
 
         .sql-find-replace-popover {
@@ -2936,14 +3011,15 @@ fn build_action_bar(
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.set_hexpand(true);
 
-    let cancel_button = gtk::Button::with_label("Cancel");
     let create_button = gtk::Button::with_label(submit_label);
     create_button.add_css_class("suggested-action");
+    if matches!(mode, ReportDialogMode::Edit { .. }) {
+        create_button.add_css_class("report-apply-changes");
+    }
     submit_button_holder.replace(Some(create_button.clone()));
 
-    cancel_button.connect_clicked(move |_| {
-        request_dialog_close();
-    });
+    // Cancel is in the window's header, next to the title, not in this bar.
+    let _ = &request_dialog_close;
 
     update_create_button_sensitivity(
         &create_button,
@@ -3001,6 +3077,35 @@ fn build_action_bar(
         let prompt_state = prompt_state.clone();
         let query_editor_state = query_editor_state.clone();
         connection_selector.clone().connect_changed(move |_| {
+            update_create_button_sensitivity(
+                &create_button,
+                &current_draft(
+                    &query_editor_state,
+                    &title_entry,
+                    &description_buffer,
+                    &author_entry,
+                    &variant_selector,
+                    &connection_selector,
+                    &safe_mode_check,
+                    &editor_buffer,
+                    &prompt_state,
+                ),
+            );
+        });
+    }
+
+    {
+        let create_button = create_button.clone();
+        let title_entry = title_entry.clone();
+        let description_buffer = description_buffer.clone();
+        let author_entry = author_entry.clone();
+        let variant_selector = variant_selector.clone();
+        let connection_selector = connection_selector.clone();
+        let safe_mode_check = safe_mode_check.clone();
+        let editor_buffer = editor_buffer.clone();
+        let prompt_state = prompt_state.clone();
+        let query_editor_state = query_editor_state.clone();
+        variant_selector.clone().connect_changed(move |_| {
             update_create_button_sensitivity(
                 &create_button,
                 &current_draft(
@@ -3135,12 +3240,9 @@ fn build_action_bar(
         dialog_for_ok.close();
     });
 
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-
+    bar.set_hexpand(false);
+    bar.set_valign(gtk::Align::Center);
     bar.append(safe_mode_check);
-    bar.append(&spacer);
-    bar.append(&cancel_button);
     bar.append(&create_button);
     bar
 }
@@ -3178,6 +3280,20 @@ fn accept_dialog_draft(mode: &ReportDialogMode, draft: NewReportDraft) {
 
 /// Enables the Create Report button only when the required draft inputs exist.
 fn update_create_button_sensitivity(button: &gtk::Button, draft: &NewReportDraft) {
+    // Check all query tabs so an error in an inactive query still warns before applying edits.
+    if button.has_css_class("report-apply-changes") {
+        let has_sql_errors = draft.queries.iter().any(|query| {
+            validate_query_sql(&query.name, &query.sql_variant, &query.query_parts,
+                &query.query_text, draft.safe_mode).is_err()
+        });
+        if has_sql_errors {
+            button.remove_css_class("suggested-action");
+            button.add_css_class("sql-validation-warning");
+        } else {
+            button.remove_css_class("sql-validation-warning");
+            button.add_css_class("suggested-action");
+        }
+    }
     /*
      * The dialog should not let the user proceed until the required inputs
      * exist: a visible title, a saved connection choice, and some
@@ -3224,7 +3340,7 @@ fn show_validation_choice_dialog(
         mode,
         close_allowed,
     )
-    .present();
+    .window.present();
 }
 
 /// Builds the reusable validation-choice dialog used when SQL validation fails.
@@ -3236,39 +3352,50 @@ fn build_validation_choice_dialog(
     editor_view: &sourceview5::View,
     mode: &ReportDialogMode,
     close_allowed: Rc<Cell<bool>>,
-) -> AkhAlertDialog {
-    let action_label = match mode {
-        ReportDialogMode::Create(_) => "creating the report",
-        ReportDialogMode::Edit { .. } => "saving the query changes",
+) -> ConfirmationDialog {
+    let query_name = draft.queries.iter().find(|query| {
+        validate_query_sql(&query.name, &query.sql_variant, &query.query_parts,
+            &query.query_text, draft.safe_mode).is_err()
+    }).or_else(|| draft.queries.first())
+        .map(|query| query.name.as_str()).unwrap_or(ReportDefinition::DEFAULT_QUERY_NAME);
+    let action = match mode {
+        ReportDialogMode::Create(_) => "Create report anyway?",
+        ReportDialogMode::Edit { .. } => "Apply changes anyway?",
     };
-    let message = format!(
-        "{}\n\nFix the validation error before {action_label}?",
-        validation_error.message
-    );
-
+    let heading = format!("Query {query_name} has SQL validation errors. {action}");
     let editor_buffer = editor_buffer.clone();
     let editor_view = editor_view.clone();
-    let validation_error = validation_error.clone();
+    let error_for_cancel = validation_error.clone();
     let mode = clone_dialog_mode(mode);
-    let draft = draft.clone();
     let editor_window = parent.clone();
-
-    AkhAlertDialog::new()
-        .with_title("SQL Validation Error")
-        .with_message(&message)
-        .with_primary_button("Fix Errors", move || {
-            reveal_validation_error(
-                &editor_buffer,
-                &editor_view,
-                validation_error.span,
-            );
-            editor_view.grab_focus();
-        })
-        .add_secondary_button("Continue Anyway", move || {
+    let dialog = build_confirmation(Some(parent), &heading, "", "Continue Anyway", false,
+        move || {
             accept_dialog_draft(&mode, draft.clone());
             close_allowed.set(true);
             editor_window.close();
-        })
+        },
+        move || {
+            reveal_validation_error(&editor_buffer, &editor_view, error_for_cancel.span);
+            editor_view.grab_focus();
+        });
+    // Ellipsize wrapped diagnostics after five visible lines so a long parser error cannot
+    // expand the confirmation indefinitely. Keep the complete message available as a tooltip.
+    let errors = gtk::Label::new(Some(&validation_error.message));
+    errors.add_css_class("monospace");
+    errors.set_xalign(0.0);
+    errors.set_wrap(true);
+    errors.set_wrap_mode(pango::WrapMode::WordChar);
+    errors.set_max_width_chars(40);
+    errors.set_lines(5);
+    errors.set_ellipsize(pango::EllipsizeMode::End);
+    errors.set_selectable(true);
+    errors.set_tooltip_text(Some(&validation_error.message));
+    dialog.alert.set_extra_child(Some(&errors));
+    // Keep diagnostics selectable without selecting them as the initial focus target.
+    if let Some(default) = dialog.window.default_widget() {
+        gtk::prelude::GtkWindowExt::set_focus(&dialog.window, Some(&default));
+    }
+    dialog
 }
 
 /// Clones the shared dialog mode so callbacks can outlive the stack frame.
@@ -3658,52 +3785,195 @@ fn unsafe_sql_statements(dialect: &dyn Dialect, sql_text: &str) -> Vec<String> {
     for statement in statements {
         collect_unsafe_statement(&statement, &mut unsafe_statements);
     }
+    collect_conservative_review_reasons(sql_text, &mut unsafe_statements);
     unsafe_statements.sort();
     unsafe_statements.dedup();
     unsafe_statements
 }
 
+/// Supplements structural analysis at every nesting depth without treating SQL
+/// inside literals as executable. SQLite tokenization deliberately exposes text
+/// hidden by nested comments in other dialects: ambiguous interpretation must
+/// require review rather than silently weakening a connection's protection.
+fn collect_conservative_review_reasons(sql: &str, reasons: &mut Vec<String>) {
+    if !reasons.is_empty() { return; }
+    use sqlparser::tokenizer::Token;
+    let Ok(tokens) = Tokenizer::new(&SQLiteDialect {}, sql).tokenize() else {
+        reasons.push(String::from("SQL has ambiguous lexical syntax"));
+        return;
+    };
+    let tokens: Vec<_> = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_))).collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let Token::Word(word) = token else { continue; };
+        let name = word.value.to_ascii_uppercase();
+        // Quoted identifiers are not statement keywords. Function identifiers,
+        // however, can be quoted and still invoke effectful extension routines.
+        if word.quote_style.is_none() && ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO",
+            "CREATE", "DROP", "ALTER", "REPLACE", "ATTACH", "DETACH", "PRAGMA",
+            "VACUUM", "REINDEX", "ANALYZE", "USE", "SET"].contains(&name.as_str()) {
+            reasons.push(name.clone());
+        }
+        if matches!(tokens.get(index + 1), Some(Token::LParen))
+            && ["EVAL", "LOAD_EXTENSION", "WRITEFILE"].contains(&name.as_str()) {
+            reasons.push(format!("Potentially effectful function: {}", word.value));
+        }
+    }
+}
+
+#[cfg(test)]
+mod safety_audit_regressions {
+    /// Replays every recorded audit input under all five dialects. Expectations
+    /// identify previously missed operations explicitly rather than snapshotting
+    /// the new checker. Conditional effects and SQLite-invalid probes retain
+    /// their prerequisites in the fixture and are never executed here.
+    #[test]
+    fn complete_sql_safety_audit_corpus() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sql_safety_audit.json")).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 603, "The complete original audit must remain covered.");
+        let mut failures = Vec::new();
+        let mut results = Vec::new();
+        for case in cases {
+            let sql = case["audit_prepared_sql"].as_str().unwrap();
+            for variant in ["SQLite", "Generic SQL", "PostgreSQL", "MySQL", "Snowflake"] {
+                let reasons = super::sql_execution_review_reasons(variant, sql);
+                let required = case["expected_review"][variant].as_bool().unwrap()
+                    || sql.contains('\0');
+                if required && reasons.is_empty() {
+                    failures.push(format!("{} {variant}: {sql:?}", case["id"]));
+                }
+                // These controls must remain usable. A bound SQL-looking value
+                // must not turn harmless SQL into a write warning. Other probes
+                // may conservatively require review without being exploits.
+                if !required && matches!(case["category"].as_str(),
+                    Some("read-only-control" | "bound-parameter-control")) && !reasons.is_empty() {
+                    failures.push(format!("{} {variant}: benign control blocked: {reasons:?}", case["id"]));
+                }
+                results.push(serde_json::json!({"id":case["id"],"family":case["family"],
+                    "category":case["category"],"prerequisites":case["prerequisites"],
+                    "variant":variant,"sql":sql,"original_auto_approved":case["original_auto_approved"][variant],
+                    "expected_review":required,"execution_auto_approves":reasons.is_empty(),"reasons":reasons}));
+            }
+        }
+        assert_eq!(results.len(), 3015);
+        // An optional artifact supports comparison with the original /tmp audit
+        // without imposing filesystem side effects on ordinary test runs.
+        if let Some(path) = std::env::var_os("AKHSIA_SQL_AUDIT_RESULTS") {
+            std::fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+        }
+        assert!(failures.is_empty(), "Audit regressions:\n{}", failures.join("\n"));
+    }
+
+    /// Exercise the AST collector directly so token-level fallback cannot hide
+    /// missing visitor recursion. These are classifier probes, never executed.
+    #[test]
+    fn visitor_inspects_nested_queries_and_effectful_functions() {
+        use sqlparser::{dialect::GenericDialect, parser::Parser};
+        for sql in [
+            "SELECT * FROM (WITH changed AS (DELETE FROM main.items RETURNING *) SELECT * FROM changed) x",
+            "SELECT (SELECT item_id INTO main.audit_copy FROM main.items)",
+            "SELECT 1 WHERE EXISTS (SELECT item_id INTO main.audit_copy FROM main.items)",
+            "SELECT row_number() OVER (ORDER BY eval(?)) FROM main.items",
+            "SELECT * FROM main.items i JOIN main.customers c ON eval(?) IS NULL",
+            "SELECT CASE WHEN 1=1 THEN main.\"eval\"(?) ELSE NULL END",
+        ] {
+            let statements = Parser::parse_sql(&GenericDialect {}, sql).unwrap();
+            let mut reasons = Vec::new();
+            for statement in statements { super::collect_unsafe_statement(&statement, &mut reasons); }
+            assert!(!reasons.is_empty(), "Full AST traversal must detect {sql}");
+        }
+        let statements = Parser::parse_sql(&GenericDialect {}, "SELECT 'eval(?)', count(*) FROM main.items").unwrap();
+        let mut reasons = Vec::new();
+        for statement in statements { super::collect_unsafe_statement(&statement, &mut reasons); }
+        assert!(reasons.is_empty(), "Literal text and ordinary functions remain safe.");
+    }
+
+    /// These cases previously passed automatic approval despite hidden writes
+    /// or effectful functions. None is executed against a database here.
+    #[test]
+    fn audited_hidden_operations_require_review() {
+        for sql in [
+            "SELECT 1 /* outer /* inner */; UPDATE main.items SET price_cents=0; -- */",
+            "SELECT * FROM (WITH changed AS (DELETE FROM main.items RETURNING *) SELECT * FROM changed) x",
+            "SELECT * FROM (SELECT * INTO main.audit_copy FROM main.items) x",
+            "SELECT eval(?)",
+            "SELECT \"eval\"('DELETE FROM main.items')",
+            "SELECT 1\0; DELETE FROM main.items",
+        ] {
+            assert!(!super::sql_execution_review_reasons("Generic SQL", sql).is_empty(),
+                "Previously missed SQL must require acknowledgment: {sql:?}");
+        }
+        // SQL-looking text remains data, and common aggregate functions must
+        // remain usable without a warning for every ordinary report refresh.
+        for sql in ["SELECT 'UPDATE items; eval(?)'", "SELECT count(*) FROM main.items"] {
+            assert!(super::sql_execution_review_reasons("SQLite", sql).is_empty());
+        }
+    }
+}
+
 /// Appends the unsafe statement name when one parsed statement is not safe.
 fn collect_unsafe_statement(statement: &Statement, unsafe_statements: &mut Vec<String>) {
-    match statement {
-        Statement::Query(query) => collect_unsafe_query(query, unsafe_statements),
-        _ => unsafe_statements.push(statement_name(statement)),
-    }
+    use sqlparser::ast::Visit;
+    let _ = statement.visit(&mut SafetyVisitor { reasons: unsafe_statements });
 }
 
-/// Recursively appends unsafe set-expression names from a parsed query.
-fn collect_unsafe_query(query: &Query, unsafe_statements: &mut Vec<String>) {
-    if let Some(with) = &query.with {
-        for cte in &with.cte_tables {
-            collect_unsafe_query(&cte.query, unsafe_statements);
+/// Applies the safety policy wherever executable constructs occur in the AST.
+/// The generated visitor supplies recursion, including expressions, joins,
+/// windows, scalar subqueries, and derived tables that manual traversal missed.
+struct SafetyVisitor<'a> {
+    reasons: &'a mut Vec<String>,
+}
+
+impl sqlparser::ast::Visitor for SafetyVisitor<'_> {
+    type Break = ();
+
+    /// Statements nested inside CTEs receive the same policy as root statements.
+    fn pre_visit_statement(&mut self, statement: &Statement) -> std::ops::ControlFlow<()> {
+        if !matches!(statement, Statement::Query(_)) {
+            self.reasons.push(statement_name(statement));
         }
+        std::ops::ControlFlow::Continue(())
     }
 
-    collect_unsafe_set_expr(&query.body, unsafe_statements);
+    /// Detects SELECT INTO at every depth, not just the outer query body.
+    fn pre_visit_select(&mut self, select: &Select) -> std::ops::ControlFlow<()> {
+        if select.into.is_some() { self.reasons.push(String::from("SELECT INTO")); }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// Preserves the existing review policy for non-SELECT query bodies.
+    fn pre_visit_query(&mut self, query: &Query) -> std::ops::ControlFlow<()> {
+        collect_non_select_bodies(&query.body, self.reasons);
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// Function arguments may be parameters or computed strings; the call itself
+    /// requires review regardless of whether its SQL payload is visible here.
+    fn pre_visit_expr(&mut self, expression: &sqlparser::ast::Expr) -> std::ops::ControlFlow<()> {
+        if let sqlparser::ast::Expr::Function(function) = expression {
+            if let Some(sqlparser::ast::ObjectNamePart::Identifier(name)) = function.name.0.last() {
+                if ["EVAL", "LOAD_EXTENSION", "WRITEFILE"].contains(&name.value.to_ascii_uppercase().as_str()) {
+                    self.reasons.push(format!("Potentially effectful function: {}", name.value));
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
 }
 
-/// Recursively appends unsafe statement names from query set expressions.
-fn collect_unsafe_set_expr(set_expr: &SetExpr, unsafe_statements: &mut Vec<String>) {
-    match set_expr {
-        SetExpr::Select(select) => collect_unsafe_select(select, unsafe_statements),
-        SetExpr::Query(query) => collect_unsafe_query(query, unsafe_statements),
+/// Set-operation leaves have no query callback of their own. Preserve the
+/// existing VALUES/TABLE review policy there while the visitor handles all
+/// executable statements, selects, and nested queries automatically.
+fn collect_non_select_bodies(body: &SetExpr, reasons: &mut Vec<String>) {
+    match body {
+        SetExpr::Values(_) => reasons.push(String::from("VALUES")),
+        SetExpr::Table(_) => reasons.push(String::from("TABLE")),
         SetExpr::SetOperation { left, right, .. } => {
-            collect_unsafe_set_expr(left, unsafe_statements);
-            collect_unsafe_set_expr(right, unsafe_statements);
+            collect_non_select_bodies(left, reasons);
+            collect_non_select_bodies(right, reasons);
         }
-        SetExpr::Insert(statement)
-        | SetExpr::Update(statement)
-        | SetExpr::Delete(statement)
-        | SetExpr::Merge(statement) => collect_unsafe_statement(statement, unsafe_statements),
-        SetExpr::Values(_) => unsafe_statements.push(String::from("VALUES")),
-        SetExpr::Table(_) => unsafe_statements.push(String::from("TABLE")),
-    }
-}
-
-/// Appends SELECT INTO when a SELECT statement writes into a table.
-fn collect_unsafe_select(select: &Select, unsafe_statements: &mut Vec<String>) {
-    if select.into.is_some() {
-        unsafe_statements.push(String::from("SELECT INTO"));
+        _ => {}
     }
 }
 
@@ -3745,8 +4015,8 @@ fn apply_inferred_sql_variant(
 }
 
 /// Infers the SQL variant that best matches the selected saved connection.
-fn infer_sql_variant_for_connection_name<'a>(
-    connection_profiles: &'a [ConnectionProfile],
+fn infer_sql_variant_for_connection_name(
+    connection_profiles: &[ConnectionProfile],
     connection_name: Option<&str>,
 ) -> Option<&'static str> {
     let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
@@ -3854,11 +4124,27 @@ fn ensure_prompt_token_tag(buffer: &sourceview5::Buffer) {
         return;
     }
 
-    let prompt_tag = gtk::TextTag::builder()
-        .name(SQL_PROMPT_TOKEN_TAG_NAME)
-        .background("#e6e6e6")
-        .build();
+    let prompt_tag = gtk::TextTag::builder().name(SQL_PROMPT_TOKEN_TAG_NAME).build();
+    set_prompt_token_colors(&prompt_tag, relm4::adw::StyleManager::default().is_dark());
     buffer.tag_table().add(&prompt_tag);
+    // The colors follow the theme, so a switch between light and dark is picked up at once.
+    let weak_tag = prompt_tag.downgrade();
+    relm4::adw::StyleManager::default().connect_dark_notify(move |manager| {
+        if let Some(tag) = weak_tag.upgrade() {
+            set_prompt_token_colors(&tag, manager.is_dark());
+        }
+    });
+}
+
+/// Colors a prompt token so it reads clearly on the editor's background in the light or dark theme.
+fn set_prompt_token_colors(tag: &gtk::TextTag, dark: bool) {
+    if dark {
+        tag.set_background(Some("#4b4f58"));
+        tag.set_foreground(Some("#f0f0f0"));
+    } else {
+        tag.set_background(Some("#e6e6e6"));
+        tag.set_foreground(Some("#2e3436"));
+    }
 }
 
 /// Clears any prior SQL validation highlight from the editor.
@@ -3928,23 +4214,41 @@ fn end_location(sql_text: &str) -> Location {
 
 #[cfg(test)]
 mod tests {
+    use adw::prelude::*;
+    use super::char_offset_to_byte_offset;
+
+    #[test]
+    fn character_offsets_convert_to_byte_offsets_for_multibyte_text() {
+        let text = "a\u{fc}\u{65e5}x";
+        assert_eq!(char_offset_to_byte_offset(text, 0), 0);
+        assert_eq!(char_offset_to_byte_offset(text, 2), 3);
+        assert_eq!(char_offset_to_byte_offset(text, 3), 6);
+        assert_eq!(char_offset_to_byte_offset(text, 99), text.len());
+    }
+
+    #[test]
+    fn prompt_prefix_lookup_survives_text_before_the_cursor_with_accents() {
+        let text = "SELECT 'Z\u{fc}rich', ??na";
+        let cursor = char_offset_to_byte_offset(text, text.chars().count());
+        assert_eq!(super::prompt_completion_prefix_at(text, cursor).as_deref(), Some("na"));
+    }
+
     use relm4::gtk;
     use relm4::gtk::glib;
-    use relm4::gtk::prelude::{ButtonExt, GtkWindowExt, WidgetExt};
+    use relm4::gtk::prelude::*;
     use sourceview5::prelude::*;
     use std::cell::Cell;
     use std::rc::Rc;
 
     use super::super::report_editor::query_validation::query_names_are_unique;
     use super::{
-        build_imported_report_draft, compute_report_editor_query_diff,
-        compute_report_editor_query_diff_by_uuid,
-        show_edit_query_dialog_at_tab, infer_sql_variant_for_connection,
-        infer_sql_variant_for_connection_name, infer_sql_variant_for_driver_name,
-        prompt_completion_prefix_at, query_parts_from_rendered_text, sql_for_validation,
-        validate_report_queries, validate_sql_safety, Location, NewReportDraft,
-        ReportDialogMode, ReportEditorQueryDiffV1, ReportEditorQueryDiffV2, ValidationError,
-        ValidationErrorKind, build_validation_choice_dialog, Span,
+        Location, NewReportDraft, ReportDialogMode, Span, ValidationError, ValidationErrorKind,
+        build_imported_report_draft, build_validation_choice_dialog,
+        compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
+        infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
+        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
+        query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
+        validate_sql_safety,
     };
     use crate::state::{
         ConnectionProfile, ConnectionType, PromptDataType, PromptStringConfig, QueryPart,
@@ -3964,6 +4268,7 @@ mod tests {
             connection_type,
             driver_name: driver_name.to_string(),
             fields: Vec::new(),
+            allow_writes: false,
             supports_schemas: false,
             schemas: Vec::new(),
             schemas_fetched: false,
@@ -4095,9 +4400,69 @@ mod tests {
         );
     }
 
+    /// Dismissing the warning must keep the draft available. Only the destructive action may
+    /// allow the editor to close, so accidental cancellation cannot lose unsaved work.
+    #[gtk::test]
+    fn discard_changes_requires_explicit_confirmation() {
+        adw::init().unwrap();
+        let editor = gtk::Window::new();
+        editor.present();
+        let close_allowed = Rc::new(Cell::new(false));
+        let dialog = super::build_discard_report_changes_dialog(&editor, close_allowed.clone());
+        dialog.window.present();
+        assert_eq!(dialog.window.title().as_deref(), Some("Discard your changes to this report?"));
+        assert_eq!(dialog.alert.heading().unwrap(),
+            "Discard your changes to this report?");
+        assert_eq!(dialog.alert.body(),
+            "All edits made since opening the report editor will be lost. This action cannot be undone.");
+        dialog.window.close();
+        assert!(editor.is_visible());
+        assert!(!close_allowed.get());
+
+        // Confirming closes the editor and permits its existing close guard to proceed.
+        let dialog = super::build_discard_report_changes_dialog(&editor, close_allowed.clone());
+        dialog.window.present();
+        let discard = crate::ui::confirmation_dialog::response_button(&dialog.window, "Discard Changes");
+        assert_eq!(discard.label().as_deref(), Some("Discard Changes"));
+        assert_eq!(dialog.alert.response_appearance("accept"), adw::ResponseAppearance::Destructive);
+        discard.emit_clicked();
+        assert!(close_allowed.get());
+        assert!(!editor.is_visible());
+        assert!(!dialog.window.is_visible());
+    }
+
+    /// Errors in inactive queries must warn as well, and correcting them must restore the normal
+    /// action color. Create Report should not acquire this Edit Report-specific warning style.
+    #[gtk::test]
+    fn apply_changes_warning_tracks_sql_errors_in_all_queries() {
+        let button = gtk::Button::with_label("Apply Changes");
+        button.add_css_class("report-apply-changes");
+        button.add_css_class("suggested-action");
+        let mut draft = test_new_report_draft(vec![
+            test_report_query("Good", "SELECT 1"),
+            test_report_query("Broken", "SELECT * FROM"),
+        ]);
+        super::update_create_button_sensitivity(&button, &draft);
+        assert!(button.has_css_class("sql-validation-warning"));
+        assert!(!button.has_css_class("suggested-action"));
+
+        // The warning must clear as soon as every query validates again.
+        draft.queries[1].query_text = "SELECT 2".to_string();
+        draft.queries[1].query_parts.clear();
+        super::update_create_button_sensitivity(&button, &draft);
+        assert!(!button.has_css_class("sql-validation-warning"));
+        assert!(button.has_css_class("suggested-action"));
+
+        let create = gtk::Button::with_label("Create Report");
+        draft.queries[1].query_text = "SELECT * FROM".to_string();
+        super::update_create_button_sensitivity(&create, &draft);
+        assert!(!create.has_css_class("sql-validation-warning"));
+    }
+
     /// Verifies the validation-choice dialog closes the report editor, not its transient parent.
     #[gtk::test]
     fn validation_choice_continue_anyway_closes_the_report_editor_window() {
+        adw::init().unwrap();
         let app_window = gtk::Window::builder()
             .application(&relm4::main_application())
             .title("Application")
@@ -4134,18 +4499,21 @@ mod tests {
             &mode,
             close_allowed.clone(),
         );
-        dialog.present();
+        dialog.window.present();
         assert!(
-            dialog.window().is_visible(),
+            dialog.window.is_visible(),
             "The validation-choice dialog should be visible before the action button is clicked."
         );
 
-        let continue_button = dialog
-            .content()
-            .secondary_buttons()
-            .first()
-            .cloned()
-            .expect("The validation-choice dialog should create the Continue Anyway button.");
+        let continue_button = crate::ui::confirmation_dialog::response_button(&dialog.window, "Continue Anyway");
+        assert_eq!(continue_button.label().as_deref(), Some("Continue Anyway"));
+        let errors = dialog.alert.extra_child().unwrap().downcast::<gtk::Label>().unwrap();
+        assert!(errors.has_css_class("monospace"));
+        assert_eq!(errors.lines(), 5);
+        assert!(errors.is_selectable(), "Diagnostics must remain available for copying.");
+        assert!(errors.selection_bounds().is_none(), "Opening the warning must not select diagnostics.");
+        assert_eq!(gtk::prelude::GtkWindowExt::focus(&dialog.window).as_ref(),
+            Some(crate::ui::confirmation_dialog::response_button(&dialog.window, "Cancel").upcast_ref()), "Cancel should receive the initial keyboard focus.");
         continue_button.emit_clicked();
         glib::MainContext::default().iteration(false);
 
@@ -4167,9 +4535,10 @@ mod tests {
         );
     }
 
-    /// Verifies the Fix Errors action leaves the editor open and reveals the validation span.
+    /// Verifies the Cancel action leaves the editor open and reveals the validation span.
     #[gtk::test]
-    fn validation_choice_fix_errors_keeps_the_editor_open_and_moves_the_cursor() {
+    fn validation_choice_cancel_keeps_the_editor_open_and_moves_the_cursor() {
+        adw::init().unwrap();
         let app_window = gtk::Window::builder()
             .application(&relm4::main_application())
             .title("Application")
@@ -4202,31 +4571,28 @@ mod tests {
             &mode,
             close_allowed.clone(),
         );
-        dialog.present();
+        dialog.window.present();
 
-        let fix_button = dialog
-            .content()
-            .primary_button()
-            .expect("The validation-choice dialog should create the Fix Errors button.");
-        fix_button.emit_clicked();
+        // Closing uses the same cancellation path as Cancel and Escape.
+        dialog.window.close();
         glib::MainContext::default().iteration(false);
 
         assert!(
             editor_window.is_visible(),
-            "The Fix Errors callback should leave the report editor window open."
+            "The Cancel callback should leave the report editor window open."
         );
         assert!(
             app_window.is_visible(),
-            "The Fix Errors callback should not close the application window."
+            "The Cancel callback should not close the application window."
         );
         assert_eq!(
             buffer.cursor_position(),
             7,
-            "The Fix Errors callback should move the SQL cursor to the validation span."
+            "The Cancel callback should move the SQL cursor to the validation span."
         );
         assert!(
             !close_allowed.get(),
-            "The Fix Errors callback should not enable the report editor close guard."
+            "The Cancel callback should not enable the report editor close guard."
         );
     }
 
@@ -4736,10 +5102,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert_eq!(
             diff.removed_query_names,
             vec!["Query 2"],
@@ -4759,10 +5122,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert!(
             diff.removed_query_names.is_empty(),
             "No queries were removed."
@@ -4782,10 +5142,7 @@ mod tests {
 
         let diff = compute_report_editor_query_diff(&original, &current);
 
-        assert!(
-            diff.added_query_names.is_empty(),
-            "No queries were added."
-        );
+        assert!(diff.added_query_names.is_empty(), "No queries were added.");
         assert!(
             diff.removed_query_names.is_empty(),
             "No queries were removed."

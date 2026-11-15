@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::QueryResult;
 
@@ -115,6 +115,175 @@ pub(crate) fn selection_to_clipboard_text(
     }
 
     Some(output)
+}
+
+/// Builds clipboard text a few rows at a time, so a big copy can show its progress and be
+/// cancelled. The text matches `selection_to_clipboard_text`.
+pub(crate) struct ClipboardCopyJob {
+    header_line: String,
+    cells: HashSet<(usize, usize)>,
+    /// Selections that cover whole rows or columns.
+    wide: Vec<ReportSelection>,
+    /// The rows to visit, in order.
+    rows: Vec<usize>,
+    next: usize,
+    column_count: usize,
+    body: String,
+    wrote_row: bool,
+    /// Keep the table's shape: a column that was skipped over leaves an empty field, so a tab,
+    /// between the selected ones. Counting starts at the leftmost selected column.
+    formatted: bool,
+    first_column: usize,
+}
+
+impl ClipboardCopyJob {
+    /// Returns a job for the selection, or `None` when nothing could be copied.
+    pub(crate) fn new(query_result: &QueryResult, selection: &[ReportSelection]) -> Option<Self> {
+        Self::build(query_result, selection, false)
+    }
+
+    /// Like `new`, but columns skipped over leave empty fields so the cells keep their columns.
+    pub(crate) fn new_with_formatting(query_result: &QueryResult, selection: &[ReportSelection]) -> Option<Self> {
+        Self::build(query_result, selection, true)
+    }
+
+    fn build(query_result: &QueryResult, selection: &[ReportSelection], formatted: bool) -> Option<Self> {
+        let column_count = query_result.columns.len();
+        let row_count = query_result.rows.len();
+        let everything = selection.iter().any(|item| matches!(item, ReportSelection::AllWithHeaders));
+        let mut header_columns: BTreeSet<usize> = BTreeSet::new();
+        if everything {
+            if column_count == 0 {
+                return None;
+            }
+            header_columns.extend(0..column_count);
+        } else {
+            header_columns.extend(selected_header_columns(query_result, selection));
+        }
+        let header_name = |column: usize| query_result.columns.get(column).map_or("", |info| info.name.as_str());
+        let mut cells = HashSet::new();
+        let mut wide = Vec::new();
+        for item in selection {
+            match item {
+                ReportSelection::All | ReportSelection::AllWithHeaders => wide.push(ReportSelection::All),
+                ReportSelection::Row { row } if *row < row_count => wide.push(item.clone()),
+                ReportSelection::Column { column } if *column < column_count => wide.push(item.clone()),
+                ReportSelection::DataCell { row, column } if *row < row_count && *column < column_count => {
+                    cells.insert((*row, *column));
+                }
+                _ => {}
+            }
+        }
+        let rows: Vec<usize> = if wide.is_empty() {
+            cells.iter().map(|(row, _)| *row).collect::<BTreeSet<_>>().into_iter().collect()
+        } else {
+            (0..row_count).collect()
+        };
+        // The leftmost column anything is selected in; whole rows and the whole table start at 0.
+        let first_column = {
+            let mut first = header_columns.iter().next().copied();
+            let mut note = |column: usize| first = Some(first.map_or(column, |known| known.min(column)));
+            for (_, column) in &cells {
+                note(*column);
+            }
+            for item in &wide {
+                match item {
+                    ReportSelection::Column { column } => note(*column),
+                    _ => note(0),
+                }
+            }
+            first.unwrap_or(0)
+        };
+        let header_line = match (formatted, header_columns.iter().next_back()) {
+            (_, None) => String::new(),
+            (true, Some(last)) => (first_column..=*last)
+                .map(|column| if header_columns.contains(&column) { header_name(column) } else { "" })
+                .collect::<Vec<_>>()
+                .join("\t"),
+            (false, Some(_)) => header_columns.iter().map(|column| header_name(*column)).collect::<Vec<_>>().join("\t"),
+        };
+        Some(Self { header_line, cells, wide, rows, next: 0, column_count, body: String::new(), wrote_row: false, formatted, first_column })
+    }
+
+    fn is_selected(&self, row: usize, column: usize) -> bool {
+        self.cells.contains(&(row, column))
+            || self.wide.iter().any(|item| match item {
+                ReportSelection::All => true,
+                ReportSelection::Row { row: selected } => *selected == row,
+                ReportSelection::Column { column: selected } => *selected == column,
+                _ => false,
+            })
+    }
+
+    /// Returns how many rows there are to visit.
+    pub(crate) fn total_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Returns how many rows have been visited.
+    pub(crate) fn done_rows(&self) -> usize {
+        self.next
+    }
+
+    /// Visits up to `max_rows` more rows; returns true once every row has been visited.
+    pub(crate) fn step(&mut self, query_result: &QueryResult, max_rows: usize) -> bool {
+        let end = self.next.saturating_add(max_rows).min(self.rows.len());
+        for index in self.next..end {
+            let row = self.rows[index];
+            let mut first = true;
+            // A formatted copy runs from the leftmost selected column to the last one in this row.
+            let (from, to) = if self.formatted {
+                let last = (self.first_column..self.column_count).rev().find(|column| self.is_selected(row, *column));
+                match last {
+                    Some(last) => (self.first_column, last + 1),
+                    None => continue,
+                }
+            } else {
+                (0, self.column_count)
+            };
+            for column in from..to {
+                let selected = self.is_selected(row, column);
+                if !selected && !self.formatted {
+                    continue;
+                }
+                if first {
+                    if self.wrote_row {
+                        self.body.push('\n');
+                    }
+                    self.wrote_row = true;
+                    first = false;
+                } else {
+                    self.body.push('\t');
+                }
+                if !selected {
+                    continue;
+                }
+                if let Some(value) = query_result.rows.get(row).and_then(|result_row| result_row.values.get(column)) {
+                    self.body.push_str(value.text_or_null());
+                }
+            }
+        }
+        self.next = end;
+        end >= self.rows.len()
+    }
+
+    /// Returns the finished text, or `None` when nothing was selected.
+    pub(crate) fn finish(mut self) -> Option<String> {
+        self.take_text()
+    }
+
+    /// Returns the finished text, leaving the job empty.
+    pub(crate) fn take_text(&mut self) -> Option<String> {
+        if self.header_line.is_empty() && self.body.is_empty() && !self.wrote_row {
+            return None;
+        }
+        let mut output = std::mem::take(&mut self.header_line);
+        if !output.is_empty() && !self.body.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&std::mem::take(&mut self.body));
+        Some(output)
+    }
 }
 
 /// Returns whether one data cell is selected by any selected row, column, or cell.
@@ -345,19 +514,21 @@ fn selected_cells(
 
 /// Expands selected header cells into ordered header labels for clipboard text.
 fn selected_header_cells(query_result: &QueryResult, selection: &[ReportSelection]) -> Vec<String> {
-    let mut columns = BTreeSet::new();
-    for selected in selection {
-        if let ReportSelection::HeaderCell { row: 0, column } = selected
-            && *column < query_result.columns.len()
-        {
-            columns.insert(*column);
-        }
-    }
-
-    columns
+    selected_header_columns(query_result, selection)
         .into_iter()
         .filter_map(|column| query_result.columns.get(column))
         .map(|column| column.name.clone())
+        .collect()
+}
+
+/// Returns the columns whose header cells are selected.
+fn selected_header_columns(query_result: &QueryResult, selection: &[ReportSelection]) -> BTreeSet<usize> {
+    selection
+        .iter()
+        .filter_map(|selected| match selected {
+            ReportSelection::HeaderCell { row: 0, column } if *column < query_result.columns.len() => Some(*column),
+            _ => None,
+        })
         .collect()
 }
 
@@ -407,12 +578,15 @@ mod tests {
             columns: vec![
                 ResultColumn {
                     name: String::from("id"),
+                    source: None,
                 },
                 ResultColumn {
                     name: String::from("name"),
+                    source: None,
                 },
                 ResultColumn {
                     name: String::from("host"),
+                    source: None,
                 },
             ],
             rows: vec![
@@ -433,6 +607,62 @@ mod tests {
             ],
             row_count: 2,
         }
+    }
+
+    #[test]
+    fn the_copy_job_produces_the_same_text_as_the_direct_copy() {
+        use super::ClipboardCopyJob;
+        let result = query_result();
+        let selections: Vec<Vec<ReportSelection>> = vec![
+            vec![ReportSelection::All],
+            vec![ReportSelection::AllWithHeaders],
+            vec![ReportSelection::Column { column: 1 }],
+            vec![ReportSelection::Row { row: 0 }, ReportSelection::DataCell { row: 1, column: 0 }],
+            vec![ReportSelection::HeaderCell { row: 0, column: 0 }, ReportSelection::DataCell { row: 1, column: 1 }],
+            vec![ReportSelection::DataCell { row: 1, column: 1 }, ReportSelection::DataCell { row: 0, column: 0 }],
+            vec![],
+        ];
+        for selection in selections {
+            let via_job = ClipboardCopyJob::new(&result, &selection).and_then(|mut job| {
+                // One row at a time, as the copy does between screen updates.
+                while !job.step(&result, 1) {}
+                job.finish()
+            });
+            assert_eq!(via_job, selection_to_clipboard_text(&result, &selection), "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn a_formatted_copy_keeps_skipped_columns_as_empty_fields() {
+        use super::ClipboardCopyJob;
+        let cell = |row: usize, column: usize| ReportSelection::DataCell { row, column };
+        let text = |result: &QueryResult, selection: &[ReportSelection]| {
+            ClipboardCopyJob::new_with_formatting(result, selection).and_then(|mut job| {
+                while !job.step(result, 1) {}
+                job.finish()
+            })
+        };
+        let grid = |rows: &[[&str; 3]]| QueryResult {
+            columns: ["c1", "c2", "c3"].map(|name| ResultColumn { name: name.to_string(), source: None }).to_vec(),
+            rows: rows
+                .iter()
+                .map(|row| ResultRow { values: row.iter().map(|value| ResultCell::value(value.to_string())).collect() })
+                .collect(),
+            row_count: rows.len(),
+        };
+        let result = grid(&[["A1", "A2", "A3"], ["B1", "B2", "B3"], ["C1", "C2", "C3"], ["D1", "D2", "D3"]]);
+
+        // A1, A3, C2, D2 and D3: rows without a selected cell are left out.
+        let selection = [cell(0, 0), cell(0, 2), cell(2, 1), cell(3, 1), cell(3, 2)];
+        assert_eq!(text(&result, &selection).as_deref(), Some("A1\t\tA3\n\tC2\n\tD2\tD3"));
+
+        // Counting starts at the leftmost selected column, not at the first column of the table.
+        let selection = [cell(0, 1), cell(1, 2)];
+        assert_eq!(text(&result, &selection).as_deref(), Some("A2\n\tB3"));
+
+        // Header cells follow the same rules.
+        let selection = [ReportSelection::HeaderCell { row: 0, column: 2 }, cell(1, 1)];
+        assert_eq!(text(&result, &selection).as_deref(), Some("\tc3\nB2"));
     }
 
     #[test]
