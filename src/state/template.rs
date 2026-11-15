@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::report_layout::{
-    ImageLinkPathKindV1, ImageSourceV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
+    ImageLinkPathKindV1, ImageLinkPathV1, ImageSourceV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
     ReportAttachmentKindV1, ReportAttachmentsV1, TextRunV1,
 };
 
@@ -126,9 +126,14 @@ impl TemplateChange {
 }
 
 /// The file name of a link or file path, or the whole text when it has no file name.
+fn display_linked_file_name(path: &ImageLinkPathV1) -> String {
+    let path = path.display_string();
+    path.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&path).to_owned()
+}
+
+/// Returns the final filename from an attachment's original filename string.
 fn display_file_name(path: &str) -> String {
-    let normalised = path.replace('\\', "/");
-    normalised.rsplit('/').find(|part| !part.is_empty()).unwrap_or(path).to_owned()
+    path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(path).to_owned()
 }
 
 /// What turning a page set into a template did, for the export dialog to tell the user.
@@ -201,10 +206,11 @@ fn lexically_normalised(path: &Path) -> PathBuf {
 
 /// The absolute path of a link written relative to the folder of the report, or None when it
 /// cannot be worked out (the report has not been saved, or the result would not be absolute).
-fn absolute_link_path(report_file_path: Option<&Path>, relative: &str) -> Option<String> {
+fn absolute_link_path(report_file_path: Option<&Path>, relative: &ImageLinkPathV1) -> Option<ImageLinkPathV1> {
     let folder = report_file_path?.parent()?;
+    let relative = relative.to_path_buf().ok()?;
     let absolute = lexically_normalised(&folder.join(relative));
-    absolute.is_absolute().then(|| absolute.to_string_lossy().into_owned())
+    absolute.is_absolute().then(|| ImageLinkPathV1::from_path(&absolute, ImageLinkPathKindV1::Absolute).ok()).flatten()
 }
 
 /// An image source with no image chosen, which draws as an empty frame.
@@ -279,14 +285,14 @@ pub(crate) fn build_template(
                 // The deprecated asset id points into the report's own list of assets.
                 frame.asset_id = None;
                 match frame.source.clone() {
-                    ImageSourceV1::Linked { path, path_kind } => {
+                    ImageSourceV1::Linked { path } => {
                         if path.is_empty() {
                             // No image was chosen; nothing to keep or remove.
                         } else if !options.keep_linked_images {
-                            summary.changes.push(TemplateChange::new(display_file_name(&path), "Removed"));
+                            summary.changes.push(TemplateChange::new(display_linked_file_name(&path), "Removed"));
                             frame.source = unset_image_source();
                             summary.images_removed += 1;
-                        } else if matches!(path_kind, ImageLinkPathKindV1::Relative) {
+                        } else if matches!(path, ImageLinkPathV1::Relative { .. }) {
                             match options
                                 .convert_relative_paths
                                 .then(|| absolute_link_path(options.report_file_path.as_deref(), &path))
@@ -294,13 +300,10 @@ pub(crate) fn build_template(
                             {
                                 Some(absolute) => {
                                     summary.changes.push(TemplateChange::new(
-                                        display_file_name(&path),
-                                        format!("Changed to absolute path {absolute}"),
+                                        display_linked_file_name(&path),
+                                        format!("Changed to absolute path {}", absolute.display_string()),
                                     ));
-                                    frame.source = ImageSourceV1::Linked {
-                                        path: absolute,
-                                        path_kind: ImageLinkPathKindV1::Absolute,
-                                    };
+                                    frame.source = ImageSourceV1::Linked { path: absolute };
                                     summary.linked_images_converted += 1;
                                 }
                                 None => {
@@ -309,7 +312,7 @@ pub(crate) fn build_template(
                                     } else {
                                         "Removed"
                                     };
-                                    summary.changes.push(TemplateChange::new(display_file_name(&path), reason));
+                                    summary.changes.push(TemplateChange::new(display_linked_file_name(&path), reason));
                                     frame.source = unset_image_source();
                                     summary.images_removed += 1;
                                 }
@@ -643,14 +646,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_list_of_changes_names_each_object_and_skips_what_every_template_changes() {
         let mut layout = layout_with_image(ImageSourceV1::Linked {
-            path: String::from("../images/logo.png"),
-            path_kind: ImageLinkPathKindV1::Relative,
+            path: ImageLinkPathV1::Relative { components: vec!["..".into(), "images".into(), "logo.png".into()] },
         });
         layout.objects.push(object("kept", "set-a", image(ImageSourceV1::Linked {
-            path: String::from("/shared/brand.png"),
-            path_kind: ImageLinkPathKindV1::Absolute,
+            path: ImageLinkPathV1::Absolute {
+                root: super::super::report_layout::ImagePathRootV1::Posix,
+                components: vec!["shared".into(), "brand.png".into()],
+            },
         })));
         let mut attachments = ReportAttachmentsV1::default();
         attachments.attachments.insert(String::from("spare"), attachment("spare"));
@@ -696,10 +701,14 @@ mod tests {
     }
 
     fn linked(path: &str, path_kind: ImageLinkPathKindV1) -> ImageSourceV1 {
-        ImageSourceV1::Linked { path: path.to_string(), path_kind }
+        ImageSourceV1::Linked {
+            path: ImageLinkPathV1::from_path(Path::new(path), path_kind)
+                .expect("fixture path should match the requested root type"),
+        }
     }
 
     #[test]
+    #[cfg(unix)]
     fn linked_images_follow_the_options() {
         let attachments = ReportAttachmentsV1::default();
         let absolute = layout_with_image(linked("/shared/logo.png", ImageLinkPathKindV1::Absolute));
@@ -715,6 +724,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn relative_links_are_made_absolute_or_removed() {
         let attachments = ReportAttachmentsV1::default();
         let relative = layout_with_image(linked("../images/./logo.png", ImageLinkPathKindV1::Relative));

@@ -285,18 +285,128 @@ pub(crate) enum ReportAttachmentKindV1 {
     Font,
 }
 
-/// Specifies how an image path should be interpreted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Describes the root of an absolute image path independently of host separators.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ImagePathRootV1 {
+    /// POSIX filesystem root (`/`).
+    Posix,
+    /// Windows drive root, such as `C:\`.
+    Drive { letter: char },
+    /// Windows network share root, such as `\\server\share`.
+    Unc { server: String, share: String },
+}
+
+/// Selects whether an image link is stored relative to its report or absolutely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageLinkPathKindV1 {
-    /// The path is an absolute filesystem path.
+    /// Store a filesystem-rooted path.
     Absolute,
-    /// The path is relative to the report file location.
+    /// Store path components relative to the report directory.
     Relative,
 }
 
-/// Defines where an image's source data comes from.
+/// Stores a linked image path as a root kind and filesystem components.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ImageLinkPathV1 {
+    /// Components resolved from the report's directory. `..` is a parent component.
+    Relative { components: Vec<String> },
+    /// Components rooted at a platform-specific absolute filesystem root.
+    Absolute {
+        root: ImagePathRootV1,
+        components: Vec<String>,
+    },
+}
+
+impl ImageLinkPathV1 {
+    /// Returns whether this path has no components and therefore means no file.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Relative { components } if components.is_empty())
+    }
+
+    /// Resolves the serialized root and components using this host's path rules.
+    pub(crate) fn to_path_buf(&self) -> Result<std::path::PathBuf, String> {
+        use std::path::PathBuf;
+        let (mut path, components) = match self {
+            Self::Relative { components } => (PathBuf::new(), components),
+            Self::Absolute { root, components } => {
+                match root {
+                    ImagePathRootV1::Drive { letter } if !letter.is_ascii_alphabetic() => {
+                        return Err(String::from("Windows drive root must use an ASCII letter"));
+                    }
+                    ImagePathRootV1::Unc { server, share }
+                        if server.is_empty()
+                            || share.is_empty()
+                            || server.chars().any(|character| matches!(character, '\\' | '/' | ':'))
+                            || share.chars().any(|character| matches!(character, '\\' | '/' | ':')) =>
+                    {
+                        return Err(String::from("Invalid Windows network share root"));
+                    }
+                    _ => {}
+                }
+                #[cfg(unix)]
+                let path = match root {
+                    ImagePathRootV1::Posix => PathBuf::from("/"),
+                    _ => return Err(String::from("Image path belongs to a different filesystem root type")),
+                };
+                #[cfg(windows)]
+                let path = match root {
+                    ImagePathRootV1::Drive { letter } => PathBuf::from(format!("{letter}:\\")),
+                    ImagePathRootV1::Unc { server, share } => PathBuf::from(format!(r"\\{server}\{share}")),
+                    ImagePathRootV1::Posix => return Err(String::from("POSIX image path cannot be opened on Windows")),
+                };
+                #[cfg(not(any(unix, windows)))]
+                let path = return Err(String::from("Unsupported host filesystem root"));
+                (path, components)
+            }
+        };
+        for component in components {
+            if component.is_empty() || component == "." || component.contains('/')
+                || (cfg!(windows) && (component.contains('\\') || component.contains(':')))
+            {
+                return Err(format!("Invalid image path component: {component:?}"));
+            }
+            path.push(component);
+        }
+        Ok(path)
+    }
+
+    /// Returns a readable path string using `/` between serialized components.
+    pub(crate) fn display_string(&self) -> String {
+        let (root, components) = match self {
+            Self::Relative { components } => (String::new(), components),
+            Self::Absolute { root, components } => {
+                let root = match root {
+                    ImagePathRootV1::Posix => String::from("/"),
+                    ImagePathRootV1::Drive { letter } => format!("{letter}:/"),
+                    ImagePathRootV1::Unc { server, share } => format!("//{server}/{share}/"),
+                };
+                (root, components)
+            }
+        };
+        format!("{root}{}", components.join("/"))
+    }
+
+    /// Creates a portable path object from a path selected on this host.
+    pub(crate) fn from_path(path: &std::path::Path, kind: ImageLinkPathKindV1) -> Result<Self, String> {
+        match kind {
+            ImageLinkPathKindV1::Relative => legacy_relative_path(&path.to_string_lossy()),
+            ImageLinkPathKindV1::Absolute => legacy_absolute_path(&path.to_string_lossy()),
+        }
+    }
+
+    /// Returns the UI's absolute or relative selection for this path object.
+    pub(crate) fn kind(&self) -> ImageLinkPathKindV1 {
+        match self {
+            Self::Relative { .. } => ImageLinkPathKindV1::Relative,
+            Self::Absolute { .. } => ImageLinkPathKindV1::Absolute,
+        }
+    }
+}
+
+/// Defines where an image's source data comes from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "source_type", rename_all = "snake_case")]
 pub(crate) enum ImageSourceV1 {
     // See `is_unset` for the "no image chosen yet" state.
@@ -307,11 +417,112 @@ pub(crate) enum ImageSourceV1 {
     },
     /// Image is referenced from an external path.
     Linked {
-        /// Path to the image file.
-        path: String,
-        /// How to interpret the path.
-        path_kind: ImageLinkPathKindV1,
+        /// Tagged path object containing a root kind and component array.
+        path: ImageLinkPathV1,
     },
+}
+
+impl<'de> Deserialize<'de> for ImageSourceV1 {
+    /// Reads the component-array path format and upgrades historical string paths.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "source_type", rename_all = "snake_case")]
+        enum Wire {
+            Embedded { attachment_hash: String },
+            Linked {
+                path: serde_json::Value,
+                #[serde(default)]
+                path_kind: Option<LegacyImagePathKind>,
+            },
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyImagePathKind {
+            Absolute,
+            Relative,
+        }
+        let source = match Wire::deserialize(deserializer)? {
+            Wire::Embedded { attachment_hash } => Self::Embedded { attachment_hash },
+            Wire::Linked { path, path_kind } => {
+                let path = if path.is_string() {
+                    let text = path.as_str().unwrap_or_default();
+                    match path_kind {
+                        Some(LegacyImagePathKind::Relative) => legacy_relative_path(text),
+                        Some(LegacyImagePathKind::Absolute) => legacy_absolute_path(text),
+                        None => return Err(serde::de::Error::custom("legacy image path is missing path_kind")),
+                    }
+                    .map_err(serde::de::Error::custom)?
+                } else {
+                    serde_json::from_value(path).map_err(serde::de::Error::custom)?
+                };
+                Self::Linked { path }
+            }
+        };
+        Ok(source)
+    }
+}
+
+/// Converts an old relative path string into components without changing Unix backslashes.
+fn legacy_relative_path(path: &str) -> Result<ImageLinkPathV1, String> {
+    let has_windows_drive_root = path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && path.as_bytes().get(2).is_some_and(|byte| *byte == b'\\' || *byte == b'/');
+    if path.starts_with('/') || path.starts_with("\\\\") || has_windows_drive_root {
+        // Old files could mark a path relative even after the UI fell back to
+        // the selected absolute path. Preserve the path's actual root on load.
+        return legacy_absolute_path(path);
+    }
+    let components = std::path::Path::new(path)
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::CurDir => None,
+            _ => Some(component.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect();
+    Ok(ImageLinkPathV1::Relative { components })
+}
+
+/// Converts an old absolute path string into a platform-aware root and components.
+fn legacy_absolute_path(path: &str) -> Result<ImageLinkPathV1, String> {
+    let (root, remainder, windows_separators) = if path.starts_with("\\\\") || path.starts_with("//") {
+        let mut parts = path[2..].split(['\\', '/']).filter(|part| !part.is_empty());
+        let server = parts.next().ok_or("UNC path is missing a server")?;
+        let share = parts.next().ok_or("UNC path is missing a share")?;
+        (
+            ImagePathRootV1::Unc { server: server.into(), share: share.into() },
+            parts.collect::<Vec<_>>().join("/"),
+            true,
+        )
+    } else if path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && path.as_bytes().get(2).is_some_and(|byte| *byte == b'\\' || *byte == b'/')
+    {
+        let letter = path.chars().next().ok_or("Drive path is missing a letter")?;
+        (
+            ImagePathRootV1::Drive { letter },
+            path[3..].to_owned(),
+            true,
+        )
+    } else if path.starts_with('/') {
+        (ImagePathRootV1::Posix, path[1..].to_owned(), false)
+    } else {
+        return Err(String::from("Legacy absolute image path has an unsupported root"));
+    };
+    let components = if windows_separators {
+        remainder.split(['\\', '/'])
+            .filter(|component| !component.is_empty() && *component != ".")
+            .map(str::to_owned)
+            .collect()
+    } else {
+        remainder.split('/')
+            .filter(|component| !component.is_empty() && *component != ".")
+            .map(str::to_owned)
+            .collect()
+    };
+    Ok(ImageLinkPathV1::Absolute { root, components })
 }
 
 impl ImageSourceV1 {
@@ -2393,7 +2604,7 @@ mod tests {
 
     use super::{
         ColumnSizingModeV1, CurrentDateObjectV1, FrameOriginV1, HorizontalOverflowModeV1,
-        ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
+        ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1,
         InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
         PageGridPrintOrderV1, PageNumberScopeV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
         PageSetupV1, PaperSizeV1, QueryColumnSourceV1, QueryTableColumnV1, QueryTableObjectV1,
@@ -3320,8 +3531,10 @@ page_set_name: None,
             attachment_hash: "def456".to_string(),
         };
         let linked = super::ImageSourceV1::Linked {
-            path: "/path/to/image.png".to_string(),
-            path_kind: super::ImageLinkPathKindV1::Absolute,
+            path: super::ImageLinkPathV1::Absolute {
+                root: super::ImagePathRootV1::Posix,
+                components: vec!["path".into(), "to".into(), "image.png".into()],
+            },
         };
 
         let embedded_value = serde_json::to_value(embedded).expect("Embedded should serialize");
@@ -3342,14 +3555,40 @@ page_set_name: None,
             linked_value.get("source_type").and_then(|v| v.as_str()),
             Some("linked")
         );
-        assert_eq!(
-            linked_value.get("path").and_then(|v| v.as_str()),
-            Some("/path/to/image.png")
-        );
-        assert_eq!(
-            linked_value.get("path_kind").and_then(|v| v.as_str()),
-            Some("absolute")
-        );
+        assert_eq!(linked_value["path"]["kind"], "absolute");
+        assert_eq!(linked_value["path"]["root"]["type"], "posix");
+        assert_eq!(linked_value["path"]["components"], serde_json::json!(["path", "to", "image.png"]));
+        assert!(linked_value.get("path_kind").is_none());
+
+        let legacy: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "../images/logo.png",
+            "path_kind": "relative"
+        })).expect("Legacy string paths remain readable");
+        assert_eq!(legacy, super::ImageSourceV1::Linked {
+            path: super::ImageLinkPathV1::Relative {
+                components: vec!["..".into(), "images".into(), "logo.png".into()]
+            }
+        });
+
+        let legacy_windows: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "C:\\Reports\\images\\logo.png",
+            "path_kind": "absolute"
+        })).expect("Legacy Windows absolute paths remain readable on other hosts");
+        assert_eq!(legacy_windows, super::ImageSourceV1::Linked {
+            path: super::ImageLinkPathV1::Absolute {
+                root: super::ImagePathRootV1::Drive { letter: 'C' },
+                components: vec!["Reports".into(), "images".into(), "logo.png".into()]
+            }
+        });
+
+        let legacy_mislabeled: super::ImageSourceV1 = serde_json::from_value(serde_json::json!({
+            "source_type": "linked",
+            "path": "C:/Reports/images/logo.png",
+            "path_kind": "relative"
+        })).expect("A legacy absolute path remains absolute even if its kind was stale");
+        assert_eq!(legacy_mislabeled, legacy_windows);
     }
 
     /// Confirms image frame serializes source variants and preserves styling fields.
@@ -3369,8 +3608,10 @@ page_set_name: None,
         let frame_linked = super::ImageFrameObjectV1 {
             asset_id: None,
             source: super::ImageSourceV1::Linked {
-                path: "/external.png".to_string(),
-                path_kind: ImageLinkPathKindV1::Relative,
+                path: super::ImageLinkPathV1::Absolute {
+                    root: super::ImagePathRootV1::Posix,
+                    components: vec!["external.png".into()],
+                },
             },
             background_color: None,
             opacity_percent: 100,

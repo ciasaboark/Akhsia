@@ -17,6 +17,10 @@ formats = ["appimage"]
 beforePackagingCommand = "cargo run --bin generate_about_credits -- --build-release"
 outDir = "dist"
 binariesDir = "target/release"
+resources = [
+    { src = "target/fonts", target = "fonts" },
+    { src = "target/locale", target = "locale" },
+]
 icons = [
     "packaging/icons/32x32.png",
     "packaging/icons/128x128.png",

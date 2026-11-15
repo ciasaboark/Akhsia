@@ -250,10 +250,10 @@ pub(crate) fn show_save_as_template_dialog(
     let (mut has_linked_images, mut has_relative_images) = (false, false);
     for object in &source.layout.objects {
         if let crate::state::PageObjectKindV1::ImageFrame(frame) = &object.kind {
-            if let crate::state::ImageSourceV1::Linked { path, path_kind } = &frame.source {
+            if let crate::state::ImageSourceV1::Linked { path } = &frame.source {
                 if !path.is_empty() {
                     has_linked_images = true;
-                    has_relative_images |= matches!(path_kind, crate::state::ImageLinkPathKindV1::Relative);
+                    has_relative_images |= matches!(path, crate::state::ImageLinkPathV1::Relative { .. });
                 }
             }
         }

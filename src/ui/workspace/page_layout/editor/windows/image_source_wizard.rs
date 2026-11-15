@@ -12,7 +12,7 @@ use crate::image_support::{
     get_default_resize_preset, get_image_display_path, get_preset_dimensions,
 };
 use crate::state::{
-    ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentKindV1, ReportAttachmentV1,
+    ImageLinkPathKindV1, ImageLinkPathV1, ImageSourceV1, ReportAttachmentKindV1, ReportAttachmentV1,
     ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
@@ -75,7 +75,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
         ImageSourceV1::Embedded { .. } => ImageSourceWizardChoice::Embed,
     }));
     let selected_path_kind = Rc::new(Cell::new(match current_source {
-        ImageSourceV1::Linked { path_kind, .. } => path_kind,
+        ImageSourceV1::Linked { path, .. } => path.kind(),
         _ => ImageLinkPathKindV1::Absolute,
     }));
     let selected_link_source_path =
@@ -88,7 +88,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
     let parent_dir_available = report_file_path
         .as_ref()
         .and_then(|path| path.parent())
-        .is_some();
+        .is_some_and(|directory| paths_share_root(directory, &selected_path));
     if !parent_dir_available && matches!(selected_path_kind.get(), ImageLinkPathKindV1::Relative) {
         selected_path_kind.set(ImageLinkPathKindV1::Absolute);
     }
@@ -118,15 +118,20 @@ pub(crate) fn prompt_image_source_choice_dialog(
         let apply_selection = apply_selection.clone();
         Rc::new(move || {
             let path_kind = selected_path_kind.get();
-            let path_string =
-                linked_image_selection_path(&selected_path, report_file_path.as_deref(), path_kind);
-            let label =
-                get_image_display_path(&path_string, path_kind, report_file_path.as_deref());
+            let path = match linked_image_selection_path(
+                &selected_path,
+                report_file_path.as_deref(),
+                path_kind,
+            ) {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("Unable to store linked image path: {error}");
+                    return;
+                }
+            };
+            let label = get_image_display_path(&path, report_file_path.as_deref());
             apply_selection(
-                ImageSourceV1::Linked {
-                    path: path_string,
-                    path_kind,
-                },
+                ImageSourceV1::Linked { path },
                 label,
             );
         })
@@ -327,15 +332,16 @@ fn build_image_source_choice_page(
     let absolute_button = gtk::CheckButton::with_label("Absolute Path");
     let relative_button = gtk::CheckButton::with_label("Relative Path");
     relative_button.set_group(Some(&absolute_button));
-    let parent_dir_available = report_file_path.and_then(|path| path.parent()).is_some();
+    let parent_dir_available = report_file_path.and_then(|path| path.parent())
+        .is_some_and(|directory| paths_share_root(directory, Path::new(&*selected_link_source_path.borrow())));
     relative_button.set_sensitive(parent_dir_available);
     if !parent_dir_available {
         relative_button.set_tooltip_text(Some(
-            "Relative linked images are only available after the report has been saved.",
+            "Save the report on the same drive or network share to use a relative link. Otherwise use an absolute link or embed the image.",
         ));
     }
     let warning_label = gtk::Label::new(Some(
-        "Warning: Relative paths can only be used once this report has been saved",
+        "Relative links require a saved report on the same drive or network share. Use an absolute link or embed this image instead.",
     ));
     warning_label.add_css_class("warning");
     warning_label.set_wrap(true);
@@ -400,11 +406,15 @@ fn build_image_source_choice_page(
                     .set_label("The image will be linked as: (no file path selected)");
                 return;
             }
-            let display = get_image_display_path(
-                &preview_text,
-                selected_path_kind.get(),
+            let path = match linked_image_selection_path(
+                Path::new(&preview_text),
                 report_file_path_for_preview.as_deref(),
-            );
+                selected_path_kind.get(),
+            ) {
+                Ok(path) => path,
+                Err(_) => return,
+            };
+            let display = get_image_display_path(&path, report_file_path_for_preview.as_deref());
             link_path_preview_for_update
                 .set_label(&format!("The image will be linked as: {display}"));
         })
@@ -1183,27 +1193,38 @@ pub(crate) fn linked_image_selection_path(
     selected_path: &Path,
     report_file_path: Option<&Path>,
     path_kind: ImageLinkPathKindV1,
-) -> String {
-    match path_kind {
-        ImageLinkPathKindV1::Absolute => selected_path.to_string_lossy().to_string(),
-        ImageLinkPathKindV1::Relative => report_file_path
-            .and_then(|path| path.parent())
-            .map(|report_dir| relative_path_from(report_dir, selected_path))
-            .unwrap_or_else(|| selected_path.to_path_buf())
-            .to_string_lossy()
-            .to_string(),
-    }
+) -> Result<ImageLinkPathV1, String> {
+    let (selected, stored_kind) = match path_kind {
+        ImageLinkPathKindV1::Absolute => (selected_path.to_path_buf(), ImageLinkPathKindV1::Absolute),
+        ImageLinkPathKindV1::Relative => match report_file_path.and_then(Path::parent) {
+            Some(report_dir) => {
+                let relative = relative_path_from(report_dir, selected_path);
+                if relative.is_absolute() {
+                    (relative, ImageLinkPathKindV1::Absolute)
+                } else {
+                    (relative, ImageLinkPathKindV1::Relative)
+                }
+            }
+            None => (selected_path.to_path_buf(), ImageLinkPathKindV1::Absolute),
+        },
+    };
+    ImageLinkPathV1::from_path(&selected, stored_kind)
 }
 
 /// Returns a relative path from one directory to a target path.
 pub(crate) fn relative_path_from(report_dir: &Path, target_path: &Path) -> PathBuf {
+    if !paths_share_root(report_dir, target_path) {
+        return target_path.to_path_buf();
+    }
     let report_components = report_dir.components().collect::<Vec<_>>();
     let target_components = target_path.components().collect::<Vec<_>>();
     let mut common_prefix_len = 0usize;
 
     while common_prefix_len < report_components.len()
         && common_prefix_len < target_components.len()
-        && report_components[common_prefix_len] == target_components[common_prefix_len]
+        && (report_components[common_prefix_len] == target_components[common_prefix_len]
+            || (cfg!(windows) && report_components[common_prefix_len].as_os_str().to_string_lossy()
+                .eq_ignore_ascii_case(&target_components[common_prefix_len].as_os_str().to_string_lossy())))
     {
         common_prefix_len += 1;
     }
@@ -1220,6 +1241,49 @@ pub(crate) fn relative_path_from(report_dir: &Path, target_path: &Path) -> PathB
         PathBuf::from(".")
     } else {
         relative
+    }
+}
+
+/// Relative links cannot traverse drive or UNC share boundaries. Prefix
+/// comparison ignores case on Windows, where drive/share names are insensitive.
+fn paths_share_root(left: &Path, right: &Path) -> bool {
+    use std::path::Component;
+    if left.is_absolute() != right.is_absolute() {
+        return false;
+    }
+    match (left.components().next(), right.components().next()) {
+        (Some(Component::Prefix(left)), Some(Component::Prefix(right))) =>
+            left.as_os_str().to_string_lossy().eq_ignore_ascii_case(&right.as_os_str().to_string_lossy()),
+        (Some(Component::Prefix(_)), _) | (_, Some(Component::Prefix(_))) => false,
+        _ => true,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_path_tests {
+    use super::*;
+
+    /// A relative link must never silently become an absolute link when the
+    /// report is on another drive or UNC share. The UI uses this predicate to
+    /// disable that choice and explicitly offer absolute links or embedding.
+    #[test]
+    fn drive_and_share_boundaries_are_explicit() {
+        assert!(!paths_share_root(Path::new(r"C:\reports"), Path::new(r"D:\images\logo.png")));
+        assert!(!paths_share_root(Path::new(r"\\server\one\reports"), Path::new(r"\\server\two\images\logo.png")));
+        assert!(paths_share_root(Path::new(r"C:\Reports"), Path::new(r"c:\Reports\images\logo.png")));
+        assert_eq!(relative_path_from(Path::new(r"C:\Reports"), Path::new(r"c:\reports\images\logo.png")), PathBuf::from(r"images\logo.png"));
+        assert_eq!(
+            linked_image_selection_path(
+                Path::new(r"D:\images\logo.png"),
+                Some(Path::new(r"C:\reports\report.akh")),
+                ImageLinkPathKindV1::Relative,
+            )
+            .unwrap(),
+            ImageLinkPathV1::Absolute {
+                root: crate::state::ImagePathRootV1::Drive { letter: 'D' },
+                components: vec!["images".into(), "logo.png".into()],
+            }
+        );
     }
 }
 

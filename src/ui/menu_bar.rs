@@ -823,7 +823,7 @@ fn build_report_menu() -> gio::Menu {
     append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
     let section = gio::Menu::new();
     menu.append_section(None, &section);
-    append_menu_action_with_accel(&menu, "Edit _Report", "menu.edit-query", "<Primary>q");
+    append_menu_action_with_accel(&menu, "Edit _Report", "menu.edit-query", "<Primary><Shift>e");
     append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
     append_menu_action_with_accel(
         &menu,

@@ -527,7 +527,7 @@ mod tests {
     use super::super::widget_render_contract::PageRenderDrawSinkRecordingV1;
     use super::*;
     use crate::state::{
-        CurrentDateObjectV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathKindV1,
+        CurrentDateObjectV1, ImageFitModeV1, ImageFrameObjectV1, ImageLinkPathV1, ImagePathRootV1,
         ImageSourceV1, LengthV1, LineObjectV1, PageObjectKindV1, QueryResult, QueryTableColumnV1,
         QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ResultCell, ResultColumn, ResultRow,
         TextFrameObjectV1, TextRunV1, WatermarkObjectV1, WatermarkPresetV1,
@@ -1322,8 +1322,10 @@ page_set_name: None,
         let image_frame = ImageFrameObjectV1 {
             asset_id: None,
             source: ImageSourceV1::Linked {
-                path: "/tmp/fallback-image.png".to_string(),
-                path_kind: ImageLinkPathKindV1::Absolute,
+                path: ImageLinkPathV1::Absolute {
+                    root: ImagePathRootV1::Posix,
+                    components: vec!["tmp".into(), "fallback-image.png".into()],
+                },
             },
             background_color: Some("#ffffff".to_string()),
             opacity_percent: 100,

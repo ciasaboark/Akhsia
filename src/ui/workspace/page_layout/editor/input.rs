@@ -178,7 +178,7 @@ fn install_primary_selection(
         // Inside the already-selected table, a click selects a header cell or a column.
         let extend = gesture
             .current_event_state()
-            .intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK);
+            .intersects(crate::platform::primary_modifier() | gtk::gdk::ModifierType::SHIFT_MASK);
         if let Some(target) = table_cell_target(&state, &objects.borrow(), x, y) {
             // A double click on a header cell goes straight to the Header Text field, with its
             // text selected, so the header can be retyped at once.
@@ -643,7 +643,7 @@ fn install_primary_object_drag(
                 let (mut can_x, mut can_y) = (!locks.0, !locks.1);
                 let (offset_x, offset_y) = (offset_x / zoom, offset_y / zoom);
                 // Holding Ctrl keeps the drag straight, along whichever open axis it is closer to.
-                if gesture.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) && can_x && can_y {
+                if gesture.current_event_state().contains(crate::platform::primary_modifier()) && can_x && can_y {
                     if offset_x.abs() >= offset_y.abs() {
                         can_y = false;
                     } else {
@@ -662,7 +662,7 @@ fn install_primary_object_drag(
                     // The whole line moves. The axis locks tie the ends to each other, and moving
                     // both together keeps them tied, so they do not hold the middle back.
                     let (mut move_x, mut move_y) = (true, true);
-                    if gesture.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                    if gesture.current_event_state().contains(crate::platform::primary_modifier()) {
                         if offset_x.abs() >= offset_y.abs() {
                             move_y = false;
                         } else {
@@ -1102,7 +1102,7 @@ fn install_keyboard_navigation(
             );
             let root_for_focus = root.clone();
             keys.connect_key_pressed(move |_, key, _, modifiers| {
-                let plain_ctrl = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                let plain_ctrl = modifiers.contains(crate::platform::primary_modifier())
                     && !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
                 if !plain_ctrl || !matches!(key, gtk::gdk::Key::a | gtk::gdk::Key::A) || !area.is_mapped() {
                     return gtk::glib::Propagation::Proceed;
@@ -1130,7 +1130,7 @@ fn install_keyboard_navigation(
     let area_for_key = area.clone();
     let report_file_path_for_key = report_file_path.clone();
     key_controller.connect_key_pressed(move |_, key, _, modifiers| {
-        let control_pressed = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+        let control_pressed = modifiers.contains(crate::platform::primary_modifier());
         let shift_pressed = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
         if control_pressed && !shift_pressed && matches!(key, gtk::gdk::Key::a | gtk::gdk::Key::A) {
             if select_all_table_cells(&state, &objects.borrow(), &selection_state) {

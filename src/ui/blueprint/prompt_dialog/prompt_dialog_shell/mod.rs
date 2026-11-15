@@ -406,7 +406,7 @@ impl AkhPromptDialogShell {
         let run_button = self.run_report_button().clone();
         key_controller.connect_key_pressed(move |_, key, _, modifiers| {
             let is_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-            if is_enter && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            if is_enter && modifiers.contains(crate::platform::primary_modifier()) {
                 if run_button.is_sensitive() {
                     run_button.emit_clicked();
                     return glib::Propagation::Stop;

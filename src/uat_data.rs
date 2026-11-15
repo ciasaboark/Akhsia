@@ -15,7 +15,7 @@ use crate::image_support::{encode_webp, image_source_hash};
 use crate::report_storage::save_report;
 use crate::state::{
     ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource, ConnectionType,
-    ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1, LengthV1, PageDefinitionV1, PageLayoutV1,
+    ImageFrameObjectV1, ImageLinkPathKindV1, ImageLinkPathV1, ImageSourceV1, LengthV1, PageDefinitionV1, PageLayoutV1,
     PageObjectKindV1, PageObjectV1, PageSetupV1, QueryPart, QueryTableColumnV1, QueryTableFrameObjectV1,
     QueryTableObjectV1, RectV1, ReportAssetsV1, ReportAttachmentKindV1, ReportAttachmentV1, ReportAttachmentsV1,
     ReportDefinition, ReportLayout, ReportQuery, TextFrameObjectV1, TextRunV1, WatermarkObjectV1,
@@ -213,13 +213,13 @@ fn write_template_uat_data() {
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: query_id.clone(), table })),
         PageObjectV1::new(String::from("logo-abs"), String::from("set-a"), rect(420.0, 24.0, 150.0, 45.0),
             image(ImageSourceV1::Linked {
-                path: logo.to_string_lossy().into_owned(),
-                path_kind: ImageLinkPathKindV1::Absolute,
+                path: ImageLinkPathV1::from_path(&logo, ImageLinkPathKindV1::Absolute).expect("fixture image path"),
             })),
         PageObjectV1::new(String::from("logo-rel"), String::from("set-a"), rect(420.0, 72.0, 150.0, 45.0),
             image(ImageSourceV1::Linked {
-                path: String::from("../images/logo.png"),
-                path_kind: ImageLinkPathKindV1::Relative,
+                path: ImageLinkPathV1::Relative {
+                    components: vec!["..".into(), "images".into(), "logo.png".into()],
+                },
             })),
         PageObjectV1::new(String::from("banner"), String::from("set-a"), rect(36.0, 660.0, 180.0, 60.0),
             image(ImageSourceV1::Embedded { attachment_hash: banner_hash })),

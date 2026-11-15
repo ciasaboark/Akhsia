@@ -187,17 +187,27 @@ pub fn write_v1_akh_with_flags(
 mod write_tests {
     use super::*;
 
+    /// Isolates each report in the host's writable temporary directory so tests
+    /// work on Windows and do not collide with concurrent test processes.
+    fn temporary_report_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("akhsia-{name}-{}.akh", uuid::Uuid::new_v4()))
+    }
+
+    /// A successful save must populate the wrapper header. Do not skip these
+    /// assertions when writing fails: that previously concealed invalid /tmp
+    /// assumptions on Windows.
     #[test]
     fn save_report_writes_v1_wrapper_header() {
         let payload = b"test payload";
         let config = RecoveryConfigV1::default();
-        let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_header.akh");
+        let temp_path = temporary_report_path("header");
 
         let _ = std::fs::remove_file(&temp_path);
 
-        let result = write_v1_akh(&temp_path, &payload[..], config);
+        write_v1_akh(&temp_path, &payload[..], config)
+            .expect("Saving the header fixture should succeed.");
 
-        if result.is_ok() {
+        {
             // Read back the file and check header
             let bytes = std::fs::read(&temp_path).expect("Failed to read saved file");
             assert_eq!(&bytes[0..8], &crate::akh_wrapper::AKH_V1_HEADER_MAGIC);
@@ -217,38 +227,48 @@ mod write_tests {
 
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
-        let _ = result;
     }
 
+    /// Exercise replacement of an existing report, not just creation of a new
+    /// file. Readers must get the replacement payload with no staging file left.
     #[test]
     fn save_report_uses_atomic_replace_semantics() {
         let payload = b"test payload";
         let config = RecoveryConfigV1::default();
-        let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_atomic.akh");
+        let temp_path = temporary_report_path("atomic");
 
         let _ = std::fs::remove_file(&temp_path);
 
-        // The write function already uses atomic replacement internally
-        let result = write_v1_akh(&temp_path, &payload[..], config);
-
-        // Just verify it succeeds
-        assert!(result.is_ok(), "Atomic write should succeed");
+        write_v1_akh(&temp_path, b"original payload", config.clone())
+            .expect("The original report should be created before testing replacement.");
+        write_v1_akh(&temp_path, &payload[..], config)
+            .expect("Replacing an existing report should succeed on every supported OS.");
+        let bytes =
+            std::fs::read(&temp_path).expect("The replacement report should remain readable.");
+        assert!(bytes.windows(payload.len()).any(|window| window == payload));
+        assert!(
+            !temp_path.with_extension("akh.tmp").exists(),
+            "The staging file should be consumed by replacement."
+        );
 
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
     }
 
+    /// Require a real successful write before checking that serialization keeps
+    /// the payload intact; a filesystem failure must not make this test pass.
     #[test]
     fn save_report_preserves_expected_payload_bytes() {
         let payload = b"test payload data";
         let config = RecoveryConfigV1::default();
-        let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_payload.akh");
+        let temp_path = temporary_report_path("payload");
 
         let _ = std::fs::remove_file(&temp_path);
 
-        let result = write_v1_akh(&temp_path, &payload[..], config);
+        write_v1_akh(&temp_path, &payload[..], config)
+            .expect("Saving the payload fixture should succeed.");
 
-        if result.is_ok() {
+        {
             let bytes = std::fs::read(&temp_path).expect("Failed to read saved file");
             assert!(bytes.len() > 0, "File should have content.");
             assert!(
@@ -259,16 +279,17 @@ mod write_tests {
 
         // Clean up
         let _ = std::fs::remove_file(&temp_path);
-        let _ = result;
     }
 
+    /// Oversized payloads must be rejected independently of the host's temporary
+    /// directory layout, before a report is written.
     #[test]
     fn payload_larger_than_v1_cap_is_rejected() {
         // 100 MiB + 1 byte
         let payload = vec![0u8; (100 * 1024 * 1024) as usize + 1];
         let config = RecoveryConfigV1::default();
 
-        let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_large.akh");
+        let temp_path = temporary_report_path("large");
         let _ = std::fs::remove_file(&temp_path);
 
         let result = write_v1_akh(&temp_path, &payload, config);
@@ -279,17 +300,20 @@ mod write_tests {
         assert_eq!(result, Err(WrapperError::PayloadTooLarge));
     }
 
+    /// Integrity metadata must actually be written, so fail immediately if the
+    /// fixture cannot be saved rather than silently bypassing the assertions.
     #[test]
     fn save_report_populates_checksum_tables_and_footer_hashes() {
         let payload = b"checksum table verification payload";
         let config = RecoveryConfigV1::default();
-        let temp_path = std::path::PathBuf::from("/tmp/test_save_akh_checksum.akh");
+        let temp_path = temporary_report_path("checksum");
 
         let _ = std::fs::remove_file(&temp_path);
 
-        let result = write_v1_akh(&temp_path, payload, config);
+        write_v1_akh(&temp_path, payload, config)
+            .expect("Saving the integrity fixture should succeed.");
 
-        if result.is_ok() {
+        {
             let bytes = std::fs::read(&temp_path).expect("Failed to read saved file");
             assert_ne!(
                 &bytes[0xBC..0xDC],
@@ -316,6 +340,5 @@ mod write_tests {
         }
 
         let _ = std::fs::remove_file(&temp_path);
-        let _ = result;
     }
 }

@@ -35,6 +35,7 @@ showfile = { version = "0.1.1", default-features = false, features = ["gio"] }
 sqlparser = { version = "0.62", features = ["visitor"] }
 sourceview5 = "0.10"
 pangocairo = "0.21"
+pango = { version = "0.21", features = ["v1_56"] }
 cairo-rs = { version = "0.21", features = ["pdf"] }
 num-format = { version = "0.4.4", features = ["with-system-locale"] }
 webp = "0.3.1"

@@ -43,7 +43,7 @@ pub(crate) use report_definition::{
 };
 pub(crate) use report_layout::{
     CurrentDateObjectV1, FrameOriginV1, ImageAssetV1, ImageFitModeV1, ImageFrameObjectV1, ImageRenderMethodV1, ImageRenderV1, DitherAlgorithmV1, DitherParamsV1, GrayscaleParamsV1, HalftoneParamsV1, HalftoneShapeV1, NewsprintParamsV1, DEFAULT_IMAGE_RENDER_DPI,
-    ImageLinkPathKindV1, ImageSourceV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1,
+    ImageLinkPathKindV1, ImageLinkPathV1, ImagePathRootV1, ImageSourceV1, InsetsV1, LengthUnitV1, LengthV1, LineObjectV1,
     PageDefinitionV1, PageFrameV1, PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1,
     PageSetupV1, PageUnitSystemV1, PaperSizeV1, QueryColumnSourceV1,
     QueryPageSetReconciliationResultV1, QueryTableColumnV1, QueryTableFrameObjectV1, parse_query_id,

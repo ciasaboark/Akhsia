@@ -2207,6 +2207,7 @@ mod tests {
 
     /// Confirms linked image selection falls back to absolute paths until the report has been saved.
     #[test]
+    #[cfg(unix)]
     fn linked_image_selection_path_falls_back_to_absolute_when_report_is_unsaved() {
         /*
          * Unsaved reports do not have a stable base directory, so the wizard
@@ -2220,8 +2221,11 @@ mod tests {
                 selected_path,
                 None,
                 crate::state::ImageLinkPathKindV1::Relative
-            ),
-            "/home/user/images/photo.png",
+            ).expect("the unsaved selection is stored as an absolute path"),
+            crate::state::ImageLinkPathV1::Absolute {
+                root: crate::state::ImagePathRootV1::Posix,
+                components: vec!["home".into(), "user".into(), "images".into(), "photo.png".into()],
+            },
             "Without a saved report path, the helper should keep the absolute path."
         );
     }

@@ -10,7 +10,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
-for /f %%i in ('powershell -NoProfile -Command "Get-Date -AsUTC -Format yyyy-MM-ddTHH:mm:ssZ"') do set AKHSIA_BUILD_TIMESTAMP_UTC=%%i
+rem Use the .NET UTC clock so Windows PowerShell 5.1 is supported too.
+set "AKHSIA_BUILD_TIMESTAMP_UTC="
+for /f %%i in ('powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')"') do set AKHSIA_BUILD_TIMESTAMP_UTC=%%i
+if not defined AKHSIA_BUILD_TIMESTAMP_UTC (
+    echo Unable to generate the UTC build timestamp.
+    exit /b 1
+)
 set AKHSIA_RELEASE_TARGET=windows-portable-x64
 
 cargo run --bin package_windows_portable

@@ -1564,7 +1564,7 @@ fn install_keyword_completion_key_handling(
             return glib::Propagation::Stop;
         }
 
-        if state.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space {
+        if state.contains(crate::platform::primary_modifier()) && key == gdk::Key::space {
             update_keyword_completion_popup(
                 &editor_buffer,
                 &editor_view_for_keys,
@@ -2328,7 +2328,7 @@ fn install_find_replace_shortcuts(
     let editor_view_for_shortcuts = editor_view.clone();
     let dialog_for_shortcuts = dialog.clone();
     key_controller.connect_key_pressed(move |_, key, _, state| {
-        if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+        if !state.contains(crate::platform::primary_modifier()) {
             if key == gdk::Key::Escape
                 && bar_for_shortcuts.root.is_visible()
                 && editor_has_focus(&dialog_for_shortcuts, &editor_view_for_shortcuts)

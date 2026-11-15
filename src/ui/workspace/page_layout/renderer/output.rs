@@ -238,7 +238,11 @@ fn print_plan_with_print_dialog(
             // Closing the setup dialog (Esc, Cancel, the close button) reports an error whose
             // kind differs between platforms, and nothing was printed yet, so stay silent.
             Err(error) => {
-                log::info!("print setup ended without a job: {error}");
+                if !error.matches(gtk::DialogError::Dismissed)
+                    && !error.matches(gtk::DialogError::Cancelled)
+                {
+                    show_message(&parent, "Could not print", &error.to_string());
+                }
                 return;
             }
         };
@@ -265,7 +269,13 @@ fn print_plan_with_print_dialog(
                 }
             }
             // The same applies to cancelling while the job is being handed over.
-            Err(error) => log::info!("print job was not started: {error}"),
+            Err(error) => {
+                if !error.matches(gtk::DialogError::Dismissed)
+                    && !error.matches(gtk::DialogError::Cancelled)
+                {
+                    show_message(&parent_for_stream, "Could not print", &error.to_string());
+                }
+            }
         });
     });
 }

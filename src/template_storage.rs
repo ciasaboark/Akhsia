@@ -404,7 +404,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// POSIX mode bits are specific to Unix; Windows requires a separate ACL
+    /// fixture rather than importing Unix APIs or assuming chmod semantics.
     #[test]
+    #[cfg(unix)]
     fn a_failed_write_leaves_the_existing_template_alone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("atomic");

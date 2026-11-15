@@ -675,7 +675,7 @@ fn append_tree_node(
             let mut selection = selection_state.borrow_mut();
             if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
                 selection.extend(target.clone(), &flattened_targets);
-            } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+            } else if modifiers.contains(crate::platform::primary_modifier()) {
                 selection.toggle(target.clone());
             } else {
                 selection.replace(target.clone());

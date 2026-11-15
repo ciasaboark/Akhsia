@@ -3,7 +3,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use std::path::{Path, PathBuf};
 
-use crate::state::{ImageFitModeV1, ImageLinkPathKindV1, ImageSourceV1, ReportAttachmentsV1};
+use crate::state::{ImageFitModeV1, ImageLinkPathV1, ImageSourceV1, ReportAttachmentsV1};
 
 /// Maximum size for image imports in bytes (100 MB).
 pub(crate) const MAX_IMAGE_SIZE_BYTES: usize = 100 * 1024 * 1024;
@@ -391,20 +391,19 @@ pub(crate) fn fit_image_to_frame(
 
 /// Returns the display path for an image based on link mode and report file path.
 pub(crate) fn get_image_display_path(
-    path: &str,
-    path_kind: ImageLinkPathKindV1,
+    path: &ImageLinkPathV1,
     report_path: Option<&Path>,
 ) -> String {
-    match path_kind {
-        ImageLinkPathKindV1::Absolute => path.to_string(),
-        ImageLinkPathKindV1::Relative => {
-            if let Some(report_dir) = report_path.and_then(|p| p.parent()) {
-                let report_dir_path = Path::new(report_dir);
-                if let Ok(rel) = Path::new(path).strip_prefix(report_dir_path) {
+    match path {
+        ImageLinkPathV1::Absolute { .. } => path.display_string(),
+        ImageLinkPathV1::Relative { .. } => {
+            if let (Some(report_dir), Ok(relative)) = (report_path.and_then(Path::parent), path.to_path_buf()) {
+                let resolved = report_dir.join(relative);
+                if let Ok(rel) = resolved.strip_prefix(report_dir) {
                     return format!("./{}", rel.display());
                 }
             }
-            path.to_string()
+            path.display_string()
         }
     }
 }
@@ -747,11 +746,14 @@ mod tests {
         assert!(!has_external);
     }
 
-    /// Confirms image link mode defaults to absolute paths.
+    /// Tagged absolute paths display their root and component list.
     #[test]
     fn image_link_mode_defaults_to_absolute_paths() {
-        let display_path =
-            get_image_display_path("/path/to/image.png", ImageLinkPathKindV1::Absolute, None);
+        let path = ImageLinkPathV1::Absolute {
+            root: crate::state::ImagePathRootV1::Posix,
+            components: vec!["path".into(), "to".into(), "image.png".into()],
+        };
+        let display_path = get_image_display_path(&path, None);
         assert_eq!(display_path, "/path/to/image.png");
     }
 
@@ -759,29 +761,32 @@ mod tests {
     #[test]
     fn image_link_mode_can_generate_relative_display_path() {
         let report_path = Path::new("/home/user/report.akh");
-        let source_path = "/home/user/images/photo.png";
-        let display_path = get_image_display_path(
-            source_path,
-            ImageLinkPathKindV1::Relative,
-            Some(report_path),
-        );
+        let source_path = ImageLinkPathV1::Relative {
+            components: vec!["images".into(), "photo.png".into()],
+        };
+        let display_path = get_image_display_path(&source_path, Some(report_path));
         assert_eq!(display_path, "./images/photo.png");
     }
 
     /// Confirms image link mode preserves selected absolute path.
     #[test]
     fn image_link_mode_preserves_selected_absolute_path() {
-        let path = "/custom/path/to/image.png";
-        let display_path = get_image_display_path(path, ImageLinkPathKindV1::Absolute, None);
-        assert_eq!(display_path, path);
+        let path = ImageLinkPathV1::Absolute {
+            root: crate::state::ImagePathRootV1::Posix,
+            components: vec!["custom".into(), "path".into(), "to".into(), "image.png".into()],
+        };
+        let display_path = get_image_display_path(&path, None);
+        assert_eq!(display_path, "/custom/path/to/image.png");
     }
 
-    /// Confirms relative path without report path falls back to absolute.
+    /// Relative paths remain visible even before a report location is available.
     #[test]
     fn image_link_mode_falls_back_to_absolute_when_no_report_path() {
-        let path = "/path/to/image.png";
-        let display_path = get_image_display_path(path, ImageLinkPathKindV1::Relative, None);
-        assert_eq!(display_path, path);
+        let path = ImageLinkPathV1::Relative {
+            components: vec!["..".into(), "path".into(), "to".into(), "image.png".into()],
+        };
+        let display_path = get_image_display_path(&path, None);
+        assert_eq!(display_path, "../path/to/image.png");
     }
 
     /// Confirms the standard size picker only offers presets that fit inside the source image.
@@ -837,13 +842,13 @@ pub(crate) fn resolve_image_source(
                 ))
             }
         }
-        ImageSourceV1::Linked { path, path_kind } => {
-            let resolved_path: PathBuf = match path_kind {
-                ImageLinkPathKindV1::Absolute => Path::new(path).into(),
-                ImageLinkPathKindV1::Relative => {
+        ImageSourceV1::Linked { path } => {
+            let resolved_path: PathBuf = match path {
+                ImageLinkPathV1::Absolute { .. } => path.to_path_buf()?,
+                ImageLinkPathV1::Relative { .. } => {
                     if let Some(base) = base_path {
                         if let Some(base_dir) = base.parent() {
-                            base_dir.join(path)
+                            base_dir.join(path.to_path_buf()?)
                         } else {
                             return Err(String::from(
                                 "Cannot resolve relative path without base directory",
@@ -896,12 +901,12 @@ thread_local! {
 /// Returns a key that changes when the image source or a linked file changes.
 pub(crate) fn image_cache_key(source: &ImageSourceV1, base_path: Option<&Path>) -> String {
     let mut key = format!("{source:?}");
-    if let ImageSourceV1::Linked { path, .. } = source {
-        let candidate = Path::new(path);
-        let resolved = if candidate.is_absolute() {
-            Some(candidate.to_path_buf())
-        } else {
-            base_path.and_then(Path::parent).map(|dir| dir.join(path))
+    if let ImageSourceV1::Linked { path } = source {
+        let resolved = match path {
+            ImageLinkPathV1::Absolute { .. } => path.to_path_buf().ok(),
+            ImageLinkPathV1::Relative { .. } => base_path
+                .and_then(Path::parent)
+                .and_then(|dir| path.to_path_buf().ok().map(|relative| dir.join(relative))),
         };
         if let Some(modified) = resolved
             .and_then(|path| std::fs::metadata(path).ok())

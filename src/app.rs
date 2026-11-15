@@ -1702,6 +1702,9 @@ impl SimpleComponent for AppModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        // Use the map containing bundled fonts for custom GTK layouts as well
+        // as Cairo report output, avoiding platform-dependent font substitution.
+        root.set_font_map(Some(&pangocairo::FontMap::default()));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
@@ -5252,7 +5255,7 @@ fn install_main_window_keyboard_handler(
         if key == gdk::Key::Escape {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
-        } else if modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+        } else if modifiers.contains(crate::platform::primary_modifier())
             && matches!(key, gdk::Key::a | gdk::Key::A)
             && controller
                 .widget()
@@ -5277,7 +5280,7 @@ fn install_main_window_scroll_zoom_handler(
     scroll_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     scroll_controller.connect_scroll(move |controller, _, delta_y| {
         let modifiers = controller.current_event_state();
-        if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+        if !modifiers.contains(crate::platform::primary_modifier()) {
             return glib::Propagation::Proceed;
         }
 
@@ -5975,7 +5978,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-paste", &["<Primary>v"]);
     application.set_accels_for_action("app.accel-find", &["<Primary>f"]);
     application.set_accels_for_action("app.accel-preferences", &["<Primary>comma"]);
-    application.set_accels_for_action("app.accel-edit-query", &["<Primary>q"]);
+    application.set_accels_for_action("app.accel-edit-query", &["<Primary><Shift>e"]);
     application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);

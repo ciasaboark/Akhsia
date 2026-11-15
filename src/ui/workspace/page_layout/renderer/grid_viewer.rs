@@ -1733,7 +1733,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             }
             if controller
                 .current_event_state()
-                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                .contains(crate::platform::primary_modifier())
             {
                 viewer.user_zoom_by(if dy < 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP });
                 glib::Propagation::Stop

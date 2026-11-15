@@ -126,7 +126,7 @@ mod tests {
         validate_page_layout_with_references, validate_report_for_save,
     };
     use crate::state::{
-        CurrentDateObjectV1, FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1,
+        CurrentDateObjectV1, FrameOriginV1, ImageFrameObjectV1, ImageSourceV1,
         InsetsV1, LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1,
         PageLayoutV1, PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         QueryTableFrameObjectV1, QueryTableObjectV1, RectV1, ReportAssetsV1,

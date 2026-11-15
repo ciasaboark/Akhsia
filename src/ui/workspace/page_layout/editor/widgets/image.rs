@@ -552,8 +552,8 @@ pub(super) fn image_frame_display_name(
                     .map(|asset_id| image_asset_display_name(assets, asset_id))
             })
             .unwrap_or_else(|| String::from("No file selected")),
-        ImageSourceV1::Linked { path, path_kind } => {
-            get_image_display_path(path, *path_kind, report_file_path)
+        ImageSourceV1::Linked { path } => {
+            get_image_display_path(path, report_file_path)
         }
     }
 }
@@ -717,14 +717,13 @@ fn install_broken_link_css() {
 }
 
 /// Returns the path a linked image points at, resolved against the report's folder.
-fn resolve_linked_path(path: &str, report_file_path: Option<&Path>) -> PathBuf {
-    let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        return candidate.to_path_buf();
-    }
-    match report_file_path.and_then(Path::parent) {
-        Some(folder) => folder.join(path),
-        None => candidate.to_path_buf(),
+fn resolve_linked_path(path: &crate::state::ImageLinkPathV1, report_file_path: Option<&Path>) -> PathBuf {
+    match path {
+        crate::state::ImageLinkPathV1::Absolute { .. } => path.to_path_buf().unwrap_or_default(),
+        crate::state::ImageLinkPathV1::Relative { .. } => report_file_path
+            .and_then(Path::parent)
+            .and_then(|folder| path.to_path_buf().ok().map(|path| folder.join(path)))
+            .unwrap_or_default(),
     }
 }
 
@@ -749,7 +748,7 @@ fn link_checker(
                 _ => None,
             });
         let Some(ImageSourceV1::Linked { path, .. }) = source else { return };
-        if path.trim().is_empty() {
+        if path.is_empty() {
             return;
         }
         let resolved = resolve_linked_path(&path, report_file_path.as_deref());
@@ -776,7 +775,7 @@ fn linked_path_text(objects: &Rc<RefCell<Vec<PageObjectV1>>>, object_id: &str) -
         .find(|object| object.id == object_id)
         .and_then(|object| match &object.kind {
             PageObjectKindV1::ImageFrame(frame) => match &frame.source {
-                ImageSourceV1::Linked { path, .. } => Some(path.clone()),
+                ImageSourceV1::Linked { path } => Some(path.display_string()),
                 _ => None,
             },
             _ => None,

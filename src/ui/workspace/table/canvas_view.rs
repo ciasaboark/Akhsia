@@ -803,7 +803,7 @@ impl TableCanvas {
         let canvas = self.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             use gtk::gdk::Key;
-            let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            let control = modifiers.contains(crate::platform::primary_modifier());
             match key {
                 Key::c | Key::C if control => {
                     let formatted = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
@@ -970,7 +970,7 @@ impl TableCanvas {
     fn on_press(&self, hit: GridHit, modifiers: gtk::gdk::ModifierType) {
         let mode = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
             TableSelectionMode::Extend
-        } else if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+        } else if modifiers.contains(crate::platform::primary_modifier()) {
             TableSelectionMode::Toggle
         } else {
             TableSelectionMode::Replace
@@ -1143,7 +1143,7 @@ impl TableCanvas {
 
     /// Starts dragging out a selection from a press on a cell, header, column strip or row selector.
     fn begin_band(&self, hit: GridHit, start: (f64, f64), modifiers: gtk::gdk::ModifierType) {
-        let held = gtk::gdk::ModifierType::SHIFT_MASK | gtk::gdk::ModifierType::CONTROL_MASK;
+        let held = gtk::gdk::ModifierType::SHIFT_MASK | crate::platform::primary_modifier();
         if modifiers.intersects(held) {
             return;
         }

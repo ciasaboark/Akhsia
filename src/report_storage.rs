@@ -1049,7 +1049,7 @@ mod tests {
     };
     use crate::akh_wrapper::read_unversioned_akh;
     use crate::state::{
-        FrameOriginV1, ImageFrameObjectV1, ImageLinkPathKindV1, ImageSourceV1, InsetsV1,
+        FrameOriginV1, ImageFrameObjectV1, ImageLinkPathV1, ImagePathRootV1, ImageSourceV1, InsetsV1,
         LengthUnitV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1, PageLayoutV1,
         PageObjectKindV1, PageObjectV1, PageOrientationV1, PageSetupV1, PaperSizeV1,
         PromptDataType, PromptStringConfig, QueryColumnSourceV1, QueryPart, QueryTableColumnV1,
@@ -2678,8 +2678,10 @@ mod tests {
                         PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
                             asset_id: None,
                             source: ImageSourceV1::Linked {
-                                path: "/path/to/image.png".to_string(),
-                                path_kind: ImageLinkPathKindV1::Absolute,
+                                path: ImageLinkPathV1::Absolute {
+                                    root: ImagePathRootV1::Posix,
+                                    components: vec!["path".into(), "to".into(), "image.png".into()],
+                                },
                             },
                             background_color: None,
                             opacity_percent: 100,
