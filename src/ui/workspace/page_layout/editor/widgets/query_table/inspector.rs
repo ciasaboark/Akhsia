@@ -73,6 +73,7 @@ pub(crate) fn build_query_table_widget_inspector(
             canvas: canvas.clone(),
         },
         &query_table.query_id,
+        state.borrow().queries.clone(),
     );
 
     let hidden_group = adw::PreferencesGroup::builder().title("Hidden Columns").build();

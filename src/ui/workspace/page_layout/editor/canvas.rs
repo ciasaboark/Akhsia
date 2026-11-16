@@ -31,6 +31,7 @@ use crate::state::{
 use crate::ui::workspace::page_layout::editor::widgets::query_table::{
     draw_query_table_widget, page_continuation_count,
 };
+use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 use crate::ui::workspace::page_layout::editor::{EditorBehaviorState, EditorViewportState};
 
 /// Smallest canvas size the editor requests from its parent.
@@ -54,6 +55,7 @@ pub(crate) fn draw_page(
     report_title: &str,
     page_set_name: &str,
     query_result: Option<&QueryResult>,
+    queries: &[AvailableQuery],
     zoom: f64,
     page_index: usize,
     page_count: usize,
@@ -69,6 +71,7 @@ pub(crate) fn draw_page(
         report_title,
         page_set_name,
         query_result,
+        queries,
         zoom,
         page_index,
         page_count,
@@ -132,13 +135,13 @@ pub(crate) fn draw_page_objects(
     report_title: &str,
     page_set_name: &str,
     query_result: Option<&QueryResult>,
+    queries: &[AvailableQuery],
     zoom: f64,
     page_index: usize,
     page_count: usize,
     pango_context: &gtk::pango::Context,
 ) {
-    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
-    let database_labels = crate::ui::workspace::page_layout::common::layout_adapter::available_database_labels();
+    let database_labels = crate::ui::workspace::page_layout::common::layout_adapter::database_labels_of(queries);
     for object in ordered_page_objects_for_draw(objects, selected_object_id, page_index) {
         let rect = object.top_left_rect();
         // A database name widget shows its connection's name, or a hint while it has none.
@@ -293,6 +296,7 @@ pub(crate) fn draw_editor_view(
     let column_drop = state.column_drop;
     let column_ghost = state.column_ghost.clone();
     let page_set_name = state.page_set_name.clone();
+    let queries = state.queries.clone();
     let selected_origin_point =
         selected_object_origin_point(objects, selected_object_id.as_deref());
     drop(state);
@@ -324,13 +328,14 @@ pub(crate) fn draw_editor_view(
             report_title,
             &page_set_name,
             query_result,
+            &queries,
             zoom,
             page_index,
             continuation_pages,
             &pango_context,
         );
         if let Some(ghost) = &column_ghost {
-            draw_column_ghost(context, objects, ghost, query_result, page_index, continuation_pages, &pango_context);
+            draw_column_ghost(context, objects, ghost, query_result, &queries, page_index, continuation_pages, &pango_context);
         }
         if page_index == 0 {
             if let Some((snap_x, snap_y)) = drag_snap_point {
@@ -364,6 +369,7 @@ fn draw_column_ghost(
     objects: &[PageObjectV1],
     ghost: &super::column_drag::ColumnGhost,
     query_result: Option<&QueryResult>,
+    queries: &[AvailableQuery],
     page_index: usize,
     page_count: usize,
     pango_context: &gtk::pango::Context,
@@ -375,7 +381,6 @@ fn draw_column_ghost(
         return;
     };
     let width = ghost.source_right - ghost.source_left;
-    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
     let bound = queries.iter().find(|query| Some(query.uuid) == table.query_uuid());
     let unassigned = bound.is_none() && !queries.is_empty();
     let table_result = match bound {

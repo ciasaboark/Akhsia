@@ -19,7 +19,7 @@ use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render
 /// query's UUID, so this is one; it belongs to no real query.
 const SAMPLE_QUERY: &str = "00000000-0000-4000-8000-0000000005a1";
 /// The text standing in for the report's title.
-const SAMPLE_REPORT_TITLE: &str = "Report Title";
+pub(crate) const SAMPLE_REPORT_TITLE: &str = "Report Title";
 /// The text standing in for a database name.
 const SAMPLE_DATABASE_NAME: &str = "Database Name";
 /// How many columns and rows the sample data has.

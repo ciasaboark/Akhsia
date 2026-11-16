@@ -15,6 +15,9 @@ pub(crate) mod editor;
 pub(crate) mod renderer;
 pub(crate) mod template_preview;
 
+#[cfg(test)]
+mod odd_page_size_tests;
+
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
 use crate::state::{PageLayoutV1, QueryResult, ReportAssetsV1, ReportAttachmentsV1};

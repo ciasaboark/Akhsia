@@ -99,12 +99,13 @@ pub(crate) fn show_page_set_editor(
         });
     };
 
-    let editor = editor::build(
+    let (editor, _handle) = editor::build(
         page_set,
         report_id,
         &report_title,
         editor_behavior,
         EditorInputProfile::default(),
+        editor::EditorMode::Report,
         input_sender,
         on_objects_changed,
     );
@@ -185,6 +186,30 @@ fn show_page_set_editor_breadcrumb(
     divider.set_margin_bottom(4);
     breadcrumb.append(&divider);
 
+    let (view_group, snap_group) = build_editor_toggle_groups(editor_behavior);
+    breadcrumb.append(&view_group);
+    breadcrumb.append(&snap_group);
+
+    // Saving as a template is on its own at the far right, away from the editing tools. It saves
+    // the page set as it is in the editor now, whether or not the report has been saved.
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    breadcrumb.append(&spacer);
+    let template_button = gtk::Button::with_label("Save as Template");
+    template_button.set_tooltip_text(Some("Save this page set as a template you can reuse"));
+    template_button.connect_clicked(move |button| {
+        let current = page_sets.borrow().iter().find(|page_set| page_set.page_id == page_id).cloned();
+        if let Some(page_set) = current {
+            save_page_set_as_template(button, page_set);
+        }
+    });
+    breadcrumb.append(&template_button);
+}
+
+/// Builds the editor's two groups of toggles: what the editor shows, and what objects snap to.
+pub(crate) fn build_editor_toggle_groups(
+    editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
+) -> (gtk::Box, gtk::Box) {
     // Two groups: what the editor shows, and what objects snap to.
     let view_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     view_group.add_css_class("linked");
@@ -243,23 +268,7 @@ fn show_page_set_editor_breadcrumb(
             behavior.snap_to_objects = active;
         },
     ));
-    breadcrumb.append(&view_group);
-    breadcrumb.append(&snap_group);
-
-    // Saving as a template is on its own at the far right, away from the editing tools. It saves
-    // the page set as it is in the editor now, whether or not the report has been saved.
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    breadcrumb.append(&spacer);
-    let template_button = gtk::Button::with_label("Save as Template");
-    template_button.set_tooltip_text(Some("Save this page set as a template you can reuse"));
-    template_button.connect_clicked(move |button| {
-        let current = page_sets.borrow().iter().find(|page_set| page_set.page_id == page_id).cloned();
-        if let Some(page_set) = current {
-            save_page_set_as_template(button, page_set);
-        }
-    });
-    breadcrumb.append(&template_button);
+    (view_group, snap_group)
 }
 
 /// Builds one toggle button used by the page-set editor toolbar.

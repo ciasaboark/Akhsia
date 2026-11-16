@@ -192,9 +192,12 @@ pub(crate) fn build_text_frame_inspector(
             format,
             canvas.clone(),
         );
-    } else if text_frame.is_database_name() {
+    } else if text_frame.is_database_name() && state.borrow().mode == crate::ui::workspace::page_layout::editor::EditorMode::Report {
+        // A template has no queries to name a database of, so it offers no choice here.
+        let queries = state.borrow().queries.clone();
         append_database_query_controls(
             &root,
+            queries,
             objects.clone(),
             history.clone(),
             history_changed.clone(),
@@ -288,6 +291,7 @@ pub(crate) fn build_text_frame_inspector(
 /// "No query assigned", which clears the reference.
 fn append_database_query_controls(
     root: &gtk::Box,
+    queries: Rc<Vec<crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery>>,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
@@ -296,8 +300,7 @@ fn append_database_query_controls(
     current_query_id: String,
     canvas: gtk::DrawingArea,
 ) {
-    use crate::ui::workspace::page_layout::common::layout_adapter::{available_queries, query_key};
-    let queries = available_queries();
+    use crate::ui::workspace::page_layout::common::layout_adapter::query_key;
     let group = adw::PreferencesGroup::builder().title("Query").build();
     let current = crate::state::parse_query_id(&current_query_id);
     let exists = queries.iter().any(|query| Some(query.uuid) == current);

@@ -33,7 +33,7 @@ use crate::state::{
 };
 use crate::ui::WorkspaceInput;
 use crate::ui::workspace::page_layout::common::layout_adapter::{
-    PageSetSummary, length_to_points, page_size_points,
+    AvailableQuery, PageSetSummary, available_queries, length_to_points, page_size_points,
 };
 use crate::ui::workspace::page_layout::editor::canvas::{
     draw_editor_view, update_editor_canvas_extent as canvas_update_editor_canvas_extent,
@@ -64,6 +64,27 @@ const MIN_ZOOM: f64 = 0.10;
 const PAN_KEY_STEP_PX: f64 = 32.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 8.0;
 const ZOOM_STEP: f64 = 1.12;
+
+/// What an editor is editing, which decides what it offers.
+///
+/// A report's editor works with the report's queries and databases. A template has no report
+/// behind it: its widgets cannot be linked to a query or a database, and it keeps its own edit
+/// history and commands rather than taking over the report editor's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum EditorMode {
+    #[default]
+    Report,
+    Template,
+}
+
+/// The queries an editor of this kind can link widgets to: the report's as they are now, or none
+/// for a template, whatever report happens to be open.
+pub(crate) fn queries_for_mode(mode: EditorMode) -> Rc<Vec<AvailableQuery>> {
+    match mode {
+        EditorMode::Report => available_queries(),
+        EditorMode::Template => Rc::new(Vec::new()),
+    }
+}
 
 thread_local! {
     /// Rebuilds the widget tree and inspector of the open editor.
@@ -139,9 +160,10 @@ pub(crate) fn build(
     report_title: &str,
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     input_profile: EditorInputProfile,
+    mode: EditorMode,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
-) -> gtk::Widget {
+) -> (gtk::Widget, ActivePageEditor) {
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.set_hexpand(true);
     root.set_vexpand(true);
@@ -170,12 +192,13 @@ pub(crate) fn build(
     let query_result_column_names_by_query_id =
         page_set.query_result_column_names_by_query_id.clone();
     let query_result = page_set.query_result.clone();
-    let page = build_editor_page(
+    let (page, handle) = build_editor_page(
         page_set,
         report_id,
         report_title.to_string(),
         behavior_state,
         input_profile,
+        mode,
         &widget_tree_host,
         &inspector_host,
         assets,
@@ -196,7 +219,7 @@ pub(crate) fn build(
     );
     root.append(&with_components);
 
-    root.upcast()
+    (root.upcast(), handle)
 }
 
 /// Clears the active page editor command target when the editor view is not rendered.
@@ -264,6 +287,7 @@ fn build_editor_page(
     report_title: String,
     behavior_state: Rc<RefCell<EditorBehaviorState>>,
     input_profile: EditorInputProfile,
+    mode: EditorMode,
     widget_tree_host: &gtk::Box,
     inspector_host: &gtk::Box,
     assets: Rc<RefCell<ReportAssetsV1>>,
@@ -271,7 +295,7 @@ fn build_editor_page(
     query_result: Option<QueryResult>,
     input_sender: relm4::Sender<WorkspaceInput>,
     on_objects_changed: impl Fn(String, Vec<PageObjectV1>) + Clone + 'static,
-) -> gtk::DrawingArea {
+) -> (gtk::DrawingArea, ActivePageEditor) {
     let attachments = page_set.attachments.clone();
     let report_file_path = page_set.report_file_path.clone();
     let query_result_column_names = page_set.query_result_column_names.clone();
@@ -284,6 +308,13 @@ fn build_editor_page(
     )));
     state.borrow_mut().query_result = query_result.clone().map(Rc::new);
     state.borrow_mut().page_set_name = page_set.name.clone();
+    {
+        // A report's editor sees the report's queries as they were when it was built; a template
+        // has none, so nothing in it can be linked to one.
+        let mut viewport = state.borrow_mut();
+        viewport.mode = mode;
+        viewport.queries = queries_for_mode(mode);
+    }
     let objects = Rc::new(RefCell::new(page_set.objects));
     let selection_state = Rc::new(RefCell::new(SelectionState::new()));
     let assets_changed: Rc<dyn Fn()> = {
@@ -325,7 +356,11 @@ fn build_editor_page(
             )
         }
     });
-    let history = edit_history_for_new_editor(report_id, &page_id);
+    let history = match mode {
+        EditorMode::Report => edit_history_for_new_editor(report_id, &page_id),
+        // Every template window keeps its own history.
+        EditorMode::Template => Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT))),
+    };
     // The editor also reports changes of its own settings back through this sender.
     let settings_sender = input_sender.clone();
     let history_changed: Rc<dyn Fn(bool, bool, bool)> =
@@ -417,7 +452,7 @@ fn build_editor_page(
         })
     };
 
-    {
+    if mode == EditorMode::Report {
         let refresh: Rc<dyn Fn()> = refresh_sidebars.clone();
         SIDEBAR_REFRESH.with(|slot| slot.replace(Some(refresh)));
     }
@@ -452,7 +487,7 @@ fn build_editor_page(
         settings_sender,
     );
     refresh_sidebars();
-    register_active_page_editor(
+    let handle = make_page_editor_handle(
         report_id,
         report_file_path.clone(),
         &area,
@@ -466,9 +501,14 @@ fn build_editor_page(
         history_changed,
         objects_changed,
         inspector_host.clone(),
+        refresh_sidebars.clone(),
+        page_id.clone(),
     );
+    if mode == EditorMode::Report {
+        ACTIVE_PAGE_EDITOR.with(|active_editor| active_editor.replace(Some(handle.clone())));
+    }
 
-    area
+    (area, handle)
 }
 
 /// Stores the current editor viewport transform and selected object.
@@ -498,6 +538,10 @@ pub(crate) struct EditorViewportState {
     pub(crate) query_result: Option<Rc<QueryResult>>,
     /// Name of the page set being edited, shown by page number widgets that ask for it.
     pub(crate) page_set_name: String,
+    /// What the editor is editing.
+    pub(crate) mode: EditorMode,
+    /// The queries a widget of this editor can be linked to. Empty for a template.
+    pub(crate) queries: Rc<Vec<AvailableQuery>>,
 }
 
 /// Stores page-set editor behavior toggles that control snapping and guides.
@@ -554,41 +598,98 @@ pub(crate) type PageEditorEdit = PageLayoutEdit;
 
 /// Stores command callbacks for the currently rendered page editor.
 #[derive(Clone)]
-struct ActivePageEditor {
+pub(crate) struct ActivePageEditor {
     report_id: u64,
+    refresh: Rc<dyn Fn()>,
+    /// The page's setup and its size in points, as the editor has them now.
+    page_setup: Rc<dyn Fn() -> (PageSetupV1, (f64, f64))>,
+    /// Changes the page's setup as one undoable edit.
+    set_page_setup: Rc<dyn Fn(PageSetupV1, (f64, f64))>,
+    /// What this editor displaced while it is the active one, so it can be handed back.
+    displaced: Rc<RefCell<Option<DisplacedEditorTarget>>>,
     undo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
     redo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
     mark_saved: Rc<dyn Fn() -> (bool, bool, bool)>,
     redraw: Rc<dyn Fn()>,
 }
 
+/// The editor and sidebar refresh that were the active ones before another editor took over.
+type DisplacedEditorTarget = (Option<ActivePageEditor>, Option<Rc<dyn Fn()>>);
+
 impl ActivePageEditor {
+    /// Makes this editor the one that undo, redo and the sidebar refresh commands target, until
+    /// [`Self::deactivate`]. A window of a template editor calls it when it gains focus, so the
+    /// commands follow the window the user is working in.
+    pub(crate) fn activate(&self) {
+        if self.displaced.borrow().is_some() {
+            return;
+        }
+        let previous = (
+            ACTIVE_PAGE_EDITOR.with(|slot| slot.borrow().clone()),
+            SIDEBAR_REFRESH.with(|slot| slot.borrow().clone()),
+        );
+        *self.displaced.borrow_mut() = Some(previous);
+        ACTIVE_PAGE_EDITOR.with(|slot| slot.replace(Some(self.clone())));
+        SIDEBAR_REFRESH.with(|slot| slot.replace(Some(self.refresh.clone())));
+    }
+
+    /// Hands the commands back to the editor this one displaced. Nothing is handed back when
+    /// another editor has taken over since.
+    pub(crate) fn deactivate(&self) {
+        let Some((editor, refresh)) = self.displaced.borrow_mut().take() else {
+            return;
+        };
+        let still_ours = ACTIVE_PAGE_EDITOR
+            .with(|slot| slot.borrow().as_ref().is_some_and(|active| Rc::ptr_eq(&active.undo, &self.undo)));
+        if still_ours {
+            ACTIVE_PAGE_EDITOR.with(|slot| slot.replace(editor));
+            SIDEBAR_REFRESH.with(|slot| slot.replace(refresh));
+        }
+    }
+
+    /// The page's setup and its size in points.
+    pub(crate) fn page_setup(&self) -> (PageSetupV1, (f64, f64)) {
+        (self.page_setup)()
+    }
+
+    /// Changes the page's size, orientation, units or margins. It is one edit in the history, so
+    /// it can be undone like any other.
+    pub(crate) fn set_page_setup(&self, setup: PageSetupV1, size: (f64, f64)) {
+        (self.set_page_setup)(setup, size);
+    }
+
+    /// Rebuilds the widget tree and inspector of this editor.
+    pub(crate) fn refresh_sidebars(&self) {
+        (self.refresh)();
+    }
+
     /// Requests an undo and returns the updated history state.
-    fn undo(&self) -> Option<(u64, bool, bool, bool)> {
+    pub(crate) fn undo(&self) -> Option<(u64, bool, bool, bool)> {
         let (can_undo, can_redo, is_dirty) = (self.undo)()?;
         Some((self.report_id, can_undo, can_redo, is_dirty))
     }
 
     /// Requests a redo and returns the updated history state.
-    fn redo(&self) -> Option<(u64, bool, bool, bool)> {
+    pub(crate) fn redo(&self) -> Option<(u64, bool, bool, bool)> {
         let (can_undo, can_redo, is_dirty) = (self.redo)()?;
         Some((self.report_id, can_undo, can_redo, is_dirty))
     }
 
     /// Marks the current editor revision as saved and returns the updated state.
-    fn mark_saved(&self) -> (u64, bool, bool, bool) {
+    pub(crate) fn mark_saved(&self) -> (u64, bool, bool, bool) {
         let (can_undo, can_redo, is_dirty) = (self.mark_saved)();
         (self.report_id, can_undo, can_redo, is_dirty)
     }
 
     /// Requests that the page editor canvas redraw itself.
-    fn redraw(&self) {
+    pub(crate) fn redraw(&self) {
         (self.redraw)();
     }
 }
 
-/// Registers the editor instance that shell-level undo/redo commands should target.
-fn register_active_page_editor(
+/// Builds the handle a window uses to drive one editor: undo, redo, saved mark and redraw. A
+/// report's editor is also made the one that shell-level undo/redo commands target.
+fn make_page_editor_handle(
     report_id: u64,
     report_file_path: Option<PathBuf>,
     canvas: &gtk::DrawingArea,
@@ -602,7 +703,13 @@ fn register_active_page_editor(
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
     objects_changed: Rc<dyn Fn()>,
     inspector_host: gtk::Box,
-) {
+    refresh_sidebars: Rc<dyn Fn()>,
+    page_id: String,
+) -> ActivePageEditor {
+    let state_for_setup = state.clone();
+    let history_for_setup = history.clone();
+    let history_changed_for_setup = history_changed.clone();
+    let objects_changed_for_setup = objects_changed.clone();
     let report_file_path_for_undo = report_file_path.clone();
     let report_file_path_for_redo = report_file_path.clone();
     let canvas_for_undo = canvas.clone();
@@ -667,6 +774,7 @@ fn register_active_page_editor(
         }
         None
     });
+    let refresh_for_mark_saved = refresh_sidebars.clone();
     let mark_saved = Rc::new(move || {
         {
             let mut history = history_for_mark_saved.borrow_mut();
@@ -683,10 +791,7 @@ fn register_active_page_editor(
             had
         };
         if had_warnings {
-            let refresh = SIDEBAR_REFRESH.with(|slot| slot.borrow().clone());
-            if let Some(refresh) = refresh {
-                refresh();
-            }
+            refresh_for_mark_saved();
         }
         let history = history_for_mark_saved.borrow();
         (history.can_undo(), history.can_redo(), history.is_dirty())
@@ -698,15 +803,56 @@ fn register_active_page_editor(
         })
     };
 
-    ACTIVE_PAGE_EDITOR.with(|active_editor| {
-        active_editor.replace(Some(ActivePageEditor {
-            report_id,
-            undo,
-            redo,
-            mark_saved,
-            redraw,
-        }));
-    });
+    let page_setup = {
+        let state = state_for_setup.clone();
+        Rc::new(move || {
+            let state = state.borrow();
+            (state.page_setup.clone(), (state.page_width, state.page_height))
+        })
+    };
+    let set_page_setup = {
+        let (state, history, history_changed, objects_changed, canvas) = (
+            state_for_setup,
+            history_for_setup,
+            history_changed_for_setup,
+            objects_changed_for_setup,
+            canvas.clone(),
+        );
+        Rc::new(move |setup: PageSetupV1, size: (f64, f64)| {
+            let (before, before_size) = {
+                let state = state.borrow();
+                (state.page_setup.clone(), (state.page_width, state.page_height))
+            };
+            if before == setup && before_size == size {
+                return;
+            }
+            state.borrow_mut().set_page_setup(setup.clone(), size);
+            record_page_editor_edit(
+                &history,
+                &history_changed,
+                PageEditorEdit::UpdatePageSetup {
+                    page_id: page_id.clone(),
+                    before,
+                    before_size,
+                    after: setup,
+                    after_size: size,
+                },
+            );
+            canvas.queue_draw();
+            objects_changed();
+        })
+    };
+    ActivePageEditor {
+        report_id,
+        refresh: refresh_sidebars,
+        page_setup,
+        set_page_setup,
+        displaced: Rc::new(RefCell::new(None)),
+        undo,
+        redo,
+        mark_saved,
+        redraw,
+    }
 }
 
 impl EditorViewportState {
@@ -730,7 +876,17 @@ impl EditorViewportState {
             last_viewport: None,
             query_result: None,
             page_set_name: String::new(),
+            mode: EditorMode::Report,
+            queries: available_queries(),
         }
+    }
+
+    /// Takes a new page setup and page size, and fits the page to the view again.
+    fn set_page_setup(&mut self, setup: PageSetupV1, size: (f64, f64)) {
+        self.page_setup = setup;
+        self.page_width = size.0;
+        self.page_height = size.1;
+        self.fit_initialized = false;
     }
 
     /// Initializes the viewport so the whole page is visible and centered.
@@ -949,6 +1105,7 @@ fn refresh_editor_sidebars(
             &objects_snapshot,
             &query_result_column_names,
             &query_result_column_names_by_query_id,
+            &state.borrow().queries.clone(),
             selection_state.clone(),
             expanded_widget_ids.clone(),
             {
@@ -1200,6 +1357,9 @@ fn apply_page_editor_edit(
         PageEditorEdit::UpdateQueryTable {
             object_id, after, ..
         } => set_query_table_frame_snapshot(objects, object_id, after.clone()),
+        PageEditorEdit::UpdatePageSetup { after, after_size, .. } => {
+            state.borrow_mut().set_page_setup(after.clone(), *after_size);
+        }
         PageEditorEdit::Batch(edits) => {
             for edit in edits {
                 apply_page_editor_edit(objects, state, edit);
@@ -1265,6 +1425,9 @@ fn undo_page_editor_edit(
             for edit in edits.iter().rev() {
                 undo_page_editor_edit(objects, state, edit);
             }
+        }
+        PageEditorEdit::UpdatePageSetup { before, before_size, .. } => {
+            state.borrow_mut().set_page_setup(before.clone(), *before_size);
         }
         PageEditorEdit::SetLocked { object_id, before, .. } => set_object_locked(objects, object_id, *before),
         PageEditorEdit::ReorderStack { changes, .. } => {

@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use super::{
-    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
-    TextFrameObjectV1, WatermarkObjectV1,
+    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, PageSetupV1,
+    QueryTableFrameObjectV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 
 /// Default number of reversible edits retained for one report editing session.
@@ -109,6 +109,17 @@ pub(crate) enum PageLayoutEdit {
         before: bool,
         /// Whether the object is locked after the edit.
         after: bool,
+    },
+    /// Changed the page's size, orientation, units or margins.
+    UpdatePageSetup {
+        /// Page definition whose setup changed.
+        page_id: String,
+        /// Setup before the edit, and the page's size in points then.
+        before: PageSetupV1,
+        before_size: (f64, f64),
+        /// Setup after the edit, and the page's size in points then.
+        after: PageSetupV1,
+        after_size: (f64, f64),
     },
     /// Several edits made by one action, undone and redone together.
     Batch(Vec<PageLayoutEdit>),

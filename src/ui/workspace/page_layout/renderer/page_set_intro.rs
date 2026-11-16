@@ -27,10 +27,10 @@ pub(crate) struct NewPageSetChoice {
 
 /// Draws a small silhouette of a page so templates are recognizable at a glance.
 fn page_silhouette(setup: &PageSetupV1, with_content: bool) -> gtk::DrawingArea {
-    let (mut width, mut height) = setup.paper_size.points().unwrap_or((612.0, 792.0));
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
-        std::mem::swap(&mut width, &mut height);
-    }
+    let (width, height) = crate::ui::workspace::page_layout::common::geometry::page_size_points(
+        setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
     let scale = 110.0 / width.max(height);
     let (draw_w, draw_h) = ((width * scale).round() as i32, (height * scale).round() as i32);
     let area = gtk::DrawingArea::new();
@@ -89,10 +89,10 @@ fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &g
     title.set_max_width_chars(18);
     content.append(&title);
     let setup = template.setup();
-    let (mut width, mut height) = setup.paper_size.points().unwrap_or((612.0, 792.0));
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
-        std::mem::swap(&mut width, &mut height);
-    }
+    let (width, height) = crate::ui::workspace::page_layout::common::geometry::page_size_points(
+        &setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
     let size = gtk::Label::new(Some(&page_size_name((width, height))));
     size.add_css_class("dim-label");
     size.add_css_class("caption");

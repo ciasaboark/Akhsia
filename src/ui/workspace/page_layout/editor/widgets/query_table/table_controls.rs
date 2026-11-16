@@ -407,9 +407,8 @@ pub(crate) fn append_query_binding_controls(
     root: &gtk::Box,
     context: &TableEditContext,
     current_query_id: &str,
+    queries: Rc<Vec<crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery>>,
 ) {
-    use crate::ui::workspace::page_layout::common::layout_adapter::available_queries;
-    let queries = available_queries();
     if queries.is_empty() {
         return;
     }
