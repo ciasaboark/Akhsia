@@ -48,7 +48,7 @@ use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
     ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
-    next_select_all_target, selection_to_clipboard_text,
+    CopyKind, next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter;
@@ -829,14 +829,8 @@ mod tests {
     fn sample_query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: String::from("id"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("name"),
-                    source: None,
-                },
+                ResultColumn::new(String::from("id"), None),
+                ResultColumn::new(String::from("name"), None),
             ],
             rows: vec![ResultRow {
                 values: vec![
@@ -1731,6 +1725,8 @@ impl SimpleComponent for AppModel {
             .max()
             .unwrap_or(0)
             + 1;
+        // Page layouts format their table cells with the saved default formats.
+        crate::formatting::set_app_formats(state.settings.formats.clone());
         // The menu and the tables read the saved choice from here.
         crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
         crate::ui::workspace::table::set_show_row_numbers(state.settings.view.table_layout.show_row_numbers);
@@ -2043,6 +2039,7 @@ impl SimpleComponent for AppModel {
                     eprintln!("{error}");
                 } else {
                     self.state.settings = self.preference_store.settings().clone();
+                    crate::formatting::set_app_formats(self.state.settings.formats.clone());
                     self.sync_shell_state();
                 }
             }
@@ -2607,7 +2604,10 @@ impl AppModel {
                 self.copy_active_report_selection_to_clipboard();
             }
             ShellCommand::CopyWithFormatting => {
-                crate::ui::workspace::table::copy_selection(true);
+                crate::ui::workspace::table::copy_selection(CopyKind::WithFormatting);
+            }
+            ShellCommand::CopyRawValues => {
+                crate::ui::workspace::table::copy_selection(CopyKind::RawValues);
             }
             ShellCommand::Undo => {
                 self.shell
@@ -2831,7 +2831,7 @@ impl AppModel {
     /// Copies the selected table-view cells for the active report to the clipboard.
     fn copy_active_report_selection_to_clipboard(&self) {
         // The table view copies a slice at a time and shows its progress when it is slow.
-        if crate::ui::workspace::table::copy_selection(false) {
+        if crate::ui::workspace::table::copy_selection(CopyKind::Plain) {
             return;
         }
         let Some(active_report) = self.state.active_report() else {
@@ -2841,7 +2841,11 @@ impl AppModel {
             return;
         };
         let Some(text) =
-            selection_to_clipboard_text(query_result, &self.state.selected_report_elements)
+            selection_to_clipboard_text(
+                query_result,
+                &self.state.selected_report_elements,
+                crate::ui::workspace::table::CellFormats::new(query_result, self.state.view_formats()).formatters(),
+            )
         else {
             return;
         };
@@ -4355,19 +4359,11 @@ impl AppModel {
                     String::from("Running queries..."),
                     QueryExecutionConnectionStatusV1::Open,
                 );
-                self.inflight_results.insert(
-                    result_key,
-                    QueryResult {
-                        columns,
-                        rows: Vec::new(),
-                        row_count: 0,
-                    },
-                );
+                self.inflight_results.insert(result_key, QueryResult::started(columns));
             }
             ReportExecutionUpdate::RowsChunk { rows, rows_read } => {
                 if let Some(result) = self.inflight_results.get_mut(&result_key) {
-                    result.row_count = rows_read;
-                    result.rows.extend(rows);
+                    result.push_chunk(rows, rows_read);
                 }
                 update_batch_progress_status(
                     &mut report.query_execution_batch_state,
@@ -4397,7 +4393,8 @@ impl AppModel {
                         rows: Vec::new(),
                         row_count,
                     });
-                let result = Arc::new(result);
+                // The column types are settled once, here, with the whole result in hand.
+                let result = Arc::new(result.finish());
                 if let Some(query_state) = report.query_states.get_mut(query_index) {
                     query_state.current_result = Some(result.clone());
                     query_state.execution_state = ExecutionState::Succeeded {
@@ -5782,7 +5779,7 @@ fn export_active_report_result(
                 ));
             };
 
-            export_query_result_to_csv(path, query_result, options)
+            export_query_result_to_csv(path, query_result, options, &state.settings.formats)
         }
         ExportRequest::Pdf { pages } => {
             let Some(active_report) = state.active_report() else {
@@ -5804,13 +5801,18 @@ fn export_active_report_result(
             .map_err(|error| format!("{error:?}"))?;
             std::fs::write(path, bytes).map_err(|error| error.to_string())
         }
-        ExportRequest::Xlsx => {
+        ExportRequest::Xlsx { raw_values } => {
             let Some(active_report) = state.active_report() else {
                 return Err(String::from("No active report is available to export."));
             };
 
             let worksheets = xlsx_worksheets_for_report(active_report)?;
-            export_query_results_to_xlsx(path, &worksheets)
+            let values = if *raw_values {
+                crate::export::ExportValues::Raw
+            } else {
+                crate::export::ExportValues::Formatted(&state.settings.formats)
+            };
+            export_query_results_to_xlsx(path, &worksheets, values)
         }
     }
 }

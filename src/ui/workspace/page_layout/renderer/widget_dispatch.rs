@@ -237,12 +237,7 @@ fn legacy_generated_date_text() -> String {
         return text;
     }
 
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    now.format("%Y-%m-%d %H:%M")
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(None)
 }
 
 /// Formats the current date using the saved format string used by the legacy bridge.
@@ -254,13 +249,7 @@ fn legacy_current_date_text(format: &Option<String>) -> String {
         return text;
     }
 
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
-    now.format(format)
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(format.as_deref())
 }
 
 /// Renders a text frame using the stored text runs and style.
@@ -438,6 +427,20 @@ fn render_legacy_query_table(
         column_x += column_width;
     }
 
+    // The same formatting path as the page renderer: application defaults plus column overrides.
+    let app_formats = crate::formatting::app_formats();
+    let formatters: Vec<crate::formatting::ColumnFormatter> = page_columns
+        .iter()
+        .enumerate()
+        .map(|(offset, column)| {
+            crate::ui::workspace::page_layout::common::column_text::column_formatter(
+                &app_formats,
+                column,
+                offset,
+                Some(query_result),
+            )
+        })
+        .collect();
     let mut row_top = rect.y.value + rect.height.value - header_height;
     for row in page_rows {
         row_top -= row_height;
@@ -452,14 +455,14 @@ fn render_legacy_query_table(
             );
             draw_sink.draw_rect(body_rect.clone());
 
-            let cell_text = column
-                .last_seen_index
-                .and_then(|index| row.values.get(index))
-                .or_else(|| row.values.get(column_offset))
-                .map(|cell| cell.text_or_null())
-                .unwrap_or("");
+            let cell_text = crate::ui::workspace::page_layout::common::column_text::body_cell_text(
+                column,
+                column_offset,
+                row,
+                &formatters[column_offset],
+            );
             draw_sink.draw_text(
-                cell_text,
+                &cell_text,
                 LengthV1::points(body_rect.x.value + 3.0),
                 LengthV1::points(body_rect.y.value + body_rect.height.value - 4.0),
                 LengthV1::points(12.0),
@@ -1201,7 +1204,7 @@ page_set_name: None,
     fn widget_dispatch_legacy_fallback_renders_current_date_content() {
         let (context, slice_context) = legacy_test_context(HashMap::new());
         let registry = PageRenderableWidgetRegistryV1::new();
-        let current_date = CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string()));
+        let current_date = CurrentDateObjectV1::new(Some("YYYY-MM-DD HH:mm".to_string()));
         let widget = legacy_widget(
             PageRenderWidgetKindV1::CurrentDate,
             PageObjectKindV1::CurrentDate(current_date.clone()),
@@ -1364,14 +1367,8 @@ page_set_name: None,
             "fa86d855-fc54-596f-8fff-b89821203a66".to_string(),
             QueryResult {
                 columns: vec![
-                    ResultColumn {
-                        name: "alpha".to_string(),
-                        source: None,
-                    },
-                    ResultColumn {
-                        name: "beta".to_string(),
-                        source: None,
-                    },
+                    ResultColumn::new("alpha".to_string(), None),
+                    ResultColumn::new("beta".to_string(), None),
                 ],
                 rows: vec![
                     ResultRow {

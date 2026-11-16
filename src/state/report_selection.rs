@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::QueryResult;
+use crate::formatting::ColumnFormatter;
 
 /// Identifies one report element that may participate in formatting,
 /// multi-selection, and clipboard workflows.
@@ -62,15 +63,19 @@ pub(crate) fn apply_table_selection(
 }
 
 /// Serializes selected report cells into tab-and-newline-delimited clipboard text.
+///
+/// `formatters` holds one formatter per result column and gives the values as the table shows
+/// them; with none, the raw values are used.
 pub(crate) fn selection_to_clipboard_text(
     query_result: &QueryResult,
     selection: &[ReportSelection],
+    formatters: &[ColumnFormatter],
 ) -> Option<String> {
     if selection
         .iter()
         .any(|selected| matches!(selected, ReportSelection::AllWithHeaders))
     {
-        return all_with_headers_to_clipboard_text(query_result);
+        return all_with_headers_to_clipboard_text(query_result, formatters);
     }
 
     let header_cells = selected_header_cells(query_result, selection);
@@ -110,7 +115,7 @@ pub(crate) fn selection_to_clipboard_text(
             .get(row)
             .and_then(|result_row| result_row.values.get(column))
         {
-            output.push_str(value.text_or_null());
+            output.push_str(&value.display_text(formatters, column));
         }
     }
 
@@ -132,22 +137,46 @@ pub(crate) struct ClipboardCopyJob {
     wrote_row: bool,
     /// Keep the table's shape: a column that was skipped over leaves an empty field, so a tab,
     /// between the selected ones. Counting starts at the leftmost selected column.
-    formatted: bool,
+    keep_layout: bool,
     first_column: usize,
+    /// One formatter per result column; empty when the raw values are copied.
+    formatters: Vec<ColumnFormatter>,
 }
+
+/// What a copy puts on the clipboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CopyKind {
+    /// The values as the table shows them, one line per row that has a selected cell.
+    Plain,
+    /// The values as the table shows them, keeping the table's shape: a column skipped over
+    /// leaves an empty field.
+    WithFormatting,
+    /// The raw, unformatted values, keeping the table's shape like `WithFormatting`.
+    RawValues,
+}
+
 
 impl ClipboardCopyJob {
     /// Returns a job for the selection, or `None` when nothing could be copied.
-    pub(crate) fn new(query_result: &QueryResult, selection: &[ReportSelection]) -> Option<Self> {
-        Self::build(query_result, selection, false)
+    ///
+    /// `formatters` holds one formatter per result column; they are used unless the raw values
+    /// are copied.
+    pub(crate) fn new(
+        query_result: &QueryResult,
+        selection: &[ReportSelection],
+        kind: CopyKind,
+        formatters: &[ColumnFormatter],
+    ) -> Option<Self> {
+        let formatters = if kind == CopyKind::RawValues { Vec::new() } else { formatters.to_vec() };
+        Self::build(query_result, selection, kind != CopyKind::Plain, formatters)
     }
 
-    /// Like `new`, but columns skipped over leave empty fields so the cells keep their columns.
-    pub(crate) fn new_with_formatting(query_result: &QueryResult, selection: &[ReportSelection]) -> Option<Self> {
-        Self::build(query_result, selection, true)
-    }
-
-    fn build(query_result: &QueryResult, selection: &[ReportSelection], formatted: bool) -> Option<Self> {
+    fn build(
+        query_result: &QueryResult,
+        selection: &[ReportSelection],
+        keep_layout: bool,
+        formatters: Vec<ColumnFormatter>,
+    ) -> Option<Self> {
         let column_count = query_result.columns.len();
         let row_count = query_result.rows.len();
         let everything = selection.iter().any(|item| matches!(item, ReportSelection::AllWithHeaders));
@@ -194,7 +223,7 @@ impl ClipboardCopyJob {
             }
             first.unwrap_or(0)
         };
-        let header_line = match (formatted, header_columns.iter().next_back()) {
+        let header_line = match (keep_layout, header_columns.iter().next_back()) {
             (_, None) => String::new(),
             (true, Some(last)) => (first_column..=*last)
                 .map(|column| if header_columns.contains(&column) { header_name(column) } else { "" })
@@ -202,7 +231,7 @@ impl ClipboardCopyJob {
                 .join("\t"),
             (false, Some(_)) => header_columns.iter().map(|column| header_name(*column)).collect::<Vec<_>>().join("\t"),
         };
-        Some(Self { header_line, cells, wide, rows, next: 0, column_count, body: String::new(), wrote_row: false, formatted, first_column })
+        Some(Self { header_line, cells, wide, rows, next: 0, column_count, body: String::new(), wrote_row: false, keep_layout, first_column, formatters })
     }
 
     fn is_selected(&self, row: usize, column: usize) -> bool {
@@ -231,8 +260,8 @@ impl ClipboardCopyJob {
         for index in self.next..end {
             let row = self.rows[index];
             let mut first = true;
-            // A formatted copy runs from the leftmost selected column to the last one in this row.
-            let (from, to) = if self.formatted {
+            // A layout-keeping copy runs from the leftmost selected column to the last one in this row.
+            let (from, to) = if self.keep_layout {
                 let last = (self.first_column..self.column_count).rev().find(|column| self.is_selected(row, *column));
                 match last {
                     Some(last) => (self.first_column, last + 1),
@@ -243,7 +272,7 @@ impl ClipboardCopyJob {
             };
             for column in from..to {
                 let selected = self.is_selected(row, column);
-                if !selected && !self.formatted {
+                if !selected && !self.keep_layout {
                     continue;
                 }
                 if first {
@@ -259,7 +288,7 @@ impl ClipboardCopyJob {
                     continue;
                 }
                 if let Some(value) = query_result.rows.get(row).and_then(|result_row| result_row.values.get(column)) {
-                    self.body.push_str(value.text_or_null());
+                    self.body.push_str(&value.display_text(&self.formatters, column));
                 }
             }
         }
@@ -533,7 +562,7 @@ fn selected_header_columns(query_result: &QueryResult, selection: &[ReportSelect
 }
 
 /// Serializes the complete result, including one header row, for clipboard text.
-fn all_with_headers_to_clipboard_text(query_result: &QueryResult) -> Option<String> {
+fn all_with_headers_to_clipboard_text(query_result: &QueryResult, formatters: &[ColumnFormatter]) -> Option<String> {
     if query_result.columns.is_empty() {
         return None;
     }
@@ -545,7 +574,7 @@ fn all_with_headers_to_clipboard_text(query_result: &QueryResult) -> Option<Stri
         .collect::<Vec<_>>()
         .join("\t");
 
-    if let Some(body_text) = selection_to_clipboard_text(query_result, &[ReportSelection::All])
+    if let Some(body_text) = selection_to_clipboard_text(query_result, &[ReportSelection::All], formatters)
         && !body_text.is_empty()
     {
         output.push('\n');
@@ -568,7 +597,7 @@ fn range_inclusive(start: usize, end: usize) -> Vec<usize> {
 mod tests {
     use super::{
         ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
-        next_select_all_target, selection_to_clipboard_text,
+        ClipboardCopyJob, CopyKind, next_select_all_target, selection_to_clipboard_text,
     };
     use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
 
@@ -576,18 +605,9 @@ mod tests {
     fn query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: String::from("id"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("name"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("host"),
-                    source: None,
-                },
+                ResultColumn::new(String::from("id"), None),
+                ResultColumn::new(String::from("name"), None),
+                ResultColumn::new(String::from("host"), None),
             ],
             rows: vec![
                 ResultRow {
@@ -623,12 +643,12 @@ mod tests {
             vec![],
         ];
         for selection in selections {
-            let via_job = ClipboardCopyJob::new(&result, &selection).and_then(|mut job| {
+            let via_job = ClipboardCopyJob::new(&result, &selection, CopyKind::Plain, &[]).and_then(|mut job| {
                 // One row at a time, as the copy does between screen updates.
                 while !job.step(&result, 1) {}
                 job.finish()
             });
-            assert_eq!(via_job, selection_to_clipboard_text(&result, &selection), "{selection:?}");
+            assert_eq!(via_job, selection_to_clipboard_text(&result, &selection, &[]), "{selection:?}");
         }
     }
 
@@ -637,13 +657,13 @@ mod tests {
         use super::ClipboardCopyJob;
         let cell = |row: usize, column: usize| ReportSelection::DataCell { row, column };
         let text = |result: &QueryResult, selection: &[ReportSelection]| {
-            ClipboardCopyJob::new_with_formatting(result, selection).and_then(|mut job| {
+            ClipboardCopyJob::new(result, selection, CopyKind::WithFormatting, &[]).and_then(|mut job| {
                 while !job.step(result, 1) {}
                 job.finish()
             })
         };
         let grid = |rows: &[[&str; 3]]| QueryResult {
-            columns: ["c1", "c2", "c3"].map(|name| ResultColumn { name: name.to_string(), source: None }).to_vec(),
+            columns: ["c1", "c2", "c3"].map(|name| ResultColumn::new(name.to_string(), None)).to_vec(),
             rows: rows
                 .iter()
                 .map(|row| ResultRow { values: row.iter().map(|value| ResultCell::value(value.to_string())).collect() })
@@ -728,6 +748,7 @@ mod tests {
                 ReportSelection::Row { row: 0 },
                 ReportSelection::Row { row: 1 },
             ],
+            &[],
         );
 
         assert_eq!(
@@ -744,7 +765,7 @@ mod tests {
          * expect one value per line.
          */
         let text =
-            selection_to_clipboard_text(&query_result(), &[ReportSelection::Column { column: 1 }]);
+            selection_to_clipboard_text(&query_result(), &[ReportSelection::Column { column: 1 }], &[]);
 
         assert_eq!(
             text.as_deref(),
@@ -761,7 +782,7 @@ mod tests {
          * into row-major data cells so pasted text has the same shape as the
          * result set.
          */
-        let text = selection_to_clipboard_text(&query_result(), &[ReportSelection::All]);
+        let text = selection_to_clipboard_text(&query_result(), &[ReportSelection::All], &[]);
 
         assert_eq!(
             text.as_deref(),
@@ -803,7 +824,7 @@ mod tests {
          * first tab-delimited row, followed by the same body rows copied by the
          * normal select-all marker.
          */
-        let text = selection_to_clipboard_text(&query_result(), &[ReportSelection::AllWithHeaders]);
+        let text = selection_to_clipboard_text(&query_result(), &[ReportSelection::AllWithHeaders], &[]);
 
         assert_eq!(
             text.as_deref(),
@@ -869,5 +890,62 @@ mod tests {
             ],
             "Shift header selection should include every header cell between the anchor and target."
         );
+    }
+    /// Builds a two-column result whose first column is a number shown with two decimals.
+    fn money_fixture() -> (QueryResult, Vec<crate::formatting::ColumnFormatter>) {
+        use crate::formatting::{ColumnFormatter, DataKind, FormatSettings, NumberFormat, NumberMode};
+        let result = QueryResult {
+            columns: vec![ResultColumn::new("amount".to_string(), None), ResultColumn::new("note".to_string(), None)],
+            rows: vec![
+                ResultRow { values: vec![ResultCell::value("5".into()), ResultCell::value("x".into())] },
+                ResultRow { values: vec![ResultCell::null(), ResultCell::value("y".into())] },
+            ],
+            row_count: 2,
+        };
+        let settings = FormatSettings {
+            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into() },
+            null_display: crate::app_settings::NullDisplayMode::Blank,
+            ..FormatSettings::default()
+        };
+        let formatters = (0..2)
+            .map(|index| {
+                let samples = result.rows.iter().filter_map(|row| row.values[index].text.as_deref());
+                ColumnFormatter::resolve(&settings, None, DataKind::Unknown, samples)
+            })
+            .collect();
+        (result, formatters)
+    }
+
+    #[test]
+    fn plain_copy_writes_the_values_as_the_table_shows_them() {
+        let (result, formatters) = money_fixture();
+        let text = selection_to_clipboard_text(&result, &[ReportSelection::All], &formatters);
+        assert_eq!(text.as_deref(), Some("5.00\tx\n\ty"), "blank nulls stay blank");
+        let via_job = ClipboardCopyJob::new(&result, &[ReportSelection::All], CopyKind::Plain, &formatters)
+            .and_then(|mut job| {
+                while !job.step(&result, 1) {}
+                job.finish()
+            });
+        assert_eq!(via_job.as_deref(), text.as_deref());
+    }
+
+    #[test]
+    fn raw_copy_ignores_formatting_but_keeps_the_layout_of_a_formatted_copy() {
+        let (result, formatters) = money_fixture();
+        let cell = |row: usize, column: usize| ReportSelection::DataCell { row, column };
+        let run = |kind| {
+            ClipboardCopyJob::new(&result, &[cell(0, 0), cell(1, 1)], kind, &formatters).and_then(|mut job| {
+                while !job.step(&result, 1) {}
+                job.finish()
+            })
+        };
+        assert_eq!(run(CopyKind::WithFormatting).as_deref(), Some("5.00\n\ty"));
+        assert_eq!(run(CopyKind::RawValues).as_deref(), Some("5\n\ty"));
+        let raw_with_null = ClipboardCopyJob::new(&result, &[cell(1, 0)], CopyKind::RawValues, &formatters)
+            .and_then(|mut job| {
+                while !job.step(&result, 1) {}
+                job.finish()
+            });
+        assert_eq!(raw_with_null.as_deref(), Some("NULL"), "raw copy keeps the original null text");
     }
 }

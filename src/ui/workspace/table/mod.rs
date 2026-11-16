@@ -5,17 +5,18 @@ use relm4::gtk::prelude::*;
 
 use super::WorkspaceInput;
 use super::common::ReportViewCapabilities;
-use crate::app_settings::{
-    NullDisplayMode, TableMinimapMode, TableTextStylePreference,
-};
-use crate::state::{QueryResult, ReportSelection, ResultCell};
+use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
+use crate::formatting::FormatSettings;
+use crate::state::{QueryResult, ReportSelection};
 
 mod canvas_view;
+mod formats;
 mod grid;
 mod minimap;
 mod query_tabs;
 
 pub(crate) use canvas_view::{begin_report, build_toolbar, copy_selection, freeze_header, pinch_anchor, set_alternate_rows, set_freeze_header, set_show_row_numbers, show_row_numbers, zoom_with_wheel};
+pub(crate) use formats::CellFormats;
 pub(crate) use query_tabs::build_query_tab_bar;
 
 /// Capability declaration owned by the digital-first table layout.
@@ -52,7 +53,7 @@ const TABLE_STYLE_MAX_FONT_SIZE_PT: f64 = 256.0;
 /// Builds the table view for one structured query result.
 pub(super) fn build_result_widget(
     query_result: &QueryResult,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     show_minimap: bool,
@@ -63,18 +64,9 @@ pub(super) fn build_result_widget(
     input_sender: relm4::Sender<WorkspaceInput>,
 ) -> gtk::Widget {
     canvas_view::build(
-        query_result, null_display, header_style, body_style, show_minimap, minimap_mode,
+        query_result, formats, header_style, body_style, show_minimap, minimap_mode,
         minimap_show_diff, minimap_diff_sensitivity, selected_elements, input_sender,
     )
-}
-
-/// Returns the text one table cell should display for the current null preference.
-fn table_cell_display_text(cell: &ResultCell, null_display: NullDisplayMode) -> String {
-    match (&cell.text, null_display) {
-        (Some(value), _) => value.clone(),
-        (None, NullDisplayMode::LiteralNull) => String::from("NULL"),
-        (None, NullDisplayMode::Blank) => String::new(),
-    }
 }
 
 /// Measures approximate per-column widths from headers and sampled row content.
@@ -82,7 +74,7 @@ fn measure_sampled_column_widths(
     scroller: &gtk::ScrolledWindow,
     query_result: &QueryResult,
     zoom_percent: f64,
-    null_display: NullDisplayMode,
+    formats: &CellFormats,
     body_style: &TableTextStylePreference,
 ) -> Vec<i32> {
     let pango_context = scroller.create_pango_context();
@@ -105,7 +97,7 @@ fn measure_sampled_column_widths(
             if let Some(value) = query_result.rows[row_index].values.get(column_index) {
                 max_width = max_width.max(measure_text_width(
                     &layout,
-                    &table_cell_display_text(value, null_display),
+                    &formats.text(value, column_index),
                     zoom_percent,
                     body_style,
                 ));

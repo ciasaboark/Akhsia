@@ -1,7 +1,9 @@
 use std::path::Path;
 
+use crate::formatting::FormatSettings;
 use crate::state::QueryResult;
 
+use super::super::ExportValues;
 use super::options::CsvExportOptions;
 
 /// Writes one query result as CSV to the supplied path.
@@ -9,6 +11,7 @@ pub(crate) fn export_query_result_to_csv(
     path: &Path,
     query_result: &QueryResult,
     options: &CsvExportOptions,
+    formats: &FormatSettings,
 ) -> Result<(), String> {
     let mut writer = csv::WriterBuilder::new()
         .delimiter(options.delimiter)
@@ -16,7 +19,8 @@ pub(crate) fn export_query_result_to_csv(
         .from_path(path)
         .map_err(|error| format!("Unable to create CSV export {}: {error}", path.display()))?;
 
-    write_query_result_csv(&mut writer, query_result, options)?;
+    let values = if options.raw_values { ExportValues::Raw } else { ExportValues::Formatted(formats) };
+    write_query_result_csv(&mut writer, query_result, options, values)?;
     writer
         .flush()
         .map_err(|error| format!("Unable to finish CSV export {}: {error}", path.display()))
@@ -27,7 +31,9 @@ fn write_query_result_csv<W: std::io::Write>(
     writer: &mut csv::Writer<W>,
     query_result: &QueryResult,
     options: &CsvExportOptions,
+    values: ExportValues<'_>,
 ) -> Result<(), String> {
+    let formatters = values.formatters(query_result);
     if options.include_headers {
         writer
             .write_record(
@@ -41,7 +47,12 @@ fn write_query_result_csv<W: std::io::Write>(
 
     for row in &query_result.rows {
         writer
-            .write_record(row.values.iter().map(|value| value.text_or_null()))
+            .write_record(
+                row.values
+                    .iter()
+                    .enumerate()
+                    .map(|(column, value)| value.display_text(&formatters, column).into_owned()),
+            )
             .map_err(|error| format!("Unable to write CSV row: {error}"))?;
     }
 
@@ -58,7 +69,9 @@ fn export_query_result_to_csv_bytes(
         .delimiter(options.delimiter)
         .quote_style(options.quote_style.to_csv_quote_style())
         .from_writer(Vec::new());
-    write_query_result_csv(&mut writer, query_result, options)?;
+    let defaults = FormatSettings::default();
+    let values = if options.raw_values { ExportValues::Raw } else { ExportValues::Formatted(&defaults) };
+    write_query_result_csv(&mut writer, query_result, options, values)?;
     writer
         .into_inner()
         .map_err(|error| format!("Unable to finish CSV bytes: {error}"))
@@ -74,14 +87,8 @@ mod tests {
     fn sample_query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: String::from("id"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("name"),
-                    source: None,
-                },
+                ResultColumn::new(String::from("id"), None),
+                ResultColumn::new(String::from("name"), None),
             ],
             rows: vec![
                 ResultRow {
@@ -141,6 +148,7 @@ mod tests {
                 delimiter: b';',
                 include_headers: false,
                 quote_style: CsvQuoteStyle::Necessary,
+                raw_values: false,
             },
         )
         .expect("CSV bytes should be generated with custom delimiter settings.");
@@ -164,6 +172,7 @@ mod tests {
                 delimiter: b',',
                 include_headers: true,
                 quote_style: CsvQuoteStyle::Always,
+                raw_values: false,
             },
         )
         .expect("CSV bytes should be generated when all fields are quoted.");
@@ -182,7 +191,7 @@ mod tests {
          * exercised through its real file-output entry point.
          */
         let path = unique_temp_path("csv");
-        export_query_result_to_csv(&path, &sample_query_result(), &CsvExportOptions::default())
+        export_query_result_to_csv(&path, &sample_query_result(), &CsvExportOptions::default(), &crate::formatting::FormatSettings::default())
             .expect("CSV export should write a file.");
 
         let csv_text =
@@ -193,5 +202,28 @@ mod tests {
             csv_text.starts_with("id,name\n"),
             "CSV file should contain the expected header row."
         );
+    }
+    /// Writes the result through the real file entry point and returns the text.
+    fn export_text(options: &CsvExportOptions, formats: &crate::formatting::FormatSettings) -> String {
+        let path = unique_temp_path("csv-values");
+        export_query_result_to_csv(&path, &sample_query_result(), options, formats).expect("CSV export should write a file.");
+        let text = std::fs::read_to_string(&path).expect("CSV export file should be readable as text.");
+        let _ = std::fs::remove_file(&path);
+        text
+    }
+
+    #[test]
+    fn exports_use_the_application_formats_unless_raw_values_are_requested() {
+        use crate::formatting::{FormatSettings, NumberFormat, NumberMode};
+        let formats = FormatSettings {
+            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into() },
+            ..FormatSettings::default()
+        };
+
+        let formatted = export_text(&CsvExportOptions::default(), &formats);
+        assert!(formatted.starts_with("id,name\n1.00,alpha\n"), "formatted export: {formatted:?}");
+
+        let raw = export_text(&CsvExportOptions { raw_values: true, ..CsvExportOptions::default() }, &formats);
+        assert!(raw.starts_with("id,name\n1,alpha\n"), "raw export: {raw:?}");
     }
 }

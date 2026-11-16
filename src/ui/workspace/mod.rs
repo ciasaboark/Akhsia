@@ -22,7 +22,8 @@ pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
-use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
+use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
+use crate::formatting::FormatSettings;
 use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
@@ -116,7 +117,7 @@ pub(crate) struct WorkspaceHostComponent {
     input_sender: relm4::Sender<WorkspaceInput>,
     rendered_report_id: Option<u64>,
     rendered_report_layout: Option<ReportLayout>,
-    rendered_null_display: Option<NullDisplayMode>,
+    rendered_formats: Option<FormatSettings>,
     rendered_show_table_minimap: Option<bool>,
     rendered_table_minimap_mode: Option<TableMinimapMode>,
     rendered_table_minimap_show_diff: Option<bool>,
@@ -314,7 +315,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             input_sender: sender.input_sender().clone(),
             rendered_report_id: None,
             rendered_report_layout: None,
-            rendered_null_display: None,
+            rendered_formats: None,
             rendered_show_table_minimap: None,
             rendered_table_minimap_mode: None,
             rendered_table_minimap_show_diff: None,
@@ -576,7 +577,7 @@ impl WorkspaceHostComponent {
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
             self.rendered_report_layout = None;
-            self.rendered_null_display = None;
+            self.rendered_formats = None;
             self.rendered_show_table_minimap = None;
             self.rendered_table_minimap_mode = None;
             self.rendered_table_minimap_show_diff = None;
@@ -619,7 +620,7 @@ impl WorkspaceHostComponent {
             query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
-            self.state.view_table_null_display(),
+            self.state.view_formats(),
             self.state.view_table_show_minimap(),
             self.state.view_table_minimap_mode(),
             self.state.view_table_minimap_show_diff(),
@@ -642,7 +643,7 @@ impl WorkspaceHostComponent {
         self.active_report_host.append(&content.widget);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
-        self.rendered_null_display = Some(self.state.view_table_null_display());
+        self.rendered_formats = Some(self.state.view_formats().clone());
         self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
         self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
         self.rendered_table_minimap_show_diff = Some(self.state.view_table_minimap_show_diff());
@@ -673,7 +674,7 @@ impl WorkspaceHostComponent {
             return true;
         }
 
-        if self.rendered_null_display != Some(self.state.view_table_null_display()) {
+        if self.rendered_formats.as_ref() != Some(self.state.view_formats()) {
             return true;
         }
 
@@ -1269,7 +1270,7 @@ impl ReportTexts {
 
 fn build_active_report_widget(
     layout: ReportLayout,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     show_table_minimap: bool,
     table_minimap_mode: TableMinimapMode,
     table_minimap_show_diff: bool,
@@ -1296,7 +1297,7 @@ fn build_active_report_widget(
             let query_stack = build_table_query_stack(
                 query_views,
                 active_query_index,
-                null_display,
+                formats,
                 header_style,
                 body_style,
                 show_table_minimap,
@@ -1346,7 +1347,7 @@ fn build_active_report_widget(
 fn build_table_query_stack(
     query_views: &[TableQueryView<'_>],
     active_query_index: usize,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     show_table_minimap: bool,
@@ -1379,7 +1380,7 @@ fn build_table_query_stack(
         let child = match query_view.result {
             Some(query_result) => table::build_result_widget(
                 query_result,
-                null_display,
+                formats,
                 header_style,
                 body_style,
                 show_table_minimap,
@@ -1772,12 +1773,10 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             color: @error_color;
         }
 
-        box.page-layout-details {
-            padding: 14px;
-            border-radius: 8px;
-            border: 1px solid alpha(@theme_fg_color, 0.14);
-            background-image: none;
-            background-color: @theme_bg_color;
+        /* A side panel, not a card: it fills the height of the view and sits flush against the edge
+           of the window; the divider beside it is the only border. */
+        box.page-layout-side-panel {
+            background-color: @window_bg_color;
         }
         ",
     );
@@ -2148,18 +2147,12 @@ mod tests {
     fn query_result_updates_return_changed_query_names_in_order() {
         let query_names = vec!["Sales".to_string(), "Inventory".to_string()];
         let existing = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });
         let next = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });
@@ -2179,10 +2172,7 @@ mod tests {
     fn query_result_updates_skip_unchanged_inputs() {
         let query_names = vec!["Sales".to_string()];
         let result = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });

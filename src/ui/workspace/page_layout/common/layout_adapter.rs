@@ -202,7 +202,8 @@ pub(crate) fn build_default_page_set_for_query(
             );
             let widths = crate::ui::workspace::page_layout::common::query_table::measure_query_table_column_widths(
                 &columns,
-                &query_result.rows,
+                query_result,
+                &crate::formatting::app_formats(),
                 &crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
                 estimate_default_text_width,
             );
@@ -769,14 +770,8 @@ mod tests {
 
         let query_result = QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: "first".to_string(),
-                    source: None,
-                },
-                ResultColumn {
-                    name: "second".to_string(),
-                    source: None,
-                },
+                ResultColumn::new("first".to_string(), None),
+                ResultColumn::new("second".to_string(), None),
             ],
             rows: Vec::new(),
             row_count: 0,
@@ -863,10 +858,7 @@ mod tests {
         assert_eq!(page_set.page_count, 1);
 
         let query_result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "col-1".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("col-1".to_string(), None)],
             rows: (0..48)
                 .map(|index| ResultRow {
                     values: vec![ResultCell::value(format!("row-{index}"))],

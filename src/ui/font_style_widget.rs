@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::app_settings::TextStyleConfig;
 use crate::state::TextAlignmentV1;
 
 use super::blueprint::color_setting_row::AkhColorSettingRow;
+use super::workspace::page_layout::editor::panel_rows::card_row;
 use super::font_selector::build_font_family_selector;
 
 /// Describes which text-style controls a reusable widget should expose.
@@ -100,13 +101,30 @@ pub(crate) fn apply_text_style_patch_with_capabilities(
     normalize_text_style_for_capabilities(style, capabilities);
 }
 
-/// Builds the reusable text-style widget with capability-aware controls.
+/// Builds the reusable text-style controls as one card titled "Font", for a detail panel.
 pub(crate) fn build_text_style_widget(
     context_widget: &impl IsA<gtk::Widget>,
     initial_style: TextStyleConfig,
     capabilities: TextStyleWidgetCapabilities,
     on_change: impl Fn(TextStylePatch) + 'static,
 ) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.set_hexpand(true);
+    let group = adw::PreferencesGroup::builder().title("Font").build();
+    for row in text_style_rows(context_widget, initial_style, capabilities, on_change) {
+        group.add(&row);
+    }
+    root.append(&group);
+    root
+}
+
+/// Builds the text-style controls as rows: for a card, or for the body of an expander row.
+pub(crate) fn text_style_rows(
+    context_widget: &impl IsA<gtk::Widget>,
+    initial_style: TextStyleConfig,
+    capabilities: TextStyleWidgetCapabilities,
+    on_change: impl Fn(TextStylePatch) + 'static,
+) -> Vec<gtk::Widget> {
     let selected_style = Rc::new(RefCell::new(initial_style));
     {
         if let Ok(mut selected_style) = selected_style.try_borrow_mut() {
@@ -127,43 +145,25 @@ pub(crate) fn build_text_style_widget(
         }) as Rc<dyn Fn()>
     };
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_hexpand(true);
-
+    let mut rows: Vec<gtk::Widget> = Vec::new();
     if capabilities.font_family {
-        root.append(&build_font_family_selector(
-            context_widget,
-            &selected_style,
-            emit_patch.clone(),
-        ));
+        rows.push(
+            build_font_family_selector(context_widget, &selected_style, emit_patch.clone()).upcast(),
+        );
     }
-
-    let detail_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     if capabilities.size {
-        detail_row.append(&build_size_selector(&selected_style, emit_patch.clone()));
+        rows.push(build_size_selector(&selected_style, emit_patch.clone()).upcast());
     }
     if capabilities.style {
-        detail_row.append(&build_style_selector(&selected_style, emit_patch.clone()));
+        rows.push(build_style_selector(&selected_style, emit_patch.clone()).upcast());
     }
-    if detail_row.first_child().is_some() {
-        root.append(&detail_row);
-    }
-
     if capabilities.text_color {
-        root.append(&build_color_selector(
-            "Font color",
-            &selected_style,
-            emit_patch.clone(),
-        ));
+        rows.push(build_color_selector("Font color", &selected_style, emit_patch.clone()).upcast());
     }
     if capabilities.alignment {
-        root.append(&build_alignment_selector(
-            &selected_style,
-            emit_patch.clone(),
-        ));
+        rows.push(build_alignment_selector(&selected_style, emit_patch.clone()).upcast());
     }
-
-    root
+    rows
 }
 
 /// Builds a patch object containing only the fields the widget is allowed to edit.
@@ -182,101 +182,41 @@ fn build_text_style_patch(
     }
 }
 
-/// Builds one size selector row with direct increment/decrement controls.
+/// Builds the size row: a title and a spin field in points.
 fn build_size_selector(
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    root.set_hexpand(true);
-    root.append(&label_for("Size"));
-
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    row.add_css_class("linked");
-
-    let entry = gtk::Entry::new();
-    entry.set_hexpand(true);
-    entry.set_width_chars(8);
-    entry.set_text(
-        &selected_style
-            .borrow()
-            .size_pt
-            .unwrap_or(DEFAULT_PREVIEW_SIZE_PT)
-            .to_string(),
-    );
-    entry.connect_changed({
+) -> adw::SpinRow {
+    let size = selected_style.borrow().size_pt.unwrap_or(DEFAULT_PREVIEW_SIZE_PT);
+    let row = adw::SpinRow::builder()
+        .title("Size (pt)")
+        .adjustment(&gtk::Adjustment::new(size, 1.0, 1000.0, 1.0, 10.0, 0.0))
+        .digits(1)
+        .build();
+    row.connect_value_notify({
         let selected_style = selected_style.clone();
-        let on_change = on_change.clone();
-        move |entry| {
-            if let Ok(size) = entry.text().as_str().parse::<f64>() {
-                if update_text_style_state(&selected_style, "font size change", move |style| {
-                    style.size_pt = Some(size.max(1.0));
-                }) {
-                    on_change();
-                }
-            }
-        }
-    });
-    row.append(&entry);
-
-    let decrement = gtk::Button::with_label("-");
-    decrement.connect_clicked({
-        let entry = entry.clone();
-        let selected_style = selected_style.clone();
-        let on_change = on_change.clone();
-        move |_| {
-            let current = entry
-                .text()
-                .as_str()
-                .parse::<f64>()
-                .unwrap_or(DEFAULT_PREVIEW_SIZE_PT);
-            let next = (current - 1.0).max(1.0);
-            entry.set_text(&format_size(next));
+        move |row| {
+            let size = row.value().max(1.0);
             if update_text_style_state(&selected_style, "font size change", move |style| {
-                style.size_pt = Some(next);
+                style.size_pt = Some(size);
             }) {
                 on_change();
             }
         }
     });
-    row.append(&decrement);
-
-    let increment = gtk::Button::with_label("+");
-    increment.connect_clicked({
-        let entry = entry.clone();
-        let selected_style = selected_style.clone();
-        let on_change = on_change.clone();
-        move |_| {
-            let current = entry
-                .text()
-                .as_str()
-                .parse::<f64>()
-                .unwrap_or(DEFAULT_PREVIEW_SIZE_PT);
-            let next = (current + 1.0).max(1.0);
-            entry.set_text(&format_size(next));
-            if update_text_style_state(&selected_style, "font size change", move |style| {
-                style.size_pt = Some(next);
-            }) {
-                on_change();
-            }
-        }
-    });
-    row.append(&increment);
-    root.append(&row);
-    root
+    row
 }
 
-/// Builds the style toggle group as linked buttons.
+/// Builds the style row: bold, italic and underline as linked toggle buttons.
 fn build_style_selector(
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    root.set_hexpand(true);
-    root.append(&label_for("Style"));
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title("Style").build();
 
     let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     button_row.add_css_class("linked");
+    button_row.set_valign(gtk::Align::Center);
 
     let bold = gtk::ToggleButton::with_label("B");
     bold.set_tooltip_text(Some("Bold"));
@@ -317,16 +257,16 @@ fn build_style_selector(
     button_row.append(&bold);
     button_row.append(&italic);
     button_row.append(&underline);
-    root.append(&button_row);
-    root
+    row.add_suffix(&button_row);
+    row
 }
 
-/// Builds the color selector row.
+/// Builds the color row, inside a card row so it sits with the others.
 fn build_color_selector(
     label: &str,
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> AkhColorSettingRow {
+) -> adw::PreferencesRow {
     let row = AkhColorSettingRow::configured(
         label,
         true,
@@ -346,67 +286,47 @@ fn build_color_selector(
             }
         }
     });
-    row
+    card_row(&row)
 }
 
-/// Builds the alignment selector row as a linked button group.
+/// Builds the alignment row: left, center and right as one exclusive choice.
 fn build_alignment_selector(
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    root.set_hexpand(true);
-    root.append(&label_for("Alignment"));
-
-    let button_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    button_row.add_css_class("linked");
-
-    let left = alignment_button(
-        "format-justify-left-symbolic",
-        "Align left",
-        selected_style.borrow().alignment == TextAlignmentV1::Left,
-    );
-    let center = alignment_button(
-        "format-justify-center-symbolic",
-        "Align center",
-        selected_style.borrow().alignment == TextAlignmentV1::Center,
-    );
-    let right = alignment_button(
-        "format-justify-right-symbolic",
-        "Align right",
-        selected_style.borrow().alignment == TextAlignmentV1::Right,
-    );
-
-    connect_alignment_button(
-        &left,
-        &center,
-        &right,
-        selected_style,
-        TextAlignmentV1::Left,
-        on_change.clone(),
-    );
-    connect_alignment_button(
-        &center,
-        &left,
-        &right,
-        selected_style,
-        TextAlignmentV1::Center,
-        on_change.clone(),
-    );
-    connect_alignment_button(
-        &right,
-        &left,
-        &center,
-        selected_style,
-        TextAlignmentV1::Right,
-        on_change.clone(),
-    );
-
-    button_row.append(&left);
-    button_row.append(&center);
-    button_row.append(&right);
-    root.append(&button_row);
-    root
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title("Alignment").build();
+    let toggles = adw::ToggleGroup::new();
+    toggles.set_valign(gtk::Align::Center);
+    for (name, icon, tooltip) in [
+        ("left", "format-justify-left-symbolic", "Align left"),
+        ("center", "format-justify-center-symbolic", "Align center"),
+        ("right", "format-justify-right-symbolic", "Align right"),
+    ] {
+        toggles.add(adw::Toggle::builder().name(name).icon_name(icon).tooltip(tooltip).build());
+    }
+    toggles.set_active_name(Some(match selected_style.borrow().alignment {
+        TextAlignmentV1::Center => "center",
+        TextAlignmentV1::Right => "right",
+        _ => "left",
+    }));
+    toggles.connect_active_name_notify({
+        let selected_style = selected_style.clone();
+        move |toggles| {
+            let alignment = match toggles.active_name().as_deref() {
+                Some("center") => TextAlignmentV1::Center,
+                Some("right") => TextAlignmentV1::Right,
+                Some("left") => TextAlignmentV1::Left,
+                _ => return,
+            };
+            if update_text_style_state(&selected_style, "text alignment change", move |style| {
+                style.alignment = alignment;
+            }) {
+                on_change();
+            }
+        }
+    });
+    row.add_suffix(&toggles);
+    row
 }
 
 /// Connects a style toggle so it updates one boolean style flag without affecting peers.
@@ -433,46 +353,6 @@ fn connect_style_toggle(
     });
 }
 
-/// Connects an alignment button so it behaves like an exclusive selector.
-fn connect_alignment_button(
-    button: &gtk::ToggleButton,
-    first_peer: &gtk::ToggleButton,
-    second_peer: &gtk::ToggleButton,
-    selected_style: &Rc<RefCell<TextStyleConfig>>,
-    alignment: TextAlignmentV1,
-    on_change: Rc<dyn Fn()>,
-) {
-    let button = button.clone();
-    let first_peer = first_peer.clone();
-    let second_peer = second_peer.clone();
-    let selected_style = selected_style.clone();
-    button.connect_toggled(move |button| {
-        if !button.is_active() {
-            return;
-        }
-        if first_peer.is_active() {
-            first_peer.set_active(false);
-        }
-        if second_peer.is_active() {
-            second_peer.set_active(false);
-        }
-        if update_text_style_state(&selected_style, "text alignment change", move |style| {
-            style.alignment = alignment;
-        }) {
-            on_change();
-        }
-    });
-}
-
-/// Builds one icon-only text alignment button.
-fn alignment_button(icon_name: &str, tooltip: &str, active: bool) -> gtk::ToggleButton {
-    let button = gtk::ToggleButton::new();
-    button.set_child(Some(&gtk::Image::from_icon_name(icon_name)));
-    button.set_tooltip_text(Some(tooltip));
-    button.set_active(active);
-    button
-}
-
 /// Updates the shared text-style state and logs a recoverable error if another borrow is active.
 fn update_text_style_state(
     selected_style: &Rc<RefCell<TextStyleConfig>>,
@@ -485,23 +365,6 @@ fn update_text_style_state(
     };
     update(&mut style);
     true
-}
-
-/// Formats a point size without noisy decimal places for whole-number sizes.
-fn format_size(size: f64) -> String {
-    if size.fract() == 0.0 {
-        format!("{size:.0}")
-    } else {
-        size.to_string()
-    }
-}
-
-/// Builds a bold field label.
-fn label_for(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.add_css_class("heading");
-    label
 }
 
 /// Clears any style fields that the widget is not allowed to own.

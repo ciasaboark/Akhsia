@@ -93,6 +93,7 @@ pub(crate) struct MenuBarComponent {
     cut_action: gio::SimpleAction,
     copy_action: gio::SimpleAction,
     copy_with_formatting_action: gio::SimpleAction,
+    copy_raw_values_action: gio::SimpleAction,
     paste_action: gio::SimpleAction,
     find_action: gio::SimpleAction,
     table_layout_action: gio::SimpleAction,
@@ -255,6 +256,12 @@ impl SimpleComponent for MenuBarComponent {
             "copy-with-formatting",
             sender.input_sender(),
             ShellCommand::CopyWithFormatting,
+        );
+        let copy_raw_values_action = install_command_action(
+            &action_group,
+            "copy-raw-values",
+            sender.input_sender(),
+            ShellCommand::CopyRawValues,
         );
         let paste_action = install_command_action(
             &action_group,
@@ -481,6 +488,7 @@ impl SimpleComponent for MenuBarComponent {
             cut_action,
             copy_action,
             copy_with_formatting_action,
+            copy_raw_values_action,
             paste_action,
             find_action,
             table_layout_action,
@@ -589,6 +597,8 @@ impl MenuBarComponent {
         self.copy_action
             .set_enabled(self.state.active_view_actions.can_copy);
         self.copy_with_formatting_action
+            .set_enabled(self.state.active_view_actions.can_copy_with_formatting);
+        self.copy_raw_values_action
             .set_enabled(self.state.active_view_actions.can_copy_with_formatting);
         self.paste_action
             .set_enabled(self.state.active_view_actions.can_paste);
@@ -758,7 +768,12 @@ fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
         append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
     }
     if capabilities.supports_copy_with_formatting {
-        append_menu_action_with_accel(&menu, "Copy With _Formatting", "menu.copy-with-formatting", "<Primary><Shift>c");
+        // Plain Copy writes the values as shown; these write the values keeping the table's
+        // shape, formatted or raw.
+        let copy_as = gio::Menu::new();
+        append_menu_action_with_accel(&copy_as, "With _Formatting", "menu.copy-with-formatting", "<Primary><Shift>c");
+        copy_as.append(Some("_Raw Values"), Some("menu.copy-raw-values"));
+        menu.append_submenu(Some("Copy _As"), &copy_as);
     }
     if capabilities.supports_paste {
         append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");

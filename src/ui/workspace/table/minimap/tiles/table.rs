@@ -1,8 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use crate::app_settings::NullDisplayMode;
 use crate::state::{QueryResult, ResultCell};
+use crate::ui::workspace::table::CellFormats;
 
 use super::{MinimapCellTone, MinimapTileCell, MinimapTileRow, MinimapTileSet};
 
@@ -15,7 +15,7 @@ const APPROXIMATE_CELL_HORIZONTAL_PADDING_PX: f64 = 12.0;
 pub(in crate::ui::workspace::table::minimap) fn generate(
     query_result: &QueryResult,
     column_widths: &[i32],
-    null_display: NullDisplayMode,
+    formats: &CellFormats,
 ) -> MinimapTileSet {
     if query_result.columns.is_empty() || query_result.rows.is_empty() {
         return MinimapTileSet::empty();
@@ -39,7 +39,7 @@ pub(in crate::ui::workspace::table::minimap) fn generate(
                     let column_width = widths.get(index).copied().unwrap_or(72.0);
                     row.values
                         .get(index)
-                        .map(|cell| cell_tile(cell, null_display, column_width))
+                        .map(|cell| cell_tile(cell, formats, index, column_width))
                         .unwrap_or_else(|| empty_cell())
                 })
                 .collect(),
@@ -55,11 +55,13 @@ pub(in crate::ui::workspace::table::minimap) fn generate(
 /// Builds one minimap tile cell from one query result cell.
 fn cell_tile(
     cell: &ResultCell,
-    null_display: NullDisplayMode,
+    formats: &CellFormats,
+    column: usize,
     column_width: f64,
 ) -> MinimapTileCell {
-    let tone = cell_tone(cell, null_display);
-    let display_text = cell_display_text(cell, null_display);
+    let shown = formats.text(cell, column);
+    let display_text = (!shown.is_empty()).then_some(shown.as_ref());
+    let tone = cell_tone(cell, &shown);
     let text_width = display_text
         .map(|text| approximate_text_width(text, column_width))
         .unwrap_or(0.0);
@@ -74,35 +76,16 @@ fn cell_tile(
 }
 
 /// Classifies a query result cell into a coarse visual minimap tone.
-fn cell_tone(cell: &ResultCell, null_display: NullDisplayMode) -> MinimapCellTone {
-    let Some(value) = &cell.text else {
-        /*
-         * If the user chooses to display SQL NULL as the literal text "NULL",
-         * the full table still distinguishes nulls. The minimap only needs to
-         * communicate whether the cell contributes visible structure, so blank
-         * nulls remain empty while literal nulls read like normal text.
-         */
-        return match null_display {
-            NullDisplayMode::Blank => MinimapCellTone::Empty,
-            NullDisplayMode::LiteralNull => MinimapCellTone::Text,
-        };
-    };
-
-    if value.is_empty() {
+///
+/// `shown` is the text the table displays for the cell. A cell that shows nothing is empty, so
+/// blank nulls stay empty while nulls shown as text read like normal text.
+fn cell_tone(cell: &ResultCell, shown: &str) -> MinimapCellTone {
+    if shown.is_empty() {
         MinimapCellTone::Empty
-    } else if looks_numeric(value) {
+    } else if cell.text.as_deref().is_some_and(looks_numeric) {
         MinimapCellTone::Numeric
     } else {
         MinimapCellTone::Text
-    }
-}
-
-/// Returns the display text represented by one minimap tile.
-fn cell_display_text(cell: &ResultCell, null_display: NullDisplayMode) -> Option<&str> {
-    match (&cell.text, null_display) {
-        (Some(value), _) if !value.is_empty() => Some(value.as_str()),
-        (None, NullDisplayMode::LiteralNull) => Some("NULL"),
-        _ => None,
     }
 }
 
@@ -149,6 +132,7 @@ fn looks_numeric(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{MinimapCellTone, cell_tone, generate};
+    use crate::ui::workspace::table::CellFormats;
     use crate::app_settings::NullDisplayMode;
     use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
 
@@ -161,11 +145,8 @@ mod tests {
          */
         let result = QueryResult {
             columns: vec![
-                ResultColumn { name: "id".into(), source: None },
-                ResultColumn {
-                    name: "name".into(),
-                    source: None,
-                },
+                ResultColumn::new("id".into(), None),
+                ResultColumn::new("name".into(), None),
             ],
             rows: vec![ResultRow {
                 values: vec![
@@ -176,7 +157,7 @@ mod tests {
             row_count: 1,
         };
 
-        let tiles = generate(&result, &[80, 140], NullDisplayMode::Blank);
+        let tiles = generate(&result, &[80, 140], &CellFormats::for_null_display(&result, NullDisplayMode::Blank));
 
         assert_eq!(tiles.column_widths, vec![80.0, 140.0]);
         assert_eq!(tiles.rows[0].cells[0].tone, MinimapCellTone::Numeric);
@@ -192,10 +173,7 @@ mod tests {
          * look less structured than the real table.
          */
         let result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "description".into(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("description".into(), None)],
             rows: vec![
                 ResultRow {
                     values: vec![ResultCell::value("abc".into())],
@@ -207,7 +185,7 @@ mod tests {
             row_count: 2,
         };
 
-        let tiles = generate(&result, &[200], NullDisplayMode::Blank);
+        let tiles = generate(&result, &[200], &CellFormats::for_null_display(&result, NullDisplayMode::Blank));
 
         assert!(tiles.rows[1].cells[0].text_width > tiles.rows[0].cells[0].text_width);
     }
@@ -220,10 +198,7 @@ mod tests {
          * "east" and "west" would look unchanged to the overlay scorer.
          */
         let result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "region".into(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("region".into(), None)],
             rows: vec![
                 ResultRow {
                     values: vec![ResultCell::value("east".into())],
@@ -235,7 +210,7 @@ mod tests {
             row_count: 2,
         };
 
-        let tiles = generate(&result, &[200], NullDisplayMode::Blank);
+        let tiles = generate(&result, &[200], &CellFormats::for_null_display(&result, NullDisplayMode::Blank));
 
         assert_eq!(
             tiles.rows[0].cells[0].text_width,
@@ -255,10 +230,7 @@ mod tests {
          * pseudo-text stroke spill into neighboring columns.
          */
         let result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "description".into(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("description".into(), None)],
             rows: vec![ResultRow {
                 values: vec![ResultCell::value(
                     "this is much longer than the visible cell".into(),
@@ -267,7 +239,7 @@ mod tests {
             row_count: 1,
         };
 
-        let tiles = generate(&result, &[30], NullDisplayMode::Blank);
+        let tiles = generate(&result, &[30], &CellFormats::for_null_display(&result, NullDisplayMode::Blank));
 
         assert_eq!(tiles.rows[0].cells[0].text_width, 18.0);
     }
@@ -280,7 +252,7 @@ mod tests {
          * mostly-null report would look more visually dense than the table.
          */
         assert_eq!(
-            cell_tone(&ResultCell::null(), NullDisplayMode::Blank),
+            cell_tone(&ResultCell::null(), ""),
             MinimapCellTone::Empty
         );
     }
@@ -293,7 +265,7 @@ mod tests {
          * with the selected null display preference.
          */
         assert_eq!(
-            cell_tone(&ResultCell::null(), NullDisplayMode::LiteralNull),
+            cell_tone(&ResultCell::null(), "NULL"),
             MinimapCellTone::Text
         );
     }

@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::state::{
     EditHistory, LengthV1, PageFrameV1, PageObjectKindV1, PageObjectV1, TextStyleV1,
@@ -13,8 +13,9 @@ use crate::state::{
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
-use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, pinned_footer, field_label,
+use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
+use crate::ui::workspace::page_layout::editor::panel_rows::{
+    append_footer, card_column, card_row, choice_row, panel_title, spin_row,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
@@ -42,17 +43,9 @@ pub(crate) fn build_watermark_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
-
-    let title = gtk::Label::new(Some("Watermark"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    root.append(&title);
+    root.append(&panel_title("Watermark"));
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
@@ -76,23 +69,18 @@ pub(crate) fn build_watermark_inspector(
         },
     );
 
-    let preset_row = inspector_setting_row("Watermark Text");
-    let preset = gtk::ComboBoxText::new();
-    for value in WatermarkPresetV1::all() {
-        let id = watermark_preset_id(value);
-        preset.append(Some(id), value.label());
-    }
-    preset.set_active_id(Some(watermark_preset_id(watermark.preset)));
-    preset_row.append(&preset);
-    root.append(&preset_row);
+    let text_group = adw::PreferencesGroup::builder().title("Text").build();
 
-    let custom_row = inspector_setting_row("Custom Text");
-    let custom_entry = gtk::Entry::new();
-    custom_entry.set_hexpand(true);
-    custom_entry.set_text(watermark.text.as_deref().unwrap_or(""));
-    custom_row.append(&custom_entry);
+    let presets = WatermarkPresetV1::all();
+    let preset_labels: Vec<&str> = presets.iter().map(|preset| preset.label()).collect();
+    let selected_preset = presets.iter().position(|preset| *preset == watermark.preset).unwrap_or(0);
+    let preset = choice_row("Watermark Text", &preset_labels, selected_preset as u32);
+    text_group.add(&preset);
+
+    let custom_row = adw::EntryRow::builder().title("Custom Text").build();
+    custom_row.set_text(watermark.text.as_deref().unwrap_or(""));
     custom_row.set_visible(watermark.is_custom());
-    root.append(&custom_row);
+    text_group.add(&custom_row);
 
     {
         let objects = objects.clone();
@@ -102,11 +90,8 @@ pub(crate) fn build_watermark_inspector(
         let object_id = object_id.clone();
         let canvas = canvas.clone();
         let custom_row = custom_row.clone();
-        preset.connect_changed(move |preset| {
-            let Some(active_id) = preset.active_id() else {
-                return;
-            };
-            let Some(selected_preset) = watermark_preset_from_id(active_id.as_str()) else {
+        preset.connect_selected_notify(move |preset| {
+            let Some(selected_preset) = presets.get(preset.selected() as usize).copied() else {
                 return;
             };
             custom_row.set_visible(matches!(selected_preset, WatermarkPresetV1::Custom));
@@ -130,7 +115,7 @@ pub(crate) fn build_watermark_inspector(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        custom_entry.connect_changed(move |entry| {
+        custom_row.connect_changed(move |entry| {
             update_watermark_object(
                 &objects,
                 &history,
@@ -144,9 +129,21 @@ pub(crate) fn build_watermark_inspector(
             canvas.queue_draw();
         });
     }
+    append_watermark_repeat_row(
+        &text_group,
+        objects.clone(),
+        history.clone(),
+        history_changed.clone(),
+        objects_changed.clone(),
+        object_id.clone(),
+        watermark.repeat,
+        canvas.clone(),
+    );
+    root.append(&text_group);
 
+    let font_group = adw::PreferencesGroup::builder().title("Font").build();
     append_watermark_font_controls(
-        &root,
+        &font_group,
         objects.clone(),
         history.clone(),
         history_changed.clone(),
@@ -156,7 +153,7 @@ pub(crate) fn build_watermark_inspector(
         canvas.clone(),
     );
     append_watermark_color_row(
-        &root,
+        &font_group,
         "Font Color",
         &watermark.style.color,
         objects.clone(),
@@ -167,16 +164,7 @@ pub(crate) fn build_watermark_inspector(
         canvas.clone(),
         |frame, value| frame.style.color = value,
     );
-    append_watermark_repeat_row(
-        &root,
-        objects.clone(),
-        history.clone(),
-        history_changed.clone(),
-        objects_changed.clone(),
-        object_id.clone(),
-        watermark.repeat,
-        canvas.clone(),
-    );
+    root.append(&font_group);
 
     content.append(&scroller);
     root.append(&alignment);
@@ -192,7 +180,7 @@ pub(crate) fn build_watermark_inspector(
         host.clone(),
         canvas,
     ));
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
 }
 
@@ -264,9 +252,9 @@ where
     None
 }
 
-/// Appends the font family, size, and color controls for watermark widgets.
+/// Adds the font family and size rows for watermark widgets.
 fn append_watermark_font_controls(
-    root: &gtk::Box,
+    group: &adw::PreferencesGroup,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
@@ -275,12 +263,12 @@ fn append_watermark_font_controls(
     style: &TextStyleV1,
     canvas: gtk::DrawingArea,
 ) {
-    root.append(&field_label("Font Family"));
-    let font = gtk::ComboBoxText::new();
-    for font_name in ["Sans", "Serif", "Monospace"] {
-        font.append(Some(font_name), font_name);
-    }
-    font.set_active_id(Some(&style.font_family));
+    const FAMILIES: [&str; 3] = ["Sans", "Serif", "Monospace"];
+    let selected = FAMILIES
+        .iter()
+        .position(|family| *family == style.font_family)
+        .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32);
+    let font = choice_row("Font Family", &FAMILIES, selected);
     {
         let objects = objects.clone();
         let history = history.clone();
@@ -288,8 +276,8 @@ fn append_watermark_font_controls(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        font.connect_changed(move |font| {
-            if let Some(font_family) = font.active_id() {
+        font.connect_selected_notify(move |font| {
+            if let Some(font_family) = FAMILIES.get(font.selected() as usize) {
                 update_watermark_object(
                     &objects,
                     &history,
@@ -304,11 +292,9 @@ fn append_watermark_font_controls(
             }
         });
     }
-    root.append(&font);
+    group.add(&font);
 
-    root.append(&field_label("Font Size"));
-    let size = gtk::SpinButton::with_range(1.0, 240.0, 1.0);
-    size.set_value(length_to_points(style.font_size));
+    let size = spin_row("Font Size (pt)", length_to_points(style.font_size), 1.0, 240.0, 1.0, 0);
     {
         let objects = objects.clone();
         let history = history.clone();
@@ -316,7 +302,7 @@ fn append_watermark_font_controls(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        size.connect_value_changed(move |size| {
+        size.connect_value_notify(move |size| {
             update_watermark_object(
                 &objects,
                 &history,
@@ -330,12 +316,12 @@ fn append_watermark_font_controls(
             canvas.queue_draw();
         });
     }
-    root.append(&size);
+    group.add(&size);
 }
 
 /// Appends a required color swatch row for watermark widgets.
 fn append_watermark_color_row<F>(
-    root: &gtk::Box,
+    group: &adw::PreferencesGroup,
     label: &str,
     value: &str,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
@@ -364,12 +350,12 @@ fn append_watermark_color_row<F>(
         );
         canvas.queue_draw();
     });
-    root.append(&row);
+    group.add(&card_row(&row));
 }
 
-/// Appends the repeat toggle for watermark widgets.
+/// Adds the repeat switch for watermark widgets.
 fn append_watermark_repeat_row(
-    root: &gtk::Box,
+    group: &adw::PreferencesGroup,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
@@ -378,10 +364,12 @@ fn append_watermark_repeat_row(
     repeat: bool,
     canvas: gtk::DrawingArea,
 ) {
-    let row = inspector_setting_row("Repeat Text");
-    let toggle = gtk::CheckButton::with_label("Tile watermark across the page");
-    toggle.set_active(repeat);
-    toggle.connect_toggled(move |toggle| {
+    let row = adw::SwitchRow::builder()
+        .title("Repeat Text")
+        .subtitle("Tile the watermark across the page")
+        .active(repeat)
+        .build();
+    row.connect_active_notify(move |row| {
         update_watermark_object(
             &objects,
             &history,
@@ -389,63 +377,10 @@ fn append_watermark_repeat_row(
             &objects_changed,
             &object_id,
             |frame| {
-                frame.repeat = toggle.is_active();
+                frame.repeat = row.is_active();
             },
         );
         canvas.queue_draw();
     });
-    row.append(&toggle);
-    root.append(&row);
-}
-
-/// Returns one inspector row container with a label and a value area.
-fn inspector_setting_row(label: &str) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.append(&field_label(label));
-    row
-}
-
-/// Converts one watermark preset into the active combobox id.
-fn watermark_preset_id(preset: WatermarkPresetV1) -> &'static str {
-    match preset {
-        WatermarkPresetV1::Confidential => "confidential",
-        WatermarkPresetV1::Draft => "draft",
-        WatermarkPresetV1::InternalUseOnly => "internal_use_only",
-        WatermarkPresetV1::ForReview => "for_review",
-        WatermarkPresetV1::DoNotDistribute => "do_not_distribute",
-        WatermarkPresetV1::Sample => "sample",
-        WatermarkPresetV1::Specimen => "specimen",
-        WatermarkPresetV1::Proof => "proof",
-        WatermarkPresetV1::UncontrolledCopy => "uncontrolled_copy",
-        WatermarkPresetV1::Preliminary => "preliminary",
-        WatermarkPresetV1::Rejected => "rejected",
-        WatermarkPresetV1::Approved => "approved",
-        WatermarkPresetV1::Final => "final",
-        WatermarkPresetV1::Private => "private",
-        WatermarkPresetV1::Sensitive => "sensitive",
-        WatermarkPresetV1::Custom => "custom",
-    }
-}
-
-/// Converts one combobox id into the matching watermark preset.
-fn watermark_preset_from_id(id: &str) -> Option<WatermarkPresetV1> {
-    match id {
-        "confidential" => Some(WatermarkPresetV1::Confidential),
-        "draft" => Some(WatermarkPresetV1::Draft),
-        "internal_use_only" => Some(WatermarkPresetV1::InternalUseOnly),
-        "for_review" => Some(WatermarkPresetV1::ForReview),
-        "do_not_distribute" => Some(WatermarkPresetV1::DoNotDistribute),
-        "sample" => Some(WatermarkPresetV1::Sample),
-        "specimen" => Some(WatermarkPresetV1::Specimen),
-        "proof" => Some(WatermarkPresetV1::Proof),
-        "uncontrolled_copy" => Some(WatermarkPresetV1::UncontrolledCopy),
-        "preliminary" => Some(WatermarkPresetV1::Preliminary),
-        "rejected" => Some(WatermarkPresetV1::Rejected),
-        "approved" => Some(WatermarkPresetV1::Approved),
-        "final" => Some(WatermarkPresetV1::Final),
-        "private" => Some(WatermarkPresetV1::Private),
-        "sensitive" => Some(WatermarkPresetV1::Sensitive),
-        "custom" => Some(WatermarkPresetV1::Custom),
-        _ => None,
-    }
+    group.add(&row);
 }

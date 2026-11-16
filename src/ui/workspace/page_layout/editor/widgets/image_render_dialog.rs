@@ -3,14 +3,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::state::{
     DitherAlgorithmV1, DitherParamsV1, GrayscaleParamsV1, HalftoneParamsV1, HalftoneShapeV1,
     ImageRenderMethodV1, ImageRenderV1, NewsprintParamsV1,
 };
-use crate::ui::workspace::page_layout::common::color::{hex_from_rgba, new_color_button, rgba_from_hex};
+use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
+use crate::ui::workspace::page_layout::editor::panel_rows::{
+    append_footer, card_column, card_row, centered_card_row, choice_row, spin_row,
+};
 use crate::ui::workspace::page_layout::renderer::image_processing::PreviewSource;
 
 const METHOD_NAMES: [&str; 5] = ["Normal", "Grayscale", "Dithering", "Halftone", "Newsprint"];
@@ -122,6 +125,9 @@ impl Drop for ChoicesMut<'_> {
 }
 
 /// Opens the rendering method window; `on_apply` receives the chosen method when Apply is pressed.
+///
+/// The method and its options are cards of libadwaita rows in a list that scrolls and grows with
+/// the window; the preview stays below it.
 pub(crate) fn show_image_render_dialog(
     parent: Option<&gtk::Window>,
     current: &ImageRenderV1,
@@ -133,18 +139,15 @@ pub(crate) fn show_image_render_dialog(
     window.set_title(Some("Rendering Method"));
     window.set_modal(true);
     window.set_transient_for(parent);
-    window.set_default_size(500, -1);
+    window.set_default_size(520, -1);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let list = card_column();
 
-    content.append(&caption("Rendering Method"));
-    let method = gtk::DropDown::from_strings(&METHOD_NAMES);
-    method.set_selected(choices.borrow().method);
-    content.append(&method);
+    let method_group = adw::PreferencesGroup::new();
+    let method = choice_row("Method", &METHOD_NAMES, choices.borrow().method);
+    method_group.add(&method);
+    list.append(&method_group);
 
     let stack = gtk::Stack::new();
     stack.set_vhomogeneous(false);
@@ -154,40 +157,67 @@ pub(crate) fn show_image_render_dialog(
     stack.add_named(&halftone_page(&choices), Some("3"));
     stack.add_named(&newsprint_page(&choices), Some("4"));
     stack.set_visible_child_name(&choices.borrow().method.to_string());
-    // The options of a method can be long; they scroll so the preview below stays on screen.
-    let options = gtk::ScrolledWindow::new();
-    options.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    // A fixed height, so switching methods does not resize the window.
-    options.set_min_content_height(215);
-    options.set_max_content_height(215);
-    options.set_child(Some(&stack));
-    content.append(&options);
+    list.append(&stack);
 
-    let dpi_row = spin_row("Resolution (dpi)", 72.0, 1200.0, 10.0, f64::from(choices.borrow().dpi), {
+    let dpi_group = adw::PreferencesGroup::new();
+    let dpi_row = number_row("Resolution (dpi)", 72.0, 1200.0, 10.0, f64::from(choices.borrow().dpi), {
         let choices = choices.clone();
         move |value| choices.borrow_mut().dpi = value as u32
     });
-    dpi_row.set_visible(choices.borrow().method != 0);
-    content.append(&dpi_row);
+    dpi_group.add(&dpi_row);
+    dpi_group.set_visible(choices.borrow().method != 0);
+    list.append(&dpi_group);
+
+    // The options of a method can be long, so they scroll. They start at a fixed height, so
+    // switching methods does not resize the window, and take any height the window is given, so a
+    // taller window shows more of them.
+    let options = gtk::ScrolledWindow::new();
+    options.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    options.set_min_content_height(215);
+    options.set_vexpand(true);
+    options.set_child(Some(&list));
+    content.append(&options);
 
     {
         let choices = choices.clone();
         let stack = stack.clone();
-        let dpi_row = dpi_row.clone();
-        method.connect_selected_notify(move |dropdown| {
-            let selected = dropdown.selected();
+        let dpi_group = dpi_group.clone();
+        method.connect_selected_notify(move |row| {
+            let selected = row.selected();
             choices.borrow_mut().method = selected;
             stack.set_visible_child_name(&selected.to_string());
-            dpi_row.set_visible(selected != 0);
+            dpi_group.set_visible(selected != 0);
         });
     }
 
     if let Some(source) = preview {
-        content.append(&caption("Preview"));
-        let (comparer, refresh) = build_comparer(source, choices.clone());
-        content.append(&comparer);
+        let (comparer, refresh, set_size) = build_comparer(source, choices.clone());
+        let group = adw::PreferencesGroup::builder().title("Preview").build();
+        group.add(&centered_card_row(&comparer));
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        holder.set_margin_start(12);
+        holder.set_margin_end(12);
+        holder.set_margin_bottom(14);
+        holder.append(&group);
+        append_footer(&content, &holder);
         *choices.on_change.borrow_mut() = Some(refresh.clone());
         refresh();
+
+        // The preview follows the size of the window: it starts at its usual size, and a taller
+        // window is shared evenly between it and the list until it reaches its smallest or largest.
+        let opened_at: Rc<std::cell::Cell<Option<(i32, i32)>>> = Rc::new(std::cell::Cell::new(None));
+        window.add_tick_callback(move |window, _| {
+            let (width, height) = (window.width(), window.height());
+            if width > 0 && height > 0 {
+                let (opened_width, opened_height) = opened_at.get().unwrap_or_else(|| {
+                    opened_at.set(Some((width, height)));
+                    (width, height)
+                });
+                let (width, height) = preview_size(width - opened_width, height - opened_height);
+                set_size(width, height);
+            }
+            gtk::glib::ControlFlow::Continue
+        });
     }
 
     let apply = gtk::Button::with_label("Apply");
@@ -222,87 +252,71 @@ pub(crate) fn show_image_render_dialog(
     window.present();
 }
 
-fn caption(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.add_css_class("caption");
-    label
+/// A card for one method's options; the explanation of the method is its description.
+fn options_group(explanation: &str) -> adw::PreferencesGroup {
+    adw::PreferencesGroup::builder()
+        .description(gtk::glib::markup_escape_text(explanation))
+        .build()
 }
 
-fn page() -> gtk::Box {
-    gtk::Box::new(gtk::Orientation::Vertical, 10)
-}
-
-fn note(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.add_css_class("dim-label");
-    label
-}
-
-/// Builds a labelled number field.
-fn spin_row(label: &str, min: f64, max: f64, step: f64, value: f64, on_change: impl Fn(f64) + 'static) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.append(&caption(label));
-    let spin = gtk::SpinButton::with_range(min, max, step);
-    spin.set_value(value);
-    spin.connect_value_changed(move |spin| on_change(spin.value()));
-    row.append(&spin);
+/// A number row that reports each change.
+fn number_row(title: &str, min: f64, max: f64, step: f64, value: f64, on_change: impl Fn(f64) + 'static) -> adw::SpinRow {
+    let row = spin_row(title, value, min, max, step, 0);
+    row.connect_value_notify(move |row| on_change(row.value()));
     row
 }
 
-fn dropdown_row(label: &str, names: &[&str], selected: u32, on_change: impl Fn(u32) + 'static) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.append(&caption(label));
-    let dropdown = gtk::DropDown::from_strings(names);
-    dropdown.set_selected(selected);
-    dropdown.connect_selected_notify(move |dropdown| on_change(dropdown.selected()));
-    row.append(&dropdown);
+/// A choice row that reports each change.
+fn dropdown_row(title: &str, names: &[&str], selected: u32, on_change: impl Fn(u32) + 'static) -> adw::ComboRow {
+    let row = choice_row(title, names, selected);
+    row.connect_selected_notify(move |row| on_change(row.selected()));
     row
 }
 
-fn color_row(label: &str, value: &str, on_change: impl Fn(String) + 'static) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.append(&caption(label));
-    let button = new_color_button(false);
-    button.set_halign(gtk::Align::Start);
-    button.set_rgba(&rgba_from_hex(value));
-    button.connect_rgba_notify(move |button| on_change(hex_from_rgba(&button.rgba())));
-    row.append(&button);
+/// A color row, inside a card row, that reports each change.
+fn color_row(title: &str, value: &str, on_change: impl Fn(String) + 'static) -> adw::PreferencesRow {
+    let color = AkhColorSettingRow::configured(title, false, false, Some(value));
+    color.connect_hex_changed(move |hex| {
+        if let Some(hex) = hex {
+            on_change(hex);
+        }
+    });
+    card_row(&color)
+}
+
+/// An on/off row that reports each change.
+fn switch_row(title: &str, active: bool, on_change: impl Fn(bool) + 'static) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(title).active(active).build();
+    row.connect_active_notify(move |row| on_change(row.is_active()));
     row
 }
 
-fn normal_page() -> gtk::Box {
-    let page = page();
-    page.append(&note(
+fn normal_page() -> adw::PreferencesGroup {
+    options_group(
         "The image is placed as it is. In a PDF or print, an image much larger than its frame is \
          reduced first, to twice the 300 dpi that the frame needs, so the file stays small.",
-    ));
-    page
+    )
 }
 
-fn grayscale_page(choices: &Shared) -> gtk::Box {
-    let page = page();
-    page.append(&note("Removes color. Fewer gray levels give a flatter, more posterized look."));
+fn grayscale_page(choices: &Shared) -> adw::PreferencesGroup {
+    let group = options_group("Removes color. Fewer gray levels give a flatter, more posterized look.");
     let choices = choices.clone();
     let levels = f64::from(choices.borrow().grayscale.levels);
-    page.append(&spin_row("Gray levels", 2.0, 256.0, 1.0, levels, move |value| {
+    group.add(&number_row("Gray levels", 2.0, 256.0, 1.0, levels, move |value| {
         choices.borrow_mut().grayscale.levels = value as u16;
     }));
-    page
+    group
 }
 
-fn dither_page(choices: &Shared) -> gtk::Box {
-    let page = page();
-    page.append(&note("Shows shades with a pattern of dots in a few colors. Good for printers that only print solid ink."));
+fn dither_page(choices: &Shared) -> adw::PreferencesGroup {
+    let group = options_group("Shows shades with a pattern of dots in a few colors. Good for printers that only print solid ink.");
     let algorithms = ["Floyd-Steinberg", "Atkinson", "Ordered"];
     let selected = match choices.borrow().dither.algorithm {
         DitherAlgorithmV1::FloydSteinberg => 0,
         DitherAlgorithmV1::Atkinson => 1,
         DitherAlgorithmV1::Ordered => 2,
     };
-    page.append(&dropdown_row("Algorithm", &algorithms, selected, {
+    group.add(&dropdown_row("Algorithm", &algorithms, selected, {
         let choices = choices.clone();
         move |index| {
             choices.borrow_mut().dither.algorithm = match index {
@@ -312,35 +326,32 @@ fn dither_page(choices: &Shared) -> gtk::Box {
             };
         }
     }));
-    let color = gtk::CheckButton::with_label("Use color");
-    color.set_active(choices.borrow().dither.color);
-    page.append(&color);
-    let palette = spin_row("Palette colors", 2.0, 64.0, 1.0, f64::from(choices.borrow().dither.palette_colors), {
+    let palette = number_row("Palette colors", 2.0, 64.0, 1.0, f64::from(choices.borrow().dither.palette_colors), {
         let choices = choices.clone();
         move |value| choices.borrow_mut().dither.palette_colors = value as u16
     });
     palette.set_sensitive(choices.borrow().dither.color);
-    page.append(&palette);
-    {
+    let color = switch_row("Use color", choices.borrow().dither.color, {
         let choices = choices.clone();
         let palette = palette.clone();
-        color.connect_toggled(move |button| {
-            choices.borrow_mut().dither.color = button.is_active();
-            palette.set_sensitive(button.is_active());
-        });
-    }
-    page
+        move |active| {
+            choices.borrow_mut().dither.color = active;
+            palette.set_sensitive(active);
+        }
+    });
+    group.add(&color);
+    group.add(&palette);
+    group
 }
 
-fn halftone_page(choices: &Shared) -> gtk::Box {
-    let page = page();
-    page.append(&note("Prints one ink as dots whose size follows the tone, like a newspaper photo in black and white."));
+fn halftone_page(choices: &Shared) -> adw::PreferencesGroup {
+    let group = options_group("Prints one ink as dots whose size follows the tone, like a newspaper photo in black and white.");
     let params = choices.borrow().halftone.clone();
-    page.append(&spin_row("Screen frequency (lines per inch)", 20.0, 200.0, 5.0, params.lpi, {
+    group.add(&number_row("Screen frequency (lines per inch)", 20.0, 200.0, 5.0, params.lpi, {
         let choices = choices.clone();
         move |value| choices.borrow_mut().halftone.lpi = value
     }));
-    page.append(&spin_row("Screen angle (degrees)", 0.0, 90.0, 5.0, params.angle_degrees, {
+    group.add(&number_row("Screen angle (degrees)", 0.0, 90.0, 5.0, params.angle_degrees, {
         let choices = choices.clone();
         move |value| choices.borrow_mut().halftone.angle_degrees = value
     }));
@@ -349,7 +360,7 @@ fn halftone_page(choices: &Shared) -> gtk::Box {
         HalftoneShapeV1::Square => 1,
         HalftoneShapeV1::Line => 2,
     };
-    page.append(&dropdown_row("Dot shape", &["Round", "Square", "Line"], selected, {
+    group.add(&dropdown_row("Dot shape", &["Round", "Square", "Line"], selected, {
         let choices = choices.clone();
         move |index| {
             choices.borrow_mut().halftone.shape = match index {
@@ -359,51 +370,66 @@ fn halftone_page(choices: &Shared) -> gtk::Box {
             };
         }
     }));
-    page.append(&color_row("Ink color", &params.ink_color, {
+    group.add(&color_row("Ink color", &params.ink_color, {
         let choices = choices.clone();
         move |value| choices.borrow_mut().halftone.ink_color = value
     }));
-    page
+    group
 }
 
-fn newsprint_page(choices: &Shared) -> gtk::Box {
-    let page = page();
-    page.append(&note("A coarse, slightly uneven print on newsprint paper, in color or in black and white."));
+fn newsprint_page(choices: &Shared) -> adw::PreferencesGroup {
+    let group = options_group("A coarse, slightly uneven print on newsprint paper, in color or in black and white.");
     let params = choices.borrow().newsprint.clone();
-    let color = gtk::CheckButton::with_label("Print in color (cyan, magenta, yellow and black)");
-    color.set_active(params.color);
-    page.append(&color);
-    page.append(&spin_row("Screen frequency (lines per inch)", 30.0, 150.0, 5.0, params.lpi, {
-        let choices = choices.clone();
-        move |value| choices.borrow_mut().newsprint.lpi = value
-    }));
-    page.append(&spin_row("Dot gain (%)", 0.0, 60.0, 5.0, params.dot_gain_percent, {
-        let choices = choices.clone();
-        move |value| choices.borrow_mut().newsprint.dot_gain_percent = value
-    }));
-    let misregistration = spin_row("Plate misalignment (%)", 0.0, 100.0, 5.0, params.misregistration_percent, {
+    let misregistration = number_row("Plate misalignment (%)", 0.0, 100.0, 5.0, params.misregistration_percent, {
         let choices = choices.clone();
         move |value| choices.borrow_mut().newsprint.misregistration_percent = value
     });
     misregistration.set_sensitive(params.color);
-    page.append(&misregistration);
-    page.append(&color_row("Paper color", &params.paper_tone, {
+    let color = switch_row("Print in color", params.color, {
+        let choices = choices.clone();
+        let misregistration = misregistration.clone();
+        move |active| {
+            choices.borrow_mut().newsprint.color = active;
+            misregistration.set_sensitive(active);
+        }
+    });
+    color.set_subtitle("Cyan, magenta, yellow and black");
+    group.add(&color);
+    group.add(&number_row("Screen frequency (lines per inch)", 30.0, 150.0, 5.0, params.lpi, {
+        let choices = choices.clone();
+        move |value| choices.borrow_mut().newsprint.lpi = value
+    }));
+    group.add(&number_row("Dot gain (%)", 0.0, 60.0, 5.0, params.dot_gain_percent, {
+        let choices = choices.clone();
+        move |value| choices.borrow_mut().newsprint.dot_gain_percent = value
+    }));
+    group.add(&misregistration);
+    group.add(&color_row("Paper color", &params.paper_tone, {
         let choices = choices.clone();
         move |value| choices.borrow_mut().newsprint.paper_tone = value
     }));
-    {
-        let choices = choices.clone();
-        let misregistration = misregistration.clone();
-        color.connect_toggled(move |button| {
-            choices.borrow_mut().newsprint.color = button.is_active();
-            misregistration.set_sensitive(button.is_active());
-        });
-    }
-    page
+    group
 }
 
+/// The size the preview starts at.
 const PREVIEW_WIDTH: i32 = 460;
 const PREVIEW_HEIGHT: i32 = 210;
+/// The smallest and largest the preview gets as the window is resized.
+const PREVIEW_MIN: (i32, i32) = (300, 140);
+const PREVIEW_MAX: (i32, i32) = (940, 440);
+
+/// The size of the preview for a window that has grown or shrunk by the given amounts since it
+/// opened.
+///
+/// A change in height is shared evenly between the preview and the list of options, so the
+/// preview takes half of it; a change in width goes to the preview. The preview stops at its
+/// smallest and largest size, after which the list takes the rest of any change in height.
+fn preview_size(width_change: i32, height_change: i32) -> (i32, i32) {
+    (
+        (PREVIEW_WIDTH + width_change).clamp(PREVIEW_MIN.0, PREVIEW_MAX.0),
+        (PREVIEW_HEIGHT + height_change / 2).clamp(PREVIEW_MIN.1, PREVIEW_MAX.1),
+    )
+}
 
 /// What the comparer shows: the original and the rendered bitmap, and where the wiper is.
 struct Comparer {
@@ -411,13 +437,15 @@ struct Comparer {
     rendered: RefCell<Option<gtk::cairo::ImageSurface>>,
     /// Share of the width, from the left, that shows the original.
     split: std::cell::Cell<f64>,
+    /// The size the preview is drawn at, and the bitmaps are made for.
+    size: std::cell::Cell<(i32, i32)>,
     /// Counts changes, so only the newest request is shown.
     generation: std::cell::Cell<u64>,
     area: gtk::DrawingArea,
 }
 
 /// Builds the before and after view with a wiper; the second value redraws it after a change.
-fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn Fn()>) {
+fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn Fn()>, Rc<dyn Fn(i32, i32)>) {
     use std::cell::Cell;
     let area = gtk::DrawingArea::new();
     area.set_content_width(PREVIEW_WIDTH);
@@ -428,6 +456,7 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
         original: RefCell::new(None),
         rendered: RefCell::new(None),
         split: Cell::new(0.5),
+        size: Cell::new((PREVIEW_WIDTH, PREVIEW_HEIGHT)),
         generation: Cell::new(0),
         area: area.clone(),
     });
@@ -440,7 +469,7 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
     {
         let comparer = comparer.clone();
         drag.connect_drag_begin(move |_, x, _| {
-            comparer.split.set((x / f64::from(PREVIEW_WIDTH)).clamp(0.0, 1.0));
+            comparer.split.set((x / f64::from(comparer.size.get().0)).clamp(0.0, 1.0));
             comparer.area.queue_draw();
         });
     }
@@ -448,7 +477,7 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
         let comparer = comparer.clone();
         drag.connect_drag_update(move |gesture, offset_x, _| {
             if let Some((start_x, _)) = gesture.start_point() {
-                comparer.split.set(((start_x + offset_x) / f64::from(PREVIEW_WIDTH)).clamp(0.0, 1.0));
+                comparer.split.set(((start_x + offset_x) / f64::from(comparer.size.get().0)).clamp(0.0, 1.0));
                 comparer.area.queue_draw();
             }
         });
@@ -460,9 +489,23 @@ fn build_comparer(source: PreviewSource, choices: Shared) -> (gtk::Box, Rc<dyn F
         Rc::new(move || schedule_preview(&comparer, &source, &choices))
     };
 
+    // Sets the size of the preview; the bitmaps are made again when it differs from the last.
+    let set_size: Rc<dyn Fn(i32, i32)> = {
+        let (comparer, refresh) = (comparer.clone(), refresh.clone());
+        Rc::new(move |width, height| {
+            if comparer.size.get() == (width, height) {
+                return;
+            }
+            comparer.size.set((width, height));
+            comparer.area.set_content_width(width);
+            comparer.area.set_content_height(height);
+            refresh();
+        })
+    };
+
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
     column.append(&area);
-    (column, refresh)
+    (column, refresh, set_size)
 }
 
 /// Prepares the before and after bitmaps shortly after the last change.
@@ -479,9 +522,10 @@ fn schedule_preview(comparer: &Rc<Comparer>, source: &PreviewSource, choices: &S
         }
         let render = choices.borrow().to_render();
         // The whole image is fitted to the preview, so the screen is sized to match.
-        let fit = (f64::from(PREVIEW_WIDTH) / source.frame_width).min(f64::from(PREVIEW_HEIGHT) / source.frame_height);
+        let (width, height) = comparer.size.get();
+        let fit = (f64::from(width) / source.frame_width).min(f64::from(height) / source.frame_height);
         let (scale, dpi) = (fit, fit * 72.0);
-        let Some(base) = preview_base(&source, PREVIEW_WIDTH, PREVIEW_HEIGHT, scale) else { return };
+        let Some(base) = preview_base(&source, width, height, scale) else { return };
         *comparer.original.borrow_mut() = raster_to_surface(&base);
         if render.method == ImageRenderMethodV1::Normal {
             *comparer.rendered.borrow_mut() = comparer.original.borrow().clone();
@@ -562,4 +606,71 @@ fn draw_tag(cr: &gtk::cairo::Context, text: &str, x: f64, y: f64, align_right: b
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.move_to(left + 6.0, y + 14.0);
     let _ = cr.show_text(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the options list: the scrolled window with the dialog's starting height.
+    fn find_scroller(widget: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+        if let Some(scroller) = widget.downcast_ref::<gtk::ScrolledWindow>()
+            && scroller.min_content_height() == 215
+        {
+            return Some(scroller.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = find_scroller(&current) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    #[test]
+    fn the_preview_takes_half_of_a_change_in_height_until_it_reaches_its_limits() {
+        // Opened as it is.
+        assert_eq!(preview_size(0, 0), (PREVIEW_WIDTH, PREVIEW_HEIGHT));
+        // Height is shared evenly; width goes to the preview.
+        assert_eq!(preview_size(100, 100), (PREVIEW_WIDTH + 100, PREVIEW_HEIGHT + 50));
+        // Stops at its largest, so the list takes the rest of the height.
+        assert_eq!(preview_size(10_000, 10_000), PREVIEW_MAX);
+        // Stops at its smallest when the window shrinks.
+        assert_eq!(preview_size(-10_000, -10_000), PREVIEW_MIN);
+        // The two directions are limited on their own.
+        assert_eq!(preview_size(0, 10_000), (PREVIEW_WIDTH, PREVIEW_MAX.1));
+    }
+
+    fn settle() {
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..40 {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A taller window gives the list of options more height instead of leaving empty space.
+    #[gtk::test]
+    fn the_options_list_grows_with_the_window() {
+        adw::init().unwrap();
+        show_image_render_dialog(None, &ImageRenderV1::default(), None, Rc::new(|_| {}));
+        settle();
+        let window = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::Window>().ok())
+            .find(|window| window.title().as_deref() == Some("Rendering Method"))
+            .expect("the dialog is open");
+        let scroller = find_scroller(window.child().unwrap().upcast_ref()).expect("the options scroll");
+        let before = scroller.height();
+        assert!(before >= 215, "the list starts at its minimum height, not {before}");
+
+        window.set_default_size(500, 900);
+        window.set_size_request(500, 900);
+        settle();
+        let after = scroller.height();
+        assert!(after > before + 200, "the list grew from {before} to {after}");
+        window.destroy();
+    }
 }

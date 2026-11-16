@@ -26,7 +26,7 @@ image = "0.25"
 resvg = "0.47"
 usvg = "0.47"
 rust_xlsxwriter = "0.92"
-rusqlite = { version = "0.37", features = ["bundled", "column_metadata"] }
+rusqlite = { version = "0.37", features = ["bundled", "column_metadata", "column_decltype"] }
 reed-solomon-erasure = "6"
 uuid = { version = "1.23.1", features = ["serde", "v4"] }
 serde = { version = "1", features = ["derive"] }

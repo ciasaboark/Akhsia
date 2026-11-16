@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::state::{
     EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
@@ -16,19 +16,21 @@ use crate::ui::workspace::page_layout::editor::widgets::query_table::selection::
 use crate::ui::workspace::page_layout::editor::widgets::text::build_text_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::watermark::build_watermark_inspector;
 
+use super::panel_rows::{append_footer, card_column, panel_title};
 use super::selection::{SelectionPropertyStateV1, SelectionState};
 use super::{EditorViewportState, PageEditorEdit, record_page_editor_edit, record_page_editor_edits, set_object_frame};
 
 /// Shows the empty editor sidebar when no editable object is selected.
 pub(crate) fn show_empty_inspector(host: &gtk::Box) {
     clear_box_children(host);
-    let label = gtk::Label::new(Some("Select a page object"));
-    label.set_margin_top(16);
-    label.set_margin_start(14);
-    label.set_margin_end(14);
-    label.set_xalign(0.0);
-    label.add_css_class("dim-label");
-    host.append(&label);
+    let status = adw::StatusPage::builder()
+        .icon_name("edit-select-all-symbolic")
+        .title("No Selection")
+        .description("Select a page object to edit it.")
+        .vexpand(true)
+        .build();
+    status.add_css_class("compact");
+    host.append(&status);
 }
 
 /// Shows the right-side inspector for the selected page object.
@@ -206,14 +208,8 @@ pub(crate) fn show_selected_object_inspector(
 /// What the inspector says about a widget this build does not know.
 fn build_unknown_widget_inspector(host: &gtk::Box, type_name: &str) {
     clear_box_children(host);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.set_margin_top(14);
-    content.set_margin_start(14);
-    content.set_margin_end(14);
-    let heading = gtk::Label::new(Some("Unknown Widget"));
-    heading.add_css_class("heading");
-    heading.set_xalign(0.0);
-    content.append(&heading);
+    let content = card_column();
+    content.append(&panel_title("Unknown Widget"));
     let detail = if type_name.is_empty() {
         String::from("This report has a widget that has no type, so it cannot be shown.")
     } else {
@@ -222,15 +218,16 @@ fn build_unknown_widget_inspector(host: &gtk::Box, type_name: &str) {
              This version cannot draw or edit it."
         )
     };
-    let text = gtk::Label::new(Some(&detail));
-    text.set_wrap(true);
-    text.set_xalign(0.0);
-    text.add_css_class("dim-label");
-    content.append(&text);
-    let saving = gtk::Label::new(Some("It is kept as it is when the report is saved, but it will not appear when the report is printed or exported."));
-    saving.set_wrap(true);
-    saving.set_xalign(0.0);
-    content.append(&saving);
+    let group = adw::PreferencesGroup::builder()
+        .description(gtk::glib::markup_escape_text(&detail))
+        .build();
+    let saving = adw::ActionRow::builder()
+        .title("Kept when saved")
+        .subtitle("It is kept as it is when the report is saved, but it will not appear when the report is printed or exported.")
+        .subtitle_lines(0)
+        .build();
+    group.add(&saving);
+    content.append(&group);
     host.append(&content);
 }
 
@@ -712,25 +709,15 @@ fn build_multi_object_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
 
-    let title = gtk::Label::new(Some("Multiple Widgets"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    root.append(&title);
-
-    let count = gtk::Label::new(Some(&format!(
-        "{} widgets selected",
-        selected_objects.len()
-    )));
-    count.set_xalign(0.0);
-    count.add_css_class("dim-label");
-    root.append(&count);
+    root.append(&panel_title("Multiple Widgets"));
+    let alignment_group = adw::PreferencesGroup::builder()
+        .title("Alignment")
+        .description(format!("{} widgets selected", selected_objects.len()))
+        .build();
+    root.append(&alignment_group);
 
     let x_objects = objects.clone();
     let x_history = history.clone();
@@ -738,12 +725,7 @@ fn build_multi_object_inspector(
     let x_objects_changed = objects_changed.clone();
     let x_widget_ids = widget_ids.clone();
     let x_canvas = canvas.clone();
-    let alignment_title = gtk::Label::new(Some("Alignment"));
-    alignment_title.add_css_class("heading");
-    alignment_title.set_xalign(0.0);
-    root.append(&alignment_title);
-    root.append(&field_label("X"));
-    root.append(&build_multi_value_entry(x_state, move |value| {
+    alignment_group.add(&build_multi_value_row("X (pt)", x_state, move |value| {
         update_multi_widget_frames(
             &x_objects,
             &x_history,
@@ -772,8 +754,7 @@ fn build_multi_object_inspector(
     let y_objects_changed = objects_changed.clone();
     let y_widget_ids = widget_ids.clone();
     let y_canvas = canvas.clone();
-    root.append(&field_label("Y"));
-    root.append(&build_multi_value_entry(y_state, move |value| {
+    alignment_group.add(&build_multi_value_row("Y (pt)", y_state, move |value| {
         update_multi_widget_frames(
             &y_objects,
             &y_history,
@@ -802,8 +783,7 @@ fn build_multi_object_inspector(
     let width_objects_changed = objects_changed.clone();
     let width_widget_ids = widget_ids.clone();
     let width_canvas = canvas.clone();
-    root.append(&field_label("Width"));
-    root.append(&build_multi_value_entry(width_state, move |value| {
+    alignment_group.add(&build_multi_value_row("Width (pt)", width_state, move |value| {
         update_multi_widget_frames(
             &width_objects,
             &width_history,
@@ -832,8 +812,7 @@ fn build_multi_object_inspector(
     let height_objects_changed = objects_changed.clone();
     let height_widget_ids = widget_ids.clone();
     let height_canvas = canvas.clone();
-    root.append(&field_label("Height"));
-    root.append(&build_multi_value_entry(height_state, move |value| {
+    alignment_group.add(&build_multi_value_row("Height (pt)", height_state, move |value| {
         update_multi_widget_frames(
             &height_objects,
             &height_history,
@@ -869,16 +848,21 @@ fn build_multi_object_inspector(
         host.clone(),
         canvas,
     ));
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
 }
 
-/// Builds one numeric entry row that can display exact or mixed values.
-fn build_multi_value_entry(
+/// Builds one titled row with a numeric entry that can display exact or mixed values.
+fn build_multi_value_row(
+    title: &str,
     state: SelectionPropertyStateV1<f64>,
     on_changed: impl Fn(f64) + Clone + 'static,
-) -> gtk::Entry {
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(title).build();
     let entry = gtk::Entry::new();
+    entry.set_width_chars(9);
+    entry.set_valign(gtk::Align::Center);
+    gtk::prelude::EditableExt::set_alignment(&entry, 1.0);
     match state {
         SelectionPropertyStateV1::Exact(value) => {
             entry.set_text(&format!("{value:.2}"));
@@ -898,7 +882,9 @@ fn build_multi_value_entry(
         };
         on_changed(value);
     });
-    entry
+    row.add_suffix(&entry);
+    row.set_activatable_widget(Some(&entry));
+    row
 }
 
 /// Applies one geometry change across all selected widgets.

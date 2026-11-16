@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use super::child::{
     QueryTableChildKindV1, QueryTableChildSelectionV1, query_table_child_kind_label,
@@ -18,7 +18,10 @@ use super::table_controls::{
 use crate::state::{EditHistory, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1};
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label, pinned_footer, show_selected_object_inspector,
+    build_delete_object_button, pinned_footer, show_selected_object_inspector,
+};
+use crate::ui::workspace::page_layout::editor::panel_rows::{
+    append_footer, card_column, card_row, panel_title, spin_row,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::selection::{
@@ -54,17 +57,10 @@ pub(crate) fn build_query_table_widget_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
 
-    let title = gtk::Label::new(Some("Query Table"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    root.append(&title);
+    root.append(&panel_title("Query Table"));
 
     append_query_binding_controls(
         &root,
@@ -79,7 +75,7 @@ pub(crate) fn build_query_table_widget_inspector(
         &query_table.query_id,
     );
 
-    root.append(&field_label("Hidden Columns"));
+    let hidden_group = adw::PreferencesGroup::builder().title("Hidden Columns").build();
     let hidden_columns = query_table
         .table
         .columns
@@ -89,20 +85,17 @@ pub(crate) fn build_query_table_widget_inspector(
         .map(|(index, column)| (index, column.clone()))
         .collect::<Vec<_>>();
     if hidden_columns.is_empty() {
-        let label = gtk::Label::new(Some("No hidden columns"));
-        label.set_xalign(0.0);
-        label.add_css_class("dim-label");
-        root.append(&label);
+        hidden_group.set_description(Some("No hidden columns"));
     } else {
         for (index, column) in hidden_columns {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            row.set_hexpand(true);
-            let label = gtk::Label::new(Some(&widget_tree::query_table_child_label(
-                "Hidden", &column, index,
-            )));
-            label.set_hexpand(true);
-            label.set_xalign(0.0);
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(&widget_tree::query_table_child_label(
+                    "Hidden", &column, index,
+                )))
+                .build();
             let restore = gtk::Button::from_icon_name("edit-undo-symbolic");
+            restore.set_valign(gtk::Align::Center);
+            restore.add_css_class("flat");
             restore.set_tooltip_text(Some("Restore column"));
             {
                 let objects = objects.clone();
@@ -126,11 +119,11 @@ pub(crate) fn build_query_table_widget_inspector(
                     crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
                 });
             }
-            row.append(&label);
-            row.append(&restore);
-            root.append(&row);
+            row.add_suffix(&restore);
+            hidden_group.add(&row);
         }
     }
+    root.append(&hidden_group);
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
@@ -194,7 +187,7 @@ pub(crate) fn build_query_table_widget_inspector(
         host.clone(),
         canvas,
     ));
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
 }
 
@@ -224,11 +217,7 @@ pub(crate) fn build_query_table_child_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
 
     let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -390,10 +379,14 @@ pub(crate) fn build_query_table_child_inspector(
         .get(selection.column_indices.first().copied().unwrap_or(0))
         .map(|column| column.format.clone())
         .unwrap_or_default();
-    append_column_format_controls(&root, &table_context, &selection, &initial_format);
+    // The data type and format belong to the column's data cells. A header cell shows its text
+    // as typed, so only the column's panel offers them.
+    if matches!(selection.kind, QueryTableChildKindV1::Column) {
+        append_column_format_controls(&root, &table_context, &selection, &initial_format);
+    }
 
     content.append(&scroller);
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
 }
 
@@ -420,7 +413,6 @@ fn append_query_table_header_text_editor(
     initial_label: String,
     canvas: gtk::DrawingArea,
 ) {
-    root.append(&field_label("Header Text"));
     let text_view = gtk::TextView::new();
     text_view.set_wrap_mode(gtk::WrapMode::WordChar);
     text_view.set_hexpand(true);
@@ -457,7 +449,9 @@ fn append_query_table_header_text_editor(
         );
         canvas.queue_draw();
     });
-    root.append(&text_view);
+    let group = adw::PreferencesGroup::builder().title("Header Text").build();
+    group.add(&card_row(&text_view));
+    root.append(&group);
 }
 
 /// Appends the width field and Hide Column button for the selected column.
@@ -473,9 +467,14 @@ fn append_query_table_column_controls(
     go_to_table: Rc<dyn Fn()>,
     canvas: gtk::DrawingArea,
 ) -> gtk::Button {
-    root.append(&field_label("Column width (points)"));
-    let width = gtk::SpinButton::with_range(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT, 5.0);
-    width.set_value(initial_width.clamp(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT));
+    let width = spin_row(
+        "Width (pt)",
+        initial_width.clamp(MIN_COLUMN_WIDTH_PT, MAX_COLUMN_WIDTH_PT),
+        MIN_COLUMN_WIDTH_PT,
+        MAX_COLUMN_WIDTH_PT,
+        5.0,
+        0,
+    );
     width.set_tooltip_text(Some(
         "Columns that no longer fit on the page move to the next page. A column is never wider than the table.",
     ));
@@ -487,7 +486,7 @@ fn append_query_table_column_controls(
         let object_id = object_id.clone();
         let selection = selection.clone();
         let canvas = canvas.clone();
-        width.connect_value_changed(move |spin| {
+        width.connect_value_notify(move |spin| {
             let value = spin.value();
             update_query_table_frame(
                 &objects,
@@ -506,7 +505,9 @@ fn append_query_table_column_controls(
             canvas.queue_draw();
         });
     }
-    root.append(&width);
+    let column_group = adw::PreferencesGroup::builder().title("Column").build();
+    column_group.add(&width);
+    root.append(&column_group);
 
     let hide = gtk::Button::with_label("Hide Column");
     hide.set_tooltip_text(Some("Hide this column. Restore it from the table's Hidden Columns list."));

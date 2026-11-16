@@ -11,6 +11,8 @@ use relm4::gtk::cairo;
 use relm4::gtk::pango;
 
 use crate::app_settings::TableTextStylePreference;
+use crate::formatting::ColumnFormatter;
+use crate::ui::workspace::page_layout::common::column_text::{body_cell_text, column_formatter};
 use crate::image_support::{fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageObjectKindV1, QueryResult,
@@ -501,20 +503,6 @@ fn cell_appearance(
     }
 }
 
-/// Returns the text shown in one body cell.
-fn body_cell_text<'a>(
-    column: &QueryTableColumnV1,
-    visible_index: usize,
-    row: &'a crate::state::ResultRow,
-) -> &'a str {
-    column
-        .last_seen_index
-        .and_then(|index| row.values.get(index))
-        .or_else(|| row.values.get(visible_index))
-        .map(|cell| cell.text_or_null())
-        .unwrap_or("")
-}
-
 /// Builds a reusable single-line layout for one table column style.
 fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -> pango::Layout {
     build_pango_text_layout(
@@ -630,8 +618,10 @@ fn draw_query_table(
         draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, stroke);
     }
 
-    // Build one layout, appearance and source index per column and reuse them for every row.
-    let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize)> = page_columns
+    // Build one layout, appearance, source index and formatter per column and reuse them for
+    // every row.
+    let app_formats = crate::formatting::app_formats();
+    let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize, ColumnFormatter)> = page_columns
         .iter()
         .map(|column| {
             let appearance = cell_appearance(&column.body_style, false, None);
@@ -641,14 +631,15 @@ fn draw_query_table(
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *column))
                 .unwrap_or(0);
-            (appearance, layout, color, visible_index)
+            let formatter = column_formatter(&app_formats, column, visible_index, query_result);
+            (appearance, layout, color, visible_index, formatter)
         })
         .collect();
 
     let mut row_top = rect.y + header_height;
     for row in &page_rows {
         let mut cell_x = rect.x + fit.fixed / 2.0;
-        for (column, (appearance, layout, color, visible_index)) in
+        for (column, (appearance, layout, color, visible_index, formatter)) in
             page_columns.iter().zip(body_columns.iter())
         {
             let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width);
@@ -662,7 +653,7 @@ fn draw_query_table(
             draw_cell_text(
                 cr,
                 layout,
-                &column.format.apply(body_cell_text(column, *visible_index, row)),
+                &body_cell_text(column, *visible_index, row, formatter),
                 *color,
                 PointRect {
                     x: cell.x + TABLE_CELL_PADDING_POINTS,
@@ -740,8 +731,9 @@ pub(crate) fn measure_column_fit_width(
         .position(|candidate| std::ptr::eq(candidate, column))
         .unwrap_or(0);
     if let Some(result) = query_result {
+        let formatter = column_formatter(&crate::formatting::app_formats(), column, visible_index, query_result);
         for row in &result.rows {
-            let text = column.format.apply(body_cell_text(column, visible_index, row));
+            let text = body_cell_text(column, visible_index, row, &formatter);
             widest = widest.max(text_width(&body_layout, &text));
         }
     }
@@ -791,7 +783,9 @@ pub(crate) fn measure_row_fit_height(
     };
     let visible_columns: Vec<&QueryTableColumnV1> = table.table.columns.iter().filter(|column| column.visible).collect();
     let mut tallest = MIN_ROW_HEIGHT_POINTS;
+    let app_formats = crate::formatting::app_formats();
     for (visible_index, column) in visible_columns.iter().enumerate() {
+        let formatter = column_formatter(&app_formats, column, visible_index, query_result);
         let body = cell_appearance(&column.body_style, false, None);
         let layout = make_cell_layout(&context, &body.style, true);
         layout.set_height(-1000);
@@ -803,7 +797,7 @@ pub(crate) fn measure_row_fit_height(
         );
         for index in crate::ui::workspace::table::sampled_row_indices(result.rows.len()) {
             let Some(row) = result.rows.get(index) else { continue };
-            layout.set_text(&column.format.apply(body_cell_text(column, visible_index, row)));
+            layout.set_text(&body_cell_text(column, visible_index, row, &formatter));
             tallest = tallest.max(layout_height_points(&layout) + 4.0);
         }
     }
