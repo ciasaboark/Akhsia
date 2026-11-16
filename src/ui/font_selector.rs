@@ -1,52 +1,44 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::glib;
-use relm4::gtk::prelude::*;
 
 use crate::app_settings::TextStyleConfig;
 
 const SYSTEM_DEFAULT_FONT_LABEL: &str = "System default";
 
-/// Builds the reusable font-family selector used by font-style dialogs.
+/// Builds the reusable font-family row used by the font-style controls.
+///
+/// The closed row shows the family's name; the list shows each family set in its own typeface and
+/// can be searched.
 pub(crate) fn build_font_family_selector(
     context_widget: &impl IsA<gtk::Widget>,
     selected_style: &Rc<RefCell<TextStyleConfig>>,
     on_change: Rc<dyn Fn()>,
-) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    root.set_hexpand(true);
-
-    let dropdown = build_font_family_dropdown(context_widget, selected_style, on_change);
-    root.append(&label_for("Font"));
-    root.append(&dropdown);
-    root
-}
-
-/// Builds the font-family dropdown and keeps the selected style in sync.
-fn build_font_family_dropdown(
-    context_widget: &impl IsA<gtk::Widget>,
-    selected_style: &Rc<RefCell<TextStyleConfig>>,
-    on_change: Rc<dyn Fn()>,
-) -> gtk::DropDown {
+) -> adw::ComboRow {
     let font_names = available_font_names(context_widget);
     let entries = font_family_entries(font_names);
     let entry_refs = entries.iter().map(String::as_str).collect::<Vec<_>>();
     let model = gtk::StringList::new(&entry_refs);
 
-    let dropdown = gtk::DropDown::new(Some(model.clone()), None::<&gtk::Expression>);
-    dropdown.set_hexpand(true);
-    dropdown.set_enable_search(true);
-    dropdown.set_factory(Some(&build_selected_font_factory()));
-    dropdown.set_list_factory(Some(&build_popup_font_factory()));
-    dropdown.set_selected(initial_font_selection(selected_style, &entries));
+    let row = adw::ComboRow::builder().title("Font").model(&model).build();
+    row.set_enable_search(true);
+    // Searching matches the family name that each list entry holds.
+    row.set_expression(Some(gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<gtk::Expression>,
+        "string",
+    )));
+    row.set_factory(Some(&build_selected_font_factory()));
+    row.set_list_factory(Some(&build_popup_font_factory()));
+    row.set_selected(initial_font_selection(selected_style, &entries));
 
-    dropdown.connect_selected_notify({
+    row.connect_selected_notify({
         let selected_style = selected_style.clone();
-        let on_change = on_change.clone();
-        move |dropdown| {
-            let Some(item) = dropdown.selected_item() else {
+        move |row| {
+            let Some(item) = row.selected_item() else {
                 return;
             };
             let Some(string_object) = item.downcast_ref::<gtk::StringObject>() else {
@@ -71,7 +63,7 @@ fn build_font_family_dropdown(
             on_change();
         }
     });
-    dropdown
+    row
 }
 
 /// Creates the compact selected-item factory for the closed dropdown button.
@@ -208,14 +200,6 @@ fn font_preview_markup(font_name: &str) -> String {
         glib::markup_escape_text(font_name),
         glib::markup_escape_text(font_name)
     )
-}
-
-/// Builds a bold field label.
-fn label_for(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.add_css_class("heading");
-    label
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::image_support::{
     file_name_for_path, get_image_display_path, guess_image_mime_type, image_source_hash,
@@ -12,12 +12,13 @@ use crate::state::{
     EditHistory, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1, PageFrameV1, PageObjectKindV1,
     PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
 };
-use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
+use crate::ui::workspace::page_layout::editor::color_section::{background_color_row, colors_section};
 use crate::ui::workspace::page_layout::common::image::image_attachment_display_name;
 use crate::state::length_to_points;
 use crate::ui::workspace::page_layout::editor::geometry_controls;
-use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, pinned_footer, field_label,
+use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
+use crate::ui::workspace::page_layout::editor::panel_rows::{
+    append_footer, card_column, card_row, choice_row, panel_title,
 };
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
 use crate::ui::workspace::page_layout::editor::{
@@ -51,17 +52,9 @@ pub(crate) fn build_image_frame_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
-
-    let title = gtk::Label::new(Some("Image"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    root.append(&title);
+    root.append(&panel_title("Image"));
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
@@ -85,18 +78,10 @@ pub(crate) fn build_image_frame_inspector(
         },
     );
 
-    root.append(&field_label("File"));
     let file_text = gtk::Label::new(None);
     file_text.set_xalign(0.0);
     file_text.set_hexpand(true);
-    file_text.set_margin_top(6);
-    file_text.set_margin_bottom(6);
-    file_text.set_margin_start(8);
-    file_text.set_margin_end(8);
     file_text.set_ellipsize(relm4::gtk::pango::EllipsizeMode::Middle);
-    let file_frame = gtk::Frame::new(None);
-    file_frame.set_child(Some(&file_text));
-    root.append(&file_frame);
 
     // Shown to the right of the buttons when a linked image's file is gone.
     install_broken_link_css();
@@ -110,7 +95,7 @@ pub(crate) fn build_image_frame_inspector(
         report_file_path.map(PathBuf::from),
         broken_link.clone(),
     );
-    let file_label = FileDisplay { label: file_text, recheck: check_link.clone() };
+    let file_label = FileDisplay { label: file_text.clone(), recheck: check_link.clone() };
     file_label.set_label(&image_frame_display_name(
         &image_frame,
         &assets.borrow(),
@@ -345,19 +330,23 @@ pub(crate) fn build_image_frame_inspector(
     file_row.append(&spacer);
     file_row.append(&clear_button);
     file_row.append(&browse_button);
-    root.append(&file_row);
+    let file_group = adw::PreferencesGroup::builder().title("File").build();
+    file_group.add(&card_row(&file_text));
+    file_group.add(&card_row(&file_row));
+    root.append(&file_group);
 
-    root.append(&field_label("Fit"));
-    let fit_mode = gtk::ComboBoxText::new();
-    for (id, label) in [
-        ("none", "None"),
-        ("fill", "Fill"),
-        ("contain", "Contain"),
-        ("cover", "Cover"),
-    ] {
-        fit_mode.append(Some(id), label);
-    }
-    fit_mode.set_active_id(Some(image_fit_mode_id(image_frame.fit_mode)));
+    let display_group = adw::PreferencesGroup::builder().title("Display").build();
+
+    let fit_mode = choice_row(
+        "Fit",
+        &["None", "Fill", "Contain", "Cover"],
+        match image_frame.fit_mode {
+            ImageFitModeV1::None => 0,
+            ImageFitModeV1::Fill => 1,
+            ImageFitModeV1::Contain => 2,
+            ImageFitModeV1::Cover => 3,
+        },
+    );
     {
         let objects = objects.clone();
         let history = history.clone();
@@ -365,37 +354,34 @@ pub(crate) fn build_image_frame_inspector(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        fit_mode.connect_changed(move |combo| {
-            if let Some(id) = combo.active_id() {
-                let fit_mode = match id.as_str() {
-                    "none" => ImageFitModeV1::None,
-                    "fill" => ImageFitModeV1::Fill,
-                    "cover" => ImageFitModeV1::Cover,
-                    _ => ImageFitModeV1::Contain,
-                };
-                update_image_frame(
-                    &objects,
-                    &history,
-                    &history_changed,
-                    &objects_changed,
-                    &object_id,
-                    |frame| {
-                        frame.fit_mode = fit_mode;
-                    },
-                );
-                canvas.queue_draw();
-            }
+        fit_mode.connect_selected_notify(move |row| {
+            let fit_mode = match row.selected() {
+                0 => ImageFitModeV1::None,
+                1 => ImageFitModeV1::Fill,
+                3 => ImageFitModeV1::Cover,
+                _ => ImageFitModeV1::Contain,
+            };
+            update_image_frame(
+                &objects,
+                &history,
+                &history_changed,
+                &objects_changed,
+                &object_id,
+                |frame| {
+                    frame.fit_mode = fit_mode;
+                },
+            );
+            canvas.queue_draw();
         });
     }
-    root.append(&fit_mode);
+    display_group.add(&fit_mode);
 
-    let opacity_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let opacity_title = gtk::Label::new(Some("Opacity"));
-    opacity_title.set_xalign(0.0);
-    opacity_row.append(&opacity_title);
+    let opacity_row = adw::ActionRow::builder().title("Opacity").build();
+    let opacity_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    opacity_controls.set_valign(gtk::Align::Center);
     let opacity = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
     opacity.set_draw_value(false);
-    opacity.set_hexpand(true);
+    opacity.set_width_request(110);
     let opacity_value = gtk::Label::new(None);
     opacity_value.set_width_chars(4);
     opacity_value.set_xalign(1.0);
@@ -424,16 +410,18 @@ pub(crate) fn build_image_frame_inspector(
             canvas.queue_draw();
         });
     }
-    opacity_row.append(&opacity);
-    opacity_row.append(&opacity_value);
-    root.append(&opacity_row);
+    opacity_controls.append(&opacity);
+    opacity_controls.append(&opacity_value);
+    opacity_row.add_suffix(&opacity_controls);
+    display_group.add(&opacity_row);
 
-    root.append(&field_label("Rendering Method"));
-    let render_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let render_label = gtk::Label::new(Some(image_frame.render.method.label()));
-    render_label.set_hexpand(true);
-    render_label.set_xalign(0.0);
+    let render_row = adw::ActionRow::builder()
+        .title("Rendering Method")
+        .subtitle(image_frame.render.method.label())
+        .build();
     let render_gear = gtk::Button::from_icon_name("emblem-system-symbolic");
+    render_gear.set_valign(gtk::Align::Center);
+    render_gear.add_css_class("flat");
     render_gear.set_tooltip_text(Some("Rendering method options"));
     {
         let render = Rc::new(RefCell::new(image_frame.render.clone()));
@@ -445,7 +433,7 @@ pub(crate) fn build_image_frame_inspector(
         let objects_changed = objects_changed.clone();
         let object_id = object_id.clone();
         let canvas = canvas.clone();
-        let render_label = render_label.clone();
+        let render_row = render_row.clone();
         render_gear.connect_clicked(move |button| {
             let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
             let objects = objects.clone();
@@ -454,7 +442,7 @@ pub(crate) fn build_image_frame_inspector(
             let objects_changed = objects_changed.clone();
             let object_id = object_id.clone();
             let canvas = canvas.clone();
-            let render_label = render_label.clone();
+            let render_row = render_row.clone();
             let remembered = render.clone();
             let preview = preview_source(&objects, &object_id, &attachments, report_file_path.as_deref());
             super::image_render_dialog::show_image_render_dialog(
@@ -462,7 +450,7 @@ pub(crate) fn build_image_frame_inspector(
                 &render.borrow(),
                 preview,
                 Rc::new(move |chosen| {
-                    render_label.set_text(chosen.method.label());
+                    render_row.set_subtitle(chosen.method.label());
                     *remembered.borrow_mut() = chosen.clone();
                     update_image_frame(
                         &objects,
@@ -477,9 +465,9 @@ pub(crate) fn build_image_frame_inspector(
             );
         });
     }
-    render_row.append(&render_label);
-    render_row.append(&render_gear);
-    root.append(&render_row);
+    render_row.add_suffix(&render_gear);
+    display_group.add(&render_row);
+    root.append(&display_group);
 
     content.append(&scroller);
     root.append(&alignment);
@@ -506,7 +494,7 @@ pub(crate) fn build_image_frame_inspector(
             canvas.queue_draw();
         });
     }
-    root.append(&background);
+    root.append(&colors_section(&[&background]));
 
     let footer = pinned_footer();
     footer.append(&build_delete_object_button(
@@ -519,18 +507,8 @@ pub(crate) fn build_image_frame_inspector(
         host.clone(),
         canvas,
     ));
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
-}
-
-/// Builds one labeled row in the image inspector.
-fn inspector_setting_row(label: &str) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let label = gtk::Label::new(Some(label));
-    label.set_xalign(0.0);
-    label.set_width_request(90);
-    row.append(&label);
-    row
 }
 
 /// Returns a display label for one image frame using the active source model.

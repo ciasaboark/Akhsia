@@ -7,17 +7,19 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::child::{QueryTableChildKindV1, QueryTableChildSelectionV1, update_query_table_frame};
-use crate::state::column_format::ColumnFormatV1;
+use crate::formatting::{ColumnDataFormatV1, TemporalKind};
+use crate::ui::format_preferences::{
+    boolean_format_group, duration_format_group, number_format_group, string_format_group,
+    temporal_format_group,
+};
+use crate::ui::workspace::page_layout::editor::color_section::colors_section;
+use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 use crate::state::{
     EditHistory, LengthV1, PageObjectV1, QueryTableFrameObjectV1, StrokeDashV1, StrokeV1,
     TableBordersV1,
 };
-use crate::ui::workspace::page_layout::common::color::{
-    hex_from_rgba, new_color_button, rgba_from_hex,
-};
 use crate::ui::workspace::page_layout::editor::PageEditorEdit;
 use crate::ui::workspace::page_layout::editor::color_section::background_color_row;
-use crate::ui::workspace::page_layout::editor::inspector::field_label;
 use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
 use adw::prelude::*;
 
@@ -47,93 +49,121 @@ impl TableEditContext {
     }
 }
 
-const FORMAT_KINDS: [&str; 5] = ["General", "Number", "Currency", "Percent", "Date"];
+/// The data types a column can be set to; Autodetect comes first.
+const DATA_TYPES: [&str; 8] = ["Autodetect", "Number", "Date", "Time", "Date-Time", "Duration", "Boolean", "String"];
 
-/// Splits a format into the control values: kind index, decimals, thousands, text.
-fn format_control_values(format: &ColumnFormatV1) -> (u32, u8, bool, String) {
+/// The format a freshly chosen data type starts with: its type, inheriting the application format.
+fn data_format_for_type(index: u32) -> ColumnDataFormatV1 {
+    match index {
+        1 => ColumnDataFormatV1::Number { format: None },
+        2 => ColumnDataFormatV1::Date { format: None },
+        3 => ColumnDataFormatV1::Time { format: None },
+        4 => ColumnDataFormatV1::DateTime { format: None },
+        5 => ColumnDataFormatV1::Duration { format: None },
+        6 => ColumnDataFormatV1::Boolean { format: None },
+        7 => ColumnDataFormatV1::String { format: None },
+        _ => ColumnDataFormatV1::Autodetect,
+    }
+}
+
+/// The row of the data type list a column's format selects.
+fn data_type_index(format: &ColumnDataFormatV1) -> u32 {
     match format {
-        ColumnFormatV1::General => (0, 2, true, String::new()),
-        ColumnFormatV1::Number { decimals, thousands } => (1, *decimals, *thousands, String::new()),
-        ColumnFormatV1::Currency { symbol, decimals } => (2, *decimals, true, symbol.clone()),
-        ColumnFormatV1::Percent { decimals } => (3, *decimals, false, String::new()),
-        ColumnFormatV1::Date { pattern } => (4, 2, false, pattern.clone()),
+        ColumnDataFormatV1::Autodetect => 0,
+        ColumnDataFormatV1::Number { .. } => 1,
+        ColumnDataFormatV1::Date { .. } => 2,
+        ColumnDataFormatV1::Time { .. } => 3,
+        ColumnDataFormatV1::DateTime { .. } => 4,
+        ColumnDataFormatV1::Duration { .. } => 5,
+        ColumnDataFormatV1::Boolean { .. } => 6,
+        ColumnDataFormatV1::String { .. } => 7,
     }
 }
 
-/// Builds a format from the control values.
-fn format_from_control_values(kind: u32, decimals: u8, thousands: bool, text: &str) -> ColumnFormatV1 {
-    match kind {
-        1 => ColumnFormatV1::Number { decimals, thousands },
-        2 => ColumnFormatV1::Currency {
-            symbol: if text.is_empty() { "$".to_string() } else { text.to_string() },
-            decimals,
-        },
-        3 => ColumnFormatV1::Percent { decimals },
-        4 => ColumnFormatV1::Date {
-            pattern: if text.is_empty() { "yyyy-MM-dd".to_string() } else { text.to_string() },
-        },
-        _ => ColumnFormatV1::General,
-    }
+/// Builds the Format card for a data type, reporting each change as a complete column format.
+///
+/// Its first choice, Default, inherits the application's format for the type.
+fn format_group_for(format: &ColumnDataFormatV1, apply: Rc<dyn Fn(ColumnDataFormatV1)>) -> Option<adw::PreferencesGroup> {
+    let description = "";
+    Some(match format {
+        ColumnDataFormatV1::Autodetect => return None,
+        ColumnDataFormatV1::Number { format } => number_format_group(
+            "Format",
+            description,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::Number { format })),
+        ),
+        ColumnDataFormatV1::Date { format } => temporal_format_group(
+            "Format",
+            description,
+            TemporalKind::Date,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::Date { format })),
+        ),
+        ColumnDataFormatV1::Time { format } => temporal_format_group(
+            "Format",
+            description,
+            TemporalKind::Time,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::Time { format })),
+        ),
+        ColumnDataFormatV1::DateTime { format } => temporal_format_group(
+            "Format",
+            description,
+            TemporalKind::DateTime,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::DateTime { format })),
+        ),
+        ColumnDataFormatV1::Duration { format } => duration_format_group(
+            "Format",
+            description,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::Duration { format })),
+        ),
+        ColumnDataFormatV1::Boolean { format } => boolean_format_group(
+            "Format",
+            description,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::Boolean { format })),
+        ),
+        ColumnDataFormatV1::String { format } => string_format_group(
+            "Format",
+            description,
+            format.as_ref(),
+            true,
+            Rc::new(move |format| apply(ColumnDataFormatV1::String { format })),
+        ),
+    })
 }
 
-/// Appends the data-format controls for the selected columns.
+/// Appends the Data Type card, and the Format card for an explicit type, for the selected columns.
+///
+/// The type defaults to Autodetect. An explicit type adds a Format card whose first choice,
+/// Default, inherits the application's format for that type.
 pub(crate) fn append_column_format_controls(
     root: &gtk::Box,
     context: &TableEditContext,
     selection: &QueryTableChildSelectionV1,
-    initial: &ColumnFormatV1,
+    initial: &ColumnDataFormatV1,
 ) {
-    root.append(&field_label("Data Format"));
-    let (kind, decimals, thousands, text) = format_control_values(initial);
-    let kind_drop = gtk::DropDown::from_strings(&FORMAT_KINDS);
-    kind_drop.set_selected(kind);
-    let decimals_spin = gtk::SpinButton::with_range(0.0, 10.0, 1.0);
-    decimals_spin.set_value(f64::from(decimals));
-    decimals_spin.set_tooltip_text(Some("Decimal places"));
-    let thousands_check = gtk::CheckButton::with_label("Thousands separator");
-    thousands_check.set_active(thousands);
-    let text_entry = gtk::Entry::new();
-    text_entry.set_text(&text);
-    text_entry.set_tooltip_text(Some(
-        "Currency symbol, or a date pattern using yyyy, MM, MMM, MMMM, dd, HH, mm, ss",
-    ));
+    let type_group = adw::PreferencesGroup::builder().title("Data").build();
+    let type_row = choice_row("Data Type", &DATA_TYPES, data_type_index(initial));
+    type_group.add(&type_row);
+    root.append(&type_group);
+    let format_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&format_slot);
 
-    let refresh_visibility = {
-        let (decimals_spin, thousands_check, text_entry, kind_drop) = (
-            decimals_spin.clone(),
-            thousands_check.clone(),
-            text_entry.clone(),
-            kind_drop.clone(),
-        );
-        Rc::new(move || {
-            let kind = kind_drop.selected();
-            decimals_spin.set_visible(matches!(kind, 1..=3));
-            thousands_check.set_visible(kind == 1);
-            text_entry.set_visible(matches!(kind, 2 | 4));
-            text_entry.set_placeholder_text(Some(if kind == 2 { "Symbol, e.g. $" } else { "Pattern, e.g. MM/dd/yyyy" }));
-        })
-    };
-    refresh_visibility();
-
-    let apply = {
-        let (kind_drop, decimals_spin, thousands_check, text_entry) = (
-            kind_drop.clone(),
-            decimals_spin.clone(),
-            thousands_check.clone(),
-            text_entry.clone(),
-        );
+    let apply: Rc<dyn Fn(ColumnDataFormatV1)> = {
         let context = context.clone();
-        let selection = selection.clone();
-        let refresh_visibility = refresh_visibility.clone();
-        Rc::new(move || {
-            refresh_visibility();
-            let format = format_from_control_values(
-                kind_drop.selected(),
-                decimals_spin.value() as u8,
-                thousands_check.is_active(),
-                text_entry.text().as_str(),
-            );
-            let indices = selection.column_indices.clone();
+        let indices = selection.column_indices.clone();
+        Rc::new(move |format| {
+            let indices = indices.clone();
             context.update(move |table| {
                 for index in &indices {
                     if let Some(column) = table.table.columns.get_mut(*index) {
@@ -143,24 +173,29 @@ pub(crate) fn append_column_format_controls(
             });
         })
     };
-    {
-        let apply = apply.clone();
-        kind_drop.connect_selected_notify(move |_| apply());
-    }
-    {
-        let apply = apply.clone();
-        decimals_spin.connect_value_changed(move |_| apply());
-    }
-    {
-        let apply = apply.clone();
-        thousands_check.connect_toggled(move |_| apply());
-    }
-    text_entry.connect_changed(move |_| apply());
-
-    root.append(&kind_drop);
-    root.append(&decimals_spin);
-    root.append(&thousands_check);
-    root.append(&text_entry);
+    let rebuild: Rc<dyn Fn(&ColumnDataFormatV1)> = {
+        let (format_slot, apply) = (format_slot.clone(), apply.clone());
+        Rc::new(move |format| {
+            while let Some(child) = format_slot.first_child() {
+                format_slot.remove(&child);
+            }
+            if let Some(group) = format_group_for(format, apply.clone()) {
+                format_slot.append(&group);
+            }
+        })
+    };
+    rebuild(initial);
+    let current = Rc::new(std::cell::Cell::new(data_type_index(initial)));
+    type_row.connect_selected_notify(move |row| {
+        // Setting the model reports the selection again; only a different type is a change.
+        if row.selected() == current.get() {
+            return;
+        }
+        current.set(row.selected());
+        let format = data_format_for_type(row.selected());
+        apply(format.clone());
+        rebuild(&format);
+    });
 }
 
 /// Appends the footer buttons that apply a style to every column and shift the selected column.
@@ -234,13 +269,13 @@ pub(crate) fn move_visible_column(
     columns.swap(index, target as usize);
 }
 
-/// Appends the four border editors for the table.
+/// Appends the "Borders" card: one expandable row per border, with its color, width and style.
 pub(crate) fn append_borders_controls(
     root: &gtk::Box,
     context: &TableEditContext,
     borders: &TableBordersV1,
 ) {
-    root.append(&field_label("Borders"));
+    let group = adw::PreferencesGroup::builder().title("Borders").build();
     type Accessor = fn(&mut TableBordersV1) -> &mut Option<StrokeV1>;
     let rows: [(&str, &Option<StrokeV1>, Accessor); 4] = [
         ("Outer", &borders.outer, |b| &mut b.outer),
@@ -249,33 +284,44 @@ pub(crate) fn append_borders_controls(
         ("Between rows", &borders.between_rows, |b| &mut b.between_rows),
     ];
     for (label, current, accessor) in rows {
-        let enabled = gtk::CheckButton::with_label(label);
-        enabled.set_active(current.is_some());
+        let expander = adw::ExpanderRow::builder()
+            .title(label)
+            .show_enable_switch(true)
+            .enable_expansion(current.is_some())
+            .build();
         let stroke = current.clone().unwrap_or_else(|| StrokeV1 {
             color: "#6b7280".to_string(),
             width: LengthV1::points(0.75),
             ..StrokeV1::default()
         });
-        let color = crate::ui::workspace::page_layout::common::color::new_color_button(false);
-        color.set_rgba(&rgba_from_hex(&stroke.color));
-        let width = gtk::SpinButton::with_range(0.25, 8.0, 0.25);
-        width.set_digits(2);
-        width.set_value(crate::state::length_to_points(stroke.width));
-        width.set_tooltip_text(Some("Width in points"));
-        let dash = gtk::DropDown::from_strings(&["Solid", "Dashed", "Dotted"]);
-        dash.set_selected(match stroke.dash {
-            StrokeDashV1::Solid => 0,
-            StrokeDashV1::Dashed => 1,
-            StrokeDashV1::Dotted => 2,
-        });
+        let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
+            "Color",
+            false,
+            false,
+            Some(&stroke.color),
+        );
+        let width = spin_row("Width (pt)", crate::state::length_to_points(stroke.width), 0.25, 8.0, 0.25, 2);
+        let dash = choice_row(
+            "Style",
+            &["Solid", "Dashed", "Dotted"],
+            match stroke.dash {
+                StrokeDashV1::Solid => 0,
+                StrokeDashV1::Dashed => 1,
+                StrokeDashV1::Dotted => 2,
+            },
+        );
+        expander.add_row(&card_row(&color));
+        expander.add_row(&width);
+        expander.add_row(&dash);
 
+        let state = Rc::new(RefCell::new((stroke.color.clone(), stroke.width)));
         let apply = {
-            let (enabled, color, width, dash) =
-                (enabled.clone(), color.clone(), width.clone(), dash.clone());
+            let (expander, color, width, dash) = (expander.clone(), color.clone(), width.clone(), dash.clone());
             let context = context.clone();
+            let _ = &state;
             Rc::new(move || {
-                let value = enabled.is_active().then(|| StrokeV1 {
-                    color: hex_from_rgba(&color.rgba()),
+                let value = expander.enables_expansion().then(|| StrokeV1 {
+                    color: color.hex().unwrap_or_else(|| "#6b7280".to_string()),
                     width: LengthV1::points(width.value()),
                     dash: match dash.selected() {
                         1 => StrokeDashV1::Dashed,
@@ -289,26 +335,20 @@ pub(crate) fn append_borders_controls(
         };
         {
             let apply = apply.clone();
-            enabled.connect_toggled(move |_| apply());
+            expander.connect_enable_expansion_notify(move |_| apply());
         }
         {
             let apply = apply.clone();
-            color.connect_rgba_notify(move |_| apply());
+            color.connect_hex_changed(move |_| apply());
         }
         {
             let apply = apply.clone();
-            width.connect_value_changed(move |_| apply());
+            width.connect_value_notify(move |_| apply());
         }
         dash.connect_selected_notify(move |_| apply());
-
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        enabled.set_hexpand(true);
-        row.append(&enabled);
-        row.append(&color);
-        row.append(&width);
-        row.append(&dash);
-        root.append(&row);
+        group.add(&expander);
     }
+    root.append(&group);
 }
 
 /// Appends the fill behind the whole table, which stays transparent until a color is picked.
@@ -322,7 +362,7 @@ pub(crate) fn append_table_background_controls(
     background.connect_hex_changed(move |value| {
         context.update(move |table| table.table.background_color = value);
     });
-    root.append(&background);
+    root.append(&colors_section(&[&background]));
 }
 
 /// Re-binds a table to another query: per-column styling is dropped and columns are rebuilt
@@ -373,24 +413,25 @@ pub(crate) fn append_query_binding_controls(
     if queries.is_empty() {
         return;
     }
-    root.append(&field_label("Query"));
+    let group = adw::PreferencesGroup::builder().title("Query").build();
     let current_query = crate::state::parse_query_id(current_query_id);
     let exists = queries.iter().any(|query| Some(query.uuid) == current_query);
     if !current_query_id.trim().is_empty() && !exists {
-        let warning = gtk::Label::new(Some("Assigned query no longer exists"));
-        warning.add_css_class("error");
-        warning.set_xalign(0.0);
-        root.append(&warning);
+        group.set_description(Some("Assigned query no longer exists"));
+        group.add_css_class("error");
     }
     // The first entry stands for a table that has no query.
     let mut names: Vec<&str> = vec!["No query assigned"];
     names.extend(queries.iter().map(|query| query.name.as_str()));
-    let drop = gtk::DropDown::from_strings(&names);
+    let current_index_for_row = queries
+        .iter()
+        .position(|query| Some(query.uuid) == current_query)
+        .map_or(0, |position| position + 1);
+    let drop = choice_row("Query", &names, current_index_for_row as u32);
     let current_index = queries
         .iter()
         .position(|query| Some(query.uuid) == current_query)
         .map_or(0, |position| position + 1);
-    drop.set_selected(current_index as u32);
     drop.set_tooltip_text(Some("The report query this table shows"));
     let reverting = Rc::new(std::cell::Cell::new(false));
     let selected = Rc::new(std::cell::Cell::new(current_index));
@@ -456,7 +497,8 @@ pub(crate) fn append_query_binding_controls(
             build_change_query_dialog(&parent, &query_name, apply, revert).window.present();
         });
     }
-    root.append(&drop);
+    group.add(&drop);
+    root.append(&group);
 }
 
 /// Builds the table-query confirmation. Cancel and other dismissals restore the query selector;
@@ -521,8 +563,8 @@ mod tests {
         let borders = table.table.borders.clone();
         let result = QueryResult {
             columns: vec![
-                ResultColumn { name: "id".into(), source: None },
-                ResultColumn { name: "a_rather_long_description".into(), source: None },
+                ResultColumn::new("id".into(), None),
+                ResultColumn::new("a_rather_long_description".into(), None),
             ],
             rows: vec![ResultRow { values: vec![ResultCell::value("1".into()), ResultCell::value("short".into())] }],
             row_count: 1,
