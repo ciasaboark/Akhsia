@@ -409,18 +409,9 @@ format: Default::default(),
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn {
-                    name: "field1".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field2".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field3".to_string(),
-                    source: None,
-                },
+                crate::state::ResultColumn::new("field1".to_string(), None),
+                crate::state::ResultColumn::new("field2".to_string(), None),
+                crate::state::ResultColumn::new("field3".to_string(), None),
             ],
             rows,
             row_count: 6,
@@ -602,18 +593,9 @@ format: Default::default(),
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn {
-                    name: "field1".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field2".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field3".to_string(),
-                    source: None,
-                },
+                crate::state::ResultColumn::new("field1".to_string(), None),
+                crate::state::ResultColumn::new("field2".to_string(), None),
+                crate::state::ResultColumn::new("field3".to_string(), None),
             ],
             rows,
             row_count: 6,
@@ -2105,10 +2087,7 @@ format: Default::default(),
             plan.query_results_by_query_id.insert(
                 "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
-                    columns: vec![crate::state::ResultColumn {
-                        name: "field1".to_string(),
-                        source: None,
-                    }],
+                    columns: vec![crate::state::ResultColumn::new("field1".to_string(), None)],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
                     }],
@@ -2294,10 +2273,7 @@ format: Default::default(),
             plan.query_results_by_query_id.insert(
                 "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
-                    columns: vec![crate::state::ResultColumn {
-                        name: "field1".to_string(),
-                        source: None,
-                    }],
+                    columns: vec![crate::state::ResultColumn::new("field1".to_string(), None)],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
                     }],

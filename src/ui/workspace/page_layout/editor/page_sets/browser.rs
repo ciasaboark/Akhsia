@@ -141,6 +141,11 @@ pub(crate) fn build(
                 let old_setup = existing.setup.clone();
                 *existing = page_set.clone();
                 existing.index = page_set.index;
+                // The page keeps its own copy of the setup, and the thumbnail is drawn from it, so
+                // it must follow the page set's paper size, orientation and margins.
+                if existing.page.setup.is_some() {
+                    existing.page.setup = Some(existing.setup.clone());
+                }
                 // A different paper size or orientation moves and resizes the widgets to fit.
                 if crate::ui::workspace::page_layout::renderer::pdf::page_size_points(&old_setup)
                     != crate::ui::workspace::page_layout::renderer::pdf::page_size_points(&existing.setup)
@@ -276,12 +281,14 @@ pub(crate) fn build(
         details.template_button().connect_clicked(move |_| save_template_at(selected_index.get()));
     }
 
-    // The details panel can be widened by dragging the divider; it never gets narrower than now.
-    let split = crate::ui::workspace::split_panel::split_with_side_panel(
+    // The details panel starts a quarter wider than its minimum, so page sizes fit; the divider
+    // can be dragged to make it as narrow as the minimum or wider.
+    let split = crate::ui::workspace::split_panel::split_with_side_panel_starting_at(
         "page-set-details",
         &browser,
         &details.widget(),
         true,
+        1.25,
     );
     root.append(&split);
     root.upcast()

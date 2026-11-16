@@ -219,10 +219,7 @@ mod tests {
     #[test]
     fn query_table_visible_rows_returns_only_rows_that_fit_in_the_first_slice() {
         let result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "first".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("first".to_string(), None)],
             rows: vec![
                 ResultRow {
                     values: vec![ResultCell::value("row-1".to_string())],
@@ -376,10 +373,7 @@ mod tests {
     #[test]
     fn query_table_body_rows_keep_no_result_placeholder_behavior() {
         let result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "first".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("first".to_string(), None)],
             rows: vec![],
             row_count: 0,
         };

@@ -39,21 +39,10 @@ pub(crate) fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
 
 /// Returns the current generated date string used for PDF-only report rendering.
 pub(crate) fn current_generated_date_text() -> String {
-    let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    now.format("%Y-%m-%d %H:%M")
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(None)
 }
 
 /// Formats the current date with an optional saved format string.
 pub(crate) fn current_date_text(format: &Option<String>) -> String {
-    let Ok(now) = relm4::gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
-    now.format(format)
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(format.as_deref())
 }

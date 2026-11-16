@@ -591,7 +591,7 @@ mod tests {
         vec![
             PageObjectKindV1::ImageFrame(ImageFrameObjectV1::default_config(&f)),
             PageObjectKindV1::TextFrame(TextFrameObjectV1::literal("Hello".to_string())),
-            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some("%Y".to_string()))),
+            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some("YYYY".to_string()))),
             PageObjectKindV1::Watermark(WatermarkObjectV1::new()),
             PageObjectKindV1::Line(LineObjectV1::default_config(&f)),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1::default_config(&f)),

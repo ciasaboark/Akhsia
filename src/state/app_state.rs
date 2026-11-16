@@ -3,9 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use relm4::gtk::glib;
 
-use crate::app_settings::{
-    AppSettings, NullDisplayMode, TableMinimapMode, TableTextStylePreference,
-};
+use crate::app_settings::{AppSettings, TableMinimapMode, TableTextStylePreference};
+use crate::formatting::FormatSettings;
 
 use super::{
     ConnectionProfile, ConnectionRuntimeState, OpenReportState, QueryPart, ReportLayout,
@@ -263,9 +262,9 @@ impl AppState {
         )
     }
 
-    /// Returns how SQL NULL values should be rendered in table layout cells.
-    pub(crate) fn view_table_null_display(&self) -> NullDisplayMode {
-        self.settings.view.table_layout.null_display
+    /// Returns the default formats applied to cell values, including how SQL NULL is shown.
+    pub(crate) fn view_formats(&self) -> &FormatSettings {
+        &self.settings.formats
     }
 
     /// Returns whether the table renderer should show the minimap rail.

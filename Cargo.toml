@@ -28,7 +28,7 @@ image = "0.25"
 resvg = "0.47"
 usvg = "0.47"
 rust_xlsxwriter = "0.92"
-rusqlite = { version = "0.37", features = ["bundled", "column_metadata"] }
+rusqlite = { version = "0.37", features = ["bundled", "column_metadata", "column_decltype"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio"] }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio"] }
 reed-solomon-erasure = "6"

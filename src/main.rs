@@ -8,6 +8,7 @@ mod build_info;
 mod connection_storage;
 mod export;
 mod fonts;
+mod formatting;
 mod i18n;
 mod icons;
 mod image_render;

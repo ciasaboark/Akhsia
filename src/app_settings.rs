@@ -8,6 +8,9 @@ use relm4::gtk::glib::{self, UserDirectory};
 use serde::{Deserialize, Serialize};
 
 use crate::export::format::ExportFormat;
+use crate::formatting::{
+    BooleanFormat, DurationFormat, FormatSettings, NumberFormat, StringFormat, TemporalFormat,
+};
 use crate::state::ConnectionProfile;
 use crate::state::TextAlignmentV1;
 
@@ -28,6 +31,8 @@ pub(crate) struct AppSettings {
     pub(crate) reports: ReportsSettings,
     /// Preferences used when rendering report layouts.
     pub(crate) view: ViewSettings,
+    /// Default formats for numbers, dates, times, durations, booleans, text and nulls.
+    pub(crate) formats: FormatSettings,
     /// State recorded for optional desktop integration.
     pub(crate) desktop_integration: DesktopIntegrationSettings,
     /// Hidden file picker folder history.
@@ -47,6 +52,7 @@ impl Default for AppSettings {
             notifications: NotificationSettings::default(),
             reports: ReportsSettings::default(),
             view: ViewSettings::default(),
+            formats: FormatSettings::default(),
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
@@ -219,8 +225,6 @@ pub(crate) struct TableLayoutSettings {
     pub(crate) body: TableTextStylePreference,
     /// Whether alternating body row backgrounds should be applied.
     pub(crate) alternate_body_background_enabled: bool,
-    /// Whether null values should be displayed as text or blank cells.
-    pub(crate) null_display: NullDisplayMode,
 }
 
 impl Default for TableLayoutSettings {
@@ -242,7 +246,6 @@ impl Default for TableLayoutSettings {
             },
             body: TableTextStylePreference::default(),
             alternate_body_background_enabled: false,
-            null_display: NullDisplayMode::LiteralNull,
         }
     }
 }
@@ -503,6 +506,16 @@ pub(crate) enum PreferenceValue {
     TextStyle(TextStyleConfig),
     /// Null display mode preference value.
     NullDisplay(NullDisplayMode),
+    /// Number format preference value.
+    NumberFormat(NumberFormat),
+    /// Date, time or date-time format preference value.
+    TemporalFormat(TemporalFormat),
+    /// Duration format preference value.
+    DurationFormat(DurationFormat),
+    /// Boolean format preference value.
+    BooleanFormat(BooleanFormat),
+    /// String format preference value.
+    StringFormat(StringFormat),
     /// Table minimap mode preference value.
     TableMinimapMode(TableMinimapMode),
     /// Floating point preference value.
@@ -688,9 +701,18 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
             settings.view.table_layout.alternate_body_background_enabled,
         )),
-        "view.table_layout.null_display" => Some(PreferenceValue::NullDisplay(
-            settings.view.table_layout.null_display,
-        )),
+        "formats.null_display" => Some(PreferenceValue::NullDisplay(settings.formats.null_display)),
+        "formats.numbers" => Some(PreferenceValue::NumberFormat(settings.formats.numbers.clone())),
+        "formats.dates" => Some(PreferenceValue::TemporalFormat(settings.formats.dates.clone())),
+        "formats.times" => Some(PreferenceValue::TemporalFormat(settings.formats.times.clone())),
+        "formats.date_times" => {
+            Some(PreferenceValue::TemporalFormat(settings.formats.date_times.clone()))
+        }
+        "formats.durations" => {
+            Some(PreferenceValue::DurationFormat(settings.formats.durations.clone()))
+        }
+        "formats.booleans" => Some(PreferenceValue::BooleanFormat(settings.formats.booleans.clone())),
+        "formats.strings" => Some(PreferenceValue::StringFormat(settings.formats.strings.clone())),
         "files.last_open_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_open_report_dir.clone(),
         )),
@@ -795,8 +817,36 @@ fn apply_preference_value(
             settings.view.table_layout.alternate_body_background_enabled = value;
             Ok(())
         }
-        ("view.table_layout.null_display", PreferenceValue::NullDisplay(value)) => {
-            settings.view.table_layout.null_display = value;
+        ("formats.null_display", PreferenceValue::NullDisplay(value)) => {
+            settings.formats.null_display = value;
+            Ok(())
+        }
+        ("formats.numbers", PreferenceValue::NumberFormat(value)) => {
+            settings.formats.numbers = value;
+            Ok(())
+        }
+        ("formats.dates", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.dates = value;
+            Ok(())
+        }
+        ("formats.times", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.times = value;
+            Ok(())
+        }
+        ("formats.date_times", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.date_times = value;
+            Ok(())
+        }
+        ("formats.durations", PreferenceValue::DurationFormat(value)) => {
+            settings.formats.durations = value;
+            Ok(())
+        }
+        ("formats.booleans", PreferenceValue::BooleanFormat(value)) => {
+            settings.formats.booleans = value;
+            Ok(())
+        }
+        ("formats.strings", PreferenceValue::StringFormat(value)) => {
+            settings.formats.strings = value;
             Ok(())
         }
         ("files.last_open_report_dir", PreferenceValue::OptionalString(value)) => {
@@ -866,7 +916,14 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.minimap_show_diff"
             | "view.table_layout.minimap_diff_sensitivity"
             | "view.table_layout.alternate_body_background_enabled"
-            | "view.table_layout.null_display"
+            | "formats.null_display"
+            | "formats.numbers"
+            | "formats.dates"
+            | "formats.times"
+            | "formats.date_times"
+            | "formats.durations"
+            | "formats.booleans"
+            | "formats.strings"
             | "files.last_open_report_dir"
             | "files.last_save_report_dir"
             | "files.last_import_report_dir"
@@ -935,12 +992,37 @@ fn read_settings_file(path: &Path) -> Result<AppSettings, String> {
             path.display()
         )
     })?;
-    serde_json::from_str(&json).map_err(|error| {
+    parse_settings_json(&json).map_err(|error| {
         format!(
             "Unable to parse application preferences from {}: {error}",
             path.display()
         )
     })
+}
+
+/// Parses the preferences JSON, carrying forward settings that moved to a new place.
+fn parse_settings_json(json: &str) -> Result<AppSettings, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(json)?;
+
+    /*
+     * The Null Values choice used to live under view.table_layout. It now belongs to the
+     * formats settings, so copy the saved choice across unless the new location already has one.
+     */
+    let old_null_display = value
+        .pointer("/view/table_layout/null_display")
+        .cloned();
+    if let Some(old_null_display) = old_null_display
+        && value.pointer("/formats/null_display").is_none()
+        && let Some(root) = value.as_object_mut()
+    {
+        let formats = root
+            .entry("formats")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(formats) = formats.as_object_mut() {
+            formats.insert(String::from("null_display"), old_null_display);
+        }
+    }
+    serde_json::from_value(value)
 }
 
 /// Reads the legacy settings payload used before preferences were generalized.
@@ -963,6 +1045,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         notifications: NotificationSettings::default(),
         reports: ReportsSettings::default(),
         view: ViewSettings::default(),
+        formats: FormatSettings::default(),
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
@@ -986,6 +1069,29 @@ struct LegacySettingsFile {
 
 #[cfg(test)]
 mod tests {
+    /// Saving scheduler values must retain formatting, and formatting saves must retain scheduler values.
+    #[test]
+    fn scheduler_and_formats_survive_each_others_updates() {
+        let path=temp_preferences_path("scheduler-and-formats");
+        let _=fs::remove_file(&path);
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        // Seed the moved null preference as well as a non-default string rule;
+        // defaults would hide an accidental reset by either preference page.
+        let strings=crate::formatting::StringFormat{case:crate::formatting::StringCase::Upper,trim:true};
+        store.set("formats.strings",PreferenceValue::StringFormat(strings.clone())).unwrap();
+        store.set("formats.null_display",PreferenceValue::NullDisplay(NullDisplayMode::Blank)).unwrap();
+        store.set("scheduler.enabled",PreferenceValue::Bool(true)).unwrap();
+        store.set("notifications.job_failed",PreferenceValue::Bool(false)).unwrap();
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert_eq!(store.settings().formats.strings,strings);
+        assert_eq!(store.settings().formats.null_display,NullDisplayMode::Blank);
+        store.set("formats.booleans",PreferenceValue::BooleanFormat(crate::formatting::BooleanFormat::YesNo)).unwrap();
+        let store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().scheduler.enabled);
+        assert!(!store.settings().notifications.job_failed);
+        assert_eq!(store.settings().formats.strings,strings);
+        fs::remove_file(path).unwrap();
+    }
     use super::{
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
@@ -1020,7 +1126,7 @@ mod tests {
             "The default preferences should not create any connection profiles."
         );
         assert_eq!(
-            store.settings().view.table_layout.null_display,
+            store.settings().formats.null_display,
             NullDisplayMode::LiteralNull,
             "Table cells should show NULL text until the user chooses blank null cells."
         );
@@ -1118,7 +1224,7 @@ mod tests {
             .expect("Header text style should be a supported structured preference.");
         store
             .set(
-                "view.table_layout.null_display",
+                "formats.null_display",
                 PreferenceValue::NullDisplay(NullDisplayMode::Blank),
             )
             .expect("Null display should be a supported enum preference.");
@@ -1192,7 +1298,7 @@ mod tests {
             "Structured text style preferences should round-trip through preferences.json."
         );
         assert_eq!(
-            reloaded.get("view.table_layout.null_display"),
+            reloaded.get("formats.null_display"),
             Some(PreferenceValue::NullDisplay(NullDisplayMode::Blank)),
             "Enum preferences should round-trip through preferences.json."
         );
@@ -1480,5 +1586,108 @@ mod tests {
             Some(Path::new("./")),
             "Relative saved export folders should never be reused verbatim."
         );
+    }
+    /// Writes a preferences file and opens a store on it.
+    fn store_with_file(test_name: &str, json: &str) -> PreferenceStore {
+        let path = temp_preferences_path(test_name);
+        fs::create_dir_all(path.parent().expect("temp path has a parent"))
+            .expect("the temp folder should be created");
+        fs::write(&path, json).expect("the preferences file should be written");
+        PreferenceStore::open_at(path).expect("the preferences file should load")
+    }
+
+    #[test]
+    fn the_saved_null_values_choice_moves_to_the_formats_settings() {
+        /*
+         * Null Values used to be a Table Layout preference. A user who chose blank cells must
+         * still get blank cells after the setting moved to Formats.
+         */
+        let store = store_with_file(
+            "null-migration",
+            r#"{ "view": { "table_layout": { "null_display": "blank", "freeze_header": false } } }"#,
+        );
+
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
+        assert!(
+            !store.settings().view.table_layout.freeze_header,
+            "Other Table Layout preferences should be untouched by the migration."
+        );
+    }
+
+    #[test]
+    fn a_null_values_choice_already_in_formats_wins_over_the_old_location() {
+        let store = store_with_file(
+            "null-migration-existing",
+            r#"{
+                "view": { "table_layout": { "null_display": "blank" } },
+                "formats": { "null_display": "literal_null" }
+            }"#,
+        );
+
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::LiteralNull);
+    }
+
+    #[test]
+    fn format_preferences_round_trip_through_the_store() {
+        use crate::formatting::{
+            BooleanFormat, DurationFormat, DurationMode, NumberFormat, NumberMode, StringCase,
+            StringFormat, TemporalFormat,
+        };
+
+        let path = temp_preferences_path("format-round-trip");
+        let _ = fs::remove_file(&path);
+        let mut store = PreferenceStore::open_at(path.clone()).expect("a new store should open");
+        let numbers = NumberFormat {
+            mode: NumberMode::Currency,
+            template: String::from("#.##0,00"),
+            currency: String::from("EUR"),
+        };
+        let dates = TemporalFormat::Custom { pattern: String::from("dddd, MMMM Do") };
+        let durations = DurationFormat {
+            mode: DurationMode::Custom,
+            template: String::from("d[d] hh:mm"),
+            ..DurationFormat::default()
+        };
+        let strings = StringFormat { case: StringCase::Title, trim: true };
+        store.set("formats.numbers", PreferenceValue::NumberFormat(numbers.clone())).unwrap();
+        store.set("formats.dates", PreferenceValue::TemporalFormat(dates.clone())).unwrap();
+        store.set("formats.durations", PreferenceValue::DurationFormat(durations.clone())).unwrap();
+        store.set("formats.booleans", PreferenceValue::BooleanFormat(BooleanFormat::YesNo)).unwrap();
+        store.set("formats.strings", PreferenceValue::StringFormat(strings.clone())).unwrap();
+
+        let reloaded = PreferenceStore::open_at(path).expect("the saved file should reload");
+        assert_eq!(reloaded.get("formats.numbers"), Some(PreferenceValue::NumberFormat(numbers)));
+        assert_eq!(reloaded.get("formats.dates"), Some(PreferenceValue::TemporalFormat(dates)));
+        assert_eq!(reloaded.get("formats.durations"), Some(PreferenceValue::DurationFormat(durations)));
+        assert_eq!(reloaded.get("formats.booleans"), Some(PreferenceValue::BooleanFormat(BooleanFormat::YesNo)));
+        assert_eq!(reloaded.get("formats.strings"), Some(PreferenceValue::StringFormat(strings)));
+        assert!(reloaded.has("formats.times") && reloaded.has("formats.date_times"));
+    }
+
+    #[test]
+    fn a_format_value_of_the_wrong_kind_is_rejected() {
+        let path = temp_preferences_path("format-mismatch");
+        let _ = fs::remove_file(&path);
+        let mut store = PreferenceStore::open_at(path).expect("a new store should open");
+
+        assert!(store.set("formats.numbers", PreferenceValue::Bool(true)).is_err());
+    }
+    #[test]
+    fn a_preferences_file_with_an_unsupported_format_still_loads_everything_else() {
+        /*
+         * A file written by a newer build can hold a format this build does not know. That must
+         * not throw away the whole file: only that format returns to its built-in default.
+         */
+        let store = store_with_file(
+            "unsupported-format",
+            r#"{
+                "reports": { "default_author": { "name": "Jane" } },
+                "formats": { "numbers": { "mode": "astral" }, "null_display": "blank" }
+            }"#,
+        );
+
+        assert_eq!(store.settings().reports.default_author.name, "Jane");
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
+        assert_eq!(store.settings().formats.numbers, crate::formatting::NumberFormat::default());
     }
 }

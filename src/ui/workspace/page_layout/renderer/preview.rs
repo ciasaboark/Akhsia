@@ -178,23 +178,12 @@ fn build_legacy_render_date_texts(page_set: &PageSetSummary) -> LegacyRenderDate
 
 /// Formats the legacy generated date text on the GTK thread.
 fn legacy_generated_date_text_for_gtk() -> String {
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    now.format("%Y-%m-%d %H:%M")
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(None)
 }
 
 /// Formats a legacy current-date value on the GTK thread.
 fn legacy_current_date_text_for_gtk(format: &Option<String>) -> String {
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
-    now.format(format)
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(format.as_deref())
 }
 
 /// Renders one browser page tile into a rasterized thumbnail bitmap.
@@ -812,23 +801,12 @@ fn draw_image_frame(
 
 /// Returns the current generated date text used by preview-only page rendering.
 fn current_generated_date_text() -> String {
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    now.format("%Y-%m-%d %H:%M")
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(None)
 }
 
 /// Formats the current date with an optional saved format string.
 fn current_date_text(format: &Option<String>) -> String {
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
-    now.format(format)
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(format.as_deref())
 }
 
 /// Draws a filled background for text-like page objects.

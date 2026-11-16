@@ -178,8 +178,12 @@ pub(crate) fn execute(prepared: PreparedRun, control: RunControl) -> Result<Vec<
                 Err(_) => return Err("Query worker stopped before returning results.".into()),
             };
             match event.update {
-                ReportExecutionUpdate::Started { columns } => result.columns = columns,
-                ReportExecutionUpdate::RowsChunk { rows, .. } => result.rows.extend(rows),
+                ReportExecutionUpdate::Started { columns } => {
+                    result = QueryResult::started(columns)
+                }
+                ReportExecutionUpdate::RowsChunk { rows, rows_read } => {
+                    result.push_chunk(rows, rows_read)
+                }
                 ReportExecutionUpdate::Succeeded { row_count, .. } => {
                     result.row_count = row_count;
                     break;
@@ -189,7 +193,7 @@ pub(crate) fn execute(prepared: PreparedRun, control: RunControl) -> Result<Vec<
                 _ => (),
             }
         }
-        results[prepared.index] = Some(Arc::new(result));
+        results[prepared.index] = Some(Arc::new(result.finish()));
         *control.query.lock().expect("Run cancellation mutex") = None;
     }
     if control.is_cancelled() {

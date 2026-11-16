@@ -192,4 +192,29 @@ template $AkhCsvExportConfigPanelContent: Box {
         halign: start;
         styles ["dimmed"]
     }
+
+    Box {
+        orientation: horizontal;
+        spacing: 16;
+
+        Label {
+            label: _("Export Raw Values");
+            styles [
+                "title-4",
+            ]
+        }
+
+        Box {
+            hexpand: true;
+        }
+
+        Switch raw_values_switch {}
+    }
+
+    Label {
+        label: _("Write the data exactly as returned, ignoring the application's data formats");
+        halign: start;
+        wrap: true;
+        styles ["dimmed"]
+    }
 }

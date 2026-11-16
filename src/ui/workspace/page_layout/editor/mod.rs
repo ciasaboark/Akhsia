@@ -16,6 +16,7 @@ pub(crate) mod input;
 pub(crate) mod inspector;
 pub(crate) mod interaction;
 pub(crate) mod origin_picker;
+pub(crate) mod panel_rows;
 pub(crate) mod page_set_card;
 pub(crate) mod page_sets;
 pub(crate) mod selection;
@@ -1542,7 +1543,9 @@ fn create_new_page_widget(
             ..TextFrameObjectV1::page_number("Page ", "", crate::state::PageNumberFormatV1::PlainNumbers)
         }),
         PageWidgetCreationKindV1::CurrentDate => PageObjectKindV1::CurrentDate(
-            CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string())),
+            CurrentDateObjectV1::new(Some(
+                crate::formatting::moment::DEFAULT_CURRENT_DATE_PATTERN.to_string(),
+            )),
         ),
         PageWidgetCreationKindV1::Line => PageObjectKindV1::Line(LineObjectV1::horizontal(
             bounds.y,
@@ -2035,7 +2038,7 @@ mod tests {
         };
         assert_eq!(
             current_date.format.as_deref(),
-            Some("%Y-%m-%d %H:%M"),
+            Some("YYYY-MM-DD HH:mm"),
             "Current-date widgets should use the same default format as the existing page shell."
         );
     }

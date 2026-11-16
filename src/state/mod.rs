@@ -1,6 +1,5 @@
 mod app_state;
 pub(crate) mod conditional_formatting;
-pub(crate) mod column_format;
 mod connection_profile;
 mod connection_runtime_state;
 pub(crate) mod default_page_report;
@@ -62,6 +61,6 @@ pub(crate) use report_prompt::{
 pub(crate) use report_selection::{
     ReportSelection, TableSelectionMode, apply_table_selection, column_is_selected,
     data_cell_is_selected, header_cell_is_selected, next_column_gutter_selection,
-    ClipboardCopyJob, next_select_all_target, row_is_selected, selection_to_clipboard_text,
+    ClipboardCopyJob, CopyKind, next_select_all_target, row_is_selected, selection_to_clipboard_text,
 };
 pub(crate) use ui_state::UiState;

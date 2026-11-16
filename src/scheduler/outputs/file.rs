@@ -37,6 +37,13 @@ pub(crate) struct FileOptions {
     pub(crate) collision: CollisionPolicy,
     #[serde(default = "default_export")]
     pub(crate) export: ScheduledExport,
+    /// Earlier schedules exported raw values; new panels explicitly choose formatted output.
+    #[serde(default = "legacy_raw_values")]
+    pub(crate) raw_values: bool,
+}
+/// Preserves the output of previously saved schedules that predate formatting support.
+fn legacy_raw_values() -> bool {
+    true
 }
 /// A useful filename when older/minimal file options omit the optional field.
 fn default_filename() -> String {
@@ -125,6 +132,12 @@ pub(crate) fn execute(
     control: &crate::scheduler::runner::RunControl,
 ) -> Result<Vec<PathBuf>, String> {
     use std::collections::HashMap;
+    // Read current preferences for each export rather than freezing application
+    // formatting into the retained report or keeping a stale settings copy.
+    let formats = crate::app_settings::PreferenceStore::open()?
+        .settings()
+        .formats
+        .clone();
     let output = crate::scheduler::output::publish_export(
         &options.folder,
         filename,
@@ -150,7 +163,9 @@ pub(crate) fn execute(
                             delimiter: *delimiter,
                             include_headers: *include_headers,
                             quote_style: crate::export::csv::CsvQuoteStyle::Necessary,
+                            raw_values: options.raw_values,
                         },
+                        &formats,
                     )?;
                 }
                 ScheduledExport::Xlsx => {
@@ -167,10 +182,16 @@ pub(crate) fn execute(
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()?;
-                    crate::export::xlsx::export_query_results_to_xlsx(path, &worksheets)?;
+                    let values = if options.raw_values {
+                        crate::export::ExportValues::Raw
+                    } else {
+                        crate::export::ExportValues::Formatted(&formats)
+                    };
+                    crate::export::xlsx::export_query_results_to_xlsx(path, &worksheets, values)?;
                 }
                 ScheduledExport::Pdf { page_set_id } => {
                     let mut state = crate::state::AppState::default();
+                    state.settings.formats = formats.clone();
                     state.replace_connection_profiles(profiles.to_vec());
                     let mut open = crate::state::OpenReportState::new(
                         0,

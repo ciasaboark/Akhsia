@@ -24,7 +24,10 @@ pub(crate) enum ExportRequest {
     /// Export the active query tab as a delimiter-separated text file.
     Csv { options: CsvExportOptions },
     /// Export every loaded query result as a multi-sheet Excel workbook.
-    Xlsx,
+    Xlsx {
+        /// Whether to write the values exactly as returned instead of as the table shows them.
+        raw_values: bool,
+    },
     /// Write the page layout as a PDF; `pages` holds zero-based indexes, or all pages when `None`.
     Pdf { pages: Option<Vec<usize>> },
 }
@@ -34,7 +37,7 @@ impl ExportRequest {
     pub(crate) fn format(&self) -> ExportFormat {
         match self {
             Self::Csv { .. } => ExportFormat::Csv,
-            Self::Xlsx => ExportFormat::Xlsx,
+            Self::Xlsx { .. } => ExportFormat::Xlsx,
             Self::Pdf { .. } => ExportFormat::Pdf,
         }
     }
@@ -42,7 +45,7 @@ impl ExportRequest {
     /// Returns the extension suggested by the selected format/options.
     pub(crate) fn suggested_extension(&self) -> &'static str {
         match self {
-            Self::Xlsx => "xlsx",
+            Self::Xlsx { .. } => "xlsx",
             Self::Pdf { .. } => "pdf",
             Self::Csv { options } => match options.delimiter {
                 b'\t' => "tsv",
@@ -263,7 +266,11 @@ fn build_export_request(
         });
     }
 
-    Ok(ExportRequest::Xlsx)
+    Ok(ExportRequest::Xlsx {
+        raw_values: crate::ui::blueprint::export_dialog::xlsx_export_config_panel::AkhXlsxExportConfigPanel::raw_values_from_settings(
+            &export_settings.xlsx_panel,
+        ),
+    })
 }
 
 /// Handles the final export result from the application.

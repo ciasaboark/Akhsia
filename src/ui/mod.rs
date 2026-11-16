@@ -10,6 +10,11 @@ pub(crate) mod dialog_header;
 mod dialog_header_shots;
 mod error_dialog;
 mod font_selector;
+pub(crate) mod date_format_reference;
+pub(crate) mod duration_format_reference;
+pub(crate) mod number_format_reference;
+pub(crate) mod reference_window;
+pub(crate) mod format_preferences;
 mod font_style_widget;
 pub(crate) mod icon_dialog;
 mod main_toolbar;
@@ -76,6 +81,7 @@ pub(crate) enum ShellCommand {
     Cut,
     Copy,
     CopyWithFormatting,
+    CopyRawValues,
     Paste,
     Find,
     Preferences,

@@ -20,6 +20,7 @@ pub(super) struct FilePanel {
     delimiter: Choice,
     headers: gtk::CheckButton,
     collision: Choice,
+    raw_values: adw::SwitchRow,
 }
 impl FilePanel {
     /// Builds the module panel from its versioned opaque options.
@@ -68,6 +69,12 @@ impl FilePanel {
                 ("overwrite", "Overwrite"),
             ],
         );
+        let raw_values = adw::SwitchRow::builder()
+            .title("Export raw values")
+            .subtitle("Write values exactly as returned instead of using application formatting")
+            .active(false)
+            .build();
+        super::controls::append_row(&body, &raw_values);
 
         let panel = Rc::new(Self {
             view: body,
@@ -79,6 +86,7 @@ impl FilePanel {
             delimiter,
             headers,
             collision,
+            raw_values,
         });
         folder_button.connect_clicked({
             let panel = Rc::downgrade(&panel);
@@ -114,6 +122,7 @@ impl FilePanel {
         });
         if let Some(definition) = options {
             let options = definition.file_options()?;
+            panel.raw_values.set_active(options.raw_values);
             panel.folder.set_text(&options.folder.to_string_lossy());
             panel.format.set_active_id(Some(match options.export {
                 ScheduledExport::Csv { .. } => "csv",
@@ -187,6 +196,7 @@ impl FilePanel {
         };
 
         let options = FileOptions {
+            raw_values: self.raw_values.is_active(),
             folder: PathBuf::from(self.folder.text().as_str()),
             filename: self.filename.text().to_string(),
             collision: match self.collision.active_id().as_deref() {
@@ -210,6 +220,9 @@ impl FilePanel {
         self.delimiter.set_visible(format == "csv");
         self.page.set_visible(format == "pdf");
         self.headers.set_visible(format == "csv");
+        if let Some(parent) = self.raw_values.parent() {
+            parent.set_visible(format != "pdf");
+        }
         if update_extension {
             let name = self.filename.text();
             if let Some((stem, extension)) = name.rsplit_once('.') {

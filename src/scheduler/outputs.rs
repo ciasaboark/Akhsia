@@ -84,6 +84,7 @@ mod tests {
         let configuration: crate::scheduler::configuration::JobConfiguration =
             serde_json::from_value(old).unwrap();
         configuration.validate().unwrap();
+        assert!(configuration.output.file_options().unwrap().raw_values,"Existing schedules must retain their previous raw export behavior");
         let saved = serde_json::to_value(configuration).unwrap();
         assert_eq!(saved["output"]["type"], "file");
         assert_eq!(saved["output"]["options"]["filename"], "existing.csv");

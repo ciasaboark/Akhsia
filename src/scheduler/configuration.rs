@@ -103,6 +103,7 @@ pub(crate) fn test_configuration(folder: std::path::PathBuf) -> JobConfiguration
         catch_up_selection: Some(CatchUpSelection::Newest),
         prompts: BTreeMap::new(),
         output: super::outputs::OutputDefinition::file(super::outputs::file::FileOptions {
+            raw_values: true,
             folder,
             filename: "report.csv".into(),
             collision: super::output::CollisionPolicy::NumberedSuffix,

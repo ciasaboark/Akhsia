@@ -35,6 +35,8 @@ pub(crate) struct CsvExportOptions {
     pub(crate) include_headers: bool,
     /// How field values should be quoted.
     pub(crate) quote_style: CsvQuoteStyle,
+    /// Whether to write the values exactly as returned instead of as the table shows them.
+    pub(crate) raw_values: bool,
 }
 
 impl Default for CsvExportOptions {
@@ -44,6 +46,7 @@ impl Default for CsvExportOptions {
             delimiter: b',',
             include_headers: true,
             quote_style: CsvQuoteStyle::Necessary,
+            raw_values: false,
         }
     }
 }

@@ -7,7 +7,8 @@
 use relm4::gtk::cairo;
 use relm4::gtk::pango;
 
-use crate::app_settings::{NullDisplayMode, TableTextStylePreference};
+use crate::app_settings::TableTextStylePreference;
+use super::CellFormats;
 use crate::state::{
     QueryResult, ReportSelection, TextAlignmentV1, column_is_selected, data_cell_is_selected,
     header_cell_is_selected, row_is_selected,
@@ -400,7 +401,7 @@ pub(super) fn style_override(preference: &TableTextStylePreference) -> Option<St
 pub(super) struct GridPainter<'a> {
     pub(super) layout: &'a GridLayout,
     pub(super) result: &'a QueryResult,
-    pub(super) null_display: NullDisplayMode,
+    pub(super) formats: &'a CellFormats,
     pub(super) selection: &'a [ReportSelection],
     pub(super) style: &'a GridStyle,
     /// Keep the header band at the top of the view while rows scroll under it.
@@ -443,7 +444,7 @@ impl GridPainter<'_> {
                 self.draw_selector_cell(cr, &pango_layout, row, row_top, row_height);
                 for column in first_col..=last_col {
                     let selected = data_cell_is_selected(self.selection, row, column) || column_is_selected(self.selection, column);
-                    let text = cell_text(self.result, self.null_display, row, column);
+                    let text = cell_text(self.result, self.formats, row, column);
                     self.draw_cell(
                         cr,
                         &pango_layout,
@@ -646,12 +647,12 @@ fn text_font(style: &GridStyle, header: bool, zoom: f64) -> (pango::FontDescript
 }
 
 /// The text a data cell shows.
-fn cell_text(result: &QueryResult, null_display: NullDisplayMode, row: usize, column: usize) -> String {
-    result.rows.get(row).and_then(|r| r.values.get(column)).map_or_else(String::new, |cell| match (&cell.text, null_display) {
-        (Some(value), _) => value.clone(),
-        (None, NullDisplayMode::LiteralNull) => String::from("NULL"),
-        (None, NullDisplayMode::Blank) => String::new(),
-    })
+fn cell_text(result: &QueryResult, formats: &CellFormats, row: usize, column: usize) -> String {
+    result
+        .rows
+        .get(row)
+        .and_then(|r| r.values.get(column))
+        .map_or_else(String::new, |cell| formats.text(cell, column).into_owned())
 }
 
 /// The widest a fitted column may be at 100% zoom.
@@ -659,7 +660,7 @@ const MAX_FIT_COLUMN_WIDTH: f64 = 2000.0;
 
 /// Returns the width, at 100% zoom, a column needs to show its header and its sampled data cells
 /// on a single line. The same rows are sampled as for the row heights and the first column sizing.
-pub(super) fn fit_column_width(result: &QueryResult, null_display: NullDisplayMode, style: &GridStyle, column: usize) -> Option<f64> {
+pub(super) fn fit_column_width(result: &QueryResult, formats: &CellFormats, style: &GridStyle, column: usize) -> Option<f64> {
     let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
     let cr = cairo::Context::new(&surface).ok()?;
     let text_layout = pangocairo::functions::create_layout(&cr);
@@ -682,7 +683,7 @@ pub(super) fn fit_column_width(result: &QueryResult, null_display: NullDisplayMo
     };
     measure(&result.columns.get(column)?.name, true);
     for row in super::sampled_row_indices(result.rows.len()) {
-        measure(&cell_text(result, null_display, row, column), false);
+        measure(&cell_text(result, formats, row, column), false);
     }
     // The padding on both sides, and a little slack for rounding.
     Some((widest + 2.0 * BASE_CELL_PADDING + 2.0).clamp(MIN_COLUMN_WIDTH, MAX_FIT_COLUMN_WIDTH))
@@ -712,7 +713,7 @@ const MAX_FIT_ROW_HEIGHT: f64 = 600.0;
 /// Returns the height, at 100% zoom, a row needs to show its text in full at the columns'
 /// current widths: every header name for the header band, or the sampled data cells for the body
 /// rows. The same rows are sampled as when the column widths were first fitted.
-pub(super) fn fit_row_height(layout: &GridLayout, result: &QueryResult, null_display: NullDisplayMode, style: &GridStyle, header: bool) -> Option<f64> {
+pub(super) fn fit_row_height(layout: &GridLayout, result: &QueryResult, formats: &CellFormats, style: &GridStyle, header: bool) -> Option<f64> {
     let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
     let cr = cairo::Context::new(&surface).ok()?;
     let text_layout = pangocairo::functions::create_layout(&cr);
@@ -742,7 +743,7 @@ pub(super) fn fit_row_height(layout: &GridLayout, result: &QueryResult, null_dis
     } else {
         for row in super::sampled_row_indices(result.rows.len()) {
             for column in 0..result.columns.len() {
-                measure(&cell_text(result, null_display, row, column), column);
+                measure(&cell_text(result, formats, row, column), column);
             }
         }
     }
@@ -759,6 +760,7 @@ fn with_alpha(color: (f64, f64, f64, f64), alpha: f64) -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_settings::NullDisplayMode;
 
     fn layout(zoom: f64) -> GridLayout {
         GridLayout::new(vec![100.0, 50.0, 80.0], 1000, zoom)
@@ -767,7 +769,7 @@ mod tests {
     fn fitting_fixture() -> (QueryResult, GridStyle) {
         use crate::state::{ResultCell, ResultColumn, ResultRow};
         let result = QueryResult {
-            columns: vec![ResultColumn { name: String::from("note"), source: None }],
+            columns: vec![ResultColumn::new(String::from("note"), None)],
             rows: vec![ResultRow { values: vec![ResultCell::value(String::from("This is a longer value that takes up some space"))] }],
             row_count: 1,
         };
@@ -788,12 +790,13 @@ mod tests {
     #[test]
     fn a_column_fits_its_content_on_one_line_and_rows_fit_the_wrapped_text() {
         let (result, style) = fitting_fixture();
-        let width = fit_column_width(&result, NullDisplayMode::Blank, &style, 0).unwrap();
+        let formats = CellFormats::for_null_display(&result, NullDisplayMode::Blank);
+        let width = fit_column_width(&result, &formats, &style, 0).unwrap();
         assert!(width > 150.0, "the long text needs a wide column, got {width}");
         let wide = GridLayout::new(vec![width], 1, 1.0);
         let narrow = GridLayout::new(vec![80.0], 1, 1.0);
-        let one_line = fit_row_height(&wide, &result, NullDisplayMode::Blank, &style, false).unwrap();
-        let wrapped = fit_row_height(&narrow, &result, NullDisplayMode::Blank, &style, false).unwrap();
+        let one_line = fit_row_height(&wide, &result, &formats, &style, false).unwrap();
+        let wrapped = fit_row_height(&narrow, &result, &formats, &style, false).unwrap();
         assert!(wrapped > one_line * 1.5, "narrowing the column makes the rows taller: {one_line} vs {wrapped}");
     }
 
@@ -942,7 +945,7 @@ mod tests {
     fn paint_header_test(freeze_header: bool) -> (u8, u8) {
         use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
         let result = QueryResult {
-            columns: vec![ResultColumn { name: "a".to_string(), source: None }],
+            columns: vec![ResultColumn::new("a".to_string(), None)],
             rows: (0..100).map(|row| ResultRow { values: vec![ResultCell::value(row.to_string())] }).collect(),
             row_count: 100,
         };
@@ -963,7 +966,7 @@ mod tests {
         let painter = GridPainter {
             layout: &grid,
             result: &result,
-            null_display: NullDisplayMode::LiteralNull,
+            formats: &CellFormats::for_null_display(&result, NullDisplayMode::LiteralNull),
             selection: &selection,
             style: &style,
             freeze_header,
