@@ -12,6 +12,8 @@ portable_config = []
 cfb = "0.10"
 directories = "6"
 csv = "1"
+croner = "4.0.3"
+tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
 flexi_logger = "0.31"
 gettextrs = { package = "gettext-rs", version = "0.7", features = ["gettext-system"] }
 log = "0.4"
@@ -27,6 +29,8 @@ resvg = "0.47"
 usvg = "0.47"
 rust_xlsxwriter = "0.92"
 rusqlite = { version = "0.37", features = ["bundled", "column_metadata"] }
+sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio"] }
+sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio"] }
 reed-solomon-erasure = "6"
 uuid = { version = "1.23.1", features = ["serde", "v4"] }
 serde = { version = "1", features = ["derive"] }

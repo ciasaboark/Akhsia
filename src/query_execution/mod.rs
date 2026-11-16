@@ -1,7 +1,7 @@
 use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 
-mod batch;
 mod approval;
+mod batch;
 mod connection_manager;
 mod connection_test;
 pub(crate) mod odbc;
@@ -11,6 +11,7 @@ mod schedule;
 pub(crate) mod select_sources;
 pub(crate) mod sqlite;
 
+pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use batch::{
     DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION, QueryExecutionBatchViewModelV1,
     QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
@@ -18,7 +19,6 @@ pub(crate) use batch::{
 };
 pub(crate) use connection_manager::ConnectionManager;
 pub(crate) use connection_test::test_connection;
-pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
 };
@@ -44,7 +44,10 @@ pub(crate) struct ConnectFailure {
 
 impl From<String> for ConnectFailure {
     fn from(message: String) -> Self {
-        Self { message, kind: None }
+        Self {
+            message,
+            kind: None,
+        }
     }
 }
 
@@ -122,6 +125,23 @@ fn field_value(connection_profile: &ConnectionProfile, key: &str) -> Option<Stri
         .find(|field| field.key == key)
         .map(|field| field.value.clone())
         .filter(|value| !value.trim().is_empty())
+}
+
+/// Establishes the actual backend dialect for safety preflight, independent of editor metadata.
+pub(crate) fn target_sql_dialect(profile: &ConnectionProfile) -> Option<&'static str> {
+    let driver = profile.driver_name.to_ascii_lowercase();
+    if profile.connection_type == crate::state::ConnectionType::Sqlite || driver.contains("sqlite")
+    {
+        Some("SQLite")
+    } else if driver.contains("postgres") || driver.contains("psql") {
+        Some("PostgreSQL")
+    } else if driver.contains("mysql") || driver.contains("mariadb") {
+        Some("MySQL")
+    } else if driver.contains("snowflake") {
+        Some("Snowflake")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

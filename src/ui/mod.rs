@@ -2,18 +2,18 @@ mod about_window;
 pub(crate) mod blueprint;
 mod blueprint_smoke_test;
 pub(crate) mod color_picker;
+pub(crate) mod confirmation_dialog;
+pub(super) mod connection_test;
 mod desktop_integration;
 pub(crate) mod dialog_header;
-pub(crate) mod icon_dialog;
-pub(crate) mod confirmation_dialog;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;
 mod font_selector;
 mod font_style_widget;
+pub(crate) mod icon_dialog;
 mod main_toolbar;
 mod manage_connections;
-pub(super) mod connection_test;
 mod manage_prompts;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
@@ -22,17 +22,20 @@ mod preferences_window;
 mod prompt_editor;
 mod prompt_runner;
 mod report_editor;
+mod scheduler_editor;
+pub(crate) mod scheduler_window;
 mod shell;
 mod status_bar;
 pub(crate) mod templates_window;
-pub(crate) mod unsaved_changes_dialog;
 pub(crate) mod undrawn_widgets_dialog;
+pub(crate) mod unsaved_changes_dialog;
 pub(crate) mod version_mismatch_dialog;
 pub(crate) mod workspace;
 
 use crate::state::ReportLayout;
 
 pub(crate) use about_window::show_about_window;
+pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
 pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use error_dialog::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
@@ -42,12 +45,11 @@ pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBar
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, show_edit_query_dialog_at_tab, show_imported_report_dialog,
-    show_new_report_dialog, unsafe_sql_statement_names, apply_editor_style_scheme,
-    sql_execution_review_reasons,
+    SqlCompletionMetadataProvider, apply_editor_style_scheme, show_edit_query_dialog_at_tab,
+    show_imported_report_dialog, show_new_report_dialog, sql_execution_review_reasons,
+    unsafe_sql_statement_names,
 };
 pub(crate) use preferences_window::show_preferences_window;
-pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
@@ -81,6 +83,8 @@ pub(crate) enum ShellCommand {
     EditQueryAtTab(ReportDialogInitialTab),
     RefreshData,
     ManageConnections,
+    /// Opens the independent singleton scheduler and its pending queue.
+    ManageSchedules,
     EditActiveConnection,
     ManagePrompts,
     ShowPrompt,

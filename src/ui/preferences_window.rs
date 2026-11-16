@@ -48,8 +48,63 @@ pub(crate) fn show_preferences_window<F>(
         Some(&gtk::Label::new(Some("Reports"))),
     );
     notebook.append_page(
-        &build_layouts_page(&settings, on_change),
+        &build_layouts_page(&settings, on_change.clone()),
         Some(&gtk::Label::new(Some("Layouts"))),
+    );
+    let scheduler_page = preferences_page();
+    scheduler_page.append(&section_header("Scheduled Reports"));
+    scheduler_page.append(&bool_preference_row(
+        "Enable scheduler",
+        "scheduler.enabled",
+        settings.scheduler.enabled,
+        on_change.clone(),
+    ));
+    scheduler_page.append(&bool_preference_row(
+        "Enable system tray icon",
+        "scheduler.tray_enabled",
+        settings.scheduler.tray_enabled,
+        on_change.clone(),
+    ));
+    scheduler_page.append(&bool_preference_row(
+        "Start Akhsia at login",
+        "scheduler.start_at_login",
+        settings.scheduler.start_at_login,
+        on_change.clone(),
+    ));
+    let explanation = gtk::Label::new(Some(
+        "With a working tray icon, closing the main window keeps scheduling active. Otherwise, closing Akhsia stops scheduled jobs.",
+    ));
+    explanation.set_wrap(true);
+    explanation.set_xalign(0.0);
+    scheduler_page.append(&explanation);
+    notebook.append_page(
+        &scrolling_page(scheduler_page),
+        Some(&gtk::Label::new(Some("Scheduler"))),
+    );
+    let notifications_page = preferences_page();
+    notifications_page.append(&section_header("Scheduled Job Notifications"));
+    for (label, key, value) in [
+        (
+            "When a job starts",
+            "notifications.job_started",
+            settings.notifications.job_started,
+        ),
+        (
+            "When a job completes",
+            "notifications.job_completed",
+            settings.notifications.job_completed,
+        ),
+        (
+            "When a job fails",
+            "notifications.job_failed",
+            settings.notifications.job_failed,
+        ),
+    ] {
+        notifications_page.append(&bool_preference_row(label, key, value, on_change.clone()));
+    }
+    notebook.append_page(
+        &scrolling_page(notifications_page),
+        Some(&gtk::Label::new(Some("Notifications"))),
     );
     if is_appimage_build() {
         notebook.append_page(

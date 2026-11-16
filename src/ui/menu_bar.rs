@@ -161,7 +161,10 @@ impl SimpleComponent for MenuBarComponent {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let file_menu = build_file_menu(state.active_view_capabilities);
-        let view_menu = build_view_menu(state.active_view_capabilities, matches!(state.active_report_layout, Some(ReportLayout::Page)));
+        let view_menu = build_view_menu(
+            state.active_view_capabilities,
+            matches!(state.active_report_layout, Some(ReportLayout::Page)),
+        );
         let window_menu = build_window_menu();
         let edit_menu = build_edit_menu(state.active_view_capabilities);
         let menu_bar = gtk::PopoverMenuBar::from_model(Some(&build_menu_model(
@@ -325,6 +328,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::ManageConnections,
         );
+        install_command_action(
+            &action_group,
+            "manage-schedules",
+            sender.input_sender(),
+            ShellCommand::ManageSchedules,
+        );
         let connect_action = install_command_action(
             &action_group,
             "connect",
@@ -387,13 +396,21 @@ impl SimpleComponent for MenuBarComponent {
 
         // Page-layout viewer options live in the viewer module; the menu just flips them.
         let options = crate::ui::workspace::page_layout::renderer::grid_viewer::view_options();
-        let continuous_action = gio::SimpleAction::new_stateful("page-continuous", None, &(!options.single).to_variant());
-        let single_action = gio::SimpleAction::new_stateful("page-single", None, &options.single.to_variant());
-        let minimap_action = gio::SimpleAction::new_stateful("page-minimap", None, &options.minimap.to_variant());
+        let continuous_action = gio::SimpleAction::new_stateful(
+            "page-continuous",
+            None,
+            &(!options.single).to_variant(),
+        );
+        let single_action =
+            gio::SimpleAction::new_stateful("page-single", None, &options.single.to_variant());
+        let minimap_action =
+            gio::SimpleAction::new_stateful("page-minimap", None, &options.minimap.to_variant());
         {
             let (continuous, single) = (continuous_action.clone(), single_action.clone());
             continuous_action.connect_activate(move |_, _| {
-                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = false);
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| {
+                    o.single = false
+                });
                 continuous.set_state(&true.to_variant());
                 single.set_state(&false.to_variant());
             });
@@ -401,7 +418,9 @@ impl SimpleComponent for MenuBarComponent {
         {
             let (continuous, single) = (continuous_action.clone(), single_action.clone());
             single_action.connect_activate(move |_, _| {
-                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.single = true);
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| {
+                    o.single = true
+                });
                 continuous.set_state(&false.to_variant());
                 single.set_state(&true.to_variant());
             });
@@ -409,8 +428,12 @@ impl SimpleComponent for MenuBarComponent {
         {
             let minimap = minimap_action.clone();
             minimap_action.connect_activate(move |_, _| {
-                let show = !crate::ui::workspace::page_layout::renderer::grid_viewer::view_options().minimap;
-                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| o.minimap = show);
+                let show =
+                    !crate::ui::workspace::page_layout::renderer::grid_viewer::view_options()
+                        .minimap;
+                crate::ui::workspace::page_layout::renderer::grid_viewer::set_view_options(|o| {
+                    o.minimap = show
+                });
                 minimap.set_state(&show.to_variant());
             });
         }
@@ -427,7 +450,9 @@ impl SimpleComponent for MenuBarComponent {
                 crate::ui::workspace::table::set_freeze_header(enabled);
                 freeze.set_state(&enabled.to_variant());
                 // The choice is a saved setting.
-                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetFreezeHeader(enabled)));
+                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetFreezeHeader(
+                    enabled,
+                )));
             });
         }
         action_group.add_action(&freeze_action);
@@ -444,7 +469,9 @@ impl SimpleComponent for MenuBarComponent {
                 crate::ui::workspace::table::set_show_row_numbers(enabled);
                 row_numbers.set_state(&enabled.to_variant());
                 // The choice is a saved setting.
-                input_sender.emit(MenuBarInput::TriggerCommand(ShellCommand::SetShowRowNumbers(enabled)));
+                input_sender.emit(MenuBarInput::TriggerCommand(
+                    ShellCommand::SetShowRowNumbers(enabled),
+                ));
             });
         }
         action_group.add_action(&row_numbers_action);
@@ -697,6 +724,9 @@ fn build_menu_model(
     root.append_submenu(Some("_View"), view_menu);
     root.append_submenu(Some("_Report"), &report_menu);
     root.append_submenu(Some("_Connection"), &connection_menu);
+    let schedule_menu = gio::Menu::new();
+    append_menu_action(&schedule_menu, "_Scheduled Jobs", "menu.manage-schedules");
+    root.append_submenu(Some("_Schedule"), &schedule_menu);
     root.append_submenu(Some("_Window"), window_menu);
     root.append_submenu(Some("_Help"), &help_menu);
     root
@@ -758,7 +788,12 @@ fn populate_edit_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities) {
         append_menu_action_with_accel(&menu, "_Copy", "menu.copy", "<Primary>c");
     }
     if capabilities.supports_copy_with_formatting {
-        append_menu_action_with_accel(&menu, "Copy With _Formatting", "menu.copy-with-formatting", "<Primary><Shift>c");
+        append_menu_action_with_accel(
+            &menu,
+            "Copy With _Formatting",
+            "menu.copy-with-formatting",
+            "<Primary><Shift>c",
+        );
     }
     if capabilities.supports_paste {
         append_menu_action_with_accel(&menu, "_Paste", "menu.paste", "<Primary>v");
@@ -787,7 +822,11 @@ fn build_view_menu(capabilities: ReportViewCapabilities, is_page_layout: bool) -
 }
 
 /// Populates the View menu based on the active renderer capabilities.
-fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
+fn populate_view_menu(
+    menu: &gio::Menu,
+    capabilities: ReportViewCapabilities,
+    is_page_layout: bool,
+) {
     let layouts = gio::Menu::new();
     append_menu_radio_with_accel(&layouts, "_Table Layout", "menu.table-layout", "<Alt>1");
     append_menu_radio_with_accel(&layouts, "_Page Layout", "menu.page-layout", "<Alt>2");
@@ -812,7 +851,11 @@ fn populate_view_menu(menu: &gio::Menu, capabilities: ReportViewCapabilities, is
 }
 
 /// Rebuilds the View menu when renderer-specific commands change.
-fn rebuild_view_menu(view_menu: &gio::Menu, capabilities: ReportViewCapabilities, is_page_layout: bool) {
+fn rebuild_view_menu(
+    view_menu: &gio::Menu,
+    capabilities: ReportViewCapabilities,
+    is_page_layout: bool,
+) {
     view_menu.remove_all();
     populate_view_menu(view_menu, capabilities, is_page_layout);
 }
@@ -823,7 +866,12 @@ fn build_report_menu() -> gio::Menu {
     append_menu_action_with_accel(&menu, "_Close", "menu.close", "<Primary>w");
     let section = gio::Menu::new();
     menu.append_section(None, &section);
-    append_menu_action_with_accel(&menu, "Edit _Report", "menu.edit-query", "<Primary><Shift>e");
+    append_menu_action_with_accel(
+        &menu,
+        "Edit _Report",
+        "menu.edit-query",
+        "<Primary><Shift>e",
+    );
     append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
     append_menu_action_with_accel(
         &menu,
