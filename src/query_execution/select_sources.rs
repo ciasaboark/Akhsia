@@ -350,9 +350,9 @@ mod tests {
         use super::apply_origins;
         use crate::state::ResultColumn;
         let mut columns = vec![
-            ResultColumn { name: "id".into(), source: Some("expr:id".into()) },
-            ResultColumn { name: "id2".into(), source: None },
-            ResultColumn { name: "total".into(), source: Some("expr:sum(x)".into()) },
+            ResultColumn::new("id".into(), Some("expr:id".into())),
+            ResultColumn::new("id2".into(), None),
+            ResultColumn::new("total".into(), Some("expr:sum(x)".into())),
         ];
         let origins = vec![
             Some(("Sales".to_string(), "ID".to_string())),

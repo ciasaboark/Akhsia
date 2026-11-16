@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::app_settings::TableTextStylePreference;
-use crate::state::column_format::ColumnFormatV1;
+use crate::formatting::ColumnDataFormatV1;
 use crate::state::widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
 
 /// Returns all embedded attachment hashes referenced by image widgets in a report.
@@ -2507,9 +2507,9 @@ pub(crate) struct QueryTableColumnV1 {
     /// Style applied to the body cells for this column.
     #[serde(default)]
     pub(crate) body_style: TableTextStylePreference,
-    /// How this column's values are formatted (numbers, currency, percent, dates).
-    #[serde(default, skip_serializing_if = "ColumnFormatV1::is_general")]
-    pub(crate) format: ColumnFormatV1,
+    /// The data type this column's values are shown as and the format for that type.
+    #[serde(default, skip_serializing_if = "ColumnDataFormatV1::is_autodetect")]
+    pub(crate) format: ColumnDataFormatV1,
     /// Explicit display width for this column.
     pub(crate) width: f64,
 }
@@ -2531,7 +2531,7 @@ impl QueryTableColumnV1 {
             last_seen_index: None,
             header_style: TableTextStylePreference::default(),
             body_style: TableTextStylePreference::default(),
-            format: ColumnFormatV1::default(),
+            format: ColumnDataFormatV1::default(),
             width: 0.0,
         }
     }
@@ -2766,7 +2766,7 @@ mod tests {
         let json = r##"{"columns":[{"id":"a","source":{"kind":"field","source_id":null,"name":"a"},"label":"A","width":80.0}]}"##;
         let table: QueryTableObjectV1 = serde_json::from_str(json).expect("older table loads");
         assert_eq!(table.columns.len(), 1);
-        assert!(table.columns[0].format.is_general());
+        assert!(table.columns[0].format.is_autodetect());
         assert!(table.columns[0].visible);
         assert!(table.borders.is_default());
         // Defaults are not written back, so unchanged tables keep the old file shape.
@@ -3246,7 +3246,7 @@ mod tests {
     #[test]
     fn text_run_serializes_generated_date_with_kind_tag() {
         let run = TextRunV1::GeneratedDate {
-            format: Some("%Y-%m-%d".to_string()),
+            format: Some("YYYY-MM-DD".to_string()),
         };
 
         let value = serde_json::to_value(run).expect("Text runs should serialize to JSON.");
@@ -3257,7 +3257,7 @@ mod tests {
         );
         assert_eq!(
             value.get("format").and_then(|value| value.as_str()),
-            Some("%Y-%m-%d")
+            Some("YYYY-MM-DD")
         );
     }
 
@@ -3347,7 +3347,7 @@ page_set_name: None,
                 LengthV1::points(80.0),
                 LengthV1::points(24.0),
             ),
-            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some("%Y-%m-%d".to_string()))),
+            PageObjectKindV1::CurrentDate(CurrentDateObjectV1::new(Some("YYYY-MM-DD".to_string()))),
         );
         let value = serde_json::to_value(object)
             .expect("Current-date objects should serialize to JSON cleanly.");
@@ -3359,7 +3359,7 @@ page_set_name: None,
         );
         assert_eq!(
             value.get("config").and_then(|config| config.get("format")).and_then(|value| value.as_str()),
-            Some("%Y-%m-%d"),
+            Some("YYYY-MM-DD"),
             "The current-date format should round-trip through its own payload."
         );
     }
@@ -3417,12 +3417,12 @@ page_set_name: None,
         let title = TextFrameObjectV1::report_title();
         assert_eq!(title.runs, vec![TextRunV1::ReportTitle]);
 
-        let date = TextFrameObjectV1::generated_date(Some("%Y".to_string()));
+        let date = TextFrameObjectV1::generated_date(Some("YYYY".to_string()));
         assert_eq!(date.runs.len(), 1);
         let TextRunV1::GeneratedDate { format } = &date.runs[0] else {
             panic!("The generated date constructor should create a generated date run.");
         };
-        assert_eq!(format, &Some("%Y".to_string()));
+        assert_eq!(format, &Some("YYYY".to_string()));
     }
 
     /// Confirms the horizontal line constructor keeps y constant while preserving both x endpoints.

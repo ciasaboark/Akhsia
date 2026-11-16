@@ -2,6 +2,8 @@ use std::path::Path;
 
 use crate::state::QueryResult;
 
+use super::super::ExportValues;
+
 /// Describes one worksheet that should be written into an XLSX workbook.
 pub(crate) struct XlsxWorksheetExport<'a> {
     /// User-facing worksheet name.
@@ -19,6 +21,7 @@ fn export_query_result_to_xlsx(path: &Path, query_result: &QueryResult) -> Resul
             name: String::from("Query 1"),
             query_result,
         }],
+        ExportValues::Raw,
     )
 }
 
@@ -26,6 +29,7 @@ fn export_query_result_to_xlsx(path: &Path, query_result: &QueryResult) -> Resul
 pub(crate) fn export_query_results_to_xlsx(
     path: &Path,
     worksheets: &[XlsxWorksheetExport<'_>],
+    values: ExportValues<'_>,
 ) -> Result<(), String> {
     let mut workbook = rust_xlsxwriter::Workbook::new();
     for (index, worksheet_export) in worksheets.iter().enumerate() {
@@ -40,11 +44,12 @@ pub(crate) fn export_query_results_to_xlsx(
                 .map_err(|error| format!("Unable to write XLSX header: {error}"))?;
         }
 
+        let formatters = values.formatters(worksheet_export.query_result);
         for (row_index, row) in worksheet_export.query_result.rows.iter().enumerate() {
             let worksheet_row = (row_index + 1) as u32;
             for (column_index, value) in row.values.iter().enumerate() {
                 worksheet
-                    .write_string(worksheet_row, column_index as u16, value.text_or_null())
+                    .write_string(worksheet_row, column_index as u16, &*value.display_text(&formatters, column_index))
                     .map_err(|error| format!("Unable to write XLSX cell: {error}"))?;
             }
         }
@@ -117,14 +122,8 @@ mod tests {
     fn sample_query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: String::from("id"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("name"),
-                    source: None,
-                },
+                ResultColumn::new(String::from("id"), None),
+                ResultColumn::new(String::from("name"), None),
             ],
             rows: vec![
                 ResultRow {
@@ -197,7 +196,7 @@ mod tests {
             },
         ];
 
-        export_query_results_to_xlsx(&path, &worksheets)
+        export_query_results_to_xlsx(&path, &worksheets, crate::export::ExportValues::Raw)
             .expect("XLSX export should write a workbook with multiple worksheets.");
 
         let bytes = std::fs::read(&path).expect("XLSX export file should be readable.");

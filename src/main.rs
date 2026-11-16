@@ -7,6 +7,7 @@ mod connection_storage;
 mod odbc_properties;
 mod export;
 mod fonts;
+mod formatting;
 mod i18n;
 mod icons;
 mod locale_format;

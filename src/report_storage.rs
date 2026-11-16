@@ -2974,4 +2974,125 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert!(error.contains("not supported"), "{error}");
     }
+    /// Builds a saved page report whose table has one column for each given format.
+    fn report_with_column_formats(formats: Vec<crate::formatting::ColumnDataFormatV1>) -> ReportDefinition {
+        let mut table = QueryTableObjectV1::new();
+        for (index, format) in formats.into_iter().enumerate() {
+            let mut column =
+                QueryTableColumnV1::field(format!("col-{index}"), format!("c{index}"), format!("Column {index}"));
+            column.format = format;
+            table.columns.push(column);
+        }
+        page_report(vec![PageObjectV1::new(
+            String::from("table"),
+            String::from("page-1"),
+            rect(5.0),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: String::from("q"), table }),
+        )])
+    }
+
+    /// The saved JSON of every table column, in order.
+    fn saved_columns(json: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+        fn walk<'a>(value: &'a mut serde_json::Value, found: &mut Vec<&'a mut serde_json::Value>) {
+            match value {
+                serde_json::Value::Object(map) if map.contains_key("label") && map.contains_key("width") => {
+                    found.push(value);
+                }
+                serde_json::Value::Object(map) => map.values_mut().for_each(|child| walk(child, found)),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|child| walk(child, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        walk(json, &mut found);
+        found
+    }
+
+    /// The format of each column of the first table in an opened report.
+    fn opened_column_formats(report: &ReportDefinition) -> Vec<crate::formatting::ColumnDataFormatV1> {
+        let layout = report.page_layout.as_ref().expect("a page report");
+        let PageObjectKindV1::QueryTable(table) = &layout.objects[0].kind else { panic!("a query table") };
+        table.table.columns.iter().map(|column| column.format.clone()).collect()
+    }
+
+    #[test]
+    fn column_data_types_and_formats_survive_saving_and_opening() {
+        use crate::formatting::{
+            BooleanFormat, ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat, TemporalFormat,
+        };
+        let formats = vec![
+            ColumnDataFormatV1::Autodetect,
+            // Default (inherit) and a local format must stay different things in the file.
+            ColumnDataFormatV1::Number { format: None },
+            ColumnDataFormatV1::Number {
+                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into() }),
+            },
+            ColumnDataFormatV1::DateTime { format: Some(TemporalFormat::Custom { pattern: "YYYY-MM-DD Z".into() }) },
+            ColumnDataFormatV1::Boolean { format: Some(BooleanFormat::YesNo) },
+            ColumnDataFormatV1::String { format: Some(StringFormat { case: StringCase::Title, trim: true }) },
+        ];
+        let path = temp_akh("column-formats-round-trip");
+        save_report(&path, &report_with_column_formats(formats.clone()), None).expect("saved");
+        let reopened = super::import_report(&path).expect("reopens");
+        let _ = fs::remove_file(&path);
+        assert_eq!(opened_column_formats(&reopened), formats);
+    }
+
+    #[test]
+    fn a_report_asking_for_an_unknown_data_type_or_format_opens_with_the_defaults() {
+        use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat};
+        let path = temp_akh("unknown-column-formats");
+        let known_number = ColumnDataFormatV1::Number {
+            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into() }),
+        };
+        save_report(
+            &path,
+            &report_with_column_formats(vec![
+                ColumnDataFormatV1::Number { format: None },
+                ColumnDataFormatV1::Date { format: None },
+                ColumnDataFormatV1::String { format: Some(StringFormat { case: StringCase::Upper, trim: false }) },
+                ColumnDataFormatV1::Duration { format: None },
+                known_number.clone(),
+            ]),
+            None,
+        )
+        .expect("saved");
+
+        // Edit the saved file the way a newer build, or a person, could have.
+        let mut json = saved_report_json_value(&path);
+        {
+            let mut columns = saved_columns(&mut json);
+            assert_eq!(columns.len(), 5, "the table's five columns are in the file");
+            // The column's data type and format are saved together in its `format` field.
+            // 0: a data type this build has never heard of.
+            columns[0]["format"]["data_type"] = serde_json::json!("hologram");
+            columns[0]["format"]["format"] = serde_json::json!({ "mode": "astral" });
+            // 1: a known data type with a format type this build does not support.
+            columns[1]["format"]["format"] = serde_json::json!({ "mode": "astral", "pattern": "x" });
+            // 2: a known data type whose format has a value this build does not support.
+            columns[2]["format"]["format"] = serde_json::json!({ "case": "sparkly", "trim": true });
+            // 3: a known data type whose format is not even an object.
+            columns[3]["format"]["format"] = serde_json::json!("hh:mm");
+            // 4 is left alone: what is understood must be kept.
+        }
+        crate::akh_wrapper::write_v1_akh(
+            &path,
+            &serde_json::to_vec(&json).unwrap(),
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+        )
+        .expect("the edited file is written");
+
+        let reopened = super::import_report(&path).expect("the report opens without an error");
+        let _ = fs::remove_file(&path);
+        assert_eq!(
+            opened_column_formats(&reopened),
+            vec![
+                ColumnDataFormatV1::Autodetect,
+                ColumnDataFormatV1::Date { format: None },
+                ColumnDataFormatV1::String { format: None },
+                ColumnDataFormatV1::Duration { format: None },
+                known_number,
+            ]
+        );
+    }
 }

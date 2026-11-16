@@ -5,7 +5,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
-use crate::app_settings::NullDisplayMode;
+use crate::ui::workspace::table::CellFormats;
 use crate::app_settings::TableMinimapMode;
 use crate::state::QueryResult;
 
@@ -23,9 +23,9 @@ use common::MINIMAP_VERTICAL_MARGIN_PX;
 pub(super) fn table_tiles(
     query_result: &QueryResult,
     column_widths: &[i32],
-    null_display: NullDisplayMode,
+    formats: &CellFormats,
 ) -> MinimapTileSet {
-    tiles::table::generate(query_result, column_widths, null_display)
+    tiles::table::generate(query_result, column_widths, formats)
 }
 
 /// Builds the selected minimap widget for the current table scroller.

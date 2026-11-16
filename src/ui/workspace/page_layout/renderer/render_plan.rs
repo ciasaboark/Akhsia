@@ -1120,14 +1120,8 @@ page_set_name: String::new(),
         let assets = ReportAssetsV1::default();
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn {
-                    name: "field-a".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field-b".to_string(),
-                    source: None,
-                },
+                crate::state::ResultColumn::new("field-a".to_string(), None),
+                crate::state::ResultColumn::new("field-b".to_string(), None),
             ],
             rows: (0..4)
                 .map(|index| crate::state::ResultRow {
@@ -1492,7 +1486,7 @@ mod row_numbering_tests {
         ));
         let result = crate::state::QueryResult {
             columns: (0..60)
-                .map(|index| crate::state::ResultColumn { name: format!("f{index}"), source: None })
+                .map(|index| crate::state::ResultColumn::new(format!("f{index}"), None))
                 .collect(),
             rows: (0..30)
                 .map(|row| crate::state::ResultRow {

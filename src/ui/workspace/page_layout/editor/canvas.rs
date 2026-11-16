@@ -864,24 +864,12 @@ fn draw_current_date_border(
 
 /// Returns the current generated date text used by preview-only page rendering.
 fn current_generated_date_text() -> String {
-    let Ok(now) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    now.format("%Y-%m-%d %H:%M")
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(None)
 }
 
 /// Returns the current date text formatted from an optional saved format string.
 fn current_date_text(format: &Option<String>) -> String {
-    let Ok(date_time) = gtk::glib::DateTime::now_local() else {
-        return String::new();
-    };
-    let format = format.as_deref().unwrap_or("%Y-%m-%d %H:%M");
-    date_time
-        .format(format)
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    crate::formatting::current_date_text(format.as_deref())
 }
 
 /// Returns the page objects in the order they should be painted in the editor.

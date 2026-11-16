@@ -63,7 +63,7 @@ pub(crate) fn placeholder_content(file: &AktFileV1) -> (PageLayoutV1, QueryResul
     }
     let sample = QueryResult {
         columns: (1..=SAMPLE_COLUMNS)
-            .map(|index| ResultColumn { name: format!("Column {index}"), source: None })
+            .map(|index| ResultColumn::new(format!("Column {index}"), None))
             .collect(),
         rows: (1..=SAMPLE_ROWS)
             .map(|row| ResultRow {

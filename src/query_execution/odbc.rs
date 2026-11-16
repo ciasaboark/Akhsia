@@ -12,6 +12,7 @@ use super::QueryExecutionFailurePolicyV1;
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::QueryParameter;
+use crate::formatting::DataKind;
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 static ODBC_ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
@@ -354,7 +355,7 @@ fn read_result_set(
     let columns = column_names
         .into_iter()
         .map(|name| {
-            name.map(|value| ResultColumn { name: value, source: None })
+            name.map(|value| ResultColumn::new(value, None))
                 .map_err(|error| OdbcExecutionFailureV1 {
                     message: format!("Unable to decode a result column name from ODBC: {error}"),
                     failure_policy: QueryExecutionFailurePolicyV1::FailBatch,
@@ -363,6 +364,11 @@ fn read_result_set(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut columns = columns;
+    for (index, column) in columns.iter_mut().enumerate() {
+        if let Ok(data_type) = cursor.col_data_type(index as u16 + 1) {
+            column.kind = data_kind_from_odbc(data_type);
+        }
+    }
     super::select_sources::annotate_result_columns(&mut columns, sql);
     let _ = sender.send(ReportExecutionEvent {
         report_id,
@@ -466,8 +472,57 @@ fn odbc_failure_from_error(error: OdbcError) -> OdbcExecutionFailureV1 {
     }
 }
 
+/// Maps the type an ODBC driver reports for a column to a value kind.
+fn data_kind_from_odbc(data_type: odbc_api::DataType) -> DataKind {
+    use odbc_api::DataType;
+    match data_type {
+        DataType::Numeric { .. }
+        | DataType::Decimal { .. }
+        | DataType::Integer
+        | DataType::SmallInt
+        | DataType::Float { .. }
+        | DataType::Real
+        | DataType::Double
+        | DataType::BigInt
+        | DataType::TinyInt => DataKind::Number,
+        DataType::Bit => DataKind::Boolean,
+        DataType::Date => DataKind::Date,
+        DataType::Time { .. } => DataKind::Time,
+        DataType::Timestamp { .. } => DataKind::DateTime,
+        DataType::Char { .. }
+        | DataType::WChar { .. }
+        | DataType::Varchar { .. }
+        | DataType::WVarchar { .. }
+        | DataType::LongVarchar { .. }
+        | DataType::WLongVarchar { .. } => DataKind::Text,
+        DataType::Unknown
+        | DataType::LongVarbinary { .. }
+        | DataType::Varbinary { .. }
+        | DataType::Binary { .. }
+        | DataType::Other { .. } => DataKind::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::data_kind_from_odbc;
+    use crate::formatting::DataKind;
+    use odbc_api::DataType;
+
+    #[test]
+    fn driver_column_types_map_to_value_kinds() {
+        assert_eq!(data_kind_from_odbc(DataType::Integer), DataKind::Number);
+        assert_eq!(data_kind_from_odbc(DataType::Decimal { precision: 10, scale: 2 }), DataKind::Number);
+        assert_eq!(data_kind_from_odbc(DataType::Double), DataKind::Number);
+        assert_eq!(data_kind_from_odbc(DataType::Bit), DataKind::Boolean);
+        assert_eq!(data_kind_from_odbc(DataType::Date), DataKind::Date);
+        assert_eq!(data_kind_from_odbc(DataType::Time { precision: 0 }), DataKind::Time);
+        assert_eq!(data_kind_from_odbc(DataType::Timestamp { precision: 3 }), DataKind::DateTime);
+        assert_eq!(data_kind_from_odbc(DataType::Varchar { length: None }), DataKind::Text);
+        assert_eq!(data_kind_from_odbc(DataType::Binary { length: None }), DataKind::Unknown);
+        assert_eq!(data_kind_from_odbc(DataType::Unknown), DataKind::Unknown);
+    }
+
     /// Driver diagnostics may echo credentials; test feedback must contain only safe categories.
     #[test]
     fn connection_test_errors_never_echo_driver_credentials() {
