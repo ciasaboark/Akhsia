@@ -101,6 +101,7 @@ pub(crate) struct MenuBarComponent {
     edit_query_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
     manage_prompts_action: gio::SimpleAction,
+    manage_templates_action: gio::SimpleAction,
     show_prompt_action: gio::SimpleAction,
     manage_connections_action: gio::SimpleAction,
     connect_action: gio::SimpleAction,
@@ -320,6 +321,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::ManagePrompts,
         );
+        let manage_templates_action = install_command_action(
+            &action_group,
+            "manage-templates",
+            sender.input_sender(),
+            ShellCommand::ManageTemplates,
+        );
         let show_prompt_action = install_command_action(
             &action_group,
             "show-prompt",
@@ -496,6 +503,7 @@ impl SimpleComponent for MenuBarComponent {
             edit_query_action,
             refresh_data_action,
             manage_prompts_action,
+            manage_templates_action,
             show_prompt_action,
             manage_connections_action,
             connect_action,
@@ -619,6 +627,8 @@ impl MenuBarComponent {
         self.show_prompt_action
             .set_enabled(self.state.active_report_uses_prompts);
         self.manage_connections_action.set_enabled(true);
+        // The templates do not belong to a report, so they can be managed without one.
+        self.manage_templates_action.set_enabled(true);
 
         /*
          * Connection-dependent commands should be visibly unavailable before a
@@ -847,6 +857,9 @@ fn build_report_menu() -> gio::Menu {
         "<Primary><Shift>p",
     );
     append_menu_action_with_accel(&menu, "_Refresh", "menu.refresh-data", "F5");
+    let templates = gio::Menu::new();
+    append_menu_action(&templates, "Manage _Templates", "menu.manage-templates");
+    menu.append_section(None, &templates);
     menu
 }
 

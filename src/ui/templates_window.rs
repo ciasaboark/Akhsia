@@ -112,6 +112,8 @@ struct TemplatesWindow {
     empty_note: gtk::Label,
     status: gtk::Label,
     delete_button: gtk::Button,
+    edit_button: gtk::Button,
+    new_button: gtk::Button,
     entries: RefCell<Vec<TemplateEntry>>,
     /// The paths of the cards shown, in the order of the cards.
     shown: RefCell<Vec<PathBuf>>,
@@ -267,6 +269,11 @@ impl TemplatesWindow {
         size_filter.set_tooltip_text(Some("Show one page size"));
         let folder_button = gtk::Button::with_label("Open Folder");
         folder_button.set_tooltip_text(Some("Show the templates folder"));
+        let new_button = gtk::Button::with_label("New Template");
+        new_button.set_tooltip_text(Some("Create a template from a blank page or another template"));
+        let edit_button = gtk::Button::with_label("Edit");
+        edit_button.set_tooltip_text(Some("Open the selected template in an editor window"));
+        edit_button.set_sensitive(false);
         let delete_button = gtk::Button::with_label("Delete");
         delete_button.add_css_class("destructive-action");
         delete_button.set_sensitive(false);
@@ -280,11 +287,15 @@ impl TemplatesWindow {
         toolbar.append(&gtk::Label::new(Some("Sort")));
         toolbar.append(&sort);
         toolbar.append(&size_filter);
+        toolbar.append(&new_button);
+        toolbar.append(&edit_button);
         toolbar.append(&folder_button);
         toolbar.append(&delete_button);
 
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::Single);
+        // A single click only selects a card; opening it takes a double click or Enter.
+        flow.set_activate_on_single_click(false);
         flow.set_homogeneous(true);
         flow.set_min_children_per_line(1);
         flow.set_max_children_per_line(8);
@@ -335,6 +346,8 @@ impl TemplatesWindow {
             empty_note,
             status,
             delete_button,
+            edit_button,
+            new_button,
             entries: RefCell::new(Vec::new()),
             shown: RefCell::new(Vec::new()),
             rebuilding_sizes: Cell::new(false),
@@ -375,7 +388,37 @@ impl TemplatesWindow {
             let weak = Rc::downgrade(self);
             self.flow.connect_selected_children_changed(move |_| {
                 if let Some(manager) = weak.upgrade() {
-                    manager.delete_button.set_sensitive(manager.selected_path().is_some());
+                    let selected = manager.selected_path().is_some();
+                    manager.delete_button.set_sensitive(selected);
+                    manager.edit_button.set_sensitive(selected);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            self.edit_button.connect_clicked(move |_| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.edit_selected();
+                }
+            });
+        }
+        {
+            // Double-clicking a card, or pressing Enter on it, opens it.
+            let weak = Rc::downgrade(self);
+            self.flow.connect_child_activated(move |_, _| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.edit_selected();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            self.new_button.connect_clicked(move |_| {
+                if let Some(manager) = weak.upgrade() {
+                    crate::ui::template_editor_window::open(
+                        Some(&manager.window),
+                        crate::ui::template_editor_window::TemplateSource::New,
+                    );
                 }
             });
         }
@@ -444,6 +487,16 @@ impl TemplatesWindow {
         *self.monitor.borrow_mut() = monitor;
     }
 
+    /// Opens the selected template in an editor window.
+    fn edit_selected(&self) {
+        if let Some(path) = self.selected_path() {
+            crate::ui::template_editor_window::open(
+                Some(&self.window),
+                crate::ui::template_editor_window::TemplateSource::Existing(path),
+            );
+        }
+    }
+
     fn sort_newest_first(&self) -> bool {
         self.sort.selected() == 1
     }
@@ -496,7 +549,7 @@ impl TemplatesWindow {
         let total = entries.len();
         if total == 0 {
             self.empty_note.set_text(
-                "No templates yet.\n\nUse \u{201c}Save As Template\u{201d} on a page set to make one.",
+                "No templates yet.\n\nChoose New Template, or use \u{201c}Save As Template\u{201d} on a page set.",
             );
             self.stack.set_visible_child_name("empty");
         } else if visible.is_empty() {
@@ -569,6 +622,14 @@ impl TemplatesWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A single click on a card only selects it; opening the editor takes a double click or Enter.
+    #[gtk::test]
+    fn a_single_click_on_a_card_selects_it_without_opening_it() {
+        let manager = TemplatesWindow::build(None);
+        assert!(!manager.flow.activates_on_single_click());
+        assert_eq!(manager.flow.selection_mode(), gtk::SelectionMode::Single);
+    }
 
     fn entry(title: &str, description: &str, author: Option<&str>, size: (f64, f64), updated_ms: u64) -> TemplateEntry {
         TemplateEntry {

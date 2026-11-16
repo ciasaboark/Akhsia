@@ -29,6 +29,7 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
+pub(crate) mod template_editor_window;
 pub(crate) mod templates_window;
 pub(crate) mod unsaved_changes_dialog;
 pub(crate) mod undrawn_widgets_dialog;
@@ -89,6 +90,8 @@ pub(crate) enum ShellCommand {
     ManageConnections,
     EditActiveConnection,
     ManagePrompts,
+    /// Opens the template manager, which does not need a report.
+    ManageTemplates,
     ShowPrompt,
     Connect,
     Disconnect,

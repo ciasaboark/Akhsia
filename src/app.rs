@@ -2414,6 +2414,9 @@ impl AppModel {
             ShellCommand::Close => {
                 self.request_close_active_report(sender);
             }
+            ShellCommand::ManageTemplates => {
+                crate::ui::templates_window::open(None, None);
+            }
             ShellCommand::ManageConnections => {
                 let input_sender = sender.input_sender().clone();
                 show_manage_connections_window(
@@ -3538,6 +3541,22 @@ impl AppModel {
             .map(|report| (report.id, report.title().to_string()))
             .collect();
 
+        // Templates open in their own windows, and each has one template. They are part of the
+        // same question as the reports: what happens to everything with unsaved changes.
+        let dirty_templates = crate::ui::template_editor_window::dirty_titles();
+        if let [only_template] = dirty_templates.as_slice()
+            && dirty_reports.is_empty()
+        {
+            show_dirty_template_exit_dialog(&self.shell_root_window(), only_template);
+            return;
+        }
+        if !dirty_templates.is_empty() {
+            let mut titles: Vec<String> = dirty_reports.iter().map(|(_, title)| title.clone()).collect();
+            titles.extend(dirty_templates.iter().map(|title| format!("{title} (template)")));
+            show_dirty_reports_exit_dialog(&self.shell_root_window(), &titles, true, sender.input_sender().clone());
+            return;
+        }
+
         match dirty_reports.len() {
             0 => relm4::main_application().quit(),
             1 => {
@@ -3558,6 +3577,7 @@ impl AppModel {
                 show_dirty_reports_exit_dialog(
                     &self.shell_root_window(),
                     &dirty_report_titles,
+                    false,
                     sender.input_sender().clone(),
                 );
             }
@@ -5920,10 +5940,31 @@ fn show_dirty_report_dialog(
     .present();
 }
 
-/// Shows the multi-report dirty prompt used when the whole app is closing.
+/// Shows the prompt for the one open template with unsaved changes, when the app is closing.
+fn show_dirty_template_exit_dialog(parent: &gtk::ApplicationWindow, template_title: &str) {
+    crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
+        Some(parent.upcast_ref()),
+        &crate::ui::template_editor_window::unsaved_prompt_text(template_title, "close the application"),
+        None,
+        "Discard Changes",
+        "Save Changes",
+        || {},
+        || relm4::main_application().quit(),
+        || {
+            crate::ui::template_editor_window::save_all_then(std::rc::Rc::new(|| {
+                relm4::main_application().quit();
+            }));
+        },
+    )
+    .present();
+}
+
+/// Shows the multi-report dirty prompt used when the whole app is closing. `with_templates` is
+/// set when some of the titles are templates, which are saved before the reports.
 fn show_dirty_reports_exit_dialog(
     parent: &gtk::ApplicationWindow,
     report_titles: &[String],
+    with_templates: bool,
     input_sender: relm4::Sender<AppInput>,
 ) {
     // Build the list of report titles for the details
@@ -5934,11 +5975,26 @@ fn show_dirty_reports_exit_dialog(
         .join("\n");
     let resolve = move |decision: DirtyReportsExitDecision| {
         let input_sender = input_sender.clone();
-        move || input_sender.emit(AppInput::ResolveExitDirtyReports { decision: decision.clone() })
+        move || {
+            let resolved = {
+                let input_sender = input_sender.clone();
+                move || input_sender.emit(AppInput::ResolveExitDirtyReports { decision: decision.clone() })
+            };
+            if with_templates && decision == DirtyReportsExitDecision::SaveAll {
+                // The templates are saved first; the reports follow once they all are.
+                crate::ui::template_editor_window::save_all_then(std::rc::Rc::new(resolved));
+            } else {
+                resolved();
+            }
+        }
     };
     crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
         Some(parent.upcast_ref()),
-        "These reports have unsaved changes:",
+        if with_templates {
+            "These reports and templates have unsaved changes:"
+        } else {
+            "These reports have unsaved changes:"
+        },
         Some(&report_list),
         "Discard All",
         "Save All",
