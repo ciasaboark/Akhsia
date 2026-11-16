@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 #[cfg(test)]
 use crate::state::LengthUnitV1;
@@ -17,7 +17,10 @@ use crate::ui::workspace::page_layout::editor::page_sets::conversion_dialog::{
 /// How long typing in the name field must pause before the name is saved.
 const NAME_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Shows the editable page-set properties in the right sidebar.
+/// Shows the editable page-set properties in a side panel that runs the full height of the view.
+///
+/// The properties are libadwaita rows in two cards, Page Set and Margins, above the page set's
+/// action buttons.
 #[derive(Clone)]
 pub(crate) struct PageSetDetailsPanel {
     root: gtk::Box,
@@ -27,18 +30,17 @@ pub(crate) struct PageSetDetailsPanel {
     on_change: Rc<dyn Fn(PageSetSummary)>,
     /// Pending save of a typed name; saving rebuilds the page set cards, so it waits for a pause.
     pending_name_save: Rc<RefCell<Option<gtk::glib::SourceId>>>,
-    name_entry: gtk::Entry,
-    page_size_combo: gtk::ComboBoxText,
-    portrait_button: gtk::CheckButton,
-    landscape_button: gtk::CheckButton,
-    custom_width_entry: gtk::Entry,
-    custom_height_entry: gtk::Entry,
-    width_units_label: gtk::Label,
-    height_units_label: gtk::Label,
-    unit_system_combo: gtk::ComboBoxText,
-    custom_size_row: gtk::Box,
-    orientation_row: gtk::Box,
-    margin_spins: [gtk::SpinButton; 4],
+    name_entry: adw::EntryRow,
+    page_size_combo: adw::ComboRow,
+    /// The identifier of each entry in the page size list, in list order.
+    page_size_ids: Rc<RefCell<Vec<String>>>,
+    orientation_row: adw::ActionRow,
+    orientation_toggles: adw::ToggleGroup,
+    custom_width_row: adw::SpinRow,
+    custom_height_row: adw::SpinRow,
+    unit_system_combo: adw::ComboRow,
+    margins_group: adw::PreferencesGroup,
+    margin_spins: [adw::SpinRow; 4],
     delete_button: gtk::Button,
     edit_button: gtk::Button,
     template_button: gtk::Button,
@@ -47,19 +49,20 @@ pub(crate) struct PageSetDetailsPanel {
 impl PageSetDetailsPanel {
     /// Builds the right-side page-set editor panel.
     pub(crate) fn new(on_change: Rc<dyn Fn(PageSetSummary)>) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        root.add_css_class("page-layout-details");
-        // Only as wide as the controls need; the card grid takes the remaining space.
-        root.set_width_request(300);
+        // A true side panel: it fills the height of the view and has no card or margin around it.
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("page-layout-side-panel");
+        root.set_width_request(320);
         root.set_hexpand(false);
         root.set_vexpand(true);
-        root.set_margin_top(12);
-        root.set_margin_bottom(12);
-        root.set_margin_end(12);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.set_hexpand(false);
         content.set_vexpand(true);
+        content.set_margin_top(12);
+        content.set_margin_bottom(12);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
 
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hexpand(false);
@@ -71,91 +74,65 @@ impl PageSetDetailsPanel {
         let selected_page_set = Rc::new(RefCell::new(None));
         let syncing = Rc::new(Cell::new(false));
 
-        let title = gtk::Label::new(Some("Page Set"));
-        title.add_css_class("heading");
-        title.set_xalign(0.0);
-        content.append(&title);
+        let page_group = adw::PreferencesGroup::builder().title("Page Set").build();
 
-        let name_entry = gtk::Entry::new();
-        let name_row = build_field_row("Name", &name_entry);
-        content.append(&name_row);
+        let name_entry = adw::EntryRow::builder().title("Name").build();
+        page_group.add(&name_entry);
 
-        let page_size_combo = gtk::ComboBoxText::new();
-        page_size_combo.set_hexpand(true);
-        let page_size_row = build_field_row("Page Size", &page_size_combo);
-        content.append(&page_size_row);
+        let page_size_combo = adw::ComboRow::builder().title("Page Size").build();
+        crate::ui::workspace::page_layout::editor::panel_rows::limit_popup_width(&page_size_combo, 35);
+        page_group.add(&page_size_combo);
 
-        let orientation_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        orientation_row.append(&field_label("Orientation"));
-        let orientation_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        orientation_buttons.add_css_class("linked");
-        let portrait_button = gtk::CheckButton::with_label("Portrait");
-        let landscape_button = gtk::CheckButton::with_label("Landscape");
-        landscape_button.set_group(Some(&portrait_button));
-        portrait_button.set_active(true);
-        orientation_buttons.append(&portrait_button);
-        orientation_buttons.append(&landscape_button);
-        orientation_row.append(&orientation_buttons);
-        content.append(&orientation_row);
+        let orientation_row = adw::ActionRow::builder().title("Orientation").build();
+        let orientation_toggles = adw::ToggleGroup::new();
+        orientation_toggles.add(adw::Toggle::builder().name("portrait").label("Portrait").build());
+        orientation_toggles.add(adw::Toggle::builder().name("landscape").label("Landscape").build());
+        orientation_toggles.set_active_name(Some("portrait"));
+        orientation_toggles.set_valign(gtk::Align::Center);
+        orientation_row.add_suffix(&orientation_toggles);
+        page_group.add(&orientation_row);
 
-        let custom_size_row = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let width_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        width_row.append(&field_label("Width"));
-        let width_input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let custom_width_entry = gtk::Entry::new();
-        custom_width_entry.set_hexpand(true);
-        let width_units_label = gtk::Label::new(Some("in"));
-        width_units_label.set_xalign(0.0);
-        width_input_row.append(&custom_width_entry);
-        width_input_row.append(&width_units_label);
-        width_row.append(&width_input_row);
+        let dimension_row = |title: &str| {
+            adw::SpinRow::builder()
+                .title(title)
+                .adjustment(&gtk::Adjustment::new(0.0, 0.0, 10_000.0, 0.1, 1.0, 0.0))
+                .digits(2)
+                .build()
+        };
+        let custom_width_row = dimension_row("Width");
+        let custom_height_row = dimension_row("Height");
+        page_group.add(&custom_width_row);
+        page_group.add(&custom_height_row);
 
-        let height_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        height_row.append(&field_label("Height"));
-        let height_input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let custom_height_entry = gtk::Entry::new();
-        custom_height_entry.set_hexpand(true);
-        let height_units_label = gtk::Label::new(Some("in"));
-        height_units_label.set_xalign(0.0);
-        height_input_row.append(&custom_height_entry);
-        height_input_row.append(&height_units_label);
-        height_row.append(&height_input_row);
-
-        custom_size_row.append(&width_row);
-        custom_size_row.append(&height_row);
-        content.append(&custom_size_row);
-
-        let unit_system_combo = gtk::ComboBoxText::new();
-        unit_system_combo.append(Some("us"), PageUnitSystemV1::UsCustomary.label());
-        unit_system_combo.append(Some("metric"), PageUnitSystemV1::Metric.label());
-        let unit_system_row = build_field_row("Units", &unit_system_combo);
-        content.append(&unit_system_row);
+        let unit_system_combo = adw::ComboRow::builder()
+            .title("Units")
+            .model(&gtk::StringList::new(&[
+                PageUnitSystemV1::UsCustomary.label(),
+                PageUnitSystemV1::Metric.label(),
+            ]))
+            .build();
+        page_group.add(&unit_system_combo);
+        content.append(&page_group);
 
         // Margins in the display units, in top, right, bottom, left order.
-        content.append(&field_label("Margins"));
-        let margin_grid = gtk::Grid::new();
-        margin_grid.set_row_spacing(6);
-        margin_grid.set_column_spacing(8);
-        let margin_spins: [gtk::SpinButton; 4] = std::array::from_fn(|_| {
-            let spin = gtk::SpinButton::with_range(0.0, 500.0, 0.05);
-            spin.set_digits(2);
-            spin.set_hexpand(true);
-            spin
+        let margins_group = adw::PreferencesGroup::builder().title("Margins").build();
+        let margin_spins: [adw::SpinRow; 4] = std::array::from_fn(|index| {
+            let row = adw::SpinRow::builder()
+                .title(["Top", "Right", "Bottom", "Left"][index])
+                .adjustment(&gtk::Adjustment::new(0.0, 0.0, 500.0, 0.05, 0.25, 0.0))
+                .digits(2)
+                .build();
+            margins_group.add(&row);
+            row
         });
-        for (index, name) in ["Top", "Right", "Bottom", "Left"].iter().enumerate() {
-            let cell = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            let label = gtk::Label::new(Some(name));
-            label.set_xalign(0.0);
-            label.add_css_class("dim-label");
-            cell.append(&label);
-            cell.append(&margin_spins[index]);
-            margin_grid.attach(&cell, (index % 2) as i32, (index / 2) as i32, 1, 1);
-        }
-        content.append(&margin_grid);
+        content.append(&margins_group);
 
         // Three full-width buttons: the page set's actions, from the common one to the destructive.
         let footer = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        footer.set_margin_top(4);
+        footer.set_margin_top(12);
+        footer.set_margin_bottom(12);
+        footer.set_margin_start(12);
+        footer.set_margin_end(12);
         let edit_button = gtk::Button::with_label("Edit Page Set");
         edit_button.add_css_class("suggested-action");
         let template_button = gtk::Button::with_label("Save As Template");
@@ -165,6 +142,7 @@ impl PageSetDetailsPanel {
         footer.append(&edit_button);
         footer.append(&template_button);
         footer.append(&delete_button);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&footer);
 
         let panel = Self {
@@ -176,15 +154,13 @@ impl PageSetDetailsPanel {
             pending_name_save: Rc::new(RefCell::new(None)),
             name_entry,
             page_size_combo,
-            portrait_button,
-            landscape_button,
-            custom_width_entry,
-            custom_height_entry,
-            width_units_label,
-            height_units_label,
-            unit_system_combo,
-            custom_size_row,
+            page_size_ids: Rc::new(RefCell::new(Vec::new())),
             orientation_row,
+            orientation_toggles,
+            custom_width_row,
+            custom_height_row,
+            unit_system_combo,
+            margins_group,
             margin_spins,
             delete_button,
             edit_button,
@@ -230,34 +206,36 @@ impl PageSetDetailsPanel {
                 self.content.set_sensitive(true);
 
                 self.name_entry.set_text(&page_set.name);
-                self.unit_system_combo
-                    .set_active_id(Some(match page_set.setup.unit_system {
-                        PageUnitSystemV1::UsCustomary => "us",
-                        PageUnitSystemV1::Metric => "metric",
-                    }));
+                self.unit_system_combo.set_selected(match page_set.setup.unit_system {
+                    PageUnitSystemV1::UsCustomary => 0,
+                    PageUnitSystemV1::Metric => 1,
+                });
 
                 self.refresh_page_size_options(page_set.setup.unit_system);
                 let selected_page_size_id = page_size_combo_id(&page_set.setup.paper_size);
-                self.page_size_combo
-                    .set_active_id(Some(selected_page_size_id.as_str()));
+                let selected_index = self
+                    .page_size_ids
+                    .borrow()
+                    .iter()
+                    .position(|id| *id == selected_page_size_id);
+                if let Some(index) = selected_index {
+                    self.page_size_combo.set_selected(index as u32);
+                }
 
                 let is_custom = matches!(page_set.setup.paper_size, PaperSizeV1::Custom { .. });
                 self.orientation_row.set_visible(!is_custom);
-                self.custom_size_row.set_visible(is_custom);
-                self.update_custom_units(page_set.setup.unit_system);
+                self.custom_width_row.set_visible(is_custom);
+                self.custom_height_row.set_visible(is_custom);
+                self.update_unit_labels(page_set.setup.unit_system);
 
-                self.portrait_button.set_active(matches!(
-                    page_set.setup.orientation,
-                    PageOrientationV1::Portrait
-                ));
-                self.landscape_button.set_active(matches!(
-                    page_set.setup.orientation,
-                    PageOrientationV1::Landscape
-                ));
+                self.orientation_toggles.set_active_name(Some(match page_set.setup.orientation {
+                    PageOrientationV1::Portrait => "portrait",
+                    PageOrientationV1::Landscape => "landscape",
+                }));
 
                 let (width, height) = custom_page_size_values(&page_set.setup);
-                self.custom_width_entry.set_text(&format_dimension(width));
-                self.custom_height_entry.set_text(&format_dimension(height));
+                self.custom_width_row.set_value(width);
+                self.custom_height_row.set_value(height);
                 let margins = &page_set.setup.margins;
                 for (spin, length) in self
                     .margin_spins
@@ -274,9 +252,11 @@ impl PageSetDetailsPanel {
                 *self.selected_page_set.borrow_mut() = None;
                 self.content.set_sensitive(false);
                 self.name_entry.set_text("");
-                self.page_size_combo.remove_all();
+                self.page_size_ids.borrow_mut().clear();
+                self.page_size_combo.set_model(Some(&gtk::StringList::new(&[])));
                 self.orientation_row.set_visible(true);
-                self.custom_size_row.set_visible(false);
+                self.custom_width_row.set_visible(false);
+                self.custom_height_row.set_visible(false);
                 self.delete_button.set_sensitive(false);
                 self.edit_button.set_sensitive(false);
                 self.template_button.set_sensitive(false);
@@ -314,7 +294,7 @@ impl PageSetDetailsPanel {
             let selected_page_set = self.selected_page_set.clone();
             let on_change = self.on_change.clone();
             let syncing = self.syncing.clone();
-            spin.connect_value_changed(move |spin| {
+            spin.connect_value_notify(move |spin| {
                 if syncing.get() {
                     return;
                 }
@@ -351,74 +331,55 @@ impl PageSetDetailsPanel {
             }
         });
 
-        self.page_size_combo.connect_changed({
+        self.page_size_combo.connect_selected_notify({
             let panel = self.clone();
             move |combo| {
                 if panel.syncing.get() {
                     return;
                 }
-                let Some(active_id) = combo.active_id() else {
-                    return;
-                };
-                if active_id.as_str().starts_with("header:") {
-                    panel.sync_from_current_page_set();
-                    return;
+                let active_id = panel.page_size_ids.borrow().get(combo.selected() as usize).cloned();
+                let current_id = panel
+                    .selected_page_set
+                    .borrow()
+                    .as_ref()
+                    .map(|page_set| page_size_combo_id(&page_set.setup.paper_size));
+                // Replacing the list resets its selection and reports it later, after the panel
+                // has finished syncing. A choice the page set already has is not a change.
+                if let Some(active_id) = active_id.filter(|id| Some(id) != current_id.as_ref()) {
+                    panel.apply_page_size_selection(&active_id);
                 }
-                panel.apply_page_size_selection(active_id.as_str());
             }
         });
 
-        self.portrait_button.connect_toggled({
+        self.orientation_toggles.connect_active_name_notify({
             let selected_page_set = self.selected_page_set.clone();
             let on_change = self.on_change.clone();
             let syncing = self.syncing.clone();
-            move |button| {
-                if syncing.get() || !button.is_active() {
-                    return;
-                }
-                update_selected_page_set(
-                    &selected_page_set,
-                    "page orientation change",
-                    &on_change,
-                    |page_set| {
-                        page_set.setup.orientation = PageOrientationV1::Portrait;
-                        sync_page_geometry(page_set);
-                    },
-                );
-            }
-        });
-
-        self.landscape_button.connect_toggled({
-            let selected_page_set = self.selected_page_set.clone();
-            let on_change = self.on_change.clone();
-            let syncing = self.syncing.clone();
-            move |button| {
-                if syncing.get() || !button.is_active() {
-                    return;
-                }
-                update_selected_page_set(
-                    &selected_page_set,
-                    "page orientation change",
-                    &on_change,
-                    |page_set| {
-                        page_set.setup.orientation = PageOrientationV1::Landscape;
-                        sync_page_geometry(page_set);
-                    },
-                );
-            }
-        });
-
-        self.custom_width_entry.connect_changed({
-            let selected_page_set = self.selected_page_set.clone();
-            let on_change = self.on_change.clone();
-            let syncing = self.syncing.clone();
-            move |entry| {
+            move |toggles| {
                 if syncing.get() {
                     return;
                 }
-                let Ok(width) = entry.text().as_str().trim().parse::<f64>() else {
-                    return;
+                let orientation = match toggles.active_name().as_deref() {
+                    Some("landscape") => PageOrientationV1::Landscape,
+                    Some("portrait") => PageOrientationV1::Portrait,
+                    _ => return,
                 };
+                update_selected_page_set(&selected_page_set, "page orientation change", &on_change, |page_set| {
+                    page_set.setup.orientation = orientation;
+                    sync_page_geometry(page_set);
+                });
+            }
+        });
+
+        self.custom_width_row.connect_value_notify({
+            let selected_page_set = self.selected_page_set.clone();
+            let on_change = self.on_change.clone();
+            let syncing = self.syncing.clone();
+            move |row| {
+                if syncing.get() {
+                    return;
+                }
+                let width = row.value();
                 update_selected_page_set(
                     &selected_page_set,
                     "custom page width change",
@@ -436,17 +397,15 @@ impl PageSetDetailsPanel {
             }
         });
 
-        self.custom_height_entry.connect_changed({
+        self.custom_height_row.connect_value_notify({
             let selected_page_set = self.selected_page_set.clone();
             let on_change = self.on_change.clone();
             let syncing = self.syncing.clone();
-            move |entry| {
+            move |row| {
                 if syncing.get() {
                     return;
                 }
-                let Ok(height) = entry.text().as_str().trim().parse::<f64>() else {
-                    return;
-                };
+                let height = row.value();
                 update_selected_page_set(
                     &selected_page_set,
                     "custom page height change",
@@ -464,17 +423,16 @@ impl PageSetDetailsPanel {
             }
         });
 
-        self.unit_system_combo.connect_changed({
+        self.unit_system_combo.connect_selected_notify({
             let panel = self.clone();
             move |combo| {
                 if panel.syncing.get() {
                     return;
                 }
-                let Some(active_id) = combo.active_id() else {
-                    return;
-                };
-                let Some(new_unit_system) = unit_system_from_combo_id(active_id.as_str()) else {
-                    return;
+                let new_unit_system = match combo.selected() {
+                    0 => PageUnitSystemV1::UsCustomary,
+                    1 => PageUnitSystemV1::Metric,
+                    _ => return,
                 };
                 panel.apply_unit_system_selection(new_unit_system);
             }
@@ -630,10 +588,14 @@ impl PageSetDetailsPanel {
 
     /// Refreshes the page-size dropdown choices for the supplied unit system.
     fn refresh_page_size_options(&self, unit_system: PageUnitSystemV1) {
-        self.page_size_combo.remove_all();
-        for (id, label) in page_size_combo_entries(unit_system) {
-            self.page_size_combo.append(Some(id.as_str()), &label);
+        let entries = page_size_combo_entries(unit_system);
+        let ids: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        if *self.page_size_ids.borrow() == ids {
+            return;
         }
+        let labels: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
+        self.page_size_combo.set_model(Some(&gtk::StringList::new(&labels)));
+        *self.page_size_ids.borrow_mut() = ids;
     }
 
     /// Synchronizes the controls from the current selected page set.
@@ -642,14 +604,15 @@ impl PageSetDetailsPanel {
         self.set_page_set(current.as_ref());
     }
 
-    /// Updates the units label for custom page dimensions.
-    fn update_custom_units(&self, unit_system: PageUnitSystemV1) {
-        let label = match unit_system {
-            PageUnitSystemV1::Metric => "mm",
-            PageUnitSystemV1::UsCustomary => "in",
+    /// Shows the units the custom size and the margins are measured in.
+    fn update_unit_labels(&self, unit_system: PageUnitSystemV1) {
+        let (short, long) = match unit_system {
+            PageUnitSystemV1::Metric => ("mm", "millimeters"),
+            PageUnitSystemV1::UsCustomary => ("in", "inches"),
         };
-        self.width_units_label.set_label(label);
-        self.height_units_label.set_label(label);
+        self.custom_width_row.set_title(&format!("Width ({short})"));
+        self.custom_height_row.set_title(&format!("Height ({short})"));
+        self.margins_group.set_description(Some(&format!("Measured in {long}.")));
     }
 }
 
@@ -826,31 +789,6 @@ fn page_size_from_combo_id(id: &str) -> Option<PaperSizeV1> {
     }
 }
 
-/// Converts one dropdown identifier back into a unit system.
-fn unit_system_from_combo_id(id: &str) -> Option<PageUnitSystemV1> {
-    match id {
-        "us" => Some(PageUnitSystemV1::UsCustomary),
-        "metric" => Some(PageUnitSystemV1::Metric),
-        _ => None,
-    }
-}
-
-/// Builds one field row with a caption and a control widget.
-fn build_field_row(title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    row.append(&field_label(title));
-    row.append(control);
-    row
-}
-
-/// Builds a caption label used by form-style sidebar rows.
-fn field_label(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.add_css_class("caption");
-    label
-}
-
 /// The named sizes of each system, smallest first.
 const US_PAPER_SIZES: &[PaperSizeV1] = &[
     PaperSizeV1::Statement,
@@ -862,49 +800,23 @@ const US_PAPER_SIZES: &[PaperSizeV1] = &[
 const METRIC_PAPER_SIZES: &[PaperSizeV1] =
     &[PaperSizeV1::A6, PaperSizeV1::A5, PaperSizeV1::B5, PaperSizeV1::A4, PaperSizeV1::B4, PaperSizeV1::A3];
 
-/// Returns the page-size combo entries for one unit system in display order.
+/// Returns the page-size list entries for one unit system in display order: Custom, then the
+/// sizes of the current system, then the other system's, each from smallest to largest.
+///
+/// Every label already names its measurements and units, so the entries need no group headings.
 fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String)> {
+    let (first_group, second_group) = match unit_system {
+        PageUnitSystemV1::Metric => (METRIC_PAPER_SIZES, US_PAPER_SIZES),
+        PageUnitSystemV1::UsCustomary => (US_PAPER_SIZES, METRIC_PAPER_SIZES),
+    };
     let mut entries = vec![("custom".to_string(), "Custom".to_string())];
-
-    let (first_group_label, first_group_sizes, second_group_label, second_group_sizes) =
-        match unit_system {
-            PageUnitSystemV1::Metric => ("Metric", METRIC_PAPER_SIZES, "US Customary System", US_PAPER_SIZES),
-            PageUnitSystemV1::UsCustomary => ("US Customary System", US_PAPER_SIZES, "Metric", METRIC_PAPER_SIZES),
-        };
-
-    entries.push((
-        format!(
-            "header:{}",
-            first_group_label.to_ascii_lowercase().replace(' ', "-")
-        ),
-        first_group_label.to_string(),
-    ));
-    entries.extend(first_group_sizes.into_iter().map(|size| {
-        let id = page_size_combo_id(&size);
-        (id, format!("  {}", paper_size_display_label(size.clone())))
-    }));
-    entries.push((
-        format!(
-            "header:{}",
-            second_group_label.to_ascii_lowercase().replace(' ', "-")
-        ),
-        second_group_label.to_string(),
-    ));
-    entries.extend(second_group_sizes.into_iter().map(|size| {
-        let id = page_size_combo_id(&size);
-        (id, format!("  {}", paper_size_display_label(size.clone())))
-    }));
-
+    entries.extend(
+        first_group
+            .iter()
+            .chain(second_group)
+            .map(|size| (page_size_combo_id(size), paper_size_display_label(size.clone()))),
+    );
     entries
-}
-
-/// Formats a page dimension for display in the custom-size text entries.
-fn format_dimension(value: f64) -> String {
-    if (value - value.round()).abs() < 0.005 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.2}")
-    }
 }
 
 #[cfg(test)]
@@ -916,17 +828,18 @@ mod tests {
     fn page_size_combo_entries_start_with_custom_and_group_us_sizes_first_for_us_units() {
         let entries = page_size_combo_entries(PageUnitSystemV1::UsCustomary);
         assert_eq!(entries.first().map(|(id, _)| id.as_str()), Some("custom"));
-        assert_eq!(entries[1].0.as_str(), "header:us-customary-system");
         // Each group runs from the smallest size to the largest.
         let ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(
-            &ids[2..8],
-            ["paper:statement", "paper:executive", "paper:letter", "paper:legal", "paper:tabloid", "header:metric"]
+            &ids[1..],
+            [
+                "paper:statement", "paper:executive", "paper:letter", "paper:legal", "paper:tabloid",
+                "paper:a6", "paper:a5", "paper:b5", "paper:a4", "paper:b4", "paper:a3",
+            ]
         );
-        assert_eq!(
-            &ids[8..],
-            ["paper:a6", "paper:a5", "paper:b5", "paper:a4", "paper:b4", "paper:a3"]
-        );
+        let metric = page_size_combo_entries(PageUnitSystemV1::Metric);
+        assert_eq!(metric[1].0.as_str(), "paper:a6", "metric sizes come first for metric units");
+        assert!(entries.iter().all(|(id, _)| !id.starts_with("header:")), "there are no group headings");
     }
 
     /// Confirms that unit conversion helpers preserve the physical size across systems.
