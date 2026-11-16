@@ -261,7 +261,7 @@ impl TemplateEditor {
             if editor.close_allowed.get() || !editor.is_dirty() {
                 return glib::Propagation::Proceed;
             }
-            editor.ask_to_save_before_closing();
+            editor.ask_to_save_before_closing(Rc::new(|| {}));
             glib::Propagation::Stop
         });
         let weak = Rc::downgrade(self);
@@ -553,8 +553,11 @@ impl TemplateEditor {
 
     // --- Closing ---
 
-    fn ask_to_save_before_closing(self: &Rc<Self>) {
+    /// Asks whether to save the changes, and closes the window unless the answer is Cancel.
+    /// `closed` runs after the window has been closed.
+    fn ask_to_save_before_closing(self: &Rc<Self>, closed: Rc<dyn Fn()>) {
         let (save, discard) = (Rc::downgrade(self), Rc::downgrade(self));
+        let closed_after_discard = closed.clone();
         crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
             Some(&self.window),
             &unsaved_prompt_text(&self.display_title(), "close the template"),
@@ -566,15 +569,18 @@ impl TemplateEditor {
                 let Some(editor) = discard.upgrade() else { return };
                 editor.close_allowed.set(true);
                 editor.window.close();
+                closed_after_discard();
             },
             move || {
                 let Some(editor) = save.upgrade() else { return };
                 let weak = Rc::downgrade(&editor);
+                let closed = closed.clone();
                 // A template that was never saved asks for its title first; it closes afterwards.
                 editor.save_then(Rc::new(move || {
                     if let Some(editor) = weak.upgrade() {
                         editor.close_allowed.set(true);
                         editor.window.close();
+                        closed();
                     }
                 }));
             },
@@ -643,32 +649,31 @@ pub(crate) fn unsaved_prompt_text(title: &str, final_action: &str) -> String {
     format!("Template '{title}' has unsaved changes.\n\nSaving will preserve your changes before {final_action}.")
 }
 
-/// The titles of the open templates that have unsaved changes.
-pub(crate) fn dirty_titles() -> Vec<String> {
-    OPEN_WINDOWS.with(|windows| {
-        windows.borrow().iter().filter(|editor| editor.is_dirty()).map(|editor| editor.display_title()).collect()
-    })
+/// Goes through the open template windows, asking each one that has unsaved changes about its own
+/// in turn (a window is closed when the answer is Save or Discard), then runs `done`. When one is
+/// cancelled, the rest are left alone and `done` does not run.
+pub(crate) fn close_all_then(done: Rc<dyn Fn()>) {
+    let open: Vec<Rc<TemplateEditor>> = OPEN_WINDOWS.with(|windows| windows.borrow().clone());
+    close_next(Rc::new(RefCell::new(open)), done);
 }
 
-/// Saves every open template that has unsaved changes, one after the other (a template that was
-/// never saved asks for its title), then runs `done`. When one is not saved, because the save
-/// failed or was cancelled, nothing runs and the rest are left as they are.
-pub(crate) fn save_all_then(done: Rc<dyn Fn()>) {
-    let queue: Vec<Rc<TemplateEditor>> =
-        OPEN_WINDOWS.with(|windows| windows.borrow().iter().filter(|editor| editor.is_dirty()).cloned().collect());
-    save_next(Rc::new(RefCell::new(queue)), done);
-}
-
-fn save_next(queue: Rc<RefCell<Vec<Rc<TemplateEditor>>>>, done: Rc<dyn Fn()>) {
+fn close_next(queue: Rc<RefCell<Vec<Rc<TemplateEditor>>>>, done: Rc<dyn Fn()>) {
     let next = queue.borrow_mut().pop();
     let Some(editor) = next else {
         done();
         return;
     };
-    // The window is raised so the user can see which template is being saved.
-    editor.window.present();
-    let (queue, done_after) = (queue.clone(), done.clone());
-    editor.save_then(Rc::new(move || save_next(queue.clone(), done_after.clone())));
+    let after = {
+        let (queue, done) = (queue.clone(), done.clone());
+        Rc::new(move || close_next(queue.clone(), done.clone()))
+    };
+    if editor.is_dirty() {
+        // The window is raised so the user can see which template is being asked about.
+        editor.window.present();
+        editor.ask_to_save_before_closing(after);
+    } else {
+        after();
+    }
 }
 
 /// Builds the page set a new template starts with, from what the user chose.
@@ -988,24 +993,40 @@ mod tests {
         assert!((width - 20.1 * 72.0).abs() < 1e-6 && (height - 8.5 * 72.0).abs() < 1e-6);
     }
 
+    /// Quitting asks each template window with unsaved changes about its own, and goes on only when
+    /// none are left. Windows without changes are not asked.
     #[gtk::test]
-    fn templates_with_unsaved_changes_are_listed_for_closing_the_app() {
+    fn quitting_asks_each_template_with_unsaved_changes_and_waits_for_the_answer() {
         let dir = temp_dir("exit");
         let file = template_file("Receipt");
         let path = write_template(&dir, &file).expect("written");
-        let editor = TemplateEditor::build(None);
-        editor.load(path, &file);
-        OPEN_WINDOWS.with(|windows| windows.borrow_mut().push(editor.clone()));
-        assert!(!dirty_titles().contains(&"Receipt".to_string()), "a template that was just opened has none");
+        let clean = TemplateEditor::build(None);
+        clean.load(path.clone(), &file);
+        let dirty = TemplateEditor::build(None);
+        dirty.load(path, &file);
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().extend([clean.clone(), dirty.clone()]));
 
-        editor
+        // With nothing to ask about, quitting goes ahead at once.
+        let finished = Rc::new(Cell::new(false));
+        {
+            let finished = finished.clone();
+            close_all_then(Rc::new(move || finished.set(true)));
+        }
+        assert!(finished.get(), "no template has unsaved changes");
+
+        dirty
             .sender
             .emit(WorkspaceInput::PageEditHistoryChanged { report_id: 0, can_undo: true, can_redo: false, is_dirty: Some(true) });
         pump_events();
-        assert!(dirty_titles().contains(&"Receipt".to_string()));
+        assert!(dirty.is_dirty() && !clean.is_dirty());
+        let finished = Rc::new(Cell::new(false));
+        {
+            let finished = finished.clone();
+            close_all_then(Rc::new(move || finished.set(true)));
+        }
+        assert!(!finished.get(), "quitting waits for the answer about the changed template");
 
-        OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &editor)));
-        assert!(!dirty_titles().contains(&"Receipt".to_string()));
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &clean) && !Rc::ptr_eq(open, &dirty)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
