@@ -264,20 +264,25 @@ pub(crate) fn build_template(
         let mut object = object.clone();
         match &mut object.kind {
             PageObjectKindV1::QueryTable(frame) => {
-                summary
-                    .changes
-                    .push(TemplateChange::new("Query table", format!("{}, columns removed", unlinked_from(&frame.query_id))));
+                // A table that is already unlinked and has no columns has nothing taken from it.
+                if !frame.query_id.is_empty() || !frame.table.columns.is_empty() {
+                    summary
+                        .changes
+                        .push(TemplateChange::new("Query table", format!("{}, columns removed", unlinked_from(&frame.query_id))));
+                    summary.tables_reset += 1;
+                }
                 frame.query_id = String::new();
                 frame.table.columns = Vec::new();
-                summary.tables_reset += 1;
             }
             PageObjectKindV1::TextFrame(frame) => {
                 for run in &mut frame.runs {
                     if let TextRunV1::DatabaseName { query_id, label } = run {
-                        summary.changes.push(TemplateChange::new("Database name", unlinked_from(query_id)));
+                        if !query_id.is_empty() || label.is_some() {
+                            summary.changes.push(TemplateChange::new("Database name", unlinked_from(query_id)));
+                            summary.database_names_reset += 1;
+                        }
                         query_id.clear();
                         *label = None;
-                        summary.database_names_reset += 1;
                     }
                 }
             }
@@ -631,6 +636,25 @@ mod tests {
         // The JSON holds no trace of the query's columns either.
         let json = template_to_json(&file).unwrap();
         assert!(!json.contains("customer_name") && !json.contains("Warehouse"));
+    }
+
+    /// A template that already has no queries has nothing taken from it when it is saved again,
+    /// so the list of changes stays empty.
+    #[test]
+    fn saving_a_template_that_has_no_queries_lists_no_unlinking() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"))];
+        let unbound_table = PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
+            query_id: String::new(),
+            table: QueryTableObjectV1::new(),
+        });
+        layout.objects = vec![
+            object("table", "set-a", unbound_table),
+            object("db", "set-a", PageObjectKindV1::TextFrame(TextFrameObjectV1::database_name_widget())),
+        ];
+        let (_, summary) = build(&layout, &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        assert!(summary.changes.is_empty(), "{:?}", summary.changes);
+        assert_eq!((summary.tables_reset, summary.database_names_reset), (0, 0));
     }
 
     #[test]

@@ -76,55 +76,58 @@ pub(crate) fn build_query_table_widget_inspector(
         state.borrow().queries.clone(),
     );
 
-    let hidden_group = adw::PreferencesGroup::builder().title("Hidden Columns").build();
-    let hidden_columns = query_table
-        .table
-        .columns
-        .iter()
-        .enumerate()
-        .filter(|(_, column)| !column.visible)
-        .map(|(index, column)| (index, column.clone()))
-        .collect::<Vec<_>>();
-    if hidden_columns.is_empty() {
-        hidden_group.set_description(Some("No hidden columns"));
-    } else {
-        for (index, column) in hidden_columns {
-            let row = adw::ActionRow::builder()
-                .title(gtk::glib::markup_escape_text(&widget_tree::query_table_child_label(
-                    "Hidden", &column, index,
-                )))
-                .build();
-            let restore = gtk::Button::from_icon_name("edit-undo-symbolic");
-            restore.set_valign(gtk::Align::Center);
-            restore.add_css_class("flat");
-            restore.set_tooltip_text(Some("Restore column"));
-            {
-                let objects = objects.clone();
-                let history = history.clone();
-                let history_changed = history_changed.clone();
-                let objects_changed = objects_changed.clone();
-                let object_id = object_id.clone();
-                let canvas = canvas.clone();
-                restore.connect_clicked(move |_| {
-                    update_query_table_frame(
-                        &objects,
-                        &history,
-                        &history_changed,
-                        &objects_changed,
-                        &object_id,
-                        |query_table| {
-                            restore_hidden_query_table_column_to_far_right(query_table, &column.id);
-                        },
-                    );
-                    canvas.queue_draw();
-                    crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
-                });
+    // The columns come from a report's query. A template's table has none to hide or restore.
+    if state.borrow().mode == crate::ui::workspace::page_layout::editor::EditorMode::Report {
+        let hidden_group = adw::PreferencesGroup::builder().title("Hidden Columns").build();
+        let hidden_columns = query_table
+            .table
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| !column.visible)
+            .map(|(index, column)| (index, column.clone()))
+            .collect::<Vec<_>>();
+        if hidden_columns.is_empty() {
+            hidden_group.set_description(Some("No hidden columns"));
+        } else {
+            for (index, column) in hidden_columns {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&widget_tree::query_table_child_label(
+                        "Hidden", &column, index,
+                    )))
+                    .build();
+                let restore = gtk::Button::from_icon_name("edit-undo-symbolic");
+                restore.set_valign(gtk::Align::Center);
+                restore.add_css_class("flat");
+                restore.set_tooltip_text(Some("Restore column"));
+                {
+                    let objects = objects.clone();
+                    let history = history.clone();
+                    let history_changed = history_changed.clone();
+                    let objects_changed = objects_changed.clone();
+                    let object_id = object_id.clone();
+                    let canvas = canvas.clone();
+                    restore.connect_clicked(move |_| {
+                        update_query_table_frame(
+                            &objects,
+                            &history,
+                            &history_changed,
+                            &objects_changed,
+                            &object_id,
+                            |query_table| {
+                                restore_hidden_query_table_column_to_far_right(query_table, &column.id);
+                            },
+                        );
+                        canvas.queue_draw();
+                        crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
+                    });
+                }
+                row.add_suffix(&restore);
+                hidden_group.add(&row);
             }
-            row.add_suffix(&restore);
-            hidden_group.add(&row);
         }
+        root.append(&hidden_group);
     }
-    root.append(&hidden_group);
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
@@ -537,3 +540,80 @@ fn append_query_table_column_controls(
 const MIN_COLUMN_WIDTH_PT: f64 = 20.0;
 /// Widest width a column can be given in the inspector; the renderer also clamps to the table.
 const MAX_COLUMN_WIDTH_PT: f64 = 2000.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{LengthV1, PageSetupV1, QueryTableObjectV1};
+    use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
+    use crate::ui::workspace::page_layout::editor::EditorMode;
+
+    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        if let Some(row) = widget.downcast_ref::<adw::PreferencesGroup>() {
+            if let Some(title) = Some(row.title()).filter(|title| !title.is_empty()) {
+                found.push(title.to_string());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            labels(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    /// What the panel of a query table shows, for an editor of this kind.
+    fn panel_labels(mode: EditorMode, queries: Vec<AvailableQuery>) -> Vec<String> {
+        let mut state =
+            EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0);
+        state.mode = mode;
+        state.queries = Rc::new(queries);
+        let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let frame = PageFrameV1 {
+            origin: Default::default(),
+            x: LengthV1::points(0.0),
+            y: LengthV1::points(0.0),
+            width: LengthV1::points(200.0),
+            height: LengthV1::points(100.0),
+        };
+        build_query_table_widget_inspector(
+            &host,
+            Rc::new(RefCell::new(state)),
+            Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(SelectionState::new())),
+            Default::default(),
+            Default::default(),
+            None,
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+            Rc::new(RefCell::new(EditHistory::new(10))),
+            Rc::new(|_, _, _| {}),
+            Rc::new(|| {}),
+            "table".to_string(),
+            frame,
+            QueryTableFrameObjectV1 { query_id: String::new(), table: QueryTableObjectV1::new() },
+            gtk::DrawingArea::new(),
+        );
+        let mut found = Vec::new();
+        labels(host.upcast_ref(), &mut found);
+        found
+    }
+
+    /// A report's table can be linked to a query and has hidden columns to restore; a template's has
+    /// no query and no columns, so neither is offered.
+    #[gtk::test]
+    fn a_templates_query_table_panel_offers_no_query_and_no_hidden_columns() {
+        adw::init().unwrap();
+        let query = AvailableQuery { name: "Sales".to_string(), uuid: uuid::Uuid::new_v4(), result: None, database_label: None };
+        let report = panel_labels(EditorMode::Report, vec![query]);
+        assert!(report.iter().any(|text| text == "Query"), "{report:?}");
+        assert!(report.iter().any(|text| text == "Hidden Columns"), "{report:?}");
+
+        let template = panel_labels(EditorMode::Template, Vec::new());
+        assert!(!template.iter().any(|text| text == "Query" || text == "Hidden Columns"), "{template:?}");
+        // Its look is still editable.
+        assert!(template.iter().any(|text| text == "Borders"), "{template:?}");
+    }
+}
