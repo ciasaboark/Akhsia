@@ -176,6 +176,7 @@ struct TemplatesWindow {
     window: adw::Window,
     folder: PathBuf,
     search_button: gtk::ToggleButton,
+    new_button: gtk::Button,
     search_bar: gtk::SearchBar,
     search: gtk::SearchEntry,
     size_filter: gtk::DropDown,
@@ -292,8 +293,29 @@ fn action_button(
     button
 }
 
-/// One card: the thumbnail, the title, the description and a line of details, and at the bottom the
-/// buttons that Edit, Clone and Delete the template.
+/// The buttons over the bottom right of a card's thumbnail: Edit and Clone with their names, and
+/// Delete as an icon in the danger style. They show on the selected card, and on another while the
+/// pointer is on it.
+fn card_buttons(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.add_css_class("template-card-actions");
+    actions.set_halign(gtk::Align::End);
+    actions.set_valign(gtk::Align::End);
+    actions.set_margin_bottom(8);
+    actions.set_margin_end(8);
+    actions.set_margin_start(8);
+    if entry.summary.is_ok() {
+        actions.append(&action_button(RowAction::Edit, Some("Edit"), "", "Edit this template", &entry.path, on_action));
+        actions.append(&action_button(RowAction::Clone, Some("Clone"), "", "Make a copy of this template", &entry.path, on_action));
+    }
+    let delete = action_button(RowAction::Delete, None, "user-trash-symbolic", "Delete this template", &entry.path, on_action);
+    delete.add_css_class("destructive-action");
+    actions.append(&delete);
+    actions
+}
+
+/// One card: the thumbnail with its buttons inside it, then the title, the description and a line
+/// of details.
 fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
     // The card is styled like a card of the page set list (the application's stylesheet draws its
     // rounded background, hover colour and selection ring); its contents sit inside it.
@@ -305,17 +327,22 @@ fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
     outer.set_margin_end(4);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.set_margin_top(10);
-    card.set_margin_bottom(6);
+    card.set_margin_bottom(10);
     card.set_margin_start(10);
     card.set_margin_end(10);
     card.set_size_request(THUMBNAIL_WIDTH_PX, -1);
     outer.append(&card);
 
+    // The rounded rectangle that holds the thumbnail; the buttons sit on its bottom right.
+    let frame = gtk::Frame::new(None);
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&frame));
+    overlay.add_overlay(&card_buttons(entry, on_action));
+    card.append(&overlay);
+
     match &entry.summary {
         Ok(summary) => {
-            let frame = gtk::Frame::new(None);
             frame.set_child(Some(&thumbnail_area(thumbnail_surface(summary), THUMBNAIL_WIDTH_PX)));
-            card.append(&frame);
 
             let title = gtk::Label::new(Some(&summary.title));
             title.add_css_class("heading");
@@ -335,13 +362,17 @@ fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
             outer.set_tooltip_text(Some(&entry.path.display().to_string()));
         }
         Err(message) => {
+            // A file that cannot be read has a warning where the thumbnail would be.
             let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
             icon.set_pixel_size(48);
-            icon.set_margin_top(40);
-            card.append(&icon);
+            icon.set_halign(gtk::Align::Center);
+            icon.set_valign(gtk::Align::Center);
+            frame.set_child(Some(&icon));
+            frame.set_size_request(THUMBNAIL_WIDTH_PX, (f64::from(THUMBNAIL_WIDTH_PX) * 1.3) as i32);
             let name = entry.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let title = gtk::Label::new(Some(&name));
             title.add_css_class("heading");
+            title.set_xalign(0.0);
             title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             card.append(&title);
             let reason = dim_label(message, "caption");
@@ -351,23 +382,6 @@ fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
             outer.set_tooltip_text(Some(message));
         }
     }
-
-    // The buttons are at the bottom right: Edit and Clone with their names, and Delete as an icon in
-    // the danger style. They show on the selected card, and on another while the pointer is on it.
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    actions.add_css_class("template-card-actions");
-    actions.set_halign(gtk::Align::End);
-    actions.set_margin_bottom(10);
-    actions.set_margin_end(10);
-    actions.set_margin_start(10);
-    if entry.summary.is_ok() {
-        actions.append(&action_button(RowAction::Edit, Some("Edit"), "", "Edit this template", &entry.path, on_action));
-        actions.append(&action_button(RowAction::Clone, Some("Clone"), "", "Make a copy of this template", &entry.path, on_action));
-    }
-    let delete = action_button(RowAction::Delete, None, "user-trash-symbolic", "Delete this template", &entry.path, on_action);
-    delete.add_css_class("destructive-action");
-    actions.append(&delete);
-    outer.append(&actions);
     outer
 }
 
@@ -503,10 +517,15 @@ impl TemplatesWindow {
         menu_button.set_icon_name("open-menu-symbolic");
         menu_button.set_primary(true);
         menu_button.set_tooltip_text(Some("Main menu"));
+        let new_button = gtk::Button::with_label("New Template");
+        new_button.set_tooltip_text(Some("Create a template from a blank page or a standard template"));
+        new_button.set_action_name(Some("manager.new"));
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&adw::WindowTitle::new("Manage Templates", "")));
         header.pack_start(&search_button);
+        // Packed after the menu button, so it sits to the left of it.
         header.pack_end(&menu_button);
+        header.pack_end(&new_button);
 
         // The search bar below it: the search, and the page size to show.
         let search = gtk::SearchEntry::new();
@@ -600,6 +619,7 @@ impl TemplatesWindow {
             window: window.clone(),
             folder,
             search_button,
+            new_button,
             search_bar,
             search,
             size_filter,
@@ -659,7 +679,6 @@ impl TemplatesWindow {
         sort.append(Some("Last Updated"), Some("manager.sort::updated"));
         menu.append_section(Some("Sort"), &sort);
         let other = gio::Menu::new();
-        other.append(Some("New Template"), Some("manager.new"));
         other.append(Some("Show Template Folder"), Some("manager.folder"));
         menu.append_section(None, &other);
         menu
@@ -1255,6 +1274,20 @@ mod tests {
         }
     }
 
+    fn find_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+        if widget.has_css_class(class) {
+            return Some(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = find_class(&current, class) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
     /// The labels of a menu's items, one list for each section.
     fn menu_labels(model: &gio::MenuModel) -> Vec<(Option<String>, Vec<String>)> {
         (0..model.n_items())
@@ -1287,8 +1320,25 @@ mod tests {
             vec![
                 (Some("View".to_string()), vec!["Cards".to_string(), "List".to_string()]),
                 (Some("Sort".to_string()), vec!["Name".to_string(), "Last Updated".to_string()]),
-                (None, vec!["New Template".to_string(), "Show Template Folder".to_string()]),
+                (None, vec!["Show Template Folder".to_string()]),
             ]
+        );
+        // New Template is a button of the header, to the left of the menu.
+        assert_eq!(manager.new_button.label().as_deref(), Some("New Template"));
+        assert!(manager.new_button.parent().is_some() && manager.new_button.parent() == manager.menu_button.parent());
+        let siblings: Vec<gtk::Widget> = {
+            let mut found = Vec::new();
+            let mut child = manager.new_button.parent().and_then(|parent| parent.first_child());
+            while let Some(current) = child {
+                found.push(current.clone());
+                child = current.next_sibling();
+            }
+            found
+        };
+        let position = |widget: &gtk::Widget| siblings.iter().position(|sibling| sibling == widget).expect("in the header");
+        assert!(
+            position(manager.new_button.upcast_ref()) < position(manager.menu_button.upcast_ref()),
+            "New Template comes before the menu button, which is last"
         );
         // The Edit and Delete buttons are not in the header any more.
         assert!(manager.edit_button.parent().is_none() && manager.delete_button.parent().is_none());
@@ -1371,9 +1421,12 @@ mod tests {
     fn a_card_ends_with_edit_clone_and_a_danger_delete_button() {
         let manager = manager_with(two());
         let card = manager.flow.child_at_index(0).and_then(|child| child.child()).expect("a card");
-        let actions = card.last_child().expect("the buttons");
-        assert!(actions.has_css_class("template-card-actions"));
+        let actions = find_class(card.upcast_ref(), "template-card-actions").expect("the buttons");
         assert_eq!(actions.halign(), gtk::Align::End, "the buttons are at the right");
+        assert_eq!(actions.valign(), gtk::Align::End, "and at the bottom");
+        // They are inside the thumbnail's overlay, not below the text.
+        let overlay = actions.parent().and_then(|parent| parent.downcast::<gtk::Overlay>().ok()).expect("over the thumbnail");
+        assert!(overlay.child().is_some_and(|child| child.is::<gtk::Frame>()), "over the frame that holds the thumbnail");
         let mut buttons = Vec::new();
         buttons_of(&actions, &mut buttons);
         assert_eq!(buttons.len(), 3);
