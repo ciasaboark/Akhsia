@@ -192,13 +192,25 @@ fn dim_label(text: &str, css: &str) -> gtk::Label {
 }
 
 /// One card: the thumbnail, the title, the description and a line of details.
+/// The class a card carries while it is the selected one, as on the page set list.
+const SELECTED_CARD_CLASS: &str = "page-set-card-selected";
+
 fn build_card(entry: &TemplateEntry) -> gtk::Box {
+    // The card is styled like a card of the page set list (the application's stylesheet draws its
+    // rounded background, hover colour and selection ring); its contents sit inside it.
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    outer.add_css_class("page-set-card");
+    outer.set_margin_top(4);
+    outer.set_margin_bottom(4);
+    outer.set_margin_start(4);
+    outer.set_margin_end(4);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.set_margin_top(10);
     card.set_margin_bottom(10);
     card.set_margin_start(10);
     card.set_margin_end(10);
     card.set_size_request(THUMBNAIL_WIDTH_PX, -1);
+    outer.append(&card);
 
     match &entry.summary {
         Ok(summary) => {
@@ -246,7 +258,8 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
             card.set_tooltip_text(Some(message));
         }
     }
-    card
+    outer.set_tooltip_text(card.tooltip_text().as_deref());
+    outer
 }
 
 impl TemplatesWindow {
@@ -391,6 +404,7 @@ impl TemplatesWindow {
                     let selected = manager.selected_path().is_some();
                     manager.delete_button.set_sensitive(selected);
                     manager.edit_button.set_sensitive(selected);
+                    manager.show_selection();
                 }
             });
         }
@@ -468,7 +482,8 @@ impl TemplatesWindow {
             add("edit", |manager| manager.edit_selected());
             add("clone", |manager| manager.clone_selected());
             add("delete", |manager| manager.confirm_delete());
-            self.flow.insert_action_group("card", Some(&group));
+            // The menu is attached to the window, so that is where it looks for its actions.
+            self.window.insert_action_group("card", Some(&group));
             let menu = gio::Menu::new();
             menu.append(Some("Edit"), Some("card.edit"));
             menu.append(Some("Clone"), Some("card.clone"));
@@ -550,6 +565,21 @@ impl TemplatesWindow {
                 "The template could not be cloned",
                 &message,
             ),
+        }
+    }
+
+    /// Draws the selected card the way the page set list draws its selected card.
+    fn show_selection(&self) {
+        let mut child = self.flow.first_child();
+        while let Some(flow_child) = child {
+            if let Some(card) = flow_child.downcast_ref::<gtk::FlowBoxChild>().and_then(|flow_child| flow_child.child()) {
+                if flow_child.downcast_ref::<gtk::FlowBoxChild>().is_some_and(|flow_child| flow_child.is_selected()) {
+                    card.add_css_class(SELECTED_CARD_CLASS);
+                } else {
+                    card.remove_css_class(SELECTED_CARD_CLASS);
+                }
+            }
+            child = flow_child.next_sibling();
         }
     }
 
@@ -697,6 +727,30 @@ mod tests {
         assert_eq!(manager.flow.selection_mode(), gtk::SelectionMode::Single);
     }
 
+    /// The selected card is drawn like the selected card of the page set list, and only that one.
+    #[gtk::test]
+    fn the_selected_card_is_drawn_like_the_selected_page_set_card() {
+        let manager = TemplatesWindow::build(None);
+        *manager.entries.borrow_mut() = vec![
+            entry("Alpha", "", None, (612.0, 792.0), 1),
+            entry("Beta", "", None, (612.0, 792.0), 2),
+        ];
+        manager.rebuild_cards();
+        let card = |index: i32| {
+            manager.flow.child_at_index(index).and_then(|child| child.child()).expect("a card")
+        };
+        for index in 0..2 {
+            assert!(card(index).has_css_class("page-set-card"));
+            assert!(!card(index).has_css_class(SELECTED_CARD_CLASS), "nothing is selected yet");
+        }
+        manager.flow.select_child(&manager.flow.child_at_index(0).expect("a child"));
+        assert!(card(0).has_css_class(SELECTED_CARD_CLASS));
+        assert!(!card(1).has_css_class(SELECTED_CARD_CLASS));
+        manager.flow.select_child(&manager.flow.child_at_index(1).expect("a child"));
+        assert!(!card(0).has_css_class(SELECTED_CARD_CLASS));
+        assert!(card(1).has_css_class(SELECTED_CARD_CLASS));
+    }
+
     /// A card has a menu with Edit, Clone and Delete.
     #[gtk::test]
     fn a_card_has_a_menu_to_edit_clone_and_delete_it() {
@@ -704,9 +758,9 @@ mod tests {
         // Nothing is selected, so each action finds no template and does nothing; an action that
         // does not exist would be an error.
         for name in ["card.edit", "card.clone", "card.delete"] {
-            assert!(manager.flow.activate_action(name, None).is_ok(), "{name}");
+            assert!(manager.window.activate_action(name, None).is_ok(), "{name}");
         }
-        assert!(manager.flow.activate_action("card.missing", None).is_err());
+        assert!(manager.window.activate_action("card.missing", None).is_err());
     }
 
     fn entry(title: &str, description: &str, author: Option<&str>, size: (f64, f64), updated_ms: u64) -> TemplateEntry {
