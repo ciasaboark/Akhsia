@@ -40,40 +40,8 @@ use crate::ui::workspace::page_layout::renderer::page_set_intro::{self, NewPageS
 use crate::ui::workspace::page_layout::template_preview::{SAMPLE_REPORT_TITLE, make_thumbnail};
 
 thread_local! {
-    /// Whether the stylesheet of the Save button pair has been added.
-    static STYLE_INSTALLED: Cell<bool> = const { Cell::new(false) };
     /// The open template editor windows. A window removes itself when it is destroyed.
     static OPEN_WINDOWS: RefCell<Vec<Rc<TemplateEditor>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Joins Save and its arrow into one button: the corners where they meet are square and there is no
-/// gap between them. (The theme's own "linked" style does not join a button to a menu button.)
-fn install_style() {
-    if STYLE_INSTALLED.with(Cell::get) {
-        return;
-    }
-    let Some(display) = gtk::gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(
-        "
-        button.save-main {
-            border-top-right-radius: 0;
-            border-bottom-right-radius: 0;
-            margin-right: 0;
-        }
-        menubutton.save-arrow {
-            margin-left: 0;
-        }
-        menubutton.save-arrow > button {
-            border-top-left-radius: 0;
-            border-bottom-left-radius: 0;
-            margin-left: 0;
-            box-shadow: inset 1px 0 alpha(white, 0.35);
-        }
-        ",
-    );
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    STYLE_INSTALLED.with(|installed| installed.set(true));
 }
 
 /// What a template editor window starts with.
@@ -147,7 +115,6 @@ struct TemplateEditor {
 
 impl TemplateEditor {
     fn build(parent: Option<&gtk::Window>) -> Rc<Self> {
-        install_style();
         let window = gtk::Window::new();
         window.set_default_size(1280, 860);
         // Not transient: like the template manager, it is meant to be moved around freely.
@@ -163,16 +130,24 @@ impl TemplateEditor {
         save_button.set_action_name(Some("win.save"));
         save_button.set_tooltip_text(Some("Save the template (Ctrl+S)"));
         save_button.add_css_class("suggested-action");
-        save_button.add_css_class("save-main");
+        // The arrow is a plain button, like Save, so that the theme joins the two (a menu button is
+        // not styled as part of a group of buttons). Its menu is a popover that it opens.
         let save_menu = gio::Menu::new();
         save_menu.append(Some("Save As\u{2026}"), Some("win.save-as"));
-        let save_arrow = gtk::MenuButton::new();
-        save_arrow.set_icon_name("pan-down-symbolic");
-        save_arrow.set_menu_model(Some(&save_menu));
+        let save_arrow = gtk::Button::from_icon_name("pan-down-symbolic");
         save_arrow.set_tooltip_text(Some("More ways to save"));
         save_arrow.add_css_class("suggested-action");
-        save_arrow.add_css_class("save-arrow");
+        let save_popover = gtk::PopoverMenu::from_model(Some(&save_menu));
+        save_popover.set_parent(&save_arrow);
+        save_popover.set_has_arrow(false);
+        save_popover.set_halign(gtk::Align::Start);
+        {
+            let save_popover = save_popover.clone();
+            save_arrow.connect_clicked(move |_| save_popover.popup());
+        }
+        save_arrow.connect_destroy(move |_| save_popover.unparent());
         let save_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        save_group.add_css_class("linked");
         save_group.append(&save_button);
         save_group.append(&save_arrow);
         let undo_button = gtk::Button::from_icon_name("edit-undo-symbolic");
@@ -1306,14 +1281,19 @@ mod tests {
         let editor = TemplateEditor::build(None);
         let titlebar = editor.window.titlebar().expect("a header bar");
         let save = find_by_name::<gtk::Button>(&titlebar, &|button| button.label().as_deref() == Some("Save")).expect("Save");
-        let arrow = find_by_name::<gtk::MenuButton>(&titlebar, &|button| button.icon_name().as_deref() == Some("pan-down-symbolic"))
+        let arrow = find_by_name::<gtk::Button>(&titlebar, &|button| button.icon_name().as_deref() == Some("pan-down-symbolic"))
             .expect("the arrow");
-        let model = arrow.menu_model().expect("a menu");
+        let popover = find_by_name::<gtk::PopoverMenu>(arrow.upcast_ref(), &|_| true).expect("its menu");
+        let model = popover.menu_model().expect("a menu");
         let labels: Vec<String> = (0..model.n_items())
             .filter_map(|index| model.item_attribute_value(index, "label", None).and_then(|value| value.str().map(str::to_string)))
             .collect();
         assert_eq!(labels, ["Save As\u{2026}"]);
         assert_eq!(save.parent(), arrow.parent(), "side by side");
+        assert!(
+            save.parent().is_some_and(|group| group.has_css_class("linked")),
+            "in a group of linked buttons, so the theme joins them"
+        );
 
         // With a template open and nothing to save, Save is off and the arrow is on.
         let dir = temp_dir("arrow");
