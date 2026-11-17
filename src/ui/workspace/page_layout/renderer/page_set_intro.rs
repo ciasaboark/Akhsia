@@ -224,6 +224,10 @@ pub(crate) struct NewPageSetViewConfig {
     pub(crate) default_name: String,
     /// Called with the choice when a template is picked or a blank page is created.
     pub(crate) on_create: Rc<dyn Fn(NewPageSetChoice)>,
+    /// What the button that makes the choice says.
+    pub(crate) add_label: String,
+    /// Whether the user's own templates are offered beside the standard ones.
+    pub(crate) show_user_templates: bool,
 }
 
 /// Builds the two-page new page set view.
@@ -232,10 +236,10 @@ pub(crate) struct NewPageSetViewConfig {
 /// the blank page's size (with a Custom option), units and orientation, with a way back.
 /// Returns the view and its "Add Page Set" button, which the caller places (window bar or inline).
 pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Widget, gtk::Button) {
-    let NewPageSetViewConfig { default_name, on_create } = config;
+    let NewPageSetViewConfig { default_name, on_create, add_label, show_user_templates } = config;
     let selection = Rc::new(RefCell::new(Selection::None));
     let previous_template = Rc::new(RefCell::new(Selection::None));
-    let add_button = gtk::Button::with_label("Add Page Set");
+    let add_button = gtk::Button::with_label(&add_label);
     add_button.add_css_class("suggested-action");
     add_button.set_sensitive(false);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -306,24 +310,32 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     standard_scroller.set_child(Some(&cards));
     templates_page.append(&standard_scroller);
 
-    let user_templates: Vec<_> = templates_dir()
-        .map(|dir| list_templates(&dir))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
-        .collect();
+    let user_templates: Vec<_> = if show_user_templates {
+        templates_dir()
+            .map(|dir| list_templates(&dir))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Search"));
     search.set_width_chars(18);
     let search_widget = (!user_templates.is_empty()).then(|| search.clone().upcast::<gtk::Widget>());
-    templates_page.append(&section_header("User templates", search_widget.as_ref()));
+    if show_user_templates {
+        templates_page.append(&section_header("User templates", search_widget.as_ref()));
+    }
     if user_templates.is_empty() {
         let none = gtk::Label::new(Some("Templates you save from a page set appear here."));
         none.add_css_class("dim-label");
         none.set_xalign(0.0);
         none.set_margin_top(6);
         none.set_margin_bottom(6);
-        templates_page.append(&none);
+        if show_user_templates {
+            templates_page.append(&none);
+        }
     } else {
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::None);
@@ -601,6 +613,17 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
 
 /// Builds the inline view shown while a report has no page sets.
 pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::Widget {
+    build_empty_view_with(on_create, "Add Page Set", true)
+}
+
+/// Builds the inline starting view with its own button text, and with or without the user's
+/// templates. A template editor starts from the standard templates or a blank page; copying one of
+/// the user's templates is done from the template manager.
+pub(crate) fn build_empty_view_with(
+    on_create: Rc<dyn Fn(NewPageSetChoice)>,
+    add_label: &str,
+    show_user_templates: bool,
+) -> gtk::Widget {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("card");
     card.set_halign(gtk::Align::Center);
@@ -616,6 +639,8 @@ pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name: "Page Set 1".to_string(),
         on_create,
+        add_label: add_label.to_string(),
+        show_user_templates,
     });
     inner.append(&view);
     add_button.set_halign(gtk::Align::End);
@@ -650,6 +675,8 @@ pub(crate) fn show_new_page_set_dialog(
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name,
         on_create: create_and_close,
+        add_label: "Add Page Set".to_string(),
+        show_user_templates: true,
     });
     content.append(&view);
     // Cancel at the left and the action at the right.
@@ -677,6 +704,42 @@ pub(crate) fn show_new_page_set_dialog(
 #[cfg(test)]
 mod tests {
     use super::blank_page_setup;
+    use relm4::gtk::{self, prelude::*};
+
+    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && let Some(text) = button.label()
+        {
+            found.push(text.to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            labels(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    /// The main window's view offers the user's templates and says "Add Page Set"; a template
+    /// editor's says "Create Template" and offers the standard templates and a blank page only.
+    #[gtk::test]
+    fn the_starting_view_can_leave_out_the_users_templates_and_name_its_button() {
+        let nothing: std::rc::Rc<dyn Fn(super::NewPageSetChoice)> = std::rc::Rc::new(|_| {});
+        let mut main = Vec::new();
+        labels(&super::build_empty_view(nothing.clone()), &mut main);
+        assert!(main.iter().any(|text| text == "Add Page Set"));
+        assert!(main.iter().any(|text| text == "User templates"));
+
+        let mut editor = Vec::new();
+        labels(&super::build_empty_view_with(nothing, "Create Template", false), &mut editor);
+        assert!(editor.iter().any(|text| text == "Create Template"));
+        assert!(!editor.iter().any(|text| text == "Add Page Set"));
+        assert!(!editor.iter().any(|text| text == "User templates"));
+        assert!(editor.iter().any(|text| text == "Standard templates"));
+    }
+
     use crate::state::{PageUnitSystemV1, PaperSizeV1, length_to_points};
 
     #[test]

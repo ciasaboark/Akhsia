@@ -294,7 +294,8 @@ impl TemplateEditor {
             editor.start_editing(page_set);
         });
         clear_box(&self.body);
-        self.body.append(&page_set_intro::build_empty_view(on_create));
+        // The user's own templates are copied from the template manager, not chosen here.
+        self.body.append(&page_set_intro::build_empty_view_with(on_create, "Create Template", false));
         self.update_title();
     }
 
