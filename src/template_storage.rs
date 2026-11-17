@@ -297,6 +297,7 @@ pub(crate) fn list_templates(dir: &Path) -> Vec<TemplateEntry> {
 
 /// Whether saving a template under `title` would replace another template of `dir`. The template
 /// at `own_path` (the one being saved) does not count: it may keep its own title.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn title_in_use(dir: &Path, title: &str, own_path: Option<&Path>) -> bool {
     let target = resolve_target(dir, title);
     target.overwrites() && own_path != Some(target.path.as_path())
@@ -326,16 +327,29 @@ pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
         .expect("an unused number exists")
 }
 
+/// What a template is called until its maker names it.
+pub(crate) const UNTITLED_TITLE: &str = "Untitled Template";
+
+/// The titles of the templates in `dir` that can be read.
+pub(crate) fn titles_in(dir: &Path) -> Vec<String> {
+    list_templates(dir).into_iter().filter_map(|entry| entry.summary.ok()).map(|summary| summary.title).collect()
+}
+
+/// The title for a template that was just created: "Untitled Template", or with " (1)", " (2)" and
+/// so on, the lowest number that is not the title of any of `taken`.
+pub(crate) fn untitled_title(taken: &[String]) -> String {
+    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
+    std::iter::once(UNTITLED_TITLE.to_owned())
+        .chain((1..).map(|number| format!("{UNTITLED_TITLE} ({number})")))
+        .find(|candidate| !taken.contains(&normalise_title(candidate)))
+        .expect("an unused number exists")
+}
+
 /// Copies the template at `path` into `dir` under a new title (see [`copy_title`]), as a template
 /// made now. The original is left as it is. Returns where the copy was written.
 pub(crate) fn clone_template(dir: &Path, path: &Path, now_ms: u64) -> Result<PathBuf, String> {
     let mut file = read_template(path)?;
-    let taken: Vec<String> = list_templates(dir)
-        .into_iter()
-        .filter_map(|entry| entry.summary.ok())
-        .map(|summary| summary.title)
-        .collect();
-    file.template.title = copy_title(&file.template.title, &taken);
+    file.template.title = copy_title(&file.template.title, &titles_in(dir));
     file.template.created_ms = now_ms;
     file.template.updated_ms = now_ms;
     write_template(dir, &file)
@@ -401,6 +415,15 @@ mod tests {
         assert_eq!(copy_title("Invoice (Copy 1)", &taken), "Invoice (Copy 2)");
         // Other brackets are part of the title.
         assert_eq!(copy_title("Invoice (draft)", &[]), "Invoice (draft) (Copy 1)");
+    }
+
+    #[test]
+    fn a_new_template_is_untitled_with_the_lowest_free_number() {
+        assert_eq!(untitled_title(&[]), "Untitled Template");
+        let taken = vec!["Untitled Template".to_string(), "invoice".to_string()];
+        assert_eq!(untitled_title(&taken), "Untitled Template (1)");
+        let taken = vec!["Untitled Template".to_string(), " untitled template (1) ".to_string(), "Untitled Template (3)".to_string()];
+        assert_eq!(untitled_title(&taken), "Untitled Template (2)");
     }
 
     #[test]

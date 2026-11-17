@@ -25,7 +25,7 @@ use crate::state::template::{
     clean_title,
 };
 use crate::state::{PageObjectKindV1, ReportAssetsV1, ReportAttachmentsV1, TextRunV1};
-use crate::template_storage::{read_template, templates_dir, title_in_use, write_template};
+use crate::template_storage::{UNTITLED_TITLE, read_template, templates_dir, titles_in, untitled_title, write_template};
 use crate::ui::WorkspaceInput;
 use crate::ui::workspace::page_layout::common::layout_adapter::{PageSetSummary, page_size_points};
 use crate::ui::workspace::page_layout::common::page_templates::{
@@ -88,7 +88,6 @@ struct TemplateEditor {
     body: gtk::Box,
     /// The window's actions. A button that names one follows whether the action is enabled.
     actions: gio::SimpleActionGroup,
-    menu_button: gtk::MenuButton,
     /// The toolbar below the header bar: undo and redo, and the grid and snap toggles. It is shown
     /// while a page is being edited.
     toolbar: gtk::Box,
@@ -161,12 +160,15 @@ impl TemplateEditor {
         history.append(&undo_button);
         history.append(&redo_button);
 
-        let menu = gio::Menu::new();
-        menu.append(Some("Page Properties\u{2026}"), Some("win.page-properties"));
-        let menu_button = gtk::MenuButton::new();
-        menu_button.set_icon_name("open-menu-symbolic");
-        menu_button.set_menu_model(Some(&menu));
-        menu_button.set_tooltip_text(Some("Template menu"));
+        // Page Properties sits at the right end of the toolbar.
+        let page_properties = gtk::Button::new();
+        page_properties.set_child(Some(
+            &adw::ButtonContent::builder().icon_name("document-properties-symbolic").label("Page Properties").build(),
+        ));
+        page_properties.set_tooltip_text(Some("The size, orientation, units and margins of the page"));
+        page_properties.set_action_name(Some("win.page-properties"));
+        page_properties.set_hexpand(true);
+        page_properties.set_halign(gtk::Align::End);
 
         let behavior = Rc::new(RefCell::new(EditorBehaviorState::default()));
         let (view_group, snap_group) = build_editor_toggle_groups(behavior.clone());
@@ -178,6 +180,7 @@ impl TemplateEditor {
         toolbar.append(&history);
         toolbar.append(&view_group);
         toolbar.append(&snap_group);
+        toolbar.append(&page_properties);
         snap_group.set_margin_start(0);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&toolbar);
@@ -202,7 +205,6 @@ impl TemplateEditor {
         let header = gtk::HeaderBar::new();
         header.set_title_widget(Some(&title_box));
         header.pack_start(&save_group);
-        header.pack_end(&menu_button);
         window.set_titlebar(Some(&header));
 
         let (sender, receiver) = relm4::channel::<WorkspaceInput>();
@@ -210,7 +212,6 @@ impl TemplateEditor {
             window: window.clone(),
             body,
             actions: gio::SimpleActionGroup::new(),
-            menu_button,
             toolbar,
             title_label,
             info_button,
@@ -249,7 +250,6 @@ impl TemplateEditor {
         self.set_action_enabled("save", enabled && self.is_dirty());
         self.set_action_enabled("undo", false);
         self.set_action_enabled("redo", false);
-        self.menu_button.set_sensitive(enabled);
         self.toolbar.set_visible(enabled);
     }
 
@@ -344,7 +344,8 @@ impl TemplateEditor {
             let page_set = page_set_from_choice(&choice);
             {
                 let mut details = editor.details.borrow_mut();
-                details.title = String::new();
+                // A new template has a name from the start, one no other template has.
+                details.title = untitled_title(&templates_dir().map(|dir| titles_in(&dir)).unwrap_or_default());
                 details.created_ms = 0;
                 // A template made from another starts with its description.
                 if let Some(template) = &choice.user_template {
@@ -398,6 +399,13 @@ impl TemplateEditor {
 
     /// Shows the editor for a page set.
     fn start_editing(self: &Rc<Self>, page_set: PageSetSummary) {
+        // Whatever the window was given, a template is never without a name.
+        {
+            let mut details = self.details.borrow_mut();
+            if details.title.trim().is_empty() {
+                details.title = String::from(UNTITLED_TITLE);
+            }
+        }
         *self.page_set.borrow_mut() = Some(page_set);
         self.show_editor();
         self.set_editing_enabled(true);
@@ -483,7 +491,7 @@ impl TemplateEditor {
 
     fn display_title(&self) -> String {
         let title = self.details.borrow().title.clone();
-        if title.is_empty() { String::from("Untitled Template") } else { title }
+        if title.is_empty() { String::from(UNTITLED_TITLE) } else { title }
     }
 
     fn update_title(&self) {
@@ -664,9 +672,9 @@ impl TemplateEditor {
 
     // --- Page properties ---
 
-    /// Checks a name for the template: it is cleaned up, it must not be empty or too long, and
-    /// no other template in `dir` may have it, since saving would replace that one.
-    fn check_title(&self, raw: &str, dir: &Path) -> Result<String, String> {
+    /// Checks a name for the template: it is cleaned up, and it must not be empty or too long.
+    /// Other templates may have the same name.
+    fn check_title(&self, raw: &str) -> Result<String, String> {
         // The name is cleaned up by cutting it at the limit, so the limit is checked on what was typed.
         if raw.trim().chars().count() > MAX_TITLE_CHARS {
             return Err(format!("The name can be at most {MAX_TITLE_CHARS} characters."));
@@ -675,62 +683,41 @@ impl TemplateEditor {
         if title.is_empty() {
             return Err(String::from("A template needs a name."));
         }
-        if title_in_use(dir, &title, self.path.borrow().as_deref()) {
-            return Err(String::from("Another template already has this name."));
-        }
         Ok(title)
     }
 
-    /// Takes a new name and description for the template. The description is taken either way; a
-    /// name that is not allowed is refused and the template keeps the one it has.
-    fn set_properties(self: &Rc<Self>, raw_title: &str, raw_description: &str, dir: &Path) -> Result<(), String> {
+    /// Takes a new name, description and author for the template. A name that is not allowed is
+    /// refused, and nothing changes.
+    fn set_properties(self: &Rc<Self>, raw_title: &str, raw_description: &str, raw_author: &str) -> Result<(), String> {
+        let title = self.check_title(raw_title)?;
         let description = clean_description(raw_description);
-        let title = self.check_title(raw_title, dir);
+        let author = Some(clean_title(raw_author)).filter(|author| !author.is_empty());
         {
             let mut details = self.details.borrow_mut();
-            if details.description != description {
+            if details.title != title || details.description != description || details.author != author {
+                details.title = title;
                 details.description = description;
-                self.info_dirty.set(true);
-            }
-            if let Ok(title) = &title
-                && details.title != *title
-            {
-                details.title = title.clone();
+                details.author = author;
                 self.info_dirty.set(true);
             }
         }
         self.update_title();
-        title.map(|_| ())
+        Ok(())
     }
 
-    /// Opens the name and description of the template, to change them.
+    /// Opens the name, author and description of the template, to change them.
     ///
-    /// They are taken when the window is closed, and saved with the template. A name that cannot be
-    /// used (empty, too long, or another template's) is marked as it is typed, and is left as it was.
+    /// Nothing changes until Apply, which is only there while something is different and the name
+    /// can be used (it is not empty or too long). The reason a name cannot be used is shown below it.
     fn show_template_info(self: &Rc<Self>) {
         if self.page_set.borrow().is_none() {
             return;
         }
-        let details = self.details.borrow().clone();
-        // A card with the name above the description, which takes the rest of the room. It is built
-        // by hand, because a preferences group does not stretch its rows.
+        let initial = self.details.borrow().clone();
         let name_row = adw::EntryRow::builder().title("Name").build();
-        name_row.set_text(&details.title);
-        let name_list = gtk::ListBox::new();
-        name_list.set_selection_mode(gtk::SelectionMode::None);
-        name_list.add_css_class("rich-list");
-        name_list.append(&name_row);
-        let (description_box, description) = description_row(&details.description);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        card.add_css_class("card");
-        card.set_vexpand(true);
-        card.set_overflow(gtk::Overflow::Hidden);
-        card.append(&name_list);
-        card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        card.append(&description_box);
-        let title = gtk::Label::new(Some("Template Information"));
-        title.add_css_class("heading");
-        title.set_xalign(0.0);
+        name_row.set_text(&initial.title);
+        let name_group = adw::PreferencesGroup::builder().title("Template Information").build();
+        name_group.add(&name_row);
         // A name that cannot be used is marked as it is typed.
         let problem = gtk::Label::new(None);
         problem.add_css_class("error");
@@ -738,104 +725,155 @@ impl TemplateEditor {
         problem.set_xalign(0.0);
         problem.set_wrap(true);
         problem.set_visible(false);
-        {
-            let weak = Rc::downgrade(self);
-            let problem = problem.clone();
-            name_row.connect_changed(move |row| {
-                let Some(editor) = weak.upgrade() else { return };
-                let dir = templates_dir().unwrap_or_default();
-                match editor.check_title(row.text().as_str(), &dir) {
-                    Ok(_) => {
-                        row.remove_css_class("error");
-                        problem.set_visible(false);
-                    }
-                    Err(message) => {
-                        row.add_css_class("error");
-                        problem.set_text(&message);
-                        problem.set_visible(true);
-                    }
-                }
-            });
-        }
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let author_row = adw::EntryRow::builder().title("Author").build();
+        author_row.set_text(initial.author.as_deref().unwrap_or(""));
+        let author_group = adw::PreferencesGroup::new();
+        author_group.add(&author_row);
+        // The description takes the rest of the room.
+        let (description_box, description) = description_row(&initial.description);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        card.set_vexpand(true);
+        card.set_overflow(gtk::Overflow::Hidden);
+        card.append(&description_box);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(12);
         content.set_margin_bottom(16);
         content.set_margin_start(12);
         content.set_margin_end(12);
-        content.append(&title);
+        content.append(&name_group);
         content.append(&problem);
+        content.append(&author_group);
         content.append(&card);
 
         let window = gtk::Window::new();
         window.set_title(Some("Template Details"));
         window.set_modal(true);
         window.set_transient_for(Some(&self.window));
-        window.set_default_size(460, 420);
+        window.set_default_size(520, 460);
         window.set_child(Some(&content));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        {
-            let window = window.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape {
-                    window.close();
-                    return glib::Propagation::Stop;
+        let header = gtk::HeaderBar::new();
+        crate::ui::dialog_header::add_cancel_closing(&header, &window);
+        let apply = gtk::Button::with_label("Apply");
+        apply.add_css_class("suggested-action");
+        apply.set_sensitive(false);
+        header.pack_end(&apply);
+        window.set_titlebar(Some(&header));
+        install_escape_closes(&window);
+
+        let description_text = {
+            let description = description.clone();
+            move || description.text(&description.start_iter(), &description.end_iter(), false).to_string()
+        };
+        let refresh: Rc<dyn Fn()> = {
+            let weak = Rc::downgrade(self);
+            let (name_row, author_row, problem, apply) =
+                (name_row.clone(), author_row.clone(), problem.clone(), apply.clone());
+            let description_text = description_text.clone();
+            Rc::new(move || {
+                let Some(editor) = weak.upgrade() else { return };
+                let title = editor.check_title(name_row.text().as_str());
+                match &title {
+                    Ok(_) => {
+                        name_row.remove_css_class("error");
+                        problem.set_visible(false);
+                    }
+                    Err(message) => {
+                        name_row.add_css_class("error");
+                        problem.set_text(message);
+                        problem.set_visible(true);
+                    }
                 }
-                glib::Propagation::Proceed
-            });
+                let author = Some(clean_title(author_row.text().as_str())).filter(|author| !author.is_empty());
+                let changed = title.as_ref().is_ok_and(|title| *title != initial.title)
+                    || clean_description(&description_text()) != initial.description
+                    || author != initial.author;
+                apply.set_sensitive(title.is_ok() && changed);
+            })
+        };
+        for row in [&name_row, &author_row] {
+            let refresh = refresh.clone();
+            row.connect_changed(move |_| refresh());
         }
-        window.add_controller(keys);
+        {
+            let refresh = refresh.clone();
+            description.connect_changed(move |_| refresh());
+        }
         let weak = Rc::downgrade(self);
-        window.connect_close_request(move |_| {
+        let closing = window.downgrade();
+        apply.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
-                let text = description.text(&description.start_iter(), &description.end_iter(), false);
-                // A name that cannot be used is left as it was; the description is taken either way.
-                let _ = editor.set_properties(name_row.text().as_str(), text.as_str(), &templates_dir().unwrap_or_default());
+                let _ = editor.set_properties(name_row.text().as_str(), &description_text(), author_row.text().as_str());
             }
-            glib::Propagation::Proceed
+            if let Some(window) = closing.upgrade() {
+                window.close();
+            }
         });
         window.present();
     }
 
     /// Opens the page properties: the size, orientation, units and margins of the page.
     ///
-    /// The changes are made when the window is closed, as one edit that can be undone.
+    /// The page is not changed until Apply, which makes the changes as one edit that can be
+    /// undone. Apply is only there while something is different and the values make a page (a
+    /// width of nothing, or margins that leave no room, are not accepted).
     fn show_page_properties(self: &Rc<Self>) {
         self.sync_page_layout();
         let Some(page_set) = self.page_set.borrow().clone() else { return };
         let working = Rc::new(RefCell::new(page_set.clone()));
-        let panel = {
-            let working = working.clone();
-            PageSetDetailsPanel::new(Rc::new(move |changed| *working.borrow_mut() = changed))
-        };
-        panel.show_page_layout_only();
-        panel.set_page_set(Some(&page_set));
 
         let window = gtk::Window::new();
         window.set_title(Some("Page Properties"));
         window.set_modal(true);
         window.set_transient_for(Some(&self.window));
-        window.set_default_size(360, 640);
-        window.set_child(Some(&panel.widget()));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        {
-            let window = window.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape {
-                    window.close();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-        }
-        window.add_controller(keys);
+        window.set_default_size(520, 640);
+        let header = gtk::HeaderBar::new();
+        crate::ui::dialog_header::add_cancel_closing(&header, &window);
+        let apply = gtk::Button::with_label("Apply");
+        apply.add_css_class("suggested-action");
+        apply.set_sensitive(false);
+        header.pack_end(&apply);
+        window.set_titlebar(Some(&header));
+        install_escape_closes(&window);
+
+        let problem = gtk::Label::new(None);
+        problem.add_css_class("error");
+        problem.set_xalign(0.0);
+        problem.set_wrap(true);
+        problem.set_margin_top(8);
+        problem.set_margin_start(12);
+        problem.set_margin_end(12);
+        problem.set_visible(false);
+        let panel = {
+            let working = working.clone();
+            let (problem, apply) = (problem.clone(), apply.clone());
+            let original = page_set.setup.clone();
+            PageSetDetailsPanel::new(Rc::new(move |changed| {
+                let trouble = page_setup_problem(&changed);
+                apply.set_sensitive(trouble.is_none() && changed.setup != original);
+                problem.set_visible(trouble.is_some());
+                problem.set_text(trouble.as_deref().unwrap_or(""));
+                *working.borrow_mut() = changed;
+            }))
+        };
+        panel.show_page_layout_only();
+        panel.set_page_set(Some(&page_set));
+        let panel_widget = panel.widget();
+        panel_widget.set_hexpand(true);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&problem);
+        content.append(&panel_widget);
+        window.set_child(Some(&content));
+
         let weak = Rc::downgrade(self);
-        window.connect_close_request(move |_| {
+        let closing = window.downgrade();
+        apply.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.apply_page_layout(&working.borrow());
             }
-            glib::Propagation::Proceed
+            if let Some(window) = closing.upgrade() {
+                window.close();
+            }
         });
         window.present();
     }
@@ -849,6 +887,46 @@ impl TemplateEditor {
         self.sync_page_layout();
         self.update_title();
     }
+}
+
+/// Makes Escape close a dialog, which is the same as its Cancel.
+fn install_escape_closes(window: &gtk::Window) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let closing = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape
+            && let Some(window) = closing.upgrade()
+        {
+            window.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(keys);
+}
+
+/// What is wrong with the page of `page_set`, if anything: a size that is not a page, or margins
+/// that take the whole of it.
+fn page_setup_problem(page_set: &PageSetSummary) -> Option<String> {
+    use crate::state::PaperSizeV1;
+    use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+    let setup = &page_set.setup;
+    let (width, height) = match &setup.paper_size {
+        PaperSizeV1::Custom { width, height } => (length_to_points(*width), length_to_points(*height)),
+        _ => page_size_points(setup, &page_set.page),
+    };
+    if !(width > 0.0 && height > 0.0) {
+        return Some(String::from("The width and the height of the page must be more than zero."));
+    }
+    let margins = &setup.margins;
+    if length_to_points(margins.left) + length_to_points(margins.right) >= width {
+        return Some(String::from("The left and right margins leave no room on the page."));
+    }
+    if length_to_points(margins.top) + length_to_points(margins.bottom) >= height {
+        return Some(String::from("The top and bottom margins leave no room on the page."));
+    }
+    None
 }
 
 /// The text of the prompt for a template with unsaved changes, in the wording used for reports.
@@ -1304,13 +1382,6 @@ mod tests {
         assert!(arrow.is_sensitive(), "the arrow stays usable");
         assert!(editor.action_enabled("save-as"), "and so does Save As");
         let _ = std::fs::remove_dir_all(&dir);
-
-        // Save As is not in the template menu any more.
-        let menu = editor.menu_button.menu_model().expect("a menu");
-        assert!((0..menu.n_items()).all(|index| {
-            menu.item_attribute_value(index, "label", None).and_then(|value| value.str().map(str::to_string))
-                != Some("Save As\u{2026}".to_string())
-        }));
     }
 
     /// Save can only be used while the template has changes since it was last saved; Save As can
@@ -1335,7 +1406,7 @@ mod tests {
         assert!(!editor.action_enabled("save"), "saved, so there is nothing to save");
 
         // A change of the name is something to save too.
-        editor.set_properties("Statement", "", &dir).expect("allowed");
+        editor.set_properties("Statement", "", "").expect("allowed");
         assert!(editor.action_enabled("save"));
         editor.saved(path);
         assert!(!editor.action_enabled("save"));
@@ -1391,7 +1462,7 @@ mod tests {
         assert_eq!(toggles.len(), 5, "the page and snap toggles are in the toolbar");
 
         // An unsaved change shows beside the name.
-        editor.set_properties("Statement", "", &dir).expect("allowed");
+        editor.set_properties("Statement", "", "").expect("allowed");
         assert_eq!(editor.title_label.text().as_str(), "\u{2022} Statement");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1407,16 +1478,57 @@ mod tests {
         }
     }
 
-    /// The menu says Page Properties, which is where the name and description are.
+    /// Page Properties is a button at the right end of the toolbar, not in a menu.
     #[gtk::test]
-    fn the_menu_has_page_properties() {
+    fn page_properties_is_at_the_right_of_the_toolbar() {
         let editor = TemplateEditor::build(None);
-        let model = editor.menu_button.menu_model().expect("a menu");
-        let labels: Vec<String> = (0..model.n_items())
-            .filter_map(|index| model.item_attribute_value(index, "label", None).and_then(|value| value.str().map(str::to_string)))
-            .collect();
-        assert!(labels.contains(&"Page Properties\u{2026}".to_string()), "{labels:?}");
-        assert!(!labels.iter().any(|label| label.starts_with("Page Layout")), "{labels:?}");
+        let button = find_by_name::<gtk::Button>(editor.toolbar.upcast_ref(), &|button| {
+            button.action_name().as_deref() == Some("win.page-properties")
+        })
+        .expect("a button on the toolbar");
+        assert_eq!(button.halign(), gtk::Align::End);
+        assert!(button.hexpands(), "it takes the space to the right, so it sits at the end");
+        assert!(editor.window.titlebar().is_some_and(|bar| find_by_name::<gtk::MenuButton>(&bar, &|_| true).is_none()), "no menu in the header");
+    }
+
+    /// The check for a page: a width or height of nothing, or margins that fill the page, are refused.
+    #[gtk::test]
+    fn a_page_that_cannot_be_made_is_reported() {
+        use crate::state::{LengthV1, PaperSizeV1};
+        let mut page_set = page_set_from_choice(&new_choice("Blank"));
+        assert_eq!(page_setup_problem(&page_set), None);
+        page_set.setup.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(0.0), height: LengthV1::inches(5.0) };
+        assert!(page_setup_problem(&page_set).is_some_and(|text| text.contains("width")));
+        page_set.setup.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(5.0), height: LengthV1::inches(0.0) };
+        assert!(page_setup_problem(&page_set).is_some());
+        page_set.setup.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(5.0), height: LengthV1::inches(5.0) };
+        assert_eq!(page_setup_problem(&page_set), None);
+        page_set.setup.margins.left = LengthV1::inches(3.0);
+        page_set.setup.margins.right = LengthV1::inches(2.0);
+        assert!(page_setup_problem(&page_set).is_some_and(|text| text.contains("left and right")));
+        page_set.setup.margins.left = LengthV1::inches(0.5);
+        page_set.setup.margins.right = LengthV1::inches(0.5);
+        page_set.setup.margins.top = LengthV1::inches(5.0);
+        assert!(page_setup_problem(&page_set).is_some_and(|text| text.contains("top and bottom")));
+    }
+
+    /// A template made without a title is called Untitled Template, in the window and in what it
+    /// saves; a new one is given a name no other template has.
+    #[gtk::test]
+    fn a_template_always_has_a_name() {
+        let editor = TemplateEditor::build(None);
+        editor.start_editing(page_set_from_choice(&new_choice("Blank")));
+        assert_eq!(editor.details.borrow().title, "Untitled Template");
+        assert_eq!(editor.title_label.text().as_str(), "\u{2022} Untitled Template");
+
+        let dir = temp_dir("untitled");
+        let mut file = template_file("Untitled Template");
+        write_template(&dir, &file).expect("written");
+        assert_eq!(untitled_title(&titles_in(&dir)), "Untitled Template (1)");
+        file.template.title = String::from("Untitled Template (1)");
+        write_template(&dir, &file).expect("written");
+        assert_eq!(untitled_title(&titles_in(&dir)), "Untitled Template (2)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A new name and description are the template's, are changes to save, and are saved with it.
@@ -1429,7 +1541,8 @@ mod tests {
         editor.load(path.clone(), &file);
         assert!(!editor.is_dirty());
 
-        editor.set_properties("  Monthly Invoice ", "  Sent every month \n ", &dir).expect("allowed");
+        editor.set_properties("  Monthly Invoice ", "  Sent every month \n ", " Jane ").expect("allowed");
+        assert_eq!(editor.details.borrow().author.as_deref(), Some("Jane"));
         assert_eq!(editor.details.borrow().title, "Monthly Invoice", "tidied up");
         assert_eq!(editor.details.borrow().description, "Sent every month");
         assert!(editor.is_dirty(), "the change has to be saved");
@@ -1449,8 +1562,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A name that is empty, too long or another template's is refused, and the template keeps its
-    /// own; the description is taken anyway.
+    /// A name that is empty or too long is refused, and the template keeps its own. Another
+    /// template's name is allowed.
     #[gtk::test]
     fn a_name_that_cannot_be_used_is_refused() {
         let dir = temp_dir("refused");
@@ -1460,15 +1573,14 @@ mod tests {
         let editor = TemplateEditor::build(None);
         editor.load(path, &file);
 
-        assert!(editor.set_properties("   ", "A", &dir).is_err(), "empty");
-        assert!(editor.set_properties(&"x".repeat(MAX_TITLE_CHARS + 1), "A", &dir).is_err(), "too long");
-        let taken = editor.set_properties("statement", "A", &dir);
-        assert_eq!(taken, Err("Another template already has this name.".to_string()));
+        assert_eq!(editor.set_properties("   ", "A", ""), Err("A template needs a name.".to_string()), "empty");
+        assert!(editor.set_properties(&"x".repeat(MAX_TITLE_CHARS + 1), "A", "").is_err(), "too long");
         assert_eq!(editor.details.borrow().title, "Invoice", "it keeps its name");
-        assert_eq!(editor.details.borrow().description, "A", "and the description is taken");
+        assert_eq!(editor.details.borrow().description, file.template.description, "and nothing else changes");
+        assert!(!editor.is_dirty());
 
-        // Its own name, in another case, is allowed.
-        assert!(editor.set_properties("INVOICE", "A", &dir).is_ok());
+        assert!(editor.set_properties("statement", "A", "").is_ok(), "another template's name is allowed");
+        assert_eq!(editor.details.borrow().title, "statement");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
