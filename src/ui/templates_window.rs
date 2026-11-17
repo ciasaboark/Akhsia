@@ -20,6 +20,7 @@ use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use crate::template_storage::{
     TemplateEntry, TemplateSummary, clone_template, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
+use crate::ui::column_layout::{ColumnLayout, ColumnSpec};
 use crate::ui::confirmation_dialog::{build_delete_dialog};
 use adw::prelude::*;
 
@@ -128,10 +129,18 @@ type OnRowAction = Rc<dyn Fn(RowAction, &Path)>;
 /// The class a card carries while it is the selected one, as on the page set list.
 const SELECTED_CARD_CLASS: &str = "page-set-card-selected";
 
-/// The characters the name, size and date columns of the list are as wide as.
-const NAME_COLUMN_CHARS: i32 = 24;
-const SIZE_COLUMN_CHARS: i32 = 18;
-const UPDATED_COLUMN_CHARS: i32 = 11;
+/// How wide the list's columns are kept, in characters: the name is never narrower than twelve
+/// while there is room, and never wider than forty however long a name is; the paper size and the
+/// date are kept at ten.
+const NAME_MIN_CHARS: i32 = 12;
+const NAME_MAX_CHARS: i32 = 40;
+const OTHER_MIN_CHARS: i32 = 10;
+/// The room to spare in a row of the list goes mostly to the name, then to the paper size and
+/// the date; the description only gets what is left when those are as wide as their contents.
+const NAME_WEIGHT: f64 = 0.6;
+const OTHER_WEIGHT: f64 = 0.2;
+/// The space between the columns of the list.
+const COLUMN_SPACING: i32 = 12;
 
 /// Adds what the cards need beyond the application's stylesheet: their buttons show on the
 /// selected card, and on another while the pointer is over it.
@@ -156,22 +165,6 @@ fn install_style() {
     STYLE_INSTALLED.with(|installed| installed.set(true));
 }
 
-/// The size groups that keep the columns of the list aligned between its header and its rows.
-#[derive(Clone)]
-struct Columns {
-    name: gtk::SizeGroup,
-    size: gtk::SizeGroup,
-    updated: gtk::SizeGroup,
-    actions: gtk::SizeGroup,
-}
-
-impl Columns {
-    fn new() -> Self {
-        let group = || gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
-        Self { name: group(), size: group(), updated: group(), actions: group() }
-    }
-}
-
 struct TemplatesWindow {
     window: adw::Window,
     folder: PathBuf,
@@ -186,7 +179,9 @@ struct TemplatesWindow {
     newest_first: Cell<bool>,
     flow: gtk::FlowBox,
     list: gtk::ListBox,
-    columns: Columns,
+    /// How wide each column of the list is, for its header and its rows alike.
+    list_specs: Rc<RefCell<Vec<ColumnSpec>>>,
+    list_header: gtk::Box,
     stack: gtk::Stack,
     empty: adw::StatusPage,
     status: gtk::Label,
@@ -399,49 +394,38 @@ fn paper_text(summary: &TemplateSummary, with_date: bool) -> String {
     text
 }
 
-/// A cell of the list: a label in the column's size group.
-fn list_cell(text: &str, group: &gtk::SizeGroup, chars: i32, css: &[&str]) -> gtk::Label {
+/// A cell of the list: a label that is cut with an ellipsis when its column is too narrow.
+fn list_cell(text: &str, css: &[&str]) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
-    label.set_width_chars(chars);
-    label.set_max_width_chars(chars);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     for class in css {
         label.add_css_class(class);
     }
-    group.add_widget(&label);
     label
 }
 
 /// The line of column titles above the list.
-fn list_header(columns: &Columns) -> gtk::Box {
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+fn list_header(specs: &Rc<RefCell<Vec<ColumnSpec>>>) -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    header.set_layout_manager(Some(ColumnLayout::new(specs.clone(), COLUMN_SPACING)));
     header.set_margin_top(8);
     header.set_margin_bottom(8);
     // The same side margins as a row, so the titles sit over their columns.
     header.set_margin_start(12);
     header.set_margin_end(12);
-    header.append(&list_cell("Template", &columns.name, NAME_COLUMN_CHARS, &["dim-label", "heading"]));
-    let description = gtk::Label::new(Some("Description"));
-    description.set_xalign(0.0);
-    description.set_hexpand(true);
-    description.add_css_class("dim-label");
-    description.add_css_class("heading");
-    header.append(&description);
-    header.append(&list_cell("Paper size", &columns.size, SIZE_COLUMN_CHARS, &["dim-label", "heading"]));
-    header.append(&list_cell("Last updated", &columns.updated, UPDATED_COLUMN_CHARS, &["dim-label", "heading"]));
-    let actions = gtk::Label::new(Some("Actions"));
-    actions.set_xalign(1.0);
-    actions.add_css_class("dim-label");
-    actions.add_css_class("heading");
-    columns.actions.add_widget(&actions);
-    header.append(&actions);
+    for (title, align) in [("Template", 0.0), ("Description", 0.0), ("Paper size", 0.0), ("Last updated", 0.0), ("Actions", 1.0)] {
+        let label = list_cell(title, &["dim-label", "heading"]);
+        label.set_xalign(align);
+        header.append(&label);
+    }
     header
 }
 
 /// One row of the list: name, description, paper size, date, and icon buttons.
-fn build_list_row(entry: &TemplateEntry, columns: &Columns, on_action: &OnRowAction) -> gtk::ListBoxRow {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+fn build_list_row(entry: &TemplateEntry, specs: &Rc<RefCell<Vec<ColumnSpec>>>, on_action: &OnRowAction) -> gtk::ListBoxRow {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.set_layout_manager(Some(ColumnLayout::new(specs.clone(), COLUMN_SPACING)));
     content.set_margin_top(10);
     content.set_margin_bottom(10);
     content.set_margin_start(12);
@@ -460,18 +444,10 @@ fn build_list_row(entry: &TemplateEntry, columns: &Columns, on_action: &OnRowAct
             String::new(),
         ),
     };
-    content.append(&list_cell(&name, &columns.name, NAME_COLUMN_CHARS, &["heading"]));
-    let description = {
-        let label = gtk::Label::new(Some(&description));
-        label.set_xalign(0.0);
-        label.set_hexpand(true);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.add_css_class("dim-label");
-        label
-    };
-    content.append(&description);
-    content.append(&list_cell(&size, &columns.size, SIZE_COLUMN_CHARS, &["dim-label"]));
-    content.append(&list_cell(&updated, &columns.updated, UPDATED_COLUMN_CHARS, &["dim-label"]));
+    content.append(&list_cell(&name, &["heading"]));
+    content.append(&list_cell(&description, &["dim-label"]));
+    content.append(&list_cell(&size, &["dim-label"]));
+    content.append(&list_cell(&updated, &["dim-label"]));
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     actions.add_css_class("template-row-actions");
@@ -489,7 +465,6 @@ fn build_list_row(entry: &TemplateEntry, columns: &Columns, on_action: &OnRowAct
     delete.add_css_class("flat");
     delete.add_css_class("error");
     actions.append(&delete);
-    columns.actions.add_widget(&actions);
     content.append(&actions);
 
     let row = gtk::ListBoxRow::new();
@@ -575,7 +550,7 @@ impl TemplatesWindow {
         cards_scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         cards_scroller.set_vexpand(true);
 
-        let columns = Columns::new();
+        let list_specs: Rc<RefCell<Vec<ColumnSpec>>> = Rc::new(RefCell::new(Vec::new()));
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_activate_on_single_click(false);
@@ -584,7 +559,17 @@ impl TemplatesWindow {
         list_scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         list_scroller.set_vexpand(true);
         let list_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        list_page.append(&list_header(&columns));
+        let list_header = list_header(&list_specs);
+        // The titles sit in a row of a list of their own, so they have the padding the rows have
+        // and every column lines up.
+        let header_row = gtk::ListBoxRow::new();
+        header_row.set_activatable(false);
+        header_row.set_selectable(false);
+        header_row.set_child(Some(&list_header));
+        let header_list = gtk::ListBox::new();
+        header_list.set_selection_mode(gtk::SelectionMode::None);
+        header_list.append(&header_row);
+        list_page.append(&header_list);
         list_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         list_page.append(&list_scroller);
 
@@ -629,7 +614,8 @@ impl TemplatesWindow {
             newest_first: Cell::new(false),
             flow,
             list,
-            columns,
+            list_specs,
+            list_header,
             stack,
             empty,
             status,
@@ -1084,11 +1070,12 @@ impl TemplatesWindow {
         let mut shown = Vec::new();
         for entry in &visible {
             self.flow.append(&build_card(entry, &on_action));
-            self.list.append(&build_list_row(entry, &self.columns, &on_action));
+            self.list.append(&build_list_row(entry, &self.list_specs, &on_action));
             shown.push(entry.path.clone());
         }
         *self.shown.borrow_mut() = shown;
         self.syncing_selection.set(false);
+        self.update_list_columns();
 
         let total = entries.len();
         if total == 0 {
@@ -1110,6 +1097,59 @@ impl TemplatesWindow {
         });
         self.delete_button.set_sensitive(false);
         self.edit_button.set_sensitive(false);
+    }
+
+    /// Works out the width each column of the list wants from what is in it, and tells the header
+    /// and the rows.
+    ///
+    /// A column is never wider than its widest cell. The actions column is exactly as wide as its
+    /// buttons; the description has no limit, and only takes what the others leave.
+    fn update_list_columns(&self) {
+        let natural = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).1;
+        // The widest cell of each column, from the header and every row.
+        let mut widest = [0i32; 5];
+        let mut take = |cells: &gtk::Widget| {
+            let mut child = cells.first_child();
+            let mut column = 0;
+            while let Some(cell) = child {
+                if column < widest.len() {
+                    widest[column] = widest[column].max(natural(&cell));
+                }
+                column += 1;
+                child = cell.next_sibling();
+            }
+        };
+        take(self.list_header.upcast_ref());
+        let mut index = 0;
+        while let Some(row) = self.list.row_at_index(index) {
+            if let Some(content) = row.child() {
+                take(&content);
+            }
+            index += 1;
+        }
+        let context = self.list.pango_context();
+        let metrics = context.metrics(None, None);
+        let character = (metrics.approximate_char_width() / gtk::pango::SCALE).max(1);
+        let others = |index: usize| {
+            let wide = widest[index];
+            ColumnSpec { min: (OTHER_MIN_CHARS * character).min(wide), max: Some(wide), weight: OTHER_WEIGHT, shrink_rank: 1 }
+        };
+        let name_max = widest[0].min(NAME_MAX_CHARS * character);
+        *self.list_specs.borrow_mut() = vec![
+            ColumnSpec { min: (NAME_MIN_CHARS * character).min(name_max), max: Some(name_max), weight: NAME_WEIGHT, shrink_rank: 2 },
+            ColumnSpec { min: 0, max: None, weight: 0.0, shrink_rank: 0 },
+            others(2),
+            others(3),
+            ColumnSpec::fixed(widest[4]),
+        ];
+        self.list_header.queue_resize();
+        let mut index = 0;
+        while let Some(row) = self.list.row_at_index(index) {
+            if let Some(content) = row.child() {
+                content.queue_resize();
+            }
+            index += 1;
+        }
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -1236,6 +1276,59 @@ mod tests {
             assert!(manager.window.activate_action(name, None).is_ok(), "{name}");
         }
         assert!(manager.window.activate_action("card.missing", None).is_err());
+    }
+
+    /// The widths of the cells of a row of the list, from the name to the actions.
+    fn cell_widths(row: &gtk::Widget) -> Vec<i32> {
+        let mut widths = Vec::new();
+        let mut child = row.first_child();
+        while let Some(cell) = child {
+            widths.push(cell.width());
+            child = cell.next_sibling();
+        }
+        widths
+    }
+
+    fn settle(manager: &TemplatesWindow, width: i32) {
+        manager.window.set_default_size(width, 500);
+        manager.window.present();
+        for _ in 0..30 {
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The header and every row give each column the same width, and the room goes to the name
+    /// before the paper size and the date, and to the description last.
+    #[gtk::test]
+    fn the_list_columns_line_up_and_share_the_room_by_priority() {
+        let manager = manager_with(vec![
+            entry("Alpha", "A fairly long description of the first template", None, (612.0, 792.0), 1),
+            entry("Beta", "Second", None, (595.0, 842.0), 2),
+        ]);
+        manager.window.activate_action("manager.view", Some(&"list".to_variant())).expect("the action");
+
+        // Wide: every column is as wide as its widest cell, and the description takes the rest.
+        settle(&manager, 1800);
+        let header = cell_widths(manager.list_header.upcast_ref());
+        let first = cell_widths(&manager.list.row_at_index(0).and_then(|row| row.child()).expect("a row"));
+        let second = cell_widths(&manager.list.row_at_index(1).and_then(|row| row.child()).expect("a row"));
+        assert_eq!(header, first, "the header and a row line up");
+        assert_eq!(first, second, "and so do two rows");
+        let specs = manager.list_specs.borrow().clone();
+        for index in [0, 2, 3, 4] {
+            assert_eq!(Some(first[index]), specs[index].max, "column {index} is as wide as its widest cell");
+        }
+        assert!(first[1] > 200, "the description took the room that was left: {first:?}");
+
+        // Narrow: the description has given way first, and the actions keep their width.
+        settle(&manager, 480);
+        let narrow = cell_widths(manager.list_header.upcast_ref());
+        let actions = specs[4].max.expect("the actions are fixed");
+        assert_eq!(narrow[4], actions, "the actions keep the width their buttons need");
+        assert!(narrow[1] < first[1] && narrow[1] < 60, "the description gave way first: {narrow:?}");
+        assert!(narrow[0] >= specs[0].min, "the name kept its minimum: {narrow:?}");
+        manager.window.close();
     }
 
     /// Opening the window selects nothing: a card is selected by clicking it.

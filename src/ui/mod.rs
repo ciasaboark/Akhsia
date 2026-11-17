@@ -29,6 +29,7 @@ mod prompt_runner;
 mod report_editor;
 mod shell;
 mod status_bar;
+pub(crate) mod column_layout;
 pub(crate) mod template_editor_window;
 pub(crate) mod templates_window;
 pub(crate) mod unsaved_changes_dialog;
