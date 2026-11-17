@@ -105,6 +105,8 @@ pub(crate) enum ShellCommand {
     /// Saves whether table headers stay in view while rows scroll.
     SetFreezeHeader(bool),
     SetShowRowNumbers(bool),
+    /// Saves how the Manage Templates window lays its templates out.
+    SetTemplateManagerLayout(crate::app_settings::TemplateManagerLayout),
     /// Saves the colors the color picker remembers: saved and recent colors, tab and color space.
     SetColorSettings(crate::app_settings::ColorSettings),
     CycleNextReport,

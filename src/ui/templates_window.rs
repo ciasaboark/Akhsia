@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 
+use crate::app_settings::TemplateManagerLayout;
 use crate::template_storage::{
     TemplateEntry, TemplateSummary, clone_template, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
@@ -88,6 +89,16 @@ thread_local! {
     static WINDOW: RefCell<Option<Rc<TemplatesWindow>>> = const { RefCell::new(None) };
     /// Whether the stylesheet of the template cards has been added.
     static STYLE_INSTALLED: Cell<bool> = const { Cell::new(false) };
+    /// The layout the window opens in, and what to tell when the user changes it.
+    static SAVED_LAYOUT: Cell<TemplateManagerLayout> = const { Cell::new(TemplateManagerLayout::Cards) };
+    static ON_LAYOUT_CHANGED: RefCell<Option<Rc<dyn Fn(TemplateManagerLayout)>>> = const { RefCell::new(None) };
+}
+
+/// Sets the layout the Manage Templates window opens in (the cards when none was saved), and what
+/// is told when the user changes it, so it can be saved.
+pub(crate) fn install(layout: TemplateManagerLayout, on_change: impl Fn(TemplateManagerLayout) + 'static) {
+    SAVED_LAYOUT.with(|saved| saved.set(layout));
+    ON_LAYOUT_CHANGED.with(|slot| *slot.borrow_mut() = Some(Rc::new(on_change)));
 }
 
 /// Opens the Manage Templates window, or raises it when it is open. With `reveal` the template at
@@ -610,7 +621,10 @@ impl TemplatesWindow {
             size_filter,
             size_model,
             menu_button,
-            view_mode: Cell::new(ViewMode::Cards),
+            view_mode: Cell::new(match SAVED_LAYOUT.with(Cell::get) {
+                TemplateManagerLayout::Cards => ViewMode::Cards,
+                TemplateManagerLayout::List => ViewMode::List,
+            }),
             newest_first: Cell::new(false),
             flow,
             list,
@@ -684,7 +698,11 @@ impl TemplatesWindow {
             });
             group.add_action(&action);
         };
-        radio("view", "cards", |manager, choice| {
+        let initial = match self.view_mode.get() {
+            ViewMode::Cards => "cards",
+            ViewMode::List => "list",
+        };
+        radio("view", initial, |manager, choice| {
             manager.set_view_mode(if choice == "list" { ViewMode::List } else { ViewMode::Cards });
         });
         radio("sort", "name", |manager, choice| {
@@ -1023,9 +1041,18 @@ impl TemplatesWindow {
         self.stack.set_visible_child_name(name);
     }
 
+    /// Switches the layout, and tells the application so it can be remembered.
     fn set_view_mode(&self, mode: ViewMode) {
         self.view_mode.set(mode);
         self.show_page();
+        let layout = match mode {
+            ViewMode::Cards => TemplateManagerLayout::Cards,
+            ViewMode::List => TemplateManagerLayout::List,
+        };
+        let callback = ON_LAYOUT_CHANGED.with(|slot| slot.borrow().clone());
+        if let Some(callback) = callback {
+            callback(layout);
+        }
     }
 
     /// Reads the folder again and shows it.
@@ -1329,6 +1356,30 @@ mod tests {
         assert!(narrow[1] < first[1] && narrow[1] < 60, "the description gave way first: {narrow:?}");
         assert!(narrow[0] >= specs[0].min, "the name kept its minimum: {narrow:?}");
         manager.window.close();
+    }
+
+    /// The window opens in the layout that was saved, and tells when the user changes it.
+    #[gtk::test]
+    fn the_window_opens_in_the_saved_layout_and_reports_a_change_of_it() {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        {
+            let told = told.clone();
+            install(TemplateManagerLayout::List, move |layout| told.borrow_mut().push(layout));
+        }
+        let manager = manager_with(two());
+        assert_eq!(manager.view_mode.get(), ViewMode::List);
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("list"));
+        assert!(told.borrow().is_empty(), "opening in the saved layout is not a change");
+
+        manager.window.activate_action("manager.view", Some(&"cards".to_variant())).expect("the action");
+        manager.window.activate_action("manager.view", Some(&"list".to_variant())).expect("the action");
+        assert_eq!(*told.borrow(), [TemplateManagerLayout::Cards, TemplateManagerLayout::List]);
+
+        // With nothing saved it is the cards.
+        install(TemplateManagerLayout::default(), |_| {});
+        let fresh = manager_with(two());
+        assert_eq!(fresh.view_mode.get(), ViewMode::Cards);
+        assert_eq!(fresh.stack.visible_child_name().as_deref(), Some("cards"));
     }
 
     /// Opening the window selects nothing: a card is selected by clicking it.
