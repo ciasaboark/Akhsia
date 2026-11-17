@@ -95,18 +95,6 @@ thread_local! {
     static LAST_EDIT_HISTORY: RefCell<Option<KeptEditHistory>> = const { RefCell::new(None) };
     /// Set while the view is rebuilt, so the next editor for the same page set reuses its history.
     static REUSE_EDIT_HISTORY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether deleting a widget from its context menu asks first (the saved preference).
-    static CONFIRM_WIDGET_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
-/// Sets whether deleting a widget from the context menu asks for confirmation.
-pub(crate) fn set_confirm_widget_delete(enabled: bool) {
-    CONFIRM_WIDGET_DELETE.with(|flag| flag.set(enabled));
-}
-
-/// Whether deleting a widget from the context menu asks for confirmation.
-pub(crate) fn confirm_widget_delete() -> bool {
-    CONFIRM_WIDGET_DELETE.with(std::cell::Cell::get)
 }
 
 /// An editor's undo history together with the page set it belongs to.

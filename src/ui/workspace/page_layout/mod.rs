@@ -200,8 +200,7 @@ fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
 }
 
 pub(crate) use editor::{
-    mark_active_page_editor_saved, redo_active_page_editor, set_confirm_widget_delete,
-    undo_active_page_editor,
+    mark_active_page_editor_saved, redo_active_page_editor, undo_active_page_editor,
 };
 
 /// Shared handles for every screen of the page-layout view.
