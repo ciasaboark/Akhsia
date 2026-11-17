@@ -1,5 +1,8 @@
-//! The Manage Templates window: the user's templates as large thumbnails, which can be sorted,
-//! filtered by page size and searched, deleted, or shown in the folder.
+//! The Manage Templates window: the user's templates as large thumbnails or as a list, which can be
+//! sorted, searched, filtered by page size, edited, copied and deleted.
+//!
+//! It is a libadwaita window: a header bar with a search button and the menu (view, sort, new
+//! template, the templates folder), and the templates below it.
 //!
 //! It is a separate window that does not block the main one. There is only ever one; opening it
 //! again raises it. Saving a template can ask it to reveal the new template: the export dialog
@@ -82,6 +85,8 @@ pub(crate) fn page_sizes(entries: &[TemplateEntry]) -> Vec<String> {
 thread_local! {
     /// The one Manage Templates window, while it is open.
     static WINDOW: RefCell<Option<Rc<TemplatesWindow>>> = const { RefCell::new(None) };
+    /// Whether the stylesheet of the template cards has been added.
+    static STYLE_INSTALLED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Opens the Manage Templates window, or raises it when it is open. With `reveal` the template at
@@ -100,25 +105,101 @@ pub(crate) fn open(parent: Option<&gtk::Window>, reveal: Option<&Path>) {
     manager.window.present();
 }
 
+/// How the templates are laid out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ViewMode {
+    /// Large thumbnails.
+    Cards,
+    /// A table with a row for each template.
+    List,
+}
+
+/// What the buttons of a card or a row can do with their template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RowAction {
+    Edit,
+    Clone,
+    Delete,
+}
+
+/// Called when a button of a card or a row is pressed, with the path of its template.
+type OnRowAction = Rc<dyn Fn(RowAction, &Path)>;
+
+/// The class a card carries while it is the selected one, as on the page set list.
+const SELECTED_CARD_CLASS: &str = "page-set-card-selected";
+
+/// The characters the name, size and date columns of the list are as wide as.
+const NAME_COLUMN_CHARS: i32 = 24;
+const SIZE_COLUMN_CHARS: i32 = 18;
+const UPDATED_COLUMN_CHARS: i32 = 11;
+
+/// Adds what the cards need beyond the application's stylesheet: their buttons show on the
+/// selected card, and on another while the pointer is over it.
+fn install_style() {
+    if STYLE_INSTALLED.with(Cell::get) {
+        return;
+    }
+    let Some(display) = gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(
+        "
+        box.template-card-actions {
+            opacity: 0;
+        }
+        box.page-set-card:hover box.template-card-actions,
+        box.page-set-card.page-set-card-selected box.template-card-actions {
+            opacity: 1;
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    STYLE_INSTALLED.with(|installed| installed.set(true));
+}
+
+/// The size groups that keep the columns of the list aligned between its header and its rows.
+#[derive(Clone)]
+struct Columns {
+    name: gtk::SizeGroup,
+    size: gtk::SizeGroup,
+    updated: gtk::SizeGroup,
+    actions: gtk::SizeGroup,
+}
+
+impl Columns {
+    fn new() -> Self {
+        let group = || gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        Self { name: group(), size: group(), updated: group(), actions: group() }
+    }
+}
+
 struct TemplatesWindow {
-    window: gtk::Window,
+    window: adw::Window,
     folder: PathBuf,
+    search_button: gtk::ToggleButton,
+    search_bar: gtk::SearchBar,
     search: gtk::SearchEntry,
-    sort: gtk::DropDown,
     size_filter: gtk::DropDown,
     size_model: gtk::StringList,
+    menu_button: gtk::MenuButton,
+    view_mode: Cell<ViewMode>,
+    newest_first: Cell<bool>,
     flow: gtk::FlowBox,
+    list: gtk::ListBox,
+    columns: Columns,
     stack: gtk::Stack,
-    empty_note: gtk::Label,
+    empty: adw::StatusPage,
     status: gtk::Label,
+    /// The buttons that used to be in the toolbar. They are not shown for now, but keep their
+    /// handlers for the place they come back to.
     delete_button: gtk::Button,
     edit_button: gtk::Button,
-    new_button: gtk::Button,
     entries: RefCell<Vec<TemplateEntry>>,
-    /// The paths of the cards shown, in the order of the cards.
+    /// The paths of the templates shown, in the order of the cards and of the rows.
     shown: RefCell<Vec<PathBuf>>,
     /// While the size filter is being rebuilt, its changes are not filters.
     rebuilding_sizes: Cell<bool>,
+    /// While one view mirrors the selection of the other, its changes are not the user's.
+    syncing_selection: Cell<bool>,
     reload_pending: Cell<bool>,
     monitor: RefCell<Option<gio::FileMonitor>>,
 }
@@ -191,11 +272,29 @@ fn dim_label(text: &str, css: &str) -> gtk::Label {
     label
 }
 
-/// One card: the thumbnail, the title, the description and a line of details.
-/// The class a card carries while it is the selected one, as on the page set list.
-const SELECTED_CARD_CLASS: &str = "page-set-card-selected";
+/// A button of a card or a row. The buttons act on the template they belong to, whichever is selected.
+fn action_button(
+    action: RowAction,
+    label: Option<&str>,
+    icon: &str,
+    tooltip: &str,
+    path: &Path,
+    on_action: &OnRowAction,
+) -> gtk::Button {
+    let button = match label {
+        Some(label) => gtk::Button::with_label(label),
+        None => gtk::Button::from_icon_name(icon),
+    };
+    button.set_tooltip_text(Some(tooltip));
+    button.set_valign(gtk::Align::Center);
+    let (path, on_action) = (path.to_path_buf(), on_action.clone());
+    button.connect_clicked(move |_| on_action(action, &path));
+    button
+}
 
-fn build_card(entry: &TemplateEntry) -> gtk::Box {
+/// One card: the thumbnail, the title, the description and a line of details, and at the bottom the
+/// buttons that Edit, Clone and Delete the template.
+fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
     // The card is styled like a card of the page set list (the application's stylesheet draws its
     // rounded background, hover colour and selection ring); its contents sit inside it.
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -206,7 +305,7 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
     outer.set_margin_end(4);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.set_margin_top(10);
-    card.set_margin_bottom(10);
+    card.set_margin_bottom(6);
     card.set_margin_start(10);
     card.set_margin_end(10);
     card.set_size_request(THUMBNAIL_WIDTH_PX, -1);
@@ -229,17 +328,11 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
                 description.set_max_width_chars(28);
                 card.append(&description);
             }
-            let orientation = if is_landscape(summary.page_size_points) { "landscape" } else { "portrait" };
-            let mut details = format!("{}, {orientation}", page_size_name(summary.page_size_points));
-            let updated = date_text(summary.updated_ms);
-            if !updated.is_empty() {
-                details.push_str(&format!(" \u{b7} Updated {updated}"));
-            }
-            card.append(&dim_label(&details, "caption"));
+            card.append(&dim_label(&paper_text(summary, true), "caption"));
             if let Some(author) = summary.author.as_deref().filter(|author| !author.is_empty()) {
                 card.append(&dim_label(&format!("By {author}"), "caption"));
             }
-            card.set_tooltip_text(Some(&entry.path.display().to_string()));
+            outer.set_tooltip_text(Some(&entry.path.display().to_string()));
         }
         Err(message) => {
             let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
@@ -255,55 +348,195 @@ fn build_card(entry: &TemplateEntry) -> gtk::Box {
             reason.set_lines(4);
             reason.set_max_width_chars(28);
             card.append(&reason);
-            card.set_tooltip_text(Some(message));
+            outer.set_tooltip_text(Some(message));
         }
     }
-    outer.set_tooltip_text(card.tooltip_text().as_deref());
+
+    // The buttons are at the bottom right: Edit and Clone with their names, and Delete as an icon in
+    // the danger style. They show on the selected card, and on another while the pointer is on it.
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.add_css_class("template-card-actions");
+    actions.set_halign(gtk::Align::End);
+    actions.set_margin_bottom(10);
+    actions.set_margin_end(10);
+    actions.set_margin_start(10);
+    if entry.summary.is_ok() {
+        actions.append(&action_button(RowAction::Edit, Some("Edit"), "", "Edit this template", &entry.path, on_action));
+        actions.append(&action_button(RowAction::Clone, Some("Clone"), "", "Make a copy of this template", &entry.path, on_action));
+    }
+    let delete = action_button(RowAction::Delete, None, "user-trash-symbolic", "Delete this template", &entry.path, on_action);
+    delete.add_css_class("destructive-action");
+    actions.append(&delete);
+    outer.append(&actions);
     outer
+}
+
+/// The paper size of a template as one line: "Letter, portrait", and with `with_date` the day it
+/// was last updated.
+fn paper_text(summary: &TemplateSummary, with_date: bool) -> String {
+    let orientation = if is_landscape(summary.page_size_points) { "landscape" } else { "portrait" };
+    let mut text = format!("{}, {orientation}", page_size_name(summary.page_size_points));
+    if with_date {
+        let updated = date_text(summary.updated_ms);
+        if !updated.is_empty() {
+            text.push_str(&format!(" \u{b7} Updated {updated}"));
+        }
+    }
+    text
+}
+
+/// A cell of the list: a label in the column's size group.
+fn list_cell(text: &str, group: &gtk::SizeGroup, chars: i32, css: &[&str]) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_width_chars(chars);
+    label.set_max_width_chars(chars);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    for class in css {
+        label.add_css_class(class);
+    }
+    group.add_widget(&label);
+    label
+}
+
+/// The line of column titles above the list.
+fn list_header(columns: &Columns) -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header.set_margin_top(8);
+    header.set_margin_bottom(8);
+    // The same side margins as a row, so the titles sit over their columns.
+    header.set_margin_start(12);
+    header.set_margin_end(12);
+    header.append(&list_cell("Template", &columns.name, NAME_COLUMN_CHARS, &["dim-label", "heading"]));
+    let description = gtk::Label::new(Some("Description"));
+    description.set_xalign(0.0);
+    description.set_hexpand(true);
+    description.add_css_class("dim-label");
+    description.add_css_class("heading");
+    header.append(&description);
+    header.append(&list_cell("Paper size", &columns.size, SIZE_COLUMN_CHARS, &["dim-label", "heading"]));
+    header.append(&list_cell("Last updated", &columns.updated, UPDATED_COLUMN_CHARS, &["dim-label", "heading"]));
+    let actions = gtk::Label::new(Some("Actions"));
+    actions.set_xalign(1.0);
+    actions.add_css_class("dim-label");
+    actions.add_css_class("heading");
+    columns.actions.add_widget(&actions);
+    header.append(&actions);
+    header
+}
+
+/// One row of the list: name, description, paper size, date, and icon buttons.
+fn build_list_row(entry: &TemplateEntry, columns: &Columns, on_action: &OnRowAction) -> gtk::ListBoxRow {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    content.set_margin_top(10);
+    content.set_margin_bottom(10);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    let (name, description, size, updated) = match &entry.summary {
+        Ok(summary) => (
+            summary.title.clone(),
+            summary.description.replace('\n', " "),
+            paper_text(summary, false),
+            date_text(summary.updated_ms),
+        ),
+        Err(message) => (
+            entry.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            message.clone(),
+            String::new(),
+            String::new(),
+        ),
+    };
+    content.append(&list_cell(&name, &columns.name, NAME_COLUMN_CHARS, &["heading"]));
+    let description = {
+        let label = gtk::Label::new(Some(&description));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.add_css_class("dim-label");
+        label
+    };
+    content.append(&description);
+    content.append(&list_cell(&size, &columns.size, SIZE_COLUMN_CHARS, &["dim-label"]));
+    content.append(&list_cell(&updated, &columns.updated, UPDATED_COLUMN_CHARS, &["dim-label"]));
+
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    actions.add_css_class("template-row-actions");
+    actions.set_halign(gtk::Align::End);
+    if entry.summary.is_ok() {
+        let edit = action_button(RowAction::Edit, None, "document-edit-symbolic", "Edit this template", &entry.path, on_action);
+        let clone = action_button(RowAction::Clone, None, "edit-copy-symbolic", "Make a copy of this template", &entry.path, on_action);
+        for button in [&edit, &clone] {
+            button.add_css_class("flat");
+        }
+        actions.append(&edit);
+        actions.append(&clone);
+    }
+    let delete = action_button(RowAction::Delete, None, "user-trash-symbolic", "Delete this template", &entry.path, on_action);
+    delete.add_css_class("flat");
+    delete.add_css_class("error");
+    actions.append(&delete);
+    columns.actions.add_widget(&actions);
+    content.append(&actions);
+
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_tooltip_text(Some(&entry.path.display().to_string()));
+    row
 }
 
 impl TemplatesWindow {
     fn build(parent: Option<&gtk::Window>) -> Rc<Self> {
+        install_style();
         let folder = templates_dir().unwrap_or_else(|_| PathBuf::from("templates"));
-        let window = gtk::Window::new();
+        let window = adw::Window::new();
         window.set_title(Some("Manage Templates"));
         window.set_default_size(1000, 720);
         // Not transient: GNOME keeps a transient window above its parent, and this one is meant to
         // be moved around freely beside the main window.
         let _ = parent;
 
+        // The header bar: the search toggle, the title, and the menu.
+        let search_button = gtk::ToggleButton::new();
+        search_button.set_icon_name("system-search-symbolic");
+        search_button.set_tooltip_text(Some("Search templates (Ctrl+F)"));
+        let menu_button = gtk::MenuButton::new();
+        menu_button.set_icon_name("open-menu-symbolic");
+        menu_button.set_primary(true);
+        menu_button.set_tooltip_text(Some("Main menu"));
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&adw::WindowTitle::new("Manage Templates", "")));
+        header.pack_start(&search_button);
+        header.pack_end(&menu_button);
+
+        // The search bar below it: the search, and the page size to show.
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search templates"));
         search.set_hexpand(true);
-        let sort = gtk::DropDown::from_strings(&["Name", "Last updated"]);
-        sort.set_tooltip_text(Some("Sort by"));
         let size_model = gtk::StringList::new(&[ALL_SIZES]);
         let size_filter = gtk::DropDown::new(Some(size_model.clone()), gtk::Expression::NONE);
         size_filter.set_tooltip_text(Some("Show one page size"));
-        let folder_button = gtk::Button::with_label("Open Folder");
-        folder_button.set_tooltip_text(Some("Show the templates folder"));
-        let new_button = gtk::Button::with_label("New Template");
-        new_button.set_tooltip_text(Some("Create a template from a blank page or another template"));
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        search_row.set_margin_top(4);
+        search_row.set_margin_bottom(4);
+        search_row.append(&search);
+        search_row.append(&size_filter);
+        let search_bar = gtk::SearchBar::new();
+        search_bar.set_child(Some(&search_row));
+        search_bar.connect_entry(&search);
+        search_bar.set_key_capture_widget(Some(&window));
+        search_button
+            .bind_property("active", &search_bar, "search-mode-enabled")
+            .bidirectional()
+            .sync_create()
+            .build();
+
+        // The buttons that were in the toolbar before. They are not shown for now.
         let edit_button = gtk::Button::with_label("Edit");
         edit_button.set_tooltip_text(Some("Open the selected template in an editor window"));
         edit_button.set_sensitive(false);
         let delete_button = gtk::Button::with_label("Delete");
         delete_button.add_css_class("destructive-action");
         delete_button.set_sensitive(false);
-
-        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        toolbar.set_margin_top(10);
-        toolbar.set_margin_bottom(10);
-        toolbar.set_margin_start(12);
-        toolbar.set_margin_end(12);
-        toolbar.append(&search);
-        toolbar.append(&gtk::Label::new(Some("Sort")));
-        toolbar.append(&sort);
-        toolbar.append(&size_filter);
-        toolbar.append(&new_button);
-        toolbar.append(&edit_button);
-        toolbar.append(&folder_button);
-        toolbar.append(&delete_button);
 
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::Single);
@@ -318,74 +551,175 @@ impl TemplatesWindow {
         flow.set_margin_start(8);
         flow.set_margin_end(8);
         flow.set_margin_bottom(8);
-        let scroller = gtk::ScrolledWindow::new();
-        scroller.set_child(Some(&flow));
-        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
-        scroller.set_vexpand(true);
+        let cards_scroller = gtk::ScrolledWindow::new();
+        cards_scroller.set_child(Some(&flow));
+        cards_scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        cards_scroller.set_vexpand(true);
 
-        let empty_note = gtk::Label::new(None);
-        empty_note.set_wrap(true);
-        empty_note.set_justify(gtk::Justification::Center);
-        empty_note.add_css_class("dim-label");
-        empty_note.set_vexpand(true);
-        empty_note.set_valign(gtk::Align::Center);
+        let columns = Columns::new();
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        list.set_activate_on_single_click(false);
+        let list_scroller = gtk::ScrolledWindow::new();
+        list_scroller.set_child(Some(&list));
+        list_scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        list_scroller.set_vexpand(true);
+        let list_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list_page.append(&list_header(&columns));
+        list_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        list_page.append(&list_scroller);
+
+        // Shown instead of the templates when there are none, or none match the search.
+        let empty = adw::StatusPage::new();
+        empty.set_vexpand(true);
+
         let stack = gtk::Stack::new();
-        stack.add_named(&scroller, Some("cards"));
-        stack.add_named(&empty_note, Some("empty"));
+        stack.add_named(&cards_scroller, Some("cards"));
+        stack.add_named(&list_page, Some("list"));
+        stack.add_named(&empty, Some("empty"));
         stack.set_vexpand(true);
 
         let status = gtk::Label::new(None);
         status.add_css_class("dim-label");
         status.set_xalign(0.0);
         status.set_margin_start(12);
-        status.set_margin_bottom(8);
+        status.set_margin_top(6);
+        status.set_margin_bottom(6);
 
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        body.append(&toolbar);
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        body.append(&stack);
-        body.append(&status);
-        window.set_child(Some(&body));
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&search_bar);
+        toolbar.set_content(Some(&stack));
+        toolbar.add_bottom_bar(&status);
+        window.set_content(Some(&toolbar));
+        // The window starts with the focus on the search button. On the grid of cards it would
+        // select the first card, as though the user had.
+        GtkWindowExt::set_focus(&window, Some(&search_button));
 
         let manager = Rc::new(Self {
             window: window.clone(),
             folder,
+            search_button,
+            search_bar,
             search,
-            sort,
             size_filter,
             size_model,
+            menu_button,
+            view_mode: Cell::new(ViewMode::Cards),
+            newest_first: Cell::new(false),
             flow,
+            list,
+            columns,
             stack,
-            empty_note,
+            empty,
             status,
             delete_button,
             edit_button,
-            new_button,
             entries: RefCell::new(Vec::new()),
             shown: RefCell::new(Vec::new()),
             rebuilding_sizes: Cell::new(false),
+            syncing_selection: Cell::new(false),
             reload_pending: Cell::new(false),
             monitor: RefCell::new(None),
         });
-        manager.wire(&folder_button);
+        manager.wire();
         manager.watch_folder();
         manager
     }
 
-    fn wire(self: &Rc<Self>, folder_button: &gtk::Button) {
+    /// The window as a plain GTK window, for what takes one.
+    fn parent(&self) -> &gtk::Window {
+        self.window.upcast_ref()
+    }
+
+    /// What a button of a card or a row does: select its template, then act on it.
+    fn row_action(self: &Rc<Self>) -> OnRowAction {
         let weak = Rc::downgrade(self);
-        let rebuild = move || {
-            if let Some(manager) = weak.upgrade() {
-                manager.rebuild_cards();
+        Rc::new(move |action, path| {
+            let Some(manager) = weak.upgrade() else { return };
+            manager.select_path(path);
+            match action {
+                RowAction::Edit => manager.edit_selected(),
+                RowAction::Clone => manager.clone_selected(),
+                RowAction::Delete => manager.confirm_delete(),
             }
+        })
+    }
+
+    /// The menu of the header bar: how the templates are laid out and sorted, a new template, and
+    /// the templates folder.
+    fn menu_model() -> gio::Menu {
+        let menu = gio::Menu::new();
+        let view = gio::Menu::new();
+        view.append(Some("Cards"), Some("manager.view::cards"));
+        view.append(Some("List"), Some("manager.view::list"));
+        menu.append_section(Some("View"), &view);
+        let sort = gio::Menu::new();
+        sort.append(Some("Name"), Some("manager.sort::name"));
+        sort.append(Some("Last Updated"), Some("manager.sort::updated"));
+        menu.append_section(Some("Sort"), &sort);
+        let other = gio::Menu::new();
+        other.append(Some("New Template"), Some("manager.new"));
+        other.append(Some("Show Template Folder"), Some("manager.folder"));
+        menu.append_section(None, &other);
+        menu
+    }
+
+    /// The actions of the header bar's menu.
+    fn install_menu_actions(self: &Rc<Self>) {
+        let group = gio::SimpleActionGroup::new();
+        let radio = |name: &str, initial: &str, apply: fn(&Rc<TemplatesWindow>, &str)| {
+            let action = gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &initial.to_variant());
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |action, parameter| {
+                let (Some(manager), Some(parameter)) = (weak.upgrade(), parameter) else { return };
+                let Some(choice) = parameter.str() else { return };
+                action.set_state(parameter);
+                apply(&manager, choice);
+            });
+            group.add_action(&action);
         };
+        radio("view", "cards", |manager, choice| {
+            manager.set_view_mode(if choice == "list" { ViewMode::List } else { ViewMode::Cards });
+        });
+        radio("sort", "name", |manager, choice| {
+            manager.newest_first.set(choice == "updated");
+            manager.rebuild_cards();
+        });
+        let simple = |name: &str, run: fn(&Rc<TemplatesWindow>)| {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(manager) = weak.upgrade() {
+                    run(&manager);
+                }
+            });
+            group.add_action(&action);
+        };
+        simple("new", |manager| {
+            crate::ui::template_editor_window::open(
+                Some(manager.parent()),
+                crate::ui::template_editor_window::TemplateSource::New,
+            );
+        });
+        simple("folder", |manager| {
+            let _ = std::fs::create_dir_all(&manager.folder);
+            let uri = gio::File::for_path(&manager.folder).uri();
+            let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+        });
+        self.window.insert_action_group("manager", Some(&group));
+        self.menu_button.set_menu_model(Some(&Self::menu_model()));
+    }
+
+    fn wire(self: &Rc<Self>) {
+        self.install_menu_actions();
         {
-            let rebuild = rebuild.clone();
-            self.search.connect_search_changed(move |_| rebuild());
-        }
-        {
-            let rebuild = rebuild.clone();
-            self.sort.connect_selected_notify(move |_| rebuild());
+            let weak = Rc::downgrade(self);
+            self.search.connect_search_changed(move |_| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.rebuild_cards();
+                }
+            });
         }
         {
             let weak = Rc::downgrade(self);
@@ -398,13 +732,47 @@ impl TemplatesWindow {
             });
         }
         {
+            // Closing the search leaves nothing filtered that cannot be seen.
+            let weak = Rc::downgrade(self);
+            self.search_bar.connect_search_mode_enabled_notify(move |bar| {
+                if bar.is_search_mode() {
+                    return;
+                }
+                if let Some(manager) = weak.upgrade() {
+                    manager.search.set_text("");
+                    manager.size_filter.set_selected(0);
+                    manager.rebuild_cards();
+                }
+            });
+        }
+        {
             let weak = Rc::downgrade(self);
             self.flow.connect_selected_children_changed(move |_| {
                 if let Some(manager) = weak.upgrade() {
-                    let selected = manager.selected_path().is_some();
-                    manager.delete_button.set_sensitive(selected);
-                    manager.edit_button.set_sensitive(selected);
-                    manager.show_selection();
+                    manager.mirror_selection(ViewMode::Cards);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            self.list.connect_row_selected(move |_, _| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.mirror_selection(ViewMode::List);
+                }
+            });
+        }
+        {
+            // Double-clicking a card or a row, or pressing Enter on it, opens it.
+            let weak = Rc::downgrade(self);
+            self.flow.connect_child_activated(move |_, _| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.edit_selected();
+                }
+            });
+            let weak = Rc::downgrade(self);
+            self.list.connect_row_activated(move |_, _| {
+                if let Some(manager) = weak.upgrade() {
+                    manager.edit_selected();
                 }
             });
         }
@@ -415,36 +783,6 @@ impl TemplatesWindow {
                     manager.edit_selected();
                 }
             });
-        }
-        {
-            // Double-clicking a card, or pressing Enter on it, opens it.
-            let weak = Rc::downgrade(self);
-            self.flow.connect_child_activated(move |_, _| {
-                if let Some(manager) = weak.upgrade() {
-                    manager.edit_selected();
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(self);
-            self.new_button.connect_clicked(move |_| {
-                if let Some(manager) = weak.upgrade() {
-                    crate::ui::template_editor_window::open(
-                        Some(&manager.window),
-                        crate::ui::template_editor_window::TemplateSource::New,
-                    );
-                }
-            });
-        }
-        {
-            let folder = self.folder.clone();
-            folder_button.connect_clicked(move |_| {
-                let _ = std::fs::create_dir_all(&folder);
-                let uri = gio::File::for_path(&folder).uri();
-                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
-            });
-        }
-        {
             let weak = Rc::downgrade(self);
             self.delete_button.connect_clicked(move |_| {
                 if let Some(manager) = weak.upgrade() {
@@ -453,6 +791,8 @@ impl TemplatesWindow {
             });
         }
         {
+            // Escape closes the window. Ctrl+F opens the search, and Ctrl+, the preferences of the
+            // application, as in its other windows.
             let weak = Rc::downgrade(self);
             let keys = gtk::EventControllerKey::new();
             keys.connect_key_pressed(move |_, key, _, _| {
@@ -465,8 +805,30 @@ impl TemplatesWindow {
                 glib::Propagation::Proceed
             });
             self.window.add_controller(keys);
+
+            let shortcuts = gtk::ShortcutController::new();
+            shortcuts.set_scope(gtk::ShortcutScope::Local);
+            let weak = Rc::downgrade(self);
+            shortcuts.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Control>f"),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    if let Some(manager) = weak.upgrade() {
+                        manager.search_button.set_active(true);
+                        manager.search.grab_focus();
+                    }
+                    glib::Propagation::Stop
+                })),
+            ));
+            shortcuts.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Control>comma"),
+                Some(gtk::CallbackAction::new(|_, _| {
+                    let _ = relm4::main_application().activate_action("accel-preferences", None);
+                    glib::Propagation::Stop
+                })),
+            ));
+            self.window.add_controller(shortcuts);
         }
-        // Right-clicking a card selects it and offers what can be done with it.
+        // Right-clicking a card or a row selects it and offers what can be done with it.
         {
             let group = gio::SimpleActionGroup::new();
             let add = |name: &str, run: fn(&Rc<TemplatesWindow>)| {
@@ -484,13 +846,7 @@ impl TemplatesWindow {
             add("delete", |manager| manager.confirm_delete());
             // The menu is attached to the window, so that is where it looks for its actions.
             self.window.insert_action_group("card", Some(&group));
-            let menu = gio::Menu::new();
-            menu.append(Some("Edit"), Some("card.edit"));
-            menu.append(Some("Clone"), Some("card.clone"));
-            menu.append(Some("Delete"), Some("card.delete"));
-            // The menu is attached to the window and goes when it is closed. It must not be a child
-            // of the grid or of a card: choosing Clone or Delete rebuilds the cards while the menu
-            // is still closing.
+
             let click = gtk::GestureClick::new();
             click.set_button(gdk::BUTTON_SECONDARY);
             {
@@ -499,26 +855,50 @@ impl TemplatesWindow {
                     let Some(manager) = weak.upgrade() else { return };
                     let Some(child) = manager.flow.child_at_pos(x as i32, y as i32) else { return };
                     manager.flow.select_child(&child);
-                    let popover = gtk::PopoverMenu::from_model(Some(&menu));
-                    popover.set_parent(&manager.window);
-                    popover.set_has_arrow(false);
-                    popover.set_halign(gtk::Align::Start);
-                    let (local_x, local_y) = manager.flow.translate_coordinates(&manager.window, x, y).unwrap_or((x, y));
-                    popover.set_pointing_to(Some(&gdk::Rectangle::new(local_x as i32, local_y as i32, 1, 1)));
-                    popover.connect_closed(|popover| {
-                        let popover = popover.clone();
-                        glib::idle_add_local_once(move || popover.unparent());
-                    });
-                    popover.popup();
+                    manager.popup_card_menu(manager.flow.upcast_ref(), x, y);
                 });
             }
             self.flow.add_controller(click);
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            {
+                let weak = Rc::downgrade(self);
+                click.connect_pressed(move |_, _, x, y| {
+                    let Some(manager) = weak.upgrade() else { return };
+                    let Some(row) = manager.list.row_at_y(y as i32) else { return };
+                    manager.list.select_row(Some(&row));
+                    manager.popup_card_menu(manager.list.upcast_ref(), x, y);
+                });
+            }
+            self.list.add_controller(click);
         }
         // Closing the window lets the next open build a fresh one.
         self.window.connect_close_request(|_| {
             WINDOW.with(|slot| slot.borrow_mut().take());
             glib::Propagation::Proceed
         });
+    }
+
+    /// Opens the menu of a card or a row at a point of `source`.
+    fn popup_card_menu(&self, source: &gtk::Widget, x: f64, y: f64) {
+        let menu = gio::Menu::new();
+        menu.append(Some("Edit"), Some("card.edit"));
+        menu.append(Some("Clone"), Some("card.clone"));
+        menu.append(Some("Delete"), Some("card.delete"));
+        // The menu is attached to the window and goes when it is closed. It must not be a child of
+        // the grid or of a card: choosing Clone or Delete rebuilds the cards while the menu is
+        // still closing.
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(&self.window);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let (local_x, local_y) = source.translate_coordinates(&self.window, x, y).unwrap_or((x, y));
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(local_x as i32, local_y as i32, 1, 1)));
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
     }
 
     /// Watches the folder, so a template added, removed or changed from outside shows up.
@@ -561,7 +941,7 @@ impl TemplatesWindow {
                 self.reveal(&copy);
             }
             Err(message) => crate::ui::template_editor_window::show_message(
-                Some(&self.window),
+                Some(self.parent()),
                 "The template could not be cloned",
                 &message,
             ),
@@ -583,18 +963,41 @@ impl TemplatesWindow {
         }
     }
 
+    /// The selection of one view changed: the other shows the same one, and the buttons follow.
+    fn mirror_selection(&self, from: ViewMode) {
+        if self.syncing_selection.get() {
+            return;
+        }
+        self.syncing_selection.set(true);
+        let index = match from {
+            ViewMode::Cards => self.flow.selected_children().first().map(|child| child.index()),
+            ViewMode::List => self.list.selected_row().map(|row| row.index()),
+        };
+        match from {
+            ViewMode::Cards => match index.and_then(|index| self.list.row_at_index(index)) {
+                Some(row) => self.list.select_row(Some(&row)),
+                None => self.list.unselect_all(),
+            },
+            ViewMode::List => match index.and_then(|index| self.flow.child_at_index(index)) {
+                Some(child) => self.flow.select_child(&child),
+                None => self.flow.unselect_all(),
+            },
+        }
+        self.syncing_selection.set(false);
+        let selected = index.is_some();
+        self.delete_button.set_sensitive(selected);
+        self.edit_button.set_sensitive(selected);
+        self.show_selection();
+    }
+
     /// Opens the selected template in an editor window.
     fn edit_selected(&self) {
         if let Some(path) = self.selected_path() {
             crate::ui::template_editor_window::open(
-                Some(&self.window),
+                Some(self.parent()),
                 crate::ui::template_editor_window::TemplateSource::Existing(path),
             );
         }
-    }
-
-    fn sort_newest_first(&self) -> bool {
-        self.sort.selected() == 1
     }
 
     fn selected_size(&self) -> Option<String> {
@@ -602,8 +1005,26 @@ impl TemplatesWindow {
         (index > 0).then(|| self.size_model.string(index).map(|text| text.to_string())).flatten()
     }
 
+    /// Shows the page for the view that is chosen, or the message when there is nothing to show.
+    fn show_page(&self) {
+        let name = if self.shown.borrow().is_empty() {
+            "empty"
+        } else {
+            match self.view_mode.get() {
+                ViewMode::Cards => "cards",
+                ViewMode::List => "list",
+            }
+        };
+        self.stack.set_visible_child_name(name);
+    }
+
+    fn set_view_mode(&self, mode: ViewMode) {
+        self.view_mode.set(mode);
+        self.show_page();
+    }
+
     /// Reads the folder again and shows it.
-    fn reload(&self) {
+    fn reload(self: &Rc<Self>) {
         let selected = self.selected_path();
         *self.entries.borrow_mut() = list_templates(&self.folder);
 
@@ -625,58 +1046,93 @@ impl TemplatesWindow {
         }
     }
 
-    /// Fills the cards from the templates, by the search, the size filter and the sort order.
-    fn rebuild_cards(&self) {
+    /// Fills the cards and the rows from the templates, by the search, the size filter and the sort
+    /// order, and shows the message instead when there are none to show.
+    fn rebuild_cards(self: &Rc<Self>) {
+        self.syncing_selection.set(true);
         while let Some(child) = self.flow.first_child() {
             self.flow.remove(&child);
         }
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        let on_action = self.row_action();
         let entries = self.entries.borrow();
         let size = self.selected_size();
         let search = self.search.text();
-        let visible = visible_entries(&entries, search.as_str(), size.as_deref(), self.sort_newest_first());
+        let visible = visible_entries(&entries, search.as_str(), size.as_deref(), self.newest_first.get());
 
         let mut shown = Vec::new();
         for entry in &visible {
-            self.flow.append(&build_card(entry));
+            self.flow.append(&build_card(entry, &on_action));
+            self.list.append(&build_list_row(entry, &self.columns, &on_action));
             shown.push(entry.path.clone());
         }
         *self.shown.borrow_mut() = shown;
+        self.syncing_selection.set(false);
 
         let total = entries.len();
         if total == 0 {
-            self.empty_note.set_text(
-                "No templates yet.\n\nChoose New Template, or use \u{201c}Save As Template\u{201d} on a page set.",
-            );
-            self.stack.set_visible_child_name("empty");
+            self.empty.set_icon_name(Some("document-new-symbolic"));
+            self.empty.set_title("No templates yet");
+            self.empty.set_description(Some(
+                "Choose New Template from the menu, or use \u{201c}Save As Template\u{201d} on a page set.",
+            ));
         } else if visible.is_empty() {
-            self.empty_note.set_text("No templates match.");
-            self.stack.set_visible_child_name("empty");
-        } else {
-            self.stack.set_visible_child_name("cards");
+            self.empty.set_icon_name(Some("edit-find-symbolic"));
+            self.empty.set_title("No templates match");
+            self.empty.set_description(None);
         }
+        self.show_page();
         self.status.set_text(&if total == visible.len() {
             format!("{total} {}", if total == 1 { "template" } else { "templates" })
         } else {
             format!("{} of {total} templates", visible.len())
         });
         self.delete_button.set_sensitive(false);
+        self.edit_button.set_sensitive(false);
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let index = match self.view_mode.get() {
+            ViewMode::Cards => self.flow.selected_children().first().map(|child| child.index()),
+            ViewMode::List => self.list.selected_row().map(|row| row.index()),
+        };
+        usize::try_from(index?).ok()
     }
 
     fn selected_path(&self) -> Option<PathBuf> {
-        let child = self.flow.selected_children().into_iter().next()?;
-        self.shown.borrow().get(usize::try_from(child.index()).ok()?).cloned()
+        self.shown.borrow().get(self.selected_index()?).cloned()
     }
 
     fn select_path(&self, path: &Path) {
         let position = self.shown.borrow().iter().position(|shown| shown == path);
-        if let Some(child) = position.and_then(|index| self.flow.child_at_index(index as i32)) {
+        let Some(index) = position.and_then(|index| i32::try_from(index).ok()) else { return };
+        self.syncing_selection.set(true);
+        if let Some(child) = self.flow.child_at_index(index) {
             self.flow.select_child(&child);
-            child.grab_focus();
+        }
+        if let Some(row) = self.list.row_at_index(index) {
+            self.list.select_row(Some(&row));
+        }
+        self.syncing_selection.set(false);
+        self.mirror_selection(self.view_mode.get());
+        match self.view_mode.get() {
+            ViewMode::Cards => {
+                if let Some(child) = self.flow.child_at_index(index) {
+                    child.grab_focus();
+                }
+            }
+            ViewMode::List => {
+                if let Some(row) = self.list.row_at_index(index) {
+                    row.grab_focus();
+                }
+            }
         }
     }
 
     /// Selects a template and scrolls to it, clearing a search or filter that hides it.
-    fn reveal(&self, path: &Path) {
+    fn reveal(self: &Rc<Self>, path: &Path) {
         if !self.shown.borrow().iter().any(|shown| shown == path) {
             self.search.set_text("");
             self.size_filter.set_selected(0);
@@ -761,6 +1217,185 @@ mod tests {
             assert!(manager.window.activate_action(name, None).is_ok(), "{name}");
         }
         assert!(manager.window.activate_action("card.missing", None).is_err());
+    }
+
+    /// Opening the window selects nothing: a card is selected by clicking it.
+    #[gtk::test]
+    fn opening_the_window_selects_no_template() {
+        let manager = manager_with(two());
+        manager.window.present();
+        for _ in 0..20 {
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(manager.selected_path(), None);
+        manager.window.close();
+    }
+
+    /// A manager showing these templates.
+    fn manager_with(entries: Vec<TemplateEntry>) -> Rc<TemplatesWindow> {
+        let manager = TemplatesWindow::build(None);
+        *manager.entries.borrow_mut() = entries;
+        manager.rebuild_cards();
+        manager
+    }
+
+    fn two() -> Vec<TemplateEntry> {
+        vec![entry("Alpha", "First", None, (612.0, 792.0), 1), entry("Beta", "Second", None, (595.0, 842.0), 2)]
+    }
+
+    fn buttons_of(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            found.push(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            buttons_of(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    /// The labels of a menu's items, one list for each section.
+    fn menu_labels(model: &gio::MenuModel) -> Vec<(Option<String>, Vec<String>)> {
+        (0..model.n_items())
+            .filter_map(|index| {
+                let section = model.item_link(index, "section")?;
+                let title = model.item_attribute_value(index, "label", None).and_then(|value| value.str().map(str::to_string));
+                let items = (0..section.n_items())
+                    .filter_map(|item| {
+                        section.item_attribute_value(item, "label", None).and_then(|value| value.str().map(str::to_string))
+                    })
+                    .collect();
+                Some((title, items))
+            })
+            .collect()
+    }
+
+    /// The header bar has the search button and the menu, with the view, the sort, New Template and
+    /// the templates folder.
+    #[gtk::test]
+    fn the_header_has_a_search_button_and_a_menu_of_view_sort_new_and_folder() {
+        let manager = manager_with(two());
+        assert!(!manager.search_bar.is_search_mode());
+        manager.search_button.set_active(true);
+        assert!(manager.search_bar.is_search_mode(), "the button opens the search");
+        manager.search_button.set_active(false);
+
+        let model = manager.menu_button.menu_model().expect("a menu");
+        assert_eq!(
+            menu_labels(&model),
+            vec![
+                (Some("View".to_string()), vec!["Cards".to_string(), "List".to_string()]),
+                (Some("Sort".to_string()), vec!["Name".to_string(), "Last Updated".to_string()]),
+                (None, vec!["New Template".to_string(), "Show Template Folder".to_string()]),
+            ]
+        );
+        // The Edit and Delete buttons are not in the header any more.
+        assert!(manager.edit_button.parent().is_none() && manager.delete_button.parent().is_none());
+    }
+
+    /// Closing the search clears what it was filtering, so nothing stays hidden unseen.
+    #[gtk::test]
+    fn closing_the_search_clears_the_filter() {
+        let manager = manager_with(two());
+        manager.search_button.set_active(true);
+        manager.search.set_text("alp");
+        manager.rebuild_cards(); // The search entry sends its change after a short pause.
+        assert_eq!(manager.shown.borrow().len(), 1);
+        manager.search_button.set_active(false);
+        assert_eq!(manager.search.text().as_str(), "");
+        assert_eq!(manager.shown.borrow().len(), 2);
+    }
+
+    #[gtk::test]
+    fn the_view_menu_switches_between_cards_and_a_list() {
+        let manager = manager_with(two());
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("cards"));
+        manager.window.activate_action("manager.view", Some(&"list".to_variant())).expect("the action");
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("list"));
+        manager.window.activate_action("manager.view", Some(&"cards".to_variant())).expect("the action");
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("cards"));
+    }
+
+    #[gtk::test]
+    fn the_sort_menu_orders_by_name_or_by_last_updated() {
+        let manager = manager_with(two());
+        let names = |manager: &TemplatesWindow| {
+            manager.shown.borrow().iter().map(|path| path.file_stem().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&manager), ["Alpha", "Beta"]);
+        manager.window.activate_action("manager.sort", Some(&"updated".to_variant())).expect("the action");
+        assert_eq!(names(&manager), ["Beta", "Alpha"]);
+        manager.window.activate_action("manager.sort", Some(&"name".to_variant())).expect("the action");
+        assert_eq!(names(&manager), ["Alpha", "Beta"]);
+    }
+
+    /// With nothing matching the search, a large icon and a message fill the area.
+    #[gtk::test]
+    fn a_search_with_no_results_shows_an_icon_and_a_message() {
+        let manager = manager_with(two());
+        manager.search.set_text("zzz");
+        manager.rebuild_cards(); // The search entry sends its change after a short pause.
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("empty"));
+        assert_eq!(manager.empty.title().as_str(), "No templates match");
+        assert_eq!(manager.empty.icon_name().as_deref(), Some("edit-find-symbolic"));
+        manager.search.set_text("");
+        manager.rebuild_cards();
+        assert_eq!(manager.stack.visible_child_name().as_deref(), Some("cards"));
+
+        let none = manager_with(Vec::new());
+        assert_eq!(none.stack.visible_child_name().as_deref(), Some("empty"));
+        assert_eq!(none.empty.title().as_str(), "No templates yet");
+    }
+
+    /// Each row has the name, description, paper size and date, and icon buttons for edit, clone and
+    /// delete.
+    #[gtk::test]
+    fn the_list_has_a_row_for_each_template_with_icon_buttons() {
+        let manager = manager_with(two());
+        let mut rows = 0;
+        while let Some(row) = manager.list.row_at_index(rows) {
+            let mut buttons = Vec::new();
+            buttons_of(row.upcast_ref(), &mut buttons);
+            assert_eq!(buttons.len(), 3, "edit, clone and delete");
+            assert!(buttons.iter().all(|button| button.label().is_none() && button.icon_name().is_some()), "icons only");
+            assert!(buttons[2].has_css_class("error"), "delete is in the danger colour");
+            rows += 1;
+        }
+        assert_eq!(rows, 2);
+    }
+
+    /// A card ends with Edit and Clone, with their names, and a Delete icon in the danger style,
+    /// all at the right; they show on the selected card.
+    #[gtk::test]
+    fn a_card_ends_with_edit_clone_and_a_danger_delete_button() {
+        let manager = manager_with(two());
+        let card = manager.flow.child_at_index(0).and_then(|child| child.child()).expect("a card");
+        let actions = card.last_child().expect("the buttons");
+        assert!(actions.has_css_class("template-card-actions"));
+        assert_eq!(actions.halign(), gtk::Align::End, "the buttons are at the right");
+        let mut buttons = Vec::new();
+        buttons_of(&actions, &mut buttons);
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons[0].label().as_deref(), Some("Edit"));
+        assert_eq!(buttons[1].label().as_deref(), Some("Clone"));
+        assert!(buttons[2].label().is_none() && buttons[2].icon_name().is_some());
+        assert!(buttons[2].has_css_class("destructive-action"));
+    }
+
+    /// Selecting in one view selects the same template in the other.
+    #[gtk::test]
+    fn the_selection_is_the_same_in_the_cards_and_the_list() {
+        let manager = manager_with(two());
+        manager.flow.select_child(&manager.flow.child_at_index(1).expect("a card"));
+        assert_eq!(manager.list.selected_row().map(|row| row.index()), Some(1));
+        manager.list.select_row(manager.list.row_at_index(0).as_ref());
+        assert_eq!(manager.flow.selected_children().first().map(|child| child.index()), Some(0));
+        assert!(manager
+            .flow
+            .child_at_index(0)
+            .and_then(|child| child.child())
+            .is_some_and(|card| card.has_css_class(SELECTED_CARD_CLASS)));
     }
 
     fn entry(title: &str, description: &str, author: Option<&str>, size: (f64, f64), updated_ms: u64) -> TemplateEntry {
