@@ -295,6 +295,13 @@ pub(crate) fn list_templates(dir: &Path) -> Vec<TemplateEntry> {
     templates
 }
 
+/// Whether saving a template under `title` would replace another template of `dir`. The template
+/// at `own_path` (the one being saved) does not count: it may keep its own title.
+pub(crate) fn title_in_use(dir: &Path, title: &str, own_path: Option<&Path>) -> bool {
+    let target = resolve_target(dir, title);
+    target.overwrites() && own_path != Some(target.path.as_path())
+}
+
 /// The title of a copy of a template titled `title`, which is not the title of any of `taken`:
 /// the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
 /// original's title, so copies do not pile up suffixes. The result fits the longest title.
@@ -369,6 +376,20 @@ mod tests {
             attachments: Default::default(),
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn a_title_is_in_use_by_another_template_but_not_by_the_one_being_saved() {
+        let dir = temp_dir("in-use");
+        let invoice = write_template(&dir, &template("Invoice", 10, 20)).expect("written");
+        write_template(&dir, &template("Statement", 10, 20)).expect("written");
+        assert!(title_in_use(&dir, "Statement", Some(&invoice)), "another template has it");
+        assert!(title_in_use(&dir, "  statement ", Some(&invoice)), "whatever its case and spacing");
+        assert!(!title_in_use(&dir, "Invoice", Some(&invoice)), "its own title is free to it");
+        assert!(!title_in_use(&dir, "INVOICE", Some(&invoice)), "in any case");
+        assert!(!title_in_use(&dir, "Receipt", Some(&invoice)));
+        assert!(title_in_use(&dir, "Invoice", None), "a new template cannot take it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

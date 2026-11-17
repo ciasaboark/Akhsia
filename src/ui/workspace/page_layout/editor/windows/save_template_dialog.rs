@@ -234,6 +234,7 @@ impl Form {
 pub(crate) fn show_save_as_template_dialog(
     parent: Option<&gtk::Window>,
     page_set: PageSetSummary,
+    initial_description: &str,
     on_saved: impl Fn(PathBuf, bool) + 'static,
 ) {
     let source = SourcePageSet {
@@ -311,6 +312,8 @@ pub(crate) fn show_save_as_template_dialog(
             count.set_text(&format!("{}/{MAX_DESCRIPTION_CHARS}", buffer.char_count()));
         });
     }
+
+    description.set_text(initial_description);
 
     let default_author = crate::app_settings::PreferenceStore::open_or_default()
         .settings()

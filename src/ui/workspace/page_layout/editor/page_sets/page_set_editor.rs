@@ -307,6 +307,7 @@ pub(crate) fn save_page_set_as_template(anchor: &impl IsA<gtk::Widget>, page_set
     crate::ui::workspace::page_layout::editor::windows::save_template_dialog::show_save_as_template_dialog(
         parent.as_ref(),
         page_set,
+        "",
         move |path, reveal| {
             if reveal {
                 crate::ui::templates_window::open(reveal_parent.as_ref(), Some(&path));
