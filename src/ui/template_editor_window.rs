@@ -504,7 +504,7 @@ impl TemplateEditor {
 
     // --- Saving ---
 
-    /// Saves the template. A template that was never saved asks for its title first.
+    /// Saves the template under its name. A new template is written to its file the first time.
     fn save(self: &Rc<Self>) {
         self.save_then(Rc::new(|| {}));
     }
@@ -512,10 +512,6 @@ impl TemplateEditor {
     /// Saves the template, then runs `done`. Nothing runs when the save fails or is cancelled.
     fn save_then(self: &Rc<Self>, done: Rc<dyn Fn()>) {
         if self.page_set.borrow().is_none() {
-            return;
-        }
-        if self.path.borrow().is_none() {
-            self.save_as_then(done);
             return;
         }
         match templates_dir().and_then(|dir| self.write(&dir)) {
@@ -541,6 +537,12 @@ impl TemplateEditor {
 
     /// Builds the template from the page set as it is now and writes it over its file in `dir`.
     fn write(&self, dir: &Path) -> Result<PathBuf, String> {
+        self.write_to(dir, true)
+    }
+
+    /// Writes the template into `dir`. With `replace_previous` the file it was saved as before is
+    /// removed when the name has changed, so a rename leaves no copy behind; a Save As keeps it.
+    fn write_to(&self, dir: &Path, replace_previous: bool) -> Result<PathBuf, String> {
         self.sync_page_layout();
         let page_set = self.page_set.borrow().clone().ok_or_else(|| String::from("There is nothing to save."))?;
         let details = self.details.borrow().clone();
@@ -569,51 +571,134 @@ impl TemplateEditor {
         let written = write_template(dir, &file)?;
         // A template that was given a new name is a new file; the one it was is removed, so the
         // rename does not leave a copy behind.
-        let previous = self.path.borrow().clone();
+        let previous = self.path.borrow().clone().filter(|_| replace_previous);
         if let Some(previous) = previous.filter(|previous| *previous != written) {
             let _ = std::fs::remove_file(previous);
         }
         Ok(written)
     }
 
-    /// Opens Save As, which asks for the title and the rest of what the template says about itself.
+    /// Opens Save As, which asks for a name for a copy of the template.
     fn save_as(self: &Rc<Self>) {
         self.save_as_then(Rc::new(|| {}));
     }
 
+    /// Asks for a name, saves the template as a new one under it, then runs `done`. From then on
+    /// the window edits the copy, and Save writes to it; the template it was is left as it was.
     fn save_as_then(self: &Rc<Self>, done: Rc<dyn Fn()>) {
-        self.sync_page_layout();
-        let Some(mut page_set) = self.page_set.borrow().clone() else { return };
-        let title = self.details.borrow().title.clone();
-        if !title.is_empty() {
-            page_set.name = title;
-        } else {
-            page_set.name = clean_title(&page_set.name);
+        if self.page_set.borrow().is_none() {
+            return;
         }
-        let weak = Rc::downgrade(self);
-        let window = self.window.clone();
-        crate::ui::workspace::page_layout::editor::windows::save_template_dialog::show_save_as_template_dialog(
-            Some(&self.window),
-            page_set,
-            &self.details.borrow().description,
-            move |path, reveal| {
+        let name_row = adw::EntryRow::builder().title("Name").build();
+        name_row.set_text(&self.details.borrow().title);
+        let group = adw::PreferencesGroup::new();
+        group.add(&name_row);
+        let problem = gtk::Label::new(None);
+        problem.add_css_class("error");
+        problem.add_css_class("caption");
+        problem.set_xalign(0.0);
+        problem.set_wrap(true);
+        problem.set_visible(false);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        content.set_margin_top(12);
+        content.set_margin_bottom(16);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+        content.append(&group);
+        content.append(&problem);
+
+        let window = gtk::Window::new();
+        window.set_title(Some("Save As"));
+        window.set_modal(true);
+        window.set_transient_for(Some(&self.window));
+        window.set_default_size(440, -1);
+        window.set_child(Some(&content));
+        let header = gtk::HeaderBar::new();
+        crate::ui::dialog_header::add_cancel_closing(&header, &window);
+        let save = gtk::Button::with_label("Save");
+        save.add_css_class("suggested-action");
+        header.pack_end(&save);
+        window.set_titlebar(Some(&header));
+        install_escape_closes(&window);
+
+        let refresh = {
+            let weak = Rc::downgrade(self);
+            let (name_row, problem, save) = (name_row.clone(), problem.clone(), save.clone());
+            move || {
                 let Some(editor) = weak.upgrade() else { return };
-                // What the template says about itself is as the dialog wrote it.
-                if let Ok(file) = read_template(&path) {
-                    *editor.details.borrow_mut() = Details {
-                        title: file.template.title.clone(),
-                        description: file.template.description.clone(),
-                        author: file.template.author.clone(),
-                        created_ms: file.template.created_ms,
-                    };
+                match editor.check_title(name_row.text().as_str()) {
+                    Ok(_) => {
+                        name_row.remove_css_class("error");
+                        problem.set_visible(false);
+                        save.set_sensitive(true);
+                    }
+                    Err(message) => {
+                        name_row.add_css_class("error");
+                        problem.set_text(&message);
+                        problem.set_visible(true);
+                        save.set_sensitive(false);
+                    }
                 }
-                editor.saved(path.clone());
-                if reveal {
-                    crate::ui::templates_window::open(Some(&window), Some(&path));
+            }
+        };
+        refresh();
+        name_row.connect_changed(move |_| refresh());
+        let weak = Rc::downgrade(self);
+        let closing = window.downgrade();
+        let accept = {
+            let name_row = name_row.clone();
+            move || {
+                let Some(editor) = weak.upgrade() else { return };
+                let result = templates_dir().and_then(|dir| editor.save_copy_as(name_row.text().as_str(), &dir));
+                match result {
+                    Ok(_) => {
+                        if let Some(window) = closing.upgrade() {
+                            window.close();
+                        }
+                        done();
+                    }
+                    Err(message) => show_message(Some(&editor.window), "The template could not be saved", &message),
                 }
-                done();
-            },
-        );
+            }
+        };
+        let accept = Rc::new(accept);
+        {
+            let accept = accept.clone();
+            save.connect_clicked(move |_| accept());
+        }
+        {
+            let save_button = save.clone();
+            name_row.connect_apply(move |_| {
+                if save_button.is_sensitive() {
+                    accept();
+                }
+            });
+        }
+        window.present();
+    }
+
+    /// Saves the template as a new one called `raw_title` in `dir`, and makes that the template
+    /// this window edits. The one it was saved as before is not touched. When it cannot be saved,
+    /// nothing changes.
+    fn save_copy_as(self: &Rc<Self>, raw_title: &str, dir: &Path) -> Result<PathBuf, String> {
+        let title = self.check_title(raw_title)?;
+        let before = self.details.borrow().clone();
+        {
+            let mut details = self.details.borrow_mut();
+            details.title = title;
+            // The copy is a template made now.
+            details.created_ms = 0;
+        }
+        match self.write_to(dir, false) {
+            Ok(path) => {
+                self.saved(path.clone());
+                Ok(path)
+            }
+            Err(message) => {
+                *self.details.borrow_mut() = before;
+                Err(message)
+            }
+        }
     }
 
     /// Records that the template is saved at `path`.
@@ -1489,6 +1574,51 @@ mod tests {
         assert_eq!(button.halign(), gtk::Align::End);
         assert!(button.hexpands(), "it takes the space to the right, so it sits at the end");
         assert!(editor.window.titlebar().is_some_and(|bar| find_by_name::<gtk::MenuButton>(&bar, &|_| true).is_none()), "no menu in the header");
+    }
+
+    /// A new template is saved to its own file under the name it has, with no questions.
+    #[gtk::test]
+    fn a_new_template_is_saved_under_its_name() {
+        let dir = temp_dir("first-save");
+        let editor = TemplateEditor::build(None);
+        editor.start_editing(page_set_from_choice(&new_choice("Blank")));
+        assert!(editor.is_dirty());
+        let written = editor.write(&dir).expect("saved");
+        editor.saved(written.clone());
+        assert_eq!(read_template(&written).expect("read").template.title, "Untitled Template");
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.path.borrow().as_deref(), Some(written.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save As makes a copy under the new name and carries on with the copy; the original stays.
+    #[gtk::test]
+    fn save_as_saves_a_copy_and_carries_on_with_it() {
+        let dir = temp_dir("save-as");
+        let file = template_file("Invoice");
+        let original = write_template(&dir, &file).expect("written");
+        let editor = TemplateEditor::build(None);
+        editor.load(original.clone(), &file);
+
+        assert!(editor.save_copy_as("  ", &dir).is_err(), "a name is needed");
+        assert_eq!(editor.path.borrow().as_deref(), Some(original.as_path()), "a refusal changes nothing");
+
+        let copy = editor.save_copy_as("Invoice 2", &dir).expect("saved");
+        assert_ne!(copy, original);
+        assert!(original.exists(), "the original is left alone");
+        assert_eq!(read_template(&original).expect("read").template.title, "Invoice");
+        assert_eq!(read_template(&copy).expect("read").template.title, "Invoice 2");
+        assert_eq!(editor.path.borrow().as_deref(), Some(copy.as_path()), "the window has the copy now");
+        assert_eq!(editor.title_label.text().as_str(), "Invoice 2");
+        assert!(!editor.is_dirty());
+
+        // Saving again goes to the copy.
+        editor.set_properties("Invoice 2", "Changed", "").expect("allowed");
+        let again = editor.write(&dir).expect("saved");
+        assert_eq!(again, copy);
+        assert_eq!(read_template(&original).expect("read").template.description, file.template.description);
+        assert_eq!(std::fs::read_dir(&dir).expect("folder").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The check for a page: a width or height of nothing, or margins that fill the page, are refused.

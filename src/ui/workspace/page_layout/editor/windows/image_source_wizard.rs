@@ -39,6 +39,89 @@ pub(crate) fn prompt_image_source_choice_dialog(
     current_source: ImageSourceV1,
     apply_selection: Rc<dyn Fn(ImageSourceV1, String)>,
 ) {
+    prompt_image_source_choice_dialog_at(
+        transient_parent,
+        selected_path,
+        bytes,
+        original_filename,
+        mime_type,
+        source_hash,
+        attachments,
+        report_file_path,
+        current_source,
+        apply_selection,
+        false,
+    );
+}
+
+/// Like [`prompt_image_source_choice_dialog`], with the wizard already on the step that sets up
+/// embedding the image, for a user who has just chosen to embed it.
+pub(crate) fn prompt_embed_image_dialog(
+    transient_parent: Option<gtk::Window>,
+    selected_path: PathBuf,
+    bytes: Vec<u8>,
+    original_filename: Option<String>,
+    mime_type: String,
+    source_hash: String,
+    attachments: Rc<RefCell<ReportAttachmentsV1>>,
+    apply_selection: Rc<dyn Fn(ImageSourceV1, String)>,
+) {
+    prompt_image_source_choice_dialog_at(
+        transient_parent,
+        selected_path,
+        bytes,
+        original_filename,
+        mime_type,
+        source_hash,
+        attachments,
+        None,
+        ImageSourceV1::Embedded { attachment_hash: String::new() },
+        apply_selection,
+        true,
+    );
+}
+
+/// Tells the user, once they have linked an image in a template, that the people the template is
+/// shared with may not have the file where it is. `on_keep` keeps the path, `on_embed` goes on to
+/// embedding the image. Closing the dialog keeps the path, which is what was chosen.
+pub(crate) fn warn_about_linked_image(
+    parent: Option<&gtk::Window>,
+    on_keep: impl Fn() + 'static,
+    on_embed: impl Fn() + 'static,
+) {
+    use adw::prelude::*;
+    let dialog = adw::AlertDialog::new(
+        Some("Warning"),
+        Some(
+            "If this template will be used by other users, consider embedding the image in the \
+             template. A link to a path only works where the file is at that path.",
+        ),
+    );
+    dialog.add_response("keep", "Keep Absolute Path");
+    dialog.add_response("embed", "Embed Image");
+    dialog.set_response_appearance("embed", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("embed"));
+    dialog.set_close_response("keep");
+    dialog.connect_response(None, move |_, response| match response {
+        "embed" => on_embed(),
+        _ => on_keep(),
+    });
+    dialog.present(parent);
+}
+
+fn prompt_image_source_choice_dialog_at(
+    transient_parent: Option<gtk::Window>,
+    selected_path: PathBuf,
+    bytes: Vec<u8>,
+    original_filename: Option<String>,
+    mime_type: String,
+    source_hash: String,
+    attachments: Rc<RefCell<ReportAttachmentsV1>>,
+    report_file_path: Option<PathBuf>,
+    current_source: ImageSourceV1,
+    apply_selection: Rc<dyn Fn(ImageSourceV1, String)>,
+    start_on_embed: bool,
+) {
     install_image_source_wizard_css();
 
     let application = relm4::main_application();
@@ -240,7 +323,7 @@ pub(crate) fn prompt_image_source_choice_dialog(
     );
     stack.add_named(&source_page, Some("source"));
     stack.add_named(&resize_page, Some("resize"));
-    stack.set_visible_child_name("source");
+    stack.set_visible_child_name(if start_on_embed { "resize" } else { "source" });
 
     // The buttons are in the header: `[Cancel] Image Source [Next]` on the first step, and
     // `[Cancel] [Back] Image Source [Add Image]` on the second. Each step's buttons show with it.
