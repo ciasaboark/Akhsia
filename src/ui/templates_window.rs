@@ -15,7 +15,7 @@ use std::time::Duration;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 
 use crate::template_storage::{
-    TemplateEntry, TemplateSummary, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
+    TemplateEntry, TemplateSummary, clone_template, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
 };
 use crate::ui::confirmation_dialog::{build_delete_dialog};
 use adw::prelude::*;
@@ -452,6 +452,53 @@ impl TemplatesWindow {
             });
             self.window.add_controller(keys);
         }
+        // Right-clicking a card selects it and offers what can be done with it.
+        {
+            let group = gio::SimpleActionGroup::new();
+            let add = |name: &str, run: fn(&Rc<TemplatesWindow>)| {
+                let action = gio::SimpleAction::new(name, None);
+                let weak = Rc::downgrade(self);
+                action.connect_activate(move |_, _| {
+                    if let Some(manager) = weak.upgrade() {
+                        run(&manager);
+                    }
+                });
+                group.add_action(&action);
+            };
+            add("edit", |manager| manager.edit_selected());
+            add("clone", |manager| manager.clone_selected());
+            add("delete", |manager| manager.confirm_delete());
+            self.flow.insert_action_group("card", Some(&group));
+            let menu = gio::Menu::new();
+            menu.append(Some("Edit"), Some("card.edit"));
+            menu.append(Some("Clone"), Some("card.clone"));
+            menu.append(Some("Delete"), Some("card.delete"));
+            // The menu is attached to the window and goes when it is closed. It must not be a child
+            // of the grid or of a card: choosing Clone or Delete rebuilds the cards while the menu
+            // is still closing.
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            {
+                let weak = Rc::downgrade(self);
+                click.connect_pressed(move |_, _, x, y| {
+                    let Some(manager) = weak.upgrade() else { return };
+                    let Some(child) = manager.flow.child_at_pos(x as i32, y as i32) else { return };
+                    manager.flow.select_child(&child);
+                    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+                    popover.set_parent(&manager.window);
+                    popover.set_has_arrow(false);
+                    popover.set_halign(gtk::Align::Start);
+                    let (local_x, local_y) = manager.flow.translate_coordinates(&manager.window, x, y).unwrap_or((x, y));
+                    popover.set_pointing_to(Some(&gdk::Rectangle::new(local_x as i32, local_y as i32, 1, 1)));
+                    popover.connect_closed(|popover| {
+                        let popover = popover.clone();
+                        glib::idle_add_local_once(move || popover.unparent());
+                    });
+                    popover.popup();
+                });
+            }
+            self.flow.add_controller(click);
+        }
         // Closing the window lets the next open build a fresh one.
         self.window.connect_close_request(|_| {
             WINDOW.with(|slot| slot.borrow_mut().take());
@@ -485,6 +532,25 @@ impl TemplatesWindow {
             });
         }
         *self.monitor.borrow_mut() = monitor;
+    }
+
+    /// Makes a copy of the selected template, titled with " (Copy <n>)", and selects it.
+    fn clone_selected(self: &Rc<Self>) {
+        let Some(path) = self.selected_path() else { return };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        match clone_template(&self.folder, &path, now_ms) {
+            Ok(copy) => {
+                self.reload();
+                self.reveal(&copy);
+            }
+            Err(message) => crate::ui::template_editor_window::show_message(
+                Some(&self.window),
+                "The template could not be cloned",
+                &message,
+            ),
+        }
     }
 
     /// Opens the selected template in an editor window.
@@ -629,6 +695,18 @@ mod tests {
         let manager = TemplatesWindow::build(None);
         assert!(!manager.flow.activates_on_single_click());
         assert_eq!(manager.flow.selection_mode(), gtk::SelectionMode::Single);
+    }
+
+    /// A card has a menu with Edit, Clone and Delete.
+    #[gtk::test]
+    fn a_card_has_a_menu_to_edit_clone_and_delete_it() {
+        let manager = TemplatesWindow::build(None);
+        // Nothing is selected, so each action finds no template and does nothing; an action that
+        // does not exist would be an error.
+        for name in ["card.edit", "card.clone", "card.delete"] {
+            assert!(manager.flow.activate_action(name, None).is_ok(), "{name}");
+        }
+        assert!(manager.flow.activate_action("card.missing", None).is_err());
     }
 
     fn entry(title: &str, description: &str, author: Option<&str>, size: (f64, f64), updated_ms: u64) -> TemplateEntry {

@@ -295,6 +295,45 @@ pub(crate) fn list_templates(dir: &Path) -> Vec<TemplateEntry> {
     templates
 }
 
+/// The title of a copy of a template titled `title`, which is not the title of any of `taken`:
+/// the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
+/// original's title, so copies do not pile up suffixes. The result fits the longest title.
+pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
+    use crate::state::template::MAX_TITLE_CHARS;
+    let title = title.trim();
+    // "X (Copy 3)" is a copy of "X".
+    let base = title
+        .strip_suffix(')')
+        .and_then(|without| without.rsplit_once(" (Copy "))
+        .filter(|(_, number)| !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit()))
+        .map_or(title, |(base, _)| base);
+    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
+    (1..)
+        .map(|number| {
+            let suffix = format!(" (Copy {number})");
+            let room = MAX_TITLE_CHARS.saturating_sub(suffix.chars().count());
+            let shortened: String = base.chars().take(room).collect();
+            format!("{}{suffix}", shortened.trim_end())
+        })
+        .find(|candidate| !taken.contains(&normalise_title(candidate)))
+        .expect("an unused number exists")
+}
+
+/// Copies the template at `path` into `dir` under a new title (see [`copy_title`]), as a template
+/// made now. The original is left as it is. Returns where the copy was written.
+pub(crate) fn clone_template(dir: &Path, path: &Path, now_ms: u64) -> Result<PathBuf, String> {
+    let mut file = read_template(path)?;
+    let taken: Vec<String> = list_templates(dir)
+        .into_iter()
+        .filter_map(|entry| entry.summary.ok())
+        .map(|summary| summary.title)
+        .collect();
+    file.template.title = copy_title(&file.template.title, &taken);
+    file.template.created_ms = now_ms;
+    file.template.updated_ms = now_ms;
+    write_template(dir, &file)
+}
+
 /// Deletes a template file.
 pub(crate) fn delete_template(path: &Path) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|error| format!("{} could not be deleted: {error}", path.display()))
@@ -330,6 +369,45 @@ mod tests {
             attachments: Default::default(),
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn a_copy_is_titled_with_the_lowest_free_copy_number() {
+        assert_eq!(copy_title("Invoice", &[]), "Invoice (Copy 1)");
+        let taken = vec![String::from("Invoice"), String::from("INVOICE (copy 1)"), String::from("Invoice (Copy 3)")];
+        assert_eq!(copy_title("Invoice", &taken), "Invoice (Copy 2)");
+        // A copy of a copy is a copy of the original.
+        assert_eq!(copy_title("Invoice (Copy 1)", &taken), "Invoice (Copy 2)");
+        // Other brackets are part of the title.
+        assert_eq!(copy_title("Invoice (draft)", &[]), "Invoice (draft) (Copy 1)");
+    }
+
+    #[test]
+    fn a_copy_of_a_long_title_still_fits() {
+        let long = "x".repeat(crate::state::template::MAX_TITLE_CHARS);
+        let copy = copy_title(&long, &[]);
+        assert_eq!(copy.chars().count(), crate::state::template::MAX_TITLE_CHARS);
+        assert!(copy.ends_with(" (Copy 1)"));
+    }
+
+    #[test]
+    fn cloning_writes_a_new_template_and_leaves_the_original_alone() {
+        let dir = temp_dir("clone");
+        let original = write_template(&dir, &template("Invoice", 10, 20)).expect("written");
+        let first = clone_template(&dir, &original, 5_000).expect("cloned");
+        let second = clone_template(&dir, &original, 6_000).expect("cloned again");
+        let third = clone_template(&dir, &first, 7_000).expect("a copy of a copy");
+
+        assert_eq!(read_template(&first).expect("read").template.title, "Invoice (Copy 1)");
+        assert_eq!(read_template(&second).expect("read").template.title, "Invoice (Copy 2)");
+        assert_eq!(read_template(&third).expect("read").template.title, "Invoice (Copy 3)");
+        let copy = read_template(&first).expect("read").template;
+        assert_eq!((copy.created_ms, copy.updated_ms), (5_000, 5_000), "a copy is made now");
+        assert_eq!(copy.description, "A description");
+        let untouched = read_template(&original).expect("read").template;
+        assert_eq!((untouched.title.as_str(), untouched.created_ms, untouched.updated_ms), ("Invoice", 10, 20));
+        assert_eq!(list_templates(&dir).len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

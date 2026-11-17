@@ -732,7 +732,7 @@ fn clear_box(container: &gtk::Box) {
 }
 
 /// Tells the user something went wrong, with the reason.
-fn show_message(parent: Option<&gtk::Window>, heading: &str, detail: &str) {
+pub(crate) fn show_message(parent: Option<&gtk::Window>, heading: &str, detail: &str) {
     let dialog = adw::AlertDialog::new(Some(heading), Some(detail));
     dialog.add_response("ok", "OK");
     dialog.set_default_response(Some("ok"));
