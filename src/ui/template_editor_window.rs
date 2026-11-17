@@ -40,8 +40,40 @@ use crate::ui::workspace::page_layout::renderer::page_set_intro::{self, NewPageS
 use crate::ui::workspace::page_layout::template_preview::{SAMPLE_REPORT_TITLE, make_thumbnail};
 
 thread_local! {
+    /// Whether the stylesheet of the Save button pair has been added.
+    static STYLE_INSTALLED: Cell<bool> = const { Cell::new(false) };
     /// The open template editor windows. A window removes itself when it is destroyed.
     static OPEN_WINDOWS: RefCell<Vec<Rc<TemplateEditor>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Joins Save and its arrow into one button: the corners where they meet are square and there is no
+/// gap between them. (The theme's own "linked" style does not join a button to a menu button.)
+fn install_style() {
+    if STYLE_INSTALLED.with(Cell::get) {
+        return;
+    }
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(
+        "
+        button.save-main {
+            border-top-right-radius: 0;
+            border-bottom-right-radius: 0;
+            margin-right: 0;
+        }
+        menubutton.save-arrow {
+            margin-left: 0;
+        }
+        menubutton.save-arrow > button {
+            border-top-left-radius: 0;
+            border-bottom-left-radius: 0;
+            margin-left: 0;
+            box-shadow: inset 1px 0 alpha(white, 0.35);
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    STYLE_INSTALLED.with(|installed| installed.set(true));
 }
 
 /// What a template editor window starts with.
@@ -115,6 +147,7 @@ struct TemplateEditor {
 
 impl TemplateEditor {
     fn build(parent: Option<&gtk::Window>) -> Rc<Self> {
+        install_style();
         let window = gtk::Window::new();
         window.set_default_size(1280, 860);
         // Not transient: like the template manager, it is meant to be moved around freely.
@@ -130,6 +163,7 @@ impl TemplateEditor {
         save_button.set_action_name(Some("win.save"));
         save_button.set_tooltip_text(Some("Save the template (Ctrl+S)"));
         save_button.add_css_class("suggested-action");
+        save_button.add_css_class("save-main");
         let save_menu = gio::Menu::new();
         save_menu.append(Some("Save As\u{2026}"), Some("win.save-as"));
         let save_arrow = gtk::MenuButton::new();
@@ -137,8 +171,8 @@ impl TemplateEditor {
         save_arrow.set_menu_model(Some(&save_menu));
         save_arrow.set_tooltip_text(Some("More ways to save"));
         save_arrow.add_css_class("suggested-action");
+        save_arrow.add_css_class("save-arrow");
         let save_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        save_group.add_css_class("linked");
         save_group.append(&save_button);
         save_group.append(&save_arrow);
         let undo_button = gtk::Button::from_icon_name("edit-undo-symbolic");
@@ -703,42 +737,65 @@ impl TemplateEditor {
             return;
         }
         let details = self.details.borrow().clone();
-        let group = adw::PreferencesGroup::builder().title("Template").build();
+        // A card with the name above the description, which takes the rest of the room. It is built
+        // by hand, because a preferences group does not stretch its rows.
         let name_row = adw::EntryRow::builder().title("Name").build();
         name_row.set_text(&details.title);
-        group.add(&name_row);
-        let (description_row, description) = description_row(&details.description);
-        group.add(&description_row);
+        let name_list = gtk::ListBox::new();
+        name_list.set_selection_mode(gtk::SelectionMode::None);
+        name_list.add_css_class("rich-list");
+        name_list.append(&name_row);
+        let (description_box, description) = description_row(&details.description);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        card.set_vexpand(true);
+        card.set_overflow(gtk::Overflow::Hidden);
+        card.append(&name_list);
+        card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        card.append(&description_box);
+        let title = gtk::Label::new(Some("Template Information"));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        // A name that cannot be used is marked as it is typed.
+        let problem = gtk::Label::new(None);
+        problem.add_css_class("error");
+        problem.add_css_class("caption");
+        problem.set_xalign(0.0);
+        problem.set_wrap(true);
+        problem.set_visible(false);
         {
             let weak = Rc::downgrade(self);
-            let group = group.clone();
+            let problem = problem.clone();
             name_row.connect_changed(move |row| {
                 let Some(editor) = weak.upgrade() else { return };
                 let dir = templates_dir().unwrap_or_default();
                 match editor.check_title(row.text().as_str(), &dir) {
                     Ok(_) => {
                         row.remove_css_class("error");
-                        group.set_description(None);
+                        problem.set_visible(false);
                     }
                     Err(message) => {
                         row.add_css_class("error");
-                        group.set_description(Some(&glib::markup_escape_text(&message)));
+                        problem.set_text(&message);
+                        problem.set_visible(true);
                     }
                 }
             });
         }
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.set_margin_top(12);
         content.set_margin_bottom(16);
         content.set_margin_start(12);
         content.set_margin_end(12);
-        content.append(&group);
+        content.append(&title);
+        content.append(&problem);
+        content.append(&card);
 
         let window = gtk::Window::new();
         window.set_title(Some("Template Details"));
         window.set_modal(true);
         window.set_transient_for(Some(&self.window));
-        window.set_default_size(420, -1);
+        window.set_default_size(460, 420);
         window.set_child(Some(&content));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -853,7 +910,7 @@ fn close_next(queue: Rc<RefCell<Vec<Rc<TemplateEditor>>>>, done: Rc<dyn Fn()>) {
 
 /// A row for the description: a title above a text field of several lines that takes at most
 /// `MAX_DESCRIPTION_CHARS` characters, typed or pasted, and a count of them.
-fn description_row(initial: &str) -> (adw::PreferencesRow, gtk::TextBuffer) {
+fn description_row(initial: &str) -> (gtk::Box, gtk::TextBuffer) {
     let buffer = gtk::TextBuffer::new(None);
     buffer.set_text(initial);
     let view = gtk::TextView::with_buffer(&buffer);
@@ -867,6 +924,8 @@ fn description_row(initial: &str) -> (adw::PreferencesRow, gtk::TextBuffer) {
     scroller.set_child(Some(&view));
     scroller.set_min_content_height(90);
     scroller.set_has_frame(true);
+    // The field takes all the room the window has to spare.
+    scroller.set_vexpand(true);
     let count = gtk::Label::new(Some(&format!("{}/{MAX_DESCRIPTION_CHARS}", buffer.char_count())));
     count.add_css_class("dim-label");
     count.add_css_class("caption");
@@ -898,6 +957,7 @@ fn description_row(initial: &str) -> (adw::PreferencesRow, gtk::TextBuffer) {
     title.add_css_class("dim-label");
     title.set_xalign(0.0);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    content.set_vexpand(true);
     content.set_margin_top(8);
     content.set_margin_bottom(8);
     content.set_margin_start(12);
@@ -905,10 +965,7 @@ fn description_row(initial: &str) -> (adw::PreferencesRow, gtk::TextBuffer) {
     content.append(&title);
     content.append(&scroller);
     content.append(&count);
-    let row = adw::PreferencesRow::new();
-    row.set_activatable(false);
-    row.set_child(Some(&content));
-    (row, buffer)
+    (content, buffer)
 }
 
 /// Builds the page set a new template starts with, from what the user chose.
@@ -1433,6 +1490,15 @@ mod tests {
         // Its own name, in another case, is allowed.
         assert!(editor.set_properties("INVOICE", "A", &dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The description field takes all the room the dialog has to spare.
+    #[gtk::test]
+    fn the_description_field_fills_the_room_there_is() {
+        let (row, _) = description_row("A description");
+        assert!(row.vexpands(), "the row stretches");
+        let scroller = find_by_name::<gtk::ScrolledWindow>(row.upcast_ref(), &|_| true).expect("the text field");
+        assert!(scroller.vexpands(), "and so does the field inside it");
     }
 
     /// The description takes at most the longest a description can be.
