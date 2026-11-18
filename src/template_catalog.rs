@@ -327,7 +327,7 @@ pub(crate) mod tests {
         let before = std::fs::read(&draft.path).unwrap();
 
         let mut renamed = catalog.open(&draft.id).unwrap().file;
-        renamed.template.title = String::from("  INVOICE ");
+        renamed.template.title = String::from("Invoice");
         assert_eq!(
             catalog.save(Some((&draft.id, 1)), &renamed, false),
             Err(TemplateSaveError::TitleTaken { holder: invoice.id.clone() })

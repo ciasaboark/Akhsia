@@ -1937,8 +1937,8 @@ mod tests {
         assert!(!editor.is_dirty());
 
         // Another template's name is allowed; saving it is what replaces that template.
-        assert!(editor.set_properties("statement", "A", "").is_ok(), "another template's name is allowed");
-        assert_eq!(editor.details.borrow().title, "statement");
+        assert!(editor.set_properties("Statement", "A", "").is_ok(), "another template's name is allowed");
+        assert_eq!(editor.details.borrow().title, "Statement");
         assert!(editor.conflict.get(), "the editor knows saving will replace the other template");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2038,12 +2038,16 @@ mod tests {
         assert_eq!(editor.save_button.label().as_deref(), Some("Save"));
         assert!(editor.save_button.has_css_class("suggested-action"));
 
-        editor.set_properties("  INVOICE ", "", "").expect("allowed");
+        // A name that differs in case is another name.
+        editor.set_properties("INVOICE", "", "").expect("allowed");
+        assert!(!editor.conflict.get(), "INVOICE is not Invoice");
+        editor.set_properties("Invoice", "", "").expect("allowed");
         assert!(editor.conflict.get());
         assert_eq!(editor.save_button.label().as_deref(), Some("Overwrite"));
         assert!(editor.save_button.has_css_class("destructive-action") && !editor.save_button.has_css_class("suggested-action"));
         assert!(editor.save_arrow.has_css_class("destructive-action"), "the arrow is tinted with it");
-        assert_eq!(editor.holder_title("invoice", Some(&id_of(&editor))).as_deref(), Some("Invoice"));
+        assert_eq!(editor.holder_title("Invoice", Some(&id_of(&editor))).as_deref(), Some("Invoice"));
+        assert_eq!(editor.holder_title("invoice", Some(&id_of(&editor))), None);
 
         // Choosing another name takes it back.
         editor.set_properties("Invoice 2", "", "").expect("allowed");

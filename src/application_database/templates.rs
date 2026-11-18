@@ -23,7 +23,7 @@ pub(crate) struct TemplateRecord {
     pub(crate) revision: i64,
     pub(crate) format_version: i64,
     pub(crate) title: String,
-    /// The title as it is compared: names that differ only in case, spacing or composition match.
+    /// The key the title is compared by: the BLAKE3 hash of its exact text.
     pub(crate) title_key: String,
     pub(crate) description: String,
     pub(crate) author: Option<String>,
@@ -81,12 +81,12 @@ pub(crate) struct TemplateSaved {
 const COLUMNS: &str = "id, revision, format_version, title, title_key, description, author, page_size, orientation, file_hash, thumbnail, created_at, updated_at, deleted_at";
 
 impl ApplicationDatabase {
-    /// The live templates, in the order the manager lists them.
+    /// The live templates, in the order the manager lists them: by title, without regard to case.
     pub(crate) async fn live_templates(&self) -> Result<Vec<TemplateRecord>, String> {
         self.connection
             .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
-                format!("SELECT {COLUMNS} FROM templates WHERE deleted_at IS NULL ORDER BY title_key, id"),
+                format!("SELECT {COLUMNS} FROM templates WHERE deleted_at IS NULL ORDER BY title COLLATE NOCASE, title, id"),
             ))
             .await
             .map_err(|error| error.to_string())?
@@ -111,7 +111,7 @@ impl ApplicationDatabase {
 
     /// The live template that has a title, other than `except`.
     pub(crate) async fn title_holder(&self, title: &str, except: Option<&str>) -> Result<Option<String>, String> {
-        let key = crate::template_storage::normalise_title(title);
+        let key = crate::template_storage::title_key(title);
         let row = self
             .connection
             .query_one_raw(Statement::from_sql_and_values(
@@ -138,7 +138,7 @@ impl ApplicationDatabase {
         overwrite: bool,
         now: i64,
     ) -> Result<TemplateSaved, TemplateSaveError> {
-        let key = crate::template_storage::normalise_title(&record.title);
+        let key = crate::template_storage::title_key(&record.title);
         let transaction = self.connection.begin().await?;
         let holder = transaction
             .query_one_raw(Statement::from_sql_and_values(
@@ -327,7 +327,7 @@ mod tests {
             let listed = database.live_templates().await.unwrap();
             assert_eq!(listed.iter().map(|template| template.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
             assert_eq!(listed[0].title, "invoice", "the title is kept as typed");
-            assert_eq!(listed[0].title_key, "invoice");
+            assert_eq!(listed[0].title_key, crate::template_storage::title_key("invoice"));
             assert_eq!((listed[0].created_at, listed[0].updated_at), (101, 101));
             assert_eq!(listed[0].thumbnail.as_deref(), Some(&[1u8, 2, 3][..]));
             assert_eq!(listed[0].orientation.as_deref(), Some("portrait"));
@@ -336,21 +336,28 @@ mod tests {
         });
     }
 
-    /// Names are compared without regard to case, spacing or composition, and only among live templates.
+    /// A name is its exact text, and belongs to one live template: names that differ in case or
+    /// spacing are different names.
     #[test]
     fn a_name_belongs_to_one_live_template() {
         run(async {
             let (database, directory) = open("names").await;
-            database.save_template(&record("a", "Invoice"), None, false, 1).await.unwrap();
-            let refused = database.save_template(&record("b", "  INVOICE "), None, false, 2).await;
+            database.save_template(&record("a", "Template 1"), None, false, 1).await.unwrap();
+            let refused = database.save_template(&record("b", "Template 1"), None, false, 2).await;
             assert_eq!(refused, Err(TemplateSaveError::TitleTaken { holder: "a".into() }));
             assert_eq!(database.live_templates().await.unwrap().len(), 1, "nothing was added");
-            assert_eq!(database.title_holder("invoice", None).await.unwrap().as_deref(), Some("a"));
-            assert_eq!(database.title_holder("invoice", Some("a")).await.unwrap(), None, "its own name is free to it");
+            for (id, other) in [("c", "template 1"), ("d", "TemPlate 1"), ("e", "TEMPLATE 1"), ("f", "Template  1"), ("g", "Template 1 ")] {
+                database.save_template(&record(id, other), None, false, 3).await.expect(other);
+            }
+            assert_eq!(database.live_templates().await.unwrap().len(), 6, "all of them are templates");
+            assert_eq!(database.title_holder("Template 1", None).await.unwrap().as_deref(), Some("a"));
+            assert_eq!(database.title_holder("template 1", None).await.unwrap().as_deref(), Some("c"));
+            assert_eq!(database.title_holder("Template 1", Some("a")).await.unwrap(), None, "its own name is free to it");
+            assert_eq!(database.title_holder("Template 9", None).await.unwrap(), None);
             // The database itself refuses a second live template, whatever the code before it did.
             let direct = database
                 .connection
-                .execute_unprepared("INSERT INTO templates(id,revision,format_version,title,title_key,page_size,file_hash,created_at,updated_at) VALUES ('c',1,1,'x','invoice','Letter','h',0,0)")
+                .execute_unprepared(&format!("INSERT INTO templates(id,revision,format_version,title,title_key,page_size,file_hash,created_at,updated_at) VALUES ('z',1,1,'x','{}','Letter','h',0,0)", crate::template_storage::title_key("Template 1")))
                 .await;
             assert!(direct.is_err(), "the unique index holds");
             database.close().await.unwrap();

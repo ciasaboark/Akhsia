@@ -8,8 +8,6 @@
 
 use std::path::{Path, PathBuf};
 
-use unicode_normalization::UnicodeNormalization;
-
 use crate::akh_wrapper::{AKH_FLAG_TEMPLATE, RecoveryConfigV1, read_unversioned_akh, write_v1_akh_with_flags};
 use crate::application_database::templates::TemplateRecord;
 use crate::state::PaperSizeV1;
@@ -30,11 +28,11 @@ pub(crate) fn templates_dir() -> Result<PathBuf, String> {
     crate::application_database::ApplicationDatabase::data_directory().map(|folder| folder.join("templates"))
 }
 
-/// A title as it is compared: Unicode-normalised (NFC), with runs of white space made into one
-/// space, trimmed and lower-cased. Two titles that differ only in these ways are the same title.
-pub(crate) fn normalise_title(title: &str) -> String {
-    let composed: String = title.nfc().collect();
-    composed.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+/// The key a title is compared by in the catalog: the BLAKE3 hash of its exact text. Titles are the
+/// same only when they are the same text, so "template 1", "Template 1" and "TemPlate 1" are
+/// three templates.
+pub(crate) fn title_key(title: &str) -> String {
+    blake3::hash(title.as_bytes()).to_hex().to_string()
 }
 
 /// The file of the template `id` in `dir`.
@@ -219,8 +217,8 @@ pub(crate) struct TemplateEntry {
     pub(crate) summary: Result<TemplateSummary, String>,
 }
 
-/// The title of a copy of a template titled `title`, which is not the title of any of `taken`:
-/// the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
+/// The title of a copy of a template titled `title`, which is not exactly the title of any of
+/// `taken`: the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
 /// original's title, so copies do not pile up suffixes. The result fits the longest title.
 pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
     use crate::state::template::MAX_TITLE_CHARS;
@@ -231,7 +229,6 @@ pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
         .and_then(|without| without.rsplit_once(" (Copy "))
         .filter(|(_, number)| !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit()))
         .map_or(title, |(base, _)| base);
-    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
     (1..)
         .map(|number| {
             let suffix = format!(" (Copy {number})");
@@ -239,7 +236,7 @@ pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
             let shortened: String = base.chars().take(room).collect();
             format!("{}{suffix}", shortened.trim_end())
         })
-        .find(|candidate| !taken.contains(&normalise_title(candidate)))
+        .find(|candidate| !taken.contains(candidate))
         .expect("an unused number exists")
 }
 
@@ -279,12 +276,11 @@ pub(crate) fn page_size_name(points: (f64, f64)) -> String {
 pub(crate) const UNTITLED_TITLE: &str = "Untitled Template";
 
 /// The title for a template that was just created: "Untitled Template", or with " (1)", " (2)" and
-/// so on, the lowest number that is not the title of any of `taken`.
+/// so on, the lowest number that is not exactly the title of any of `taken`.
 pub(crate) fn untitled_title(taken: &[String]) -> String {
-    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
     std::iter::once(UNTITLED_TITLE.to_owned())
         .chain((1..).map(|number| format!("{UNTITLED_TITLE} ({number})")))
-        .find(|candidate| !taken.contains(&normalise_title(candidate)))
+        .find(|candidate| !taken.contains(candidate))
         .expect("an unused number exists")
 }
 
@@ -325,15 +321,19 @@ pub(crate) mod tests {
         assert_eq!(untitled_title(&[]), "Untitled Template");
         let taken = vec!["Untitled Template".to_string(), "invoice".to_string()];
         assert_eq!(untitled_title(&taken), "Untitled Template (1)");
-        let taken = vec!["Untitled Template".to_string(), " untitled template (1) ".to_string(), "Untitled Template (3)".to_string()];
+        let taken = vec!["Untitled Template".to_string(), "Untitled Template (1)".to_string(), "Untitled Template (3)".to_string()];
         assert_eq!(untitled_title(&taken), "Untitled Template (2)");
+        // A name that differs in case is another name.
+        assert_eq!(untitled_title(&["untitled template".to_string()]), "Untitled Template");
     }
 
     #[test]
     fn a_copy_is_titled_with_the_lowest_free_copy_number() {
         assert_eq!(copy_title("Invoice", &[]), "Invoice (Copy 1)");
-        let taken = vec![String::from("Invoice"), String::from("INVOICE (copy 1)"), String::from("Invoice (Copy 3)")];
+        let taken = vec![String::from("Invoice"), String::from("Invoice (Copy 1)"), String::from("Invoice (Copy 3)")];
         assert_eq!(copy_title("Invoice", &taken), "Invoice (Copy 2)");
+        // A copy whose name differs in case is not that copy.
+        assert_eq!(copy_title("Invoice", &[String::from("INVOICE (COPY 1)")]), "Invoice (Copy 1)");
         // A copy of a copy is a copy of the original.
         assert_eq!(copy_title("Invoice (Copy 1)", &taken), "Invoice (Copy 2)");
         // Other brackets are part of the title.
@@ -349,11 +349,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn titles_are_compared_without_case_spacing_or_composition() {
-        assert_eq!(normalise_title("  Sales   Report "), "sales report");
-        assert_eq!(normalise_title("SALES\tREPORT"), "sales report");
-        // "é" as one character and as "e" plus a combining accent are the same title.
-        assert_eq!(normalise_title("Caf\u{e9}"), normalise_title("Cafe\u{301}"));
+    fn a_title_is_its_exact_text() {
+        assert_eq!(title_key("Template 1"), title_key("Template 1"));
+        assert_eq!(title_key("Template 1").len(), 64, "a BLAKE3 hash in hex");
+        for other in ["template 1", "TemPlate 1", "TEMPLATE 1", "Template  1", "Template 1 ", "Template 2"] {
+            assert_ne!(title_key("Template 1"), title_key(other), "{other:?}");
+        }
     }
 
     #[test]
@@ -459,7 +460,7 @@ pub(crate) mod tests {
             revision: 3,
             format_version: 1,
             title: "Invoice".into(),
-            title_key: "invoice".into(),
+            title_key: title_key("Invoice"),
             description: "About".into(),
             author: Some("Jane".into()),
             page_size: "A4".into(),
