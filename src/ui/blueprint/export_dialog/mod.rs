@@ -381,11 +381,10 @@ pub(crate) fn build_export_folder_chooser_dialog<W: IsA<gtk::Window>>(
 
     if let Some(folder) = initial_folder {
         let current = gtk::gio::File::for_path(folder);
-        if let Err(error) = chooser.set_file(&current) {
-            eprintln!("Unable to set export folder chooser file: {error}");
-            if let Err(error) = chooser.set_current_folder(Some(&current)) {
-                eprintln!("Unable to set export folder chooser folder: {error}");
-            }
+        // Navigate into the export folder. Selecting it as a file instead opens
+        // its parent while GTK asynchronously loads the folder listing.
+        if let Err(error) = chooser.set_current_folder(Some(&current)) {
+            eprintln!("Unable to set export folder chooser folder: {error}");
         }
     }
 
@@ -1504,10 +1503,19 @@ mod tests {
         let chooser = build_export_folder_chooser_dialog(&parent, Some(temp_dir.as_path()));
         chooser.present();
         let main_context = glib::MainContext::default();
-        for _ in 0..8 {
+        // Folder enumeration is asynchronous; wait for the requested directory
+        // rather than assuming eight idle iterations finish the filesystem load.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
             while main_context.pending() {
                 main_context.iteration(false);
             }
+            if chooser.current_folder().and_then(|folder| folder.path()).as_deref()
+                == Some(temp_dir.as_path())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(
             chooser.action(),

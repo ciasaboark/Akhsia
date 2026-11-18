@@ -22,12 +22,12 @@ use super::format_preferences::build_formats_page;
 /// Receives a changed preference: its key and the new value.
 type OnChange = Rc<dyn Fn(String, PreferenceValue)>;
 
-/// Opens the application Preferences dialog.
+/// Presents the singleton independent, resizable, non-modal Preferences window.
 ///
-/// Settings are grouped into cards on pages (Reports, Table Layout, Formats and, for AppImage
-/// builds, Desktop Integration), following the GNOME preferences pattern.
+/// Settings are grouped into cards on Reports, Table Layout, Formats, Scheduler and Notifications
+/// pages, plus Desktop Integration for AppImage builds, following the GNOME preferences pattern.
 pub(crate) fn show_preferences_window<F>(
-    parent: &gtk::ApplicationWindow,
+    _parent: &gtk::ApplicationWindow,
     settings: AppSettings,
     on_change: F,
     on_install_desktop_integration: impl Fn() + 'static,
@@ -35,25 +35,37 @@ pub(crate) fn show_preferences_window<F>(
 ) where
     F: Fn(String, PreferenceValue) + 'static,
 {
+    let application=relm4::main_application();
+    if let Some(window)=application.windows().into_iter().find(|window|window.widget_name()=="akhsia-preferences") {
+        window.present();
+        return;
+    }
     let on_change: OnChange = Rc::new(on_change);
-    let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Preferences");
-    dialog.set_content_width(720);
-    dialog.set_content_height(640);
-    // Typing in the dialog searches the titles and subtitles of its rows.
+    let dialog = adw::PreferencesWindow::builder()
+        .application(&application)
+        .title("Preferences")
+        .default_width(900)
+        .default_height(640)
+        .resizable(true)
+        .modal(false)
+        .build();
+    // Application ownership makes this discoverable without coupling its
+    // lifetime or window-manager stacking to the main window.
+    dialog.set_widget_name("akhsia-preferences");
+    // Preferences is independent of both the main and scheduler window families.
+    gtk::WindowGroup::new().add_window(&dialog);
+    // Let libadwaita adapt navigation to the space available instead of
+    // replacing its preferences shell with a fixed custom tab strip.
     dialog.set_search_enabled(true);
-
     dialog.add(&build_reports_page(&settings, &on_change));
     dialog.add(&build_table_layout_page(&settings, &on_change));
-    dialog.add(&build_formats_page(&settings.formats, on_change));
+    dialog.add(&build_formats_page(&settings.formats, on_change.clone()));
+    dialog.add(&build_scheduler_page(&settings, &on_change));
+    dialog.add(&build_notifications_page(&settings, &on_change));
     if is_appimage_build() {
-        dialog.add(&build_desktop_integration_page(
-            &settings,
-            Rc::new(on_install_desktop_integration),
-            Rc::new(on_set_default_desktop_application),
-        ));
+        dialog.add(&build_desktop_integration_page(&settings, Rc::new(on_install_desktop_integration), Rc::new(on_set_default_desktop_application)));
     }
-    dialog.present(Some(parent));
+    dialog.present();
 }
 
 /// Builds the Reports preferences page.
@@ -330,4 +342,65 @@ fn hex_from_rgba(value: &gdk::RGBA) -> String {
         (value.green().clamp(0.0, 1.0) * 255.0).round() as u8,
         (value.blue().clamp(0.0, 1.0) * 255.0).round() as u8
     )
+}
+
+/// Adds scheduler settings using the same searchable Adwaita rows as other preferences.
+fn build_scheduler_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Scheduler")
+        .icon_name("appointment-soon-symbolic")
+        .build();
+    let group=adw::PreferencesGroup::builder().title("Scheduled Reports").build();
+    group.add(&switch_row("Enable scheduler","scheduler.enabled",settings.scheduler.enabled,on_change));
+    let row=adw::ActionRow::builder().title("Enable system tray icon").build();
+    let controls=gtk::Box::new(gtk::Orientation::Horizontal,10);controls.set_valign(gtk::Align::Center);
+    let warning=gtk::Image::from_icon_name("dialog-warning-symbolic");warning.add_css_class("error");warning.set_visible(false);
+    let toggle=gtk::Switch::builder().active(settings.scheduler.tray_enabled).valign(gtk::Align::Center).build();
+    controls.append(&warning);controls.append(&toggle);row.add_suffix(&controls);row.set_activatable_widget(Some(&toggle));
+    update_tray_warning(&warning,toggle.is_active());
+    toggle.connect_active_notify({let warning=warning.clone();let on_change=on_change.clone();move |toggle|{on_change("scheduler.tray_enabled".into(),PreferenceValue::Bool(toggle.is_active()));update_tray_warning(&warning,toggle.is_active());}});
+    // A tray host may appear/disappear while preferences stays open (for
+    // example when the user enables a desktop extension).
+    gtk::glib::timeout_add_seconds_local(5,{let warning=warning.downgrade();let toggle=toggle.downgrade();move ||{let (Some(warning),Some(toggle))=(warning.upgrade(),toggle.upgrade()) else{return gtk::glib::ControlFlow::Break};update_tray_warning(&warning,toggle.is_active());gtk::glib::ControlFlow::Continue}});
+    group.add(&row);
+    group.add(&switch_row("Start Akhsia at login","scheduler.start_at_login",settings.scheduler.start_at_login,on_change));
+    page.add(&group);
+    page
+}
+/// Keeps the independently configurable lifecycle notifications enabled by default.
+fn build_notifications_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Notifications")
+        .icon_name("preferences-system-notifications-symbolic")
+        .build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Scheduled Job Notifications")
+        .build();
+    for (title, key, value) in [
+        (
+            "When a scheduled job starts",
+            "notifications.job_started",
+            settings.notifications.job_started,
+        ),
+        (
+            "When a scheduled job completes",
+            "notifications.job_completed",
+            settings.notifications.job_completed,
+        ),
+        (
+            "When a scheduled job fails",
+            "notifications.job_failed",
+            settings.notifications.job_failed,
+        ),
+    ] {
+        group.add(&switch_row(title, key, value, on_change));
+    }
+    page.add(&group);
+    page
+}
+
+/// Warns only for an enabled tray preference, using the same host check as tray creation.
+fn update_tray_warning(icon:&gtk::Image,enabled:bool){
+    let error=enabled.then(crate::system_tray::support_error).flatten();
+    icon.set_tooltip_text(error.as_deref());icon.set_visible(error.is_some());
 }
