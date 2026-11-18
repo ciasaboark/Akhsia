@@ -5,6 +5,7 @@ mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
 mod build_info;
+mod chart_data;
 mod chart_render;
 mod connection_storage;
 mod export;

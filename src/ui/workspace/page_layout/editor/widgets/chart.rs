@@ -7,8 +7,12 @@ use adw::prelude::*;
 use relm4::gtk;
 
 use crate::state::{
-    ChartComponentV1, ChartObjectV1, ChartTypeV1, EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, SeriesLimitV1,
+    ChartComponentV1, ChartObjectV1, ChartSeriesV1, ChartTypeV1, EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1,
+    SeriesLimitV1,
 };
+use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
+use crate::ui::workspace::page_layout::editor::EditorMode;
+use super::chart_series_dialog;
 
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
@@ -64,7 +68,22 @@ pub(crate) fn build_chart_inspector(
         object_id.clone(),
         canvas.clone(),
     ));
-    if let Some(series) = series_group(&chart) {
+    let (can_add, queries) = {
+        let state = state.borrow();
+        (state.mode == EditorMode::Report, state.queries.clone())
+    };
+    let context = SeriesContext {
+        queries,
+        objects: objects.clone(),
+        history: history.clone(),
+        history_changed: history_changed.clone(),
+        objects_changed: objects_changed.clone(),
+        object_id: object_id.clone(),
+        canvas: canvas.clone(),
+        host: host.clone(),
+        can_add,
+    };
+    if let Some(series) = series_group(&chart, &context) {
         root.append(&series);
     }
 
@@ -139,62 +158,173 @@ fn chart_type_group(
     group
 }
 
+/// What the series controls need to change the chart.
+#[derive(Clone)]
+struct SeriesContext {
+    /// The queries a series of this chart can read: the report's, or none in a template.
+    queries: Rc<Vec<AvailableQuery>>,
+    objects: Rc<RefCell<Vec<PageObjectV1>>>,
+    history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
+    history_changed: Rc<dyn Fn(bool, bool, bool)>,
+    objects_changed: Rc<dyn Fn()>,
+    object_id: String,
+    canvas: gtk::DrawingArea,
+    /// The panel the controls are in, to find the window to open dialogs over.
+    host: gtk::Box,
+    /// Whether series can be added: a template has no queries to read.
+    can_add: bool,
+}
+
+impl SeriesContext {
+    /// Changes the chart, then rebuilds the panel and the page components list.
+    fn change(&self, update: impl FnOnce(&mut ChartObjectV1)) {
+        update_chart_object(&self.objects, &self.history, &self.history_changed, &self.objects_changed, &self.object_id, update);
+        self.canvas.queue_draw();
+        gtk::glib::idle_add_local_once(|| {
+            crate::ui::workspace::page_layout::editor::request_sidebar_refresh();
+        });
+    }
+
+    /// Opens the dialog for a series: a new one when `existing` is `None`.
+    fn open_dialog(&self, chart: &ChartObjectV1, existing: Option<ChartSeriesV1>) {
+        let Some(chart_type) = chart.chart_type else {
+            return;
+        };
+        let editing = existing.is_some();
+        let base = existing.unwrap_or_else(|| ChartSeriesV1 {
+            id: chart.next_series_id(),
+            name: chart.next_series_name(),
+            color: Some(chart.next_series_color()),
+            ..Default::default()
+        });
+        let parent = self.host.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+        let context = self.clone();
+        chart_series_dialog::show(parent.as_ref(), chart_type, self.queries.clone(), base, editing, move |series| {
+            context.change(|chart| match chart.series.iter_mut().find(|known| known.id == series.id) {
+                Some(known) => *known = series,
+                None => chart.series.push(series),
+            });
+        });
+    }
+
+    /// Removes a series.
+    fn remove(&self, id: String) {
+        self.change(|chart| chart.series.retain(|series| series.id != id));
+    }
+}
+
 /// Builds the section for the chart's series, which depends on the chart type: a list with an add
 /// button when the chart takes many, a single row when it takes one. Nothing is shown until a type
 /// is chosen.
-fn series_group(chart: &ChartObjectV1) -> Option<adw::PreferencesGroup> {
+fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::PreferencesGroup> {
     let chart_type = chart.chart_type?;
+    let queries = context.queries.clone();
     let group = adw::PreferencesGroup::builder().title("Series").build();
+    let add_tooltip = if context.can_add { None } else { Some("A template has no queries to chart") };
     match chart_type.series_limit() {
         SeriesLimitV1::Many => {
             let add = gtk::Button::with_label("Add Series");
             add.add_css_class("suggested-action");
             add.set_valign(gtk::Align::Center);
-            add.set_sensitive(false);
-            add.set_tooltip_text(Some("Adding a series is not available yet"));
+            add.set_sensitive(context.can_add && chart.can_add_series());
+            add.set_tooltip_text(add_tooltip);
+            let (add_context, add_chart) = (context.clone(), chart.clone());
+            add.connect_clicked(move |_| add_context.open_dialog(&add_chart, None));
             group.set_header_suffix(Some(&add));
             if chart.series.is_empty() {
-                group.add(&series_row("No series yet", false));
+                group.add(&empty_row("No series yet"));
             }
             for series in &chart.series {
-                group.add(&series_row(&series.name, true));
+                group.add(&series_row(chart, chart_type, &queries, series, true, context));
             }
         }
         SeriesLimitV1::One => match chart.series.first() {
             None => {
-                let row = series_row("No series configured", false);
-                let configure = flat_icon_button("emblem-system-symbolic", "Configure the series");
+                let row = empty_row("No series configured");
+                let configure = gtk::Button::from_icon_name("emblem-system-symbolic");
+                configure.add_css_class("flat");
+                configure.set_valign(gtk::Align::Center);
+                configure.set_sensitive(context.can_add);
+                configure.set_tooltip_text(Some(add_tooltip.unwrap_or("Configure the series")));
+                let (add_context, add_chart) = (context.clone(), chart.clone());
+                configure.connect_clicked(move |_| add_context.open_dialog(&add_chart, None));
                 row.add_suffix(&configure);
                 group.add(&row);
             }
-            Some(series) => {
-                let row = series_row(&series.name, true);
-                row.add_suffix(&flat_icon_button("document-edit-symbolic", "Edit the series"));
-                row.add_suffix(&flat_icon_button("user-trash-symbolic", "Remove the series"));
-                group.add(&row);
-            }
+            Some(series) => group.add(&series_row(chart, chart_type, &queries, series, false, context)),
         },
     }
     Some(group)
 }
 
-/// Builds one row of the series section.
-fn series_row(title: &str, has_series: bool) -> adw::ActionRow {
+/// Builds the row that stands in for a series that is not there.
+fn empty_row(title: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(gtk::glib::markup_escape_text(title)).activatable(false).selectable(false).build();
-    if !has_series {
-        row.add_css_class("dim-label");
-    }
+    row.add_css_class("dim-label");
     row
 }
 
-/// Builds a flat icon button for a row. It does nothing yet, so it is not clickable.
-fn flat_icon_button(icon: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
-    button.add_css_class("flat");
-    button.set_valign(gtk::Align::Center);
-    button.set_sensitive(false);
-    button.set_tooltip_text(Some(&format!("{tooltip} (not available yet)")));
-    button
+/// Builds one row of the series section: the name and where its data comes from, with buttons to
+/// edit and remove it. A chart of several series also shows the colour of each as a swatch.
+fn series_row(
+    chart: &ChartObjectV1,
+    chart_type: ChartTypeV1,
+    queries: &[AvailableQuery],
+    series: &ChartSeriesV1,
+    show_swatch: bool,
+    context: &SeriesContext,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(gtk::glib::markup_escape_text(&series.name))
+        .subtitle(gtk::glib::markup_escape_text(&chart_series_dialog::describe_series(chart_type, queries, series)))
+        .activatable(false)
+        .selectable(false)
+        .build();
+    row.set_subtitle_lines(2);
+    if show_swatch {
+        row.add_prefix(&swatch(series.color.as_deref().unwrap_or(crate::state::SERIES_PALETTE[0])));
+    }
+    let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+    edit.add_css_class("flat");
+    edit.set_valign(gtk::Align::Center);
+    edit.set_tooltip_text(Some("Edit the series"));
+    let (edit_context, edit_chart, edit_series) = (context.clone(), chart.clone(), series.clone());
+    edit.connect_clicked(move |_| edit_context.open_dialog(&edit_chart, Some(edit_series.clone())));
+    let remove = gtk::Button::from_icon_name("user-trash-symbolic");
+    remove.add_css_class("flat");
+    remove.set_valign(gtk::Align::Center);
+    remove.set_tooltip_text(Some("Remove the series"));
+    let (remove_context, id) = (context.clone(), series.id.clone());
+    remove.connect_clicked(move |_| remove_context.remove(id.clone()));
+    row.add_suffix(&edit);
+    row.add_suffix(&remove);
+    row
+}
+
+/// Draws a square of a series' colour, 24 pixels across, that says which colour it has. It is not
+/// a control.
+fn swatch(color: &str) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(24);
+    area.set_content_height(24);
+    area.set_valign(gtk::Align::Center);
+    let color = gtk::gdk::RGBA::parse(color).unwrap_or(gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 1.0));
+    area.set_draw_func(move |_, cr, width, height| {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let radius = 5.0;
+        cr.new_sub_path();
+        cr.arc(width - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.arc(width - radius, height - radius, radius, 0.0, std::f64::consts::FRAC_PI_2);
+        cr.arc(radius, height - radius, radius, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+        cr.arc(radius, radius, radius, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+        cr.close_path();
+        cr.set_source_rgba(f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()), 1.0);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.18);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    });
+    area
 }
 
 /// Builds the panel of one component of the chart, such as its legend. Components have no settings

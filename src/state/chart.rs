@@ -111,6 +111,8 @@ pub(crate) struct ChartRoleV1 {
     pub(crate) column: RoleColumnV1,
     /// Whether a series must have this role to be drawn.
     pub(crate) required: bool,
+    /// What the role is for, in a few words.
+    pub(crate) hint: &'static str,
 }
 
 /// The role holding the labels along the x axis.
@@ -125,14 +127,14 @@ pub(crate) const ROLE_LABELS: &str = "labels";
 
 /// The roles of a chart with one value for each label, such as the slices of a pie.
 const LABEL_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
+    ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true, hint: "The name of each slice" },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
 ];
 
 /// The roles of a chart that is one series over categories, with nothing to split.
 const SINGLE_CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis" },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
 ];
 
 /// The components of a chart drawn on axes, with a legend for its several series.
@@ -160,15 +162,18 @@ const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
 
 /// The roles of the cartesian charts: lines and bars over categories.
 const CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
-    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Split by", column: RoleColumnV1::Any, required: false },
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis" },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Split by", column: RoleColumnV1::Any, required: false, hint: "Draw one line for each different value" },
 ];
 
 impl ChartTypeV1 {
-    /// Every chart type, in the order they are offered.
+    /// The chart types the user can choose, in the order they are offered.
+    ///
+    /// The others are described (their roles, components and series limit) so they can be offered
+    /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall]
+        &[Self::Line]
     }
 
     /// The name shown to the user.
@@ -332,6 +337,11 @@ impl ChartSeriesV1 {
     }
 }
 
+/// The colours a new series is given, in turn, so a chart starts out with colours that go well
+/// together and print clearly. The user changes a series' colour in its own panel.
+pub(crate) const SERIES_PALETTE: [&str; 8] =
+    ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#b279a2", "#eeca3b", "#9d755d"];
+
 /// A chart widget.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartObjectV1 {
@@ -372,6 +382,26 @@ impl ChartObjectV1 {
         }
     }
 
+    /// Returns the name a new series is given: "Series 1", "Series 2" and so on, the first that no
+    /// series of the chart already has.
+    pub(crate) fn next_series_name(&self) -> String {
+        (1..)
+            .map(|number| format!("Series {number}"))
+            .find(|name| self.series.iter().all(|series| &series.name != name))
+            .expect("an unused number exists")
+    }
+
+    /// Returns the colour a new series is given: the first of the palette that no series uses, or,
+    /// once they are all used, the one that comes up in turn.
+    pub(crate) fn next_series_color(&self) -> String {
+        SERIES_PALETTE
+            .iter()
+            .find(|color| self.series.iter().all(|series| series.color.as_deref() != Some(**color)))
+            .copied()
+            .unwrap_or(SERIES_PALETTE[self.series.len() % SERIES_PALETTE.len()])
+            .to_string()
+    }
+
     /// Returns a series id that no series of the chart has.
     pub(crate) fn next_series_id(&self) -> String {
         (1..)
@@ -398,6 +428,11 @@ mod tests {
         series.set_column(ROLE_CATEGORIES, Some(field("Month")));
         series.set_column(ROLE_VALUES, Some(field("Sales")));
         series
+    }
+
+    #[test]
+    fn only_the_line_chart_is_offered_for_now() {
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line]);
     }
 
     #[test]
@@ -434,7 +469,8 @@ mod tests {
         assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, DataLabels], "a pie has no axes");
         assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Grid, DataLabels], "one series needs no legend");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
-        for chart_type in ChartTypeV1::all() {
+        let described = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall];
+        for chart_type in &described {
             if chart_type.series_limit() == SeriesLimitV1::Many {
                 assert!(chart_type.components().contains(&Legend), "{chart_type:?} names its several series");
             }
@@ -445,7 +481,7 @@ mod tests {
 
     #[test]
     fn components_are_found_by_the_ids_they_are_selected_under() {
-        for chart_type in ChartTypeV1::all() {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall] {
             for component in chart_type.components() {
                 assert_eq!(ChartComponentV1::from_id(component.id()), Some(*component));
             }
@@ -521,6 +557,25 @@ mod tests {
         assert_eq!(chart.next_series_id(), "series-3");
         chart.series.remove(0);
         assert_eq!(chart.next_series_id(), "series-1");
+    }
+
+    #[test]
+    fn new_series_are_named_and_coloured_in_turn() {
+        let mut chart = ChartObjectV1::default();
+        assert_eq!((chart.next_series_name().as_str(), chart.next_series_color().as_str()), ("Series 1", SERIES_PALETTE[0]));
+        for _ in 0..3 {
+            let mut next = series(&chart.next_series_id());
+            next.name = chart.next_series_name();
+            next.color = Some(chart.next_series_color());
+            chart.series.push(next);
+        }
+        let names: Vec<&str> = chart.series.iter().map(|series| series.name.as_str()).collect();
+        assert_eq!(names, ["Series 1", "Series 2", "Series 3"]);
+        let colors: Vec<&str> = chart.series.iter().filter_map(|series| series.color.as_deref()).collect();
+        assert_eq!(colors, SERIES_PALETTE[..3]);
+        // Removing the middle series frees its colour and name for the next one.
+        chart.series.remove(1);
+        assert_eq!((chart.next_series_name().as_str(), chart.next_series_color().as_str()), ("Series 2", SERIES_PALETTE[1]));
     }
 
     #[test]
