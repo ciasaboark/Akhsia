@@ -65,7 +65,12 @@ pub(crate) struct AvailableQuery {
 
 /// Returns the database name text of every query that has one, keyed by query UUID text.
 pub(crate) fn available_database_labels() -> HashMap<String, String> {
-    available_queries()
+    database_labels_of(&available_queries())
+}
+
+/// Returns the database name text of every one of `queries` that has one, keyed by query UUID text.
+pub(crate) fn database_labels_of(queries: &[AvailableQuery]) -> HashMap<String, String> {
+    queries
         .iter()
         .filter_map(|query| query.database_label.clone().map(|label| (query_key(query.uuid), label)))
         .collect()
@@ -104,8 +109,16 @@ pub(crate) fn query_key(query_uuid: Uuid) -> String {
 ///
 /// `None` when the table is unbound or its stored value is not the UUID of a current query.
 pub(crate) fn query_display_name(table: &crate::state::QueryTableFrameObjectV1) -> Option<String> {
+    query_display_name_in(table, &available_queries())
+}
+
+/// Like [`query_display_name`], looking the query up in `queries`.
+pub(crate) fn query_display_name_in(
+    table: &crate::state::QueryTableFrameObjectV1,
+    queries: &[AvailableQuery],
+) -> Option<String> {
     let query_uuid = table.query_uuid()?;
-    available_queries()
+    queries
         .iter()
         .find(|query| query.uuid == query_uuid)
         .map(|query| query.name.clone())

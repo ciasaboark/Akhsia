@@ -18,7 +18,10 @@ pub(crate) fn page_size_points(setup: &PageSetupV1, fallback: &PageDefinitionV1)
                 _ => (612.0, 792.0),
             });
 
-    if matches!(setup.orientation, PageOrientationV1::Landscape) {
+    // Orientation turns a standard paper size (stored upright) on its side. A custom size is exactly
+    // the width and height that were set, which the page setup does not offer an orientation for.
+    let is_custom = matches!(setup.paper_size, PaperSizeV1::Custom { .. });
+    if matches!(setup.orientation, PageOrientationV1::Landscape) && !is_custom {
         std::mem::swap(&mut width, &mut height);
     }
 
@@ -59,5 +62,25 @@ mod tests {
             height: LengthV1::inches(6.0),
         };
         assert_eq!(page_size_points(&custom, &fallback), (288.0, 432.0));
+    }
+
+    /// A custom size keeps the width and height it was given, whatever orientation an earlier
+    /// standard size left behind (the page setup hides the orientation for a custom size).
+    #[test]
+    fn a_custom_size_is_not_turned_by_the_orientation() {
+        let fallback = PageDefinitionV1::default();
+        let mut wide = PageSetupV1::default();
+        wide.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(20.1), height: LengthV1::inches(8.5) };
+        for orientation in [PageOrientationV1::Portrait, PageOrientationV1::Landscape] {
+            wide.orientation = orientation;
+            let (width, height) = page_size_points(&wide, &fallback);
+            assert!(width > height, "20.1 in wide by 8.5 in tall stays wide");
+            assert!((width - 20.1 * 72.0).abs() < 1e-6 && (height - 8.5 * 72.0).abs() < 1e-6);
+        }
+        let mut tall = wide.clone();
+        tall.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(8.5), height: LengthV1::inches(20.1) };
+        tall.orientation = PageOrientationV1::Landscape;
+        let (width, height) = page_size_points(&tall, &fallback);
+        assert!(width < height, "8.5 in wide by 20.1 in tall stays tall");
     }
 }

@@ -173,34 +173,69 @@ impl Default for AuthorSettings {
 pub(crate) struct ViewSettings {
     /// Preferences for the table-first report renderer.
     pub(crate) table_layout: TableLayoutSettings,
-    /// Preferences for the page set editor.
-    pub(crate) page_editor: PageEditorSettings,
+    /// What the Manage Templates window remembers.
+    pub(crate) template_manager: TemplateManagerSettings,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             table_layout: TableLayoutSettings::default(),
-            page_editor: PageEditorSettings::default(),
+            template_manager: TemplateManagerSettings::default(),
         }
     }
 }
 
-/// Stores preferences for the page set editor.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// How the Manage Templates window lays its templates out.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum TemplateManagerLayout {
+    /// Large thumbnails.
+    #[default]
+    Cards,
+    /// A table with a row for each template.
+    List,
+}
+
+impl TemplateManagerLayout {
+    /// The name the layout is saved under.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cards => "cards",
+            Self::List => "list",
+        }
+    }
+
+    /// The layout saved under `name`. A name that is not known is the cards layout, which is the
+    /// default.
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "list" => Self::List,
+            _ => Self::Cards,
+        }
+    }
+}
+
+impl Serialize for TemplateManagerLayout {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for TemplateManagerLayout {
+    /// Any saved value loads: one that is not a known layout, or not even text, is the default
+    /// layout, so a preferences file written by another version never fails to load.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map_or_else(Self::default, Self::from_name))
+    }
+}
+
+/// Stores what the Manage Templates window remembers.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(crate) struct PageEditorSettings {
-    /// Whether deleting a widget from its context menu asks for confirmation first. Turned off by
-    /// the "Don't ask again" box of the confirmation window.
-    pub(crate) confirm_widget_delete: bool,
-}
-
-impl Default for PageEditorSettings {
-    fn default() -> Self {
-        Self {
-            confirm_widget_delete: true,
-        }
-    }
+pub(crate) struct TemplateManagerSettings {
+    /// The layout it was last left in.
+    pub(crate) layout: TemplateManagerLayout,
 }
 
 /// Stores preferences for the table-first report renderer.
@@ -680,11 +715,11 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.freeze_header" => Some(PreferenceValue::Bool(
             settings.view.table_layout.freeze_header,
         )),
+        "view.template_manager.layout" => Some(PreferenceValue::String(
+            settings.view.template_manager.layout.name().to_string(),
+        )),
         "view.table_layout.show_row_numbers" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_row_numbers,
-        )),
-        "view.page_editor.confirm_widget_delete" => Some(PreferenceValue::Bool(
-            settings.view.page_editor.confirm_widget_delete,
         )),
         "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_minimap,
@@ -788,12 +823,12 @@ fn apply_preference_value(
             settings.view.table_layout.freeze_header = value;
             Ok(())
         }
-        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
-            settings.view.table_layout.show_row_numbers = value;
+        ("view.template_manager.layout", PreferenceValue::String(value)) => {
+            settings.view.template_manager.layout = TemplateManagerLayout::from_name(&value);
             Ok(())
         }
-        ("view.page_editor.confirm_widget_delete", PreferenceValue::Bool(value)) => {
-            settings.view.page_editor.confirm_widget_delete = value;
+        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_row_numbers = value;
             Ok(())
         }
         ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
@@ -909,8 +944,8 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
             | "view.table_layout.freeze_header"
+            | "view.template_manager.layout"
             | "view.table_layout.show_row_numbers"
-            | "view.page_editor.confirm_widget_delete"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
             | "view.table_layout.minimap_show_diff"
@@ -1092,6 +1127,48 @@ mod tests {
         assert_eq!(store.settings().formats.strings,strings);
         fs::remove_file(path).unwrap();
     }
+
+    /// The template manager opens in the cards layout unless the list was saved, and a saved layout
+    /// that is not known, or not even text, is the cards too.
+    #[test]
+    fn the_template_manager_layout_is_cards_unless_the_list_was_saved() {
+        assert_eq!(super::AppSettings::default().view.template_manager.layout, super::TemplateManagerLayout::Cards);
+        let load = |json: &str| super::parse_settings_json(json).expect("loads").view.template_manager.layout;
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"list"}}}"#), super::TemplateManagerLayout::List);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"cards"}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"hologram"}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":5}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":null}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{}}"#), super::TemplateManagerLayout::Cards);
+        // It is saved as its name.
+        let mut settings = super::AppSettings::default();
+        settings.view.template_manager.layout = super::TemplateManagerLayout::List;
+        let json = serde_json::to_string(&settings).expect("serializes");
+        assert!(json.contains(r#""layout":"list""#), "{json}");
+    }
+
+    /// The layout is a preference like the others: it can be read and set by its key, and a name
+    /// that is not known sets the cards.
+    #[test]
+    fn the_template_manager_layout_is_set_and_read_by_its_key() {
+        let mut settings = super::AppSettings::default();
+        let key = "view.template_manager.layout";
+        assert!(super::is_known_preference_key(key));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("list".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("list".to_string())));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("grid".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("cards".to_string())));
+    }
+
+    /// A preferences file written when the page editor asked before deleting a widget still loads.
+    #[test]
+    fn a_preferences_file_with_the_removed_delete_confirmation_still_loads() {
+        let settings = super::parse_settings_json(r#"{"view":{"page_editor":{"confirm_widget_delete":false}}}"#)
+            .expect("the unknown setting is ignored");
+        assert!(settings.view.table_layout.freeze_header);
+    }
+
     use super::{
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
@@ -1137,10 +1214,6 @@ mod tests {
         assert!(
             !store.settings().view.table_layout.show_row_numbers,
             "Row numbers should stay hidden until the user turns them on."
-        );
-        assert!(
-            store.settings().view.page_editor.confirm_widget_delete,
-            "Deleting a widget from the editor's menu should ask first until the user opts out."
         );
         assert!(
             !store.settings().view.table_layout.show_minimap,
@@ -1242,12 +1315,6 @@ mod tests {
             .expect("Row numbers should be a supported boolean preference.");
         store
             .set(
-                "view.page_editor.confirm_widget_delete",
-                PreferenceValue::Bool(false),
-            )
-            .expect("The delete confirmation should be a supported boolean preference.");
-        store
-            .set(
                 "view.table_layout.show_minimap",
                 PreferenceValue::Bool(true),
             )
@@ -1306,11 +1373,6 @@ mod tests {
             reloaded.get("view.table_layout.freeze_header"),
             Some(PreferenceValue::Bool(false)),
             "The frozen header choice should round-trip through preferences.json."
-        );
-        assert_eq!(
-            reloaded.get("view.page_editor.confirm_widget_delete"),
-            Some(PreferenceValue::Bool(false)),
-            "Opting out of the delete confirmation should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("view.table_layout.show_row_numbers"),

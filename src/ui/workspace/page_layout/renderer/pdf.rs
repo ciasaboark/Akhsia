@@ -30,7 +30,9 @@ pub(crate) fn page_size_points(setup: &PageSetupV1) -> (f64, f64) {
                 _ => (612.0, 792.0),
             });
 
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
+    // A custom size is exactly the width and height that were set.
+    let is_custom = matches!(setup.paper_size, PaperSizeV1::Custom { .. });
+    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width && !is_custom {
         std::mem::swap(&mut width, &mut height);
     }
 

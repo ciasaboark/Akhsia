@@ -10,7 +10,8 @@ use crate::state::{
     InsetsV1, LengthV1, PageOrientationV1, PageSetupV1, PageUnitSystemV1, PaperSizeV1,
 };
 use crate::state::template::AktFileV1;
-use crate::template_storage::{list_templates, page_size_name, read_template, templates_dir};
+
+use crate::template_storage::page_size_name;
 use crate::ui::templates_window::{thumbnail_area, thumbnail_surface};
 use crate::ui::workspace::page_layout::common::page_templates::PageTemplateV1;
 
@@ -27,10 +28,10 @@ pub(crate) struct NewPageSetChoice {
 
 /// Draws a small silhouette of a page so templates are recognizable at a glance.
 fn page_silhouette(setup: &PageSetupV1, with_content: bool) -> gtk::DrawingArea {
-    let (mut width, mut height) = setup.paper_size.points().unwrap_or((612.0, 792.0));
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
-        std::mem::swap(&mut width, &mut height);
-    }
+    let (width, height) = crate::ui::workspace::page_layout::common::geometry::page_size_points(
+        setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
     let scale = 110.0 / width.max(height);
     let (draw_w, draw_h) = ((width * scale).round() as i32, (height * scale).round() as i32);
     let area = gtk::DrawingArea::new();
@@ -89,10 +90,10 @@ fn template_card(template: PageTemplateV1, on_pick: Rc<dyn Fn(PageTemplateV1, &g
     title.set_max_width_chars(18);
     content.append(&title);
     let setup = template.setup();
-    let (mut width, mut height) = setup.paper_size.points().unwrap_or((612.0, 792.0));
-    if matches!(setup.orientation, PageOrientationV1::Landscape) && height > width {
-        std::mem::swap(&mut width, &mut height);
-    }
+    let (width, height) = crate::ui::workspace::page_layout::common::geometry::page_size_points(
+        &setup,
+        &crate::state::PageDefinitionV1::default(),
+    );
     let size = gtk::Label::new(Some(&page_size_name((width, height))));
     size.add_css_class("dim-label");
     size.add_css_class("caption");
@@ -128,7 +129,7 @@ fn user_template_card(
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     title.set_max_width_chars(18);
     content.append(&title);
-    let size = gtk::Label::new(Some(&page_size_name(summary.page_size_points)));
+    let size = gtk::Label::new(Some(&summary.paper_line()));
     size.add_css_class("dim-label");
     size.add_css_class("caption");
     content.append(&size);
@@ -224,6 +225,10 @@ pub(crate) struct NewPageSetViewConfig {
     pub(crate) default_name: String,
     /// Called with the choice when a template is picked or a blank page is created.
     pub(crate) on_create: Rc<dyn Fn(NewPageSetChoice)>,
+    /// What the button that makes the choice says.
+    pub(crate) add_label: String,
+    /// Whether the user's own templates are offered beside the standard ones.
+    pub(crate) show_user_templates: bool,
 }
 
 /// Builds the two-page new page set view.
@@ -232,10 +237,10 @@ pub(crate) struct NewPageSetViewConfig {
 /// the blank page's size (with a Custom option), units and orientation, with a way back.
 /// Returns the view and its "Add Page Set" button, which the caller places (window bar or inline).
 pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Widget, gtk::Button) {
-    let NewPageSetViewConfig { default_name, on_create } = config;
+    let NewPageSetViewConfig { default_name, on_create, add_label, show_user_templates } = config;
     let selection = Rc::new(RefCell::new(Selection::None));
     let previous_template = Rc::new(RefCell::new(Selection::None));
-    let add_button = gtk::Button::with_label("Add Page Set");
+    let add_button = gtk::Button::with_label(&add_label);
     add_button.add_css_class("suggested-action");
     add_button.set_sensitive(false);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -306,24 +311,32 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     standard_scroller.set_child(Some(&cards));
     templates_page.append(&standard_scroller);
 
-    let user_templates: Vec<_> = templates_dir()
-        .map(|dir| list_templates(&dir))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
-        .collect();
+    let user_templates: Vec<_> = if show_user_templates {
+        crate::template_catalog::current()
+            .map(|catalog| catalog.list())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Search"));
     search.set_width_chars(18);
     let search_widget = (!user_templates.is_empty()).then(|| search.clone().upcast::<gtk::Widget>());
-    templates_page.append(&section_header("User templates", search_widget.as_ref()));
+    if show_user_templates {
+        templates_page.append(&section_header("User templates", search_widget.as_ref()));
+    }
     if user_templates.is_empty() {
         let none = gtk::Label::new(Some("Templates you save from a page set appear here."));
         none.add_css_class("dim-label");
         none.set_xalign(0.0);
         none.set_margin_top(6);
         none.set_margin_bottom(6);
-        templates_page.append(&none);
+        if show_user_templates {
+            templates_page.append(&none);
+        }
     } else {
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::None);
@@ -551,7 +564,11 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
                 return;
             }
             Selection::User(path) => {
-                match read_template(&path) {
+                let opened = crate::template_catalog::current().and_then(|catalog| {
+                    let id = catalog.id_of(&path)?;
+                    catalog.open(&id).map(|opened| opened.file)
+                });
+                match opened {
                     Ok(file) => {
                         let layout = &file.page_layout;
                         let setup = layout
@@ -601,6 +618,17 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
 
 /// Builds the inline view shown while a report has no page sets.
 pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::Widget {
+    build_empty_view_with(on_create, "Add Page Set", true)
+}
+
+/// Builds the inline starting view with its own button text, and with or without the user's
+/// templates. A template editor starts from the standard templates or a blank page; copying one of
+/// the user's templates is done from the template manager.
+pub(crate) fn build_empty_view_with(
+    on_create: Rc<dyn Fn(NewPageSetChoice)>,
+    add_label: &str,
+    show_user_templates: bool,
+) -> gtk::Widget {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("card");
     card.set_halign(gtk::Align::Center);
@@ -616,6 +644,8 @@ pub(crate) fn build_empty_view(on_create: Rc<dyn Fn(NewPageSetChoice)>) -> gtk::
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name: "Page Set 1".to_string(),
         on_create,
+        add_label: add_label.to_string(),
+        show_user_templates,
     });
     inner.append(&view);
     add_button.set_halign(gtk::Align::End);
@@ -650,6 +680,8 @@ pub(crate) fn show_new_page_set_dialog(
     let (view, add_button) = build_new_page_set_view(NewPageSetViewConfig {
         default_name,
         on_create: create_and_close,
+        add_label: "Add Page Set".to_string(),
+        show_user_templates: true,
     });
     content.append(&view);
     // Cancel at the left and the action at the right.
@@ -677,6 +709,42 @@ pub(crate) fn show_new_page_set_dialog(
 #[cfg(test)]
 mod tests {
     use super::blank_page_setup;
+    use relm4::gtk::{self, prelude::*};
+
+    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && let Some(text) = button.label()
+        {
+            found.push(text.to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            labels(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    /// The main window's view offers the user's templates and says "Add Page Set"; a template
+    /// editor's says "Create Template" and offers the standard templates and a blank page only.
+    #[gtk::test]
+    fn the_starting_view_can_leave_out_the_users_templates_and_name_its_button() {
+        let nothing: std::rc::Rc<dyn Fn(super::NewPageSetChoice)> = std::rc::Rc::new(|_| {});
+        let mut main = Vec::new();
+        labels(&super::build_empty_view(nothing.clone()), &mut main);
+        assert!(main.iter().any(|text| text == "Add Page Set"));
+        assert!(main.iter().any(|text| text == "User templates"));
+
+        let mut editor = Vec::new();
+        labels(&super::build_empty_view_with(nothing, "Create Template", false), &mut editor);
+        assert!(editor.iter().any(|text| text == "Create Template"));
+        assert!(!editor.iter().any(|text| text == "Add Page Set"));
+        assert!(!editor.iter().any(|text| text == "User templates"));
+        assert!(editor.iter().any(|text| text == "Standard templates"));
+    }
+
     use crate::state::{PageUnitSystemV1, PaperSizeV1, length_to_points};
 
     #[test]

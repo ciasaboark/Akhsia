@@ -18,10 +18,9 @@ use super::selection::{SelectionState, SelectionTargetV1};
 use super::stack_order::{StackMove, stack_changes};
 use super::windows::align_picker::PickerGeometry;
 use super::windows::align_widget_dialog::show_align_widget_dialog;
-use super::windows::delete_widget_dialog::show_delete_widget_dialog;
 use super::{
-    EditorViewportState, PageEditorEdit, confirm_widget_delete, insert_object_at, record_page_editor_edit,
-    record_page_editor_edits, remove_object_by_id, set_confirm_widget_delete, set_object_frame, set_object_locked,
+    EditorViewportState, PageEditorEdit, insert_object_at, record_page_editor_edit,
+    record_page_editor_edits, remove_object_by_id, set_object_frame, set_object_locked,
     set_object_z_index,
 };
 use crate::state::{EditHistory, LengthV1, PageObjectKindV1, PageObjectV1, TextRunV1, length_to_points};
@@ -194,7 +193,7 @@ fn show_menu_at(context: &MenuContext, object_id: &str, parent: &gtk::Widget, me
     }
     {
         let (context, id) = (context.clone(), object_id.to_string());
-        add_action("delete", !locked, Rc::new(move || ask_to_delete(&context, &id)));
+        add_action("delete", !locked, Rc::new(move || delete_widget(&context, &id)));
     }
     // The actions go on the widget the menu hangs from.
     parent.insert_action_group("widget", Some(&group));
@@ -378,34 +377,6 @@ fn align_widget(context: &MenuContext, object_id: &str, vertical: AlignV, horizo
         vec![PageEditorEdit::UpdateObjectFrame { page_id, object_id: object_id.to_string(), before, after }],
     );
     finish_change(context);
-}
-
-/// Deletes the widget, after asking unless the user opted out of being asked.
-fn ask_to_delete(context: &MenuContext, object_id: &str) {
-    if !confirm_widget_delete() {
-        delete_widget(context, object_id);
-        return;
-    }
-    let Some(widget_type) = context
-        .objects
-        .borrow()
-        .iter()
-        .find(|object| object.id == object_id)
-        .map(widget_type_name)
-    else {
-        return;
-    };
-    let parent = context.area.root().and_then(|root| root.downcast::<gtk::Window>().ok());
-    let (context, object_id) = (context.clone(), object_id.to_string());
-    show_delete_widget_dialog(parent.as_ref(), widget_type, move |dont_ask_again| {
-        if dont_ask_again {
-            set_confirm_widget_delete(false);
-            context.input_sender.emit(crate::ui::WorkspaceInput::TriggerCommand(
-                crate::ui::ShellCommand::SetConfirmWidgetDelete(false),
-            ));
-        }
-        delete_widget(&context, &object_id);
-    });
 }
 
 /// Removes the widget as one undoable step.

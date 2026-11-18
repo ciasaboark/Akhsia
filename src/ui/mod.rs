@@ -31,6 +31,8 @@ mod scheduler_editor;
 pub(crate) mod scheduler_window;
 mod shell;
 mod status_bar;
+pub(crate) mod column_layout;
+pub(crate) mod template_editor_window;
 pub(crate) mod templates_window;
 pub(crate) mod undrawn_widgets_dialog;
 pub(crate) mod unsaved_changes_dialog;
@@ -93,6 +95,8 @@ pub(crate) enum ShellCommand {
     ManageSchedules,
     EditActiveConnection,
     ManagePrompts,
+    /// Opens the template manager, which does not need a report.
+    ManageTemplates,
     ShowPrompt,
     Connect,
     Disconnect,
@@ -105,8 +109,8 @@ pub(crate) enum ShellCommand {
     /// Saves whether table headers stay in view while rows scroll.
     SetFreezeHeader(bool),
     SetShowRowNumbers(bool),
-    /// Saves whether deleting a widget from the page editor's menu asks for confirmation.
-    SetConfirmWidgetDelete(bool),
+    /// Saves how the Manage Templates window lays its templates out.
+    SetTemplateManagerLayout(crate::app_settings::TemplateManagerLayout),
     /// Saves the colors the color picker remembers: saved and recent colors, tab and color space.
     SetColorSettings(crate::app_settings::ColorSettings),
     CycleNextReport,

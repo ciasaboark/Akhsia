@@ -41,6 +41,7 @@ pub(crate) struct PageSetDetailsPanel {
     unit_system_combo: adw::ComboRow,
     margins_group: adw::PreferencesGroup,
     margin_spins: [adw::SpinRow; 4],
+    footer: gtk::Box,
     delete_button: gtk::Button,
     edit_button: gtk::Button,
     template_button: gtk::Button,
@@ -142,8 +143,11 @@ impl PageSetDetailsPanel {
         footer.append(&edit_button);
         footer.append(&template_button);
         footer.append(&delete_button);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&footer);
+        let footer_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        footer_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        footer_box.append(&footer);
+        root.append(&footer_box);
+        let footer = footer_box;
 
         let panel = Self {
             root,
@@ -162,12 +166,20 @@ impl PageSetDetailsPanel {
             unit_system_combo,
             margins_group,
             margin_spins,
+            footer,
             delete_button,
             edit_button,
             template_button,
         };
         panel.install_handlers();
         panel
+    }
+
+    /// Shows only the page's size, orientation, units and margins: the name and the page set's
+    /// action buttons are left out, for a panel that edits a template's page layout.
+    pub(crate) fn show_page_layout_only(&self) {
+        self.name_entry.set_visible(false);
+        self.footer.set_visible(false);
     }
 
     /// Returns the panel root widget.
@@ -452,6 +464,9 @@ impl PageSetDetailsPanel {
                 |page_set| {
                     let unit_system = page_set.setup.unit_system;
                     let (width, height) = page_size_points(&page_set.setup, &page_set.page);
+                    // A custom size is the width and height set for it, which the panel does not
+                    // offer an orientation for, so one left from a standard size is cleared.
+                    page_set.setup.orientation = PageOrientationV1::Portrait;
                     page_set.setup.paper_size = PaperSizeV1::Custom {
                         width: length_from_display(
                             convert_length_to_display(LengthV1::points(width), unit_system),
@@ -822,6 +837,45 @@ fn page_size_combo_entries(unit_system: PageUnitSystemV1) -> Vec<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Choosing Custom for a page that was on its side resets the orientation, and the page keeps
+    /// the width and height it had.
+    #[gtk::test]
+    fn choosing_a_custom_size_resets_the_orientation_and_keeps_the_page_size() {
+        let changes: Rc<RefCell<Vec<PageSetSummary>>> = Rc::new(RefCell::new(Vec::new()));
+        let panel = {
+            let changes = changes.clone();
+            PageSetDetailsPanel::new(Rc::new(move |page_set| changes.borrow_mut().push(page_set)))
+        };
+        let mut page_set = crate::ui::workspace::page_layout::common::page_templates::build_new_page_set(
+            crate::ui::workspace::page_layout::common::page_templates::NewPageSetRequestV1 {
+                index: 0,
+                name: "Poster".to_string(),
+                setup: PageSetupV1 {
+                    paper_size: PaperSizeV1::Tabloid,
+                    orientation: PageOrientationV1::Landscape,
+                    ..PageSetupV1::default()
+                },
+                with_template_content: false,
+                query_name: String::new(),
+                query_uuid: uuid::Uuid::nil(),
+                query_result: None,
+                assets: &Default::default(),
+                attachments: &Default::default(),
+                report_file_path: None,
+            },
+            &[],
+        );
+        page_set.page.width = 1224.0;
+        page_set.page.height = 792.0;
+        panel.set_page_set(Some(&page_set));
+        panel.apply_page_size_selection("custom");
+
+        let changed = changes.borrow().last().cloned().expect("the change was reported");
+        assert!(matches!(changed.setup.paper_size, PaperSizeV1::Custom { .. }));
+        assert_eq!(changed.setup.orientation, PageOrientationV1::Portrait);
+        assert_eq!((changed.page.width, changed.page.height), (1224.0, 792.0), "the page is as wide as before");
+    }
 
     /// Confirms that the page-size dropdown keeps the custom option first in US customary mode.
     #[test]

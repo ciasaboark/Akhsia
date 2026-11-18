@@ -25,6 +25,7 @@ mod scheduler;
 mod sql_completion;
 mod state;
 mod system_tray;
+mod template_catalog;
 mod template_storage;
 #[cfg(test)]
 mod uat_data;

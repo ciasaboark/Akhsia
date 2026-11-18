@@ -151,6 +151,7 @@ pub(crate) fn build_image_frame_inspector(
         let canvas = canvas.clone();
         let report_file_path = report_file_path.map(PathBuf::from);
         let current_source = image_frame.source.clone();
+        let template_mode = state.borrow().mode == crate::ui::workspace::page_layout::editor::EditorMode::Template;
         browse.replace(Some(Rc::new(move |transient_parent: Option<gtk::Window>| {
             let dialog = if let Some(parent) = transient_parent.as_ref() {
                 gtk::FileChooserDialog::builder()
@@ -270,6 +271,59 @@ pub(crate) fn build_image_frame_inspector(
                         attachments_changed();
                         canvas.queue_draw();
                     })
+                };
+
+                // In a template, a linked image gets a warning: other people may not have the file.
+                let apply_selection: Rc<dyn Fn(ImageSourceV1, String)> = if template_mode {
+                    let inner = apply_selection;
+                    let (parent, path, bytes, mime_type, source_hash, attachments) = (
+                        transient_parent.clone(),
+                        path.clone(),
+                        bytes.clone(),
+                        mime_type.clone(),
+                        source_hash.clone(),
+                        attachments.clone(),
+                    );
+                    Rc::new(move |source, label| {
+                        if !matches!(source, ImageSourceV1::Linked { .. }) {
+                            inner(source, label);
+                            return;
+                        }
+                        let keep = {
+                            let (inner, source, label) = (inner.clone(), source.clone(), label.clone());
+                            move || inner(source.clone(), label.clone())
+                        };
+                        let embed = {
+                            let (inner, parent, path, bytes, mime_type, source_hash, attachments) = (
+                                inner.clone(),
+                                parent.clone(),
+                                path.clone(),
+                                bytes.clone(),
+                                mime_type.clone(),
+                                source_hash.clone(),
+                                attachments.clone(),
+                            );
+                            move || {
+                                crate::ui::workspace::page_layout::editor::windows::image_source_wizard::prompt_embed_image_dialog(
+                                    parent.clone(),
+                                    path.clone(),
+                                    bytes.clone(),
+                                    file_name_for_path(&path),
+                                    mime_type.clone(),
+                                    source_hash.clone(),
+                                    attachments.clone(),
+                                    inner.clone(),
+                                );
+                            }
+                        };
+                        crate::ui::workspace::page_layout::editor::windows::image_source_wizard::warn_about_linked_image(
+                            parent.as_ref(),
+                            keep,
+                            embed,
+                        );
+                    })
+                } else {
+                    apply_selection
                 };
 
                 crate::ui::workspace::page_layout::editor::windows::image_source_wizard::prompt_image_source_choice_dialog(

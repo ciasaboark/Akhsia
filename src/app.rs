@@ -1889,9 +1889,11 @@ impl SimpleComponent for AppModel {
         crate::ui::workspace::table::set_show_row_numbers(
             state.settings.view.table_layout.show_row_numbers,
         );
-        crate::ui::workspace::page_layout::set_confirm_widget_delete(
-            state.settings.view.page_editor.confirm_widget_delete,
-        );
+        // The template manager opens in the layout it was last left in, and reports changes of it.
+        crate::ui::templates_window::install(state.settings.view.template_manager.layout, {
+            let input_sender = sender.input_sender().clone();
+            move |layout| input_sender.emit(AppInput::Command(ShellCommand::SetTemplateManagerLayout(layout)))
+        });
         // The color picker reads its saved colors from here and sends changes back to be saved.
         crate::ui::color_picker::install(state.settings.colors.clone(), {
             let input_sender = sender.input_sender().clone();
@@ -2585,15 +2587,14 @@ impl AppModel {
                 }
                 self.state.settings = self.preference_store.settings().clone();
             }
-            ShellCommand::SetConfirmWidgetDelete(enabled) => {
+            ShellCommand::SetTemplateManagerLayout(layout) => {
                 if let Err(error) = self.preference_store.set(
-                    "view.page_editor.confirm_widget_delete",
-                    PreferenceValue::Bool(enabled),
+                    "view.template_manager.layout",
+                    PreferenceValue::String(layout.name().to_string()),
                 ) {
                     eprintln!("{error}");
                 }
                 self.state.settings = self.preference_store.settings().clone();
-                crate::ui::workspace::page_layout::set_confirm_widget_delete(enabled);
             }
             ShellCommand::SetColorSettings(colors) => {
                 if let Err(error) = self.preference_store.set_color_settings(colors) {
@@ -2659,6 +2660,9 @@ impl AppModel {
             }
             ShellCommand::Close => {
                 self.request_close_active_report(sender);
+            }
+            ShellCommand::ManageTemplates => {
+                crate::ui::templates_window::open(None, None);
             }
             ShellCommand::ManageConnections => {
                 let input_sender = sender.input_sender().clone();
@@ -3854,7 +3858,7 @@ impl AppModel {
             .collect();
 
         match dirty_reports.len() {
-            0 => relm4::main_application().quit(),
+            0 => quit_application(),
             1 => {
                 let (report_id, report_title) = dirty_reports[0].clone();
                 show_dirty_report_dialog(
@@ -3904,7 +3908,7 @@ impl AppModel {
     ) {
         match decision {
             DirtyReportsExitDecision::Cancel => {}
-            DirtyReportsExitDecision::DiscardAll => relm4::main_application().quit(),
+            DirtyReportsExitDecision::DiscardAll => quit_application(),
             DirtyReportsExitDecision::SaveAll => {
                 let dirty_report_ids = self
                     .state
@@ -4005,7 +4009,7 @@ impl AppModel {
     fn finish_post_close_action(&mut self, final_action: PostCloseAction) {
         match final_action {
             PostCloseAction::CloseReport(report_id) => self.close_report(report_id),
-            PostCloseAction::ExitApplication => relm4::main_application().quit(),
+            PostCloseAction::ExitApplication => quit_application(),
         }
     }
 
@@ -6297,6 +6301,16 @@ fn show_dirty_report_dialog(
         resolve(DirtyReportDecision::SaveChanges),
     )
     .present();
+}
+
+/// Quits the application once every open template with unsaved changes has been dealt with.
+///
+/// Each template editor window asks about its own changes, one after another. Cancelling any of
+/// them keeps the application open.
+fn quit_application() {
+    crate::ui::template_editor_window::close_all_then(std::rc::Rc::new(|| {
+        relm4::main_application().quit();
+    }));
 }
 
 /// Shows the multi-report dirty prompt used when the whole app is closing.

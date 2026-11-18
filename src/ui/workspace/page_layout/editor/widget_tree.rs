@@ -9,6 +9,7 @@ use crate::state::{
     PageObjectKindV1, PageObjectV1, QueryColumnSourceV1, QueryTableColumnV1, TextFrameObjectV1,
     TextRunV1,
 };
+use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 use crate::ui::workspace::page_layout::editor::selection::{SelectionState, SelectionTargetV1};
 
 /// Identifies a new widget the page-tree popup can create.
@@ -121,6 +122,7 @@ pub(crate) fn build_widget_tree_sidebar(
     objects: &[PageObjectV1],
     query_result_column_names: &[String],
     query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
+    queries: &[AvailableQuery],
     selection_state: Rc<RefCell<SelectionState>>,
     expanded_widget_ids: Rc<RefCell<BTreeSet<String>>>,
     on_widget_added: impl Fn(PageWidgetCreationKindV1) + Clone + 'static,
@@ -153,6 +155,7 @@ pub(crate) fn build_widget_tree_sidebar(
         query_result_column_names,
         query_result_column_names_by_query_id,
         &expanded_widget_ids.borrow(),
+        queries,
     );
     let flattened_targets = flatten_tree_targets(&nodes);
     for (index, node) in nodes.iter().enumerate() {
@@ -296,6 +299,7 @@ pub(crate) fn build_widget_tree_nodes(
     query_result_column_names: &[String],
     query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
+    queries: &[AvailableQuery],
 ) -> Vec<SelectableNodeV1> {
     let mut widgets = objects.to_vec();
     widgets.sort_by(|a, b| b.z_index.cmp(&a.z_index).then_with(|| a.id.cmp(&b.id)));
@@ -308,6 +312,7 @@ pub(crate) fn build_widget_tree_nodes(
                 query_result_column_names,
                 query_result_column_names_by_query_id,
                 expanded_widget_ids,
+                queries,
             )
         })
         .collect()
@@ -319,6 +324,7 @@ fn build_widget_tree_node(
     query_result_column_names: &[String],
     query_result_column_names_by_query_id: &HashMap<String, Vec<String>>,
     expanded_widget_ids: &BTreeSet<String>,
+    queries: &[AvailableQuery],
 ) -> SelectableNodeV1 {
     let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_));
     let expanded = has_children && expanded_widget_ids.contains(&object.id);
@@ -337,7 +343,7 @@ fn build_widget_tree_node(
             widget_id: object.id.clone(),
         },
         kind: TreeRowKindV1::TopLevelWidget,
-        label: widget_tree_label(&object),
+        label: widget_tree_label(&object, queries),
         icon_name: Some(widget_icon_name(&object)),
         depth: 0,
         z_index: object.z_index,
@@ -440,7 +446,7 @@ fn live_query_result_column_names(
 }
 
 /// Returns a deterministic label for one top-level widget row.
-fn widget_tree_label(object: &PageObjectV1) -> String {
+fn widget_tree_label(object: &PageObjectV1, queries: &[AvailableQuery]) -> String {
     match &object.kind {
         PageObjectKindV1::TextFrame(text_frame) => text_frame_label(text_frame),
         PageObjectKindV1::CurrentDate(_) => "Current Date".to_string(),
@@ -457,7 +463,7 @@ fn widget_tree_label(object: &PageObjectV1) -> String {
         PageObjectKindV1::Unknown(unknown) if unknown.type_name.is_empty() => "Unknown Widget".to_string(),
         PageObjectKindV1::Unknown(unknown) => format!("Unknown Widget <{}>", truncate_label(&unknown.type_name, 18)),
         PageObjectKindV1::QueryTable(table) => {
-            match crate::ui::workspace::page_layout::common::layout_adapter::query_display_name(table) {
+            match crate::ui::workspace::page_layout::common::layout_adapter::query_display_name_in(table, queries) {
                 Some(name) => format!("Query Table <{name}>"),
                 None => "Query Table".to_string(),
             }
@@ -815,7 +821,7 @@ mod tests {
         let expanded = BTreeSet::new();
 
         let query_results_by_name = HashMap::new();
-        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded, &[]);
 
         assert_eq!(
             nodes
@@ -860,15 +866,13 @@ mod tests {
             "Query 1".to_string(),
             vec!["first_name".to_string(), "last_name".to_string()],
         )]);
-        crate::ui::workspace::page_layout::common::layout_adapter::set_available_queries(vec![
-            crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery {
-                name: "Query 1".to_string(),
-                uuid: uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap(),
-                result: None,
-                database_label: None,
-            },
-        ]);
-        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
+        let queries = vec![crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery {
+            name: "Query 1".to_string(),
+            uuid: uuid::Uuid::parse_str("2d0040ad-214e-54bf-88ef-80c9f0c84ebd").unwrap(),
+            result: None,
+            database_label: None,
+        }];
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded, &queries);
 
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].label, "Query Table <Query 1>");
@@ -928,7 +932,7 @@ mod tests {
         let live_columns = vec!["alpha".to_string(), "beta".to_string()];
         let query_results_by_name = HashMap::from([("2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(), live_columns.clone())]);
 
-        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded);
+        let nodes = build_widget_tree_nodes(&objects, &[], &query_results_by_name, &expanded, &[]);
 
         assert_eq!(
             nodes[0]
@@ -994,15 +998,15 @@ mod tests {
                 }),
             )
         };
-        assert_eq!(super::widget_tree_label(&unknown("bar_chart")), "Unknown Widget <bar_chart>");
-        assert_eq!(super::widget_tree_label(&unknown("")), "Unknown Widget");
+        assert_eq!(super::widget_tree_label(&unknown("bar_chart"), &[]), "Unknown Widget <bar_chart>");
+        assert_eq!(super::widget_tree_label(&unknown(""), &[]), "Unknown Widget");
         assert_eq!(
-            super::widget_tree_label(&unknown("a_very_long_widget_type_name_indeed")).chars().count() < 45,
+            super::widget_tree_label(&unknown("a_very_long_widget_type_name_indeed"), &[]).chars().count() < 45,
             true,
             "long type names are shortened"
         );
         assert_eq!(super::widget_icon_name(&unknown("x")), "dialog-question-symbolic");
-        let nodes = super::build_widget_tree_nodes(&[unknown("x")], &[], &HashMap::new(), &BTreeSet::new());
+        let nodes = super::build_widget_tree_nodes(&[unknown("x")], &[], &HashMap::new(), &BTreeSet::new(), &[]);
         assert_eq!(nodes.len(), 1, "it is an ordinary row");
     }
 }
