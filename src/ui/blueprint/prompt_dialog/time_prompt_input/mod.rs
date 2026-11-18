@@ -286,7 +286,17 @@ impl AkhTimePromptInput {
 
         controls_row.append(&build_labeled_field("Hour", &hour_spin));
         controls_row.append(&build_labeled_field("Minute", &minute_spin));
-        controls_row.append(&build_labeled_field("Second", &second_spin));
+        // A minute-resolution schedule must not offer seconds that its saved
+        // format would discard. Normal second-resolution prompts keep this control.
+        let seconds_group = build_labeled_field("Second", &second_spin);
+        seconds_group.set_visible(
+            parse_time_format(&self.time_format).is_ok_and(|(tokens, _)| {
+                tokens
+                    .iter()
+                    .any(|token| matches!(token, TimeToken::Second(_)))
+            }),
+        );
+        controls_row.append(&seconds_group);
         controls_row.append(&am_pm_group);
         popover_content.append(&controls_row);
 
@@ -538,9 +548,9 @@ fn parse_time_format(format: &str) -> Result<(Vec<TimeToken>, bool), String> {
         }
     }
 
-    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count != 1 {
+    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count > 1 {
         return Err(String::from(
-            "Time format must contain exactly one hour, minute, and second block.",
+            "Time format must contain exactly one hour and minute block, and at most one second block.",
         ));
     }
     if hour_12_count == 1 && am_pm_count != 1 {
@@ -685,6 +695,49 @@ fn sync_time_controls_from_entry(
 
 #[cfg(test)]
 mod tests {
+    /// Scheduler HH:mm inputs must validate without offering/discarding a seconds value.
+    #[gtk::test]
+    fn minute_resolution_picker_agrees_with_backend_validation() {
+        let widget = super::AkhTimePromptInput::from_config(
+            &crate::state::PromptTimeConfig {
+                default_value: Some("09:30".into()),
+                time_format: "HH:mm".into(),
+            },
+            None,
+        );
+        assert!(
+            widget.check_validity(),
+            "Minute-resolution defaults must not require seconds"
+        );
+        let mut prompt = crate::state::ReportPrompt {
+            variable_name: "time".into(),
+            prompt_message: "Time".into(),
+            help_text: None,
+            data_type: crate::state::PromptDataType::Time(crate::state::PromptTimeConfig {
+                default_value: Some("09:30".into()),
+                time_format: "HH:mm".into(),
+            }),
+        };
+        assert!(matches!(
+            crate::prompt_validation::validate_prompt(&prompt),
+            crate::prompt_validation::PromptValidationStatus::Valid
+        ));
+        widget.set_text("23:59");
+        assert!(widget.check_validity());
+        widget.set_text("24:00");
+        assert!(!widget.check_validity());
+        if let crate::state::PromptDataType::Time(config) = &mut prompt.data_type {
+            config.default_value = Some("24:00".into());
+        }
+        assert!(matches!(
+            crate::prompt_validation::validate_prompt(&prompt),
+            crate::prompt_validation::PromptValidationStatus::Invalid(_)
+        ));
+        assert!(
+            super::validate_time_format("HH:mm:ss:ss").is_err(),
+            "Repeated second fields remain invalid"
+        );
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 

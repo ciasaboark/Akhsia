@@ -23,6 +23,10 @@ pub(crate) const MINIMAP_DIFF_SENSITIVITY_MAX: f64 = 1.0;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct AppSettings {
+    /// Controls automatic report dispatch; disabled for existing and new profiles.
+    pub(crate) scheduler: SchedulerSettings,
+    /// Independent scheduled-job notification preferences.
+    pub(crate) notifications: NotificationSettings,
     /// Preferences used when creating or editing reports.
     pub(crate) reports: ReportsSettings,
     /// Preferences used when rendering report layouts.
@@ -44,6 +48,8 @@ pub(crate) struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            scheduler: SchedulerSettings::default(),
+            notifications: NotificationSettings::default(),
             reports: ReportsSettings::default(),
             view: ViewSettings::default(),
             formats: FormatSettings::default(),
@@ -52,6 +58,34 @@ impl Default for AppSettings {
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
             connection_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Scheduler enablement is independent of login startup and tray availability.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SchedulerSettings {
+    pub(crate) enabled: bool,
+    pub(crate) tray_enabled: bool,
+    pub(crate) start_at_login: bool,
+}
+
+/// Notification opt-outs default to showing all three lifecycle events.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct NotificationSettings {
+    pub(crate) job_started: bool,
+    pub(crate) job_completed: bool,
+    pub(crate) job_failed: bool,
+}
+impl Default for NotificationSettings {
+    /// Existing profiles receive the same enabled defaults as new profiles.
+    fn default() -> Self {
+        Self {
+            job_started: true,
+            job_completed: true,
+            job_failed: true,
         }
     }
 }
@@ -646,6 +680,20 @@ impl PreferenceStore {
 #[allow(dead_code)]
 fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceValue> {
     match key {
+        "scheduler.enabled" => Some(PreferenceValue::Bool(settings.scheduler.enabled)),
+        "scheduler.tray_enabled" => Some(PreferenceValue::Bool(settings.scheduler.tray_enabled)),
+        "scheduler.start_at_login" => {
+            Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
+        }
+        "notifications.job_started" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_started))
+        }
+        "notifications.job_completed" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_completed))
+        }
+        "notifications.job_failed" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_failed))
+        }
         "reports.default_author.name" => Some(PreferenceValue::String(
             settings.reports.default_author.name.clone(),
         )),
@@ -723,6 +771,30 @@ fn apply_preference_value(
     value: PreferenceValue,
 ) -> Result<(), String> {
     match (key, value) {
+        ("scheduler.enabled", PreferenceValue::Bool(value)) => {
+            settings.scheduler.enabled = value;
+            Ok(())
+        }
+        ("scheduler.tray_enabled", PreferenceValue::Bool(value)) => {
+            settings.scheduler.tray_enabled = value;
+            Ok(())
+        }
+        ("scheduler.start_at_login", PreferenceValue::Bool(value)) => {
+            settings.scheduler.start_at_login = value;
+            Ok(())
+        }
+        ("notifications.job_started", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_started = value;
+            Ok(())
+        }
+        ("notifications.job_completed", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_completed = value;
+            Ok(())
+        }
+        ("notifications.job_failed", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_failed = value;
+            Ok(())
+        }
         ("reports.default_author.name", PreferenceValue::String(value)) => {
             settings.reports.default_author.name = value;
             Ok(())
@@ -859,7 +931,13 @@ fn valid_absolute_directory_path(path: &Path) -> Option<PathBuf> {
 fn is_known_preference_key(key: &str) -> bool {
     matches!(
         key,
-        "reports.default_author.name"
+        "scheduler.enabled"
+            | "scheduler.tray_enabled"
+            | "scheduler.start_at_login"
+            | "notifications.job_started"
+            | "notifications.job_completed"
+            | "notifications.job_failed"
+            | "reports.default_author.name"
             | "reports.default_author.contact"
             | "view.table_layout.header.enabled"
             | "view.table_layout.header.style"
@@ -998,6 +1076,8 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
     })?;
 
     Ok(AppSettings {
+        scheduler: SchedulerSettings::default(),
+        notifications: NotificationSettings::default(),
         reports: ReportsSettings::default(),
         view: ViewSettings::default(),
         formats: FormatSettings::default(),
@@ -1024,6 +1104,30 @@ struct LegacySettingsFile {
 
 #[cfg(test)]
 mod tests {
+    /// Saving scheduler values must retain formatting, and formatting saves must retain scheduler values.
+    #[test]
+    fn scheduler_and_formats_survive_each_others_updates() {
+        let path=temp_preferences_path("scheduler-and-formats");
+        let _=fs::remove_file(&path);
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        // Seed the moved null preference as well as a non-default string rule;
+        // defaults would hide an accidental reset by either preference page.
+        let strings=crate::formatting::StringFormat{case:crate::formatting::StringCase::Upper,trim:true};
+        store.set("formats.strings",PreferenceValue::StringFormat(strings.clone())).unwrap();
+        store.set("formats.null_display",PreferenceValue::NullDisplay(NullDisplayMode::Blank)).unwrap();
+        store.set("scheduler.enabled",PreferenceValue::Bool(true)).unwrap();
+        store.set("notifications.job_failed",PreferenceValue::Bool(false)).unwrap();
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert_eq!(store.settings().formats.strings,strings);
+        assert_eq!(store.settings().formats.null_display,NullDisplayMode::Blank);
+        store.set("formats.booleans",PreferenceValue::BooleanFormat(crate::formatting::BooleanFormat::YesNo)).unwrap();
+        let store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().scheduler.enabled);
+        assert!(!store.settings().notifications.job_failed);
+        assert_eq!(store.settings().formats.strings,strings);
+        fs::remove_file(path).unwrap();
+    }
+
     /// The template manager opens in the cards layout unless the list was saved, and a saved layout
     /// that is not known, or not even text, is the cards too.
     #[test]
@@ -1368,17 +1472,28 @@ mod tests {
         let path = temp_preferences_path("colors");
         let _ = fs::remove_file(&path);
         let colors = ColorSettings {
-            saved: vec![SavedColor { color: String::from("#336699ff"), used_at: 7 }],
-            recent: vec![SavedColor { color: String::from("#ff000080"), used_at: 9 }],
+            saved: vec![SavedColor {
+                color: String::from("#336699ff"),
+                used_at: 7,
+            }],
+            recent: vec![SavedColor {
+                color: String::from("#ff000080"),
+                used_at: 9,
+            }],
             last_tab: Some(ColorPickerTab::Custom),
             last_colorspace: Some(ColorSpaceSetting::Hsl),
         };
 
         let mut store = PreferenceStore::open_at(path.clone()).expect("A new store should open.");
-        store.set_color_settings(colors.clone()).expect("Colors should persist.");
+        store
+            .set_color_settings(colors.clone())
+            .expect("Colors should persist.");
 
         let text = fs::read_to_string(&path).expect("The preferences file should exist.");
-        assert!(text.contains("\"colors\""), "The colors are in their own section: {text}");
+        assert!(
+            text.contains("\"colors\""),
+            "The colors are in their own section: {text}"
+        );
         assert!(text.contains("\"last_colorspace\": \"hsl\""), "{text}");
         let reloaded = PreferenceStore::open_at(path).expect("The file should reload.");
         assert_eq!(reloaded.settings().colors, colors);

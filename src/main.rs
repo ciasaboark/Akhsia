@@ -2,28 +2,33 @@ mod akh_wrapper;
 mod app;
 mod app_settings;
 mod appimage_desktop_integration;
+mod application_database;
+mod application_services;
 mod build_info;
 mod connection_storage;
-mod odbc_properties;
 mod export;
 mod fonts;
 mod formatting;
 mod i18n;
 mod icons;
-mod locale_format;
 mod image_render;
 mod image_support;
 mod import;
-mod prompt_validation;
+mod locale_format;
+mod login_start;
+mod odbc_properties;
 mod platform;
+mod prompt_validation;
 mod query_execution;
 mod report_storage;
+mod scheduler;
 mod sql_completion;
 mod state;
+mod system_tray;
 mod template_storage;
-mod ui;
 #[cfg(test)]
 mod uat_data;
+mod ui;
 
 use app::AppModel;
 use relm4::RelmApp;
@@ -52,13 +57,56 @@ fn main() {
      * The stable application id lets GTK/GIO route later launches in the same
      * user session back to the existing application instance where supported.
      */
-    let application = RelmApp::new("com.akhsia.desktop").with_broker(&DOCUMENT_MESSAGES);
+    let autostart = std::env::args_os().any(|arg| arg == "--autostart");
+    let application = RelmApp::new("com.akhsia.desktop")
+        .with_broker(&DOCUMENT_MESSAGES)
+        .visible_on_activate(false);
     if let Err(error) = fonts::initialize() {
         eprintln!("Unable to initialize report fonts: {error}");
         std::process::exit(1);
     }
     let gtk_application = relm4::main_application();
-    gtk_application.set_flags(relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN);
+    gtk_application.set_flags(
+        relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
+            | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+    );
+    gtk_application.add_main_option(
+        "autostart",
+        0u8.into(),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Start in the tray or minimized",
+        None,
+    );
+    let services = application_services::ApplicationServices::install(&gtk_application, autostart);
+    gtk_application.connect_activate({
+        let services = services.clone();
+        move |_| services.activate_main()
+    });
+    gtk_application.connect_command_line(|application, command| {
+        let autostart = command
+            .options_dict()
+            .lookup::<bool>("autostart")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        // Login launch must not restore an already running, intentionally hidden instance.
+        if autostart && command.is_remote() {
+            return glib::ExitCode::SUCCESS;
+        }
+        application.activate();
+        for argument in command
+            .arguments()
+            .into_iter()
+            .skip(1)
+            .filter(|arg| arg != "--autostart")
+        {
+            if let Some(path) = command.create_file_for_arg(argument).path() {
+                DOCUMENT_MESSAGES.send(app::AppInput::OpenReport { path });
+            }
+        }
+        glib::ExitCode::SUCCESS
+    });
     gtk_application.connect_open(|application, files, _hint| {
         // Relm4 creates the root model on activation. The broker queues file
         // messages until that model can receive them, including cold launches.
@@ -70,5 +118,6 @@ fn main() {
         }
     });
     icons::register();
-    application.run::<AppModel>(());
+    application.run::<AppModel>(services.clone());
+    services.shutdown();
 }

@@ -394,9 +394,9 @@ fn parse_time_format(format: &str) -> Result<(Vec<TimeToken>, bool), String> {
             tokens.push(TimeToken::Literal(chars[start..index].iter().collect()));
         }
     }
-    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count != 1 {
+    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count > 1 {
         return Err(String::from(
-            "Time format must contain exactly one hour, minute, and second block.",
+            "Time format must contain exactly one hour and minute block, and at most one second block.",
         ));
     }
     if hour_12_count == 1 && am_pm_count != 1 {

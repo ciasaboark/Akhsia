@@ -345,7 +345,7 @@ fn default_export_filename(report_title: &str, suffix: &str) -> String {
 }
 
 /// Removes filename-unsafe characters from a report title.
-fn sanitize_export_filename_stem(report_title: &str) -> String {
+pub(crate) fn sanitize_export_filename_stem(report_title: &str) -> String {
     report_title
         .chars()
         .filter(|character| {

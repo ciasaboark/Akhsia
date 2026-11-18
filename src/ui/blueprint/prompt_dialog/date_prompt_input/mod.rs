@@ -333,7 +333,7 @@ pub(super) struct DateReference {
 
 impl DateReference {
     /// Builds a reference date from the supplied calendar fields.
-    fn new(year: i32, month: i32, day: i32) -> Self {
+    pub(super) fn new(year: i32, month: i32, day: i32) -> Self {
         Self { year, month, day }
     }
 
