@@ -1333,6 +1333,9 @@ fn apply_page_editor_edit(
             object_id,
             after.clone(),
         ),
+        PageEditorEdit::UpdateChart {
+            object_id, after, ..
+        } => widgets::chart::set_chart_snapshot(objects, object_id, after.clone()),
         PageEditorEdit::UpdateWatermark {
             object_id, after, ..
         } => set_watermark_snapshot(objects, object_id, after.clone()),
@@ -1396,6 +1399,9 @@ fn undo_page_editor_edit(
             object_id,
             before.clone(),
         ),
+        PageEditorEdit::UpdateChart {
+            object_id, before, ..
+        } => widgets::chart::set_chart_snapshot(objects, object_id, before.clone()),
         PageEditorEdit::UpdateWatermark {
             object_id, before, ..
         } => set_watermark_snapshot(objects, object_id, before.clone()),
@@ -1679,6 +1685,12 @@ fn create_new_page_widget(
             LengthV1::points(540.0),
             LengthV1::points(360.0),
         ),
+        PageWidgetCreationKindV1::Chart => RectV1::new(
+            LengthV1::points(36.0),
+            LengthV1::points(96.0),
+            LengthV1::points(360.0),
+            LengthV1::points(240.0),
+        ),
     };
     let widget_kind = match kind {
         PageWidgetCreationKindV1::Text => {
@@ -1717,6 +1729,7 @@ fn create_new_page_widget(
         PageWidgetCreationKindV1::Watermark => {
             PageObjectKindV1::Watermark(WatermarkObjectV1::new())
         }
+        PageWidgetCreationKindV1::Chart => PageObjectKindV1::Chart(crate::state::ChartObjectV1::default()),
         PageWidgetCreationKindV1::QueryTable => {
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 {
                 query_id: String::new(),
@@ -2192,6 +2205,44 @@ mod tests {
             Some("YYYY-MM-DD HH:mm"),
             "Current-date widgets should use the same default format as the existing page shell."
         );
+    }
+
+    /// Confirms the add-widget popup can build a chart, which starts as a line chart with no data chosen.
+    #[test]
+    fn widget_tree_add_popup_creates_a_chart_widget() {
+        let object = create_new_page_widget(&[], "page-1", &PageSetupV1::default(), 612.0, 792.0, PageWidgetCreationKindV1::Chart);
+        let PageObjectKindV1::Chart(chart) = &object.kind else { panic!("a chart is created") };
+        assert_eq!(chart.chart_type, crate::state::ChartTypeV1::Line);
+        assert!(chart.query_id.is_empty() && chart.data == Default::default());
+        let rect = object.top_left_rect();
+        assert!(length_to_points(rect.width) > 100.0 && length_to_points(rect.height) > 100.0, "it starts big enough to read");
+        assert!(PageWidgetCreationKindV1::all().contains(&PageWidgetCreationKindV1::Chart));
+    }
+
+    /// Changing a chart can be undone and redone.
+    #[test]
+    fn a_chart_change_can_be_undone_and_redone() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let object = create_new_page_widget(&[], "page-1", &PageSetupV1::default(), 612.0, 792.0, PageWidgetCreationKindV1::Chart);
+        let id = object.id.clone();
+        let objects = Rc::new(RefCell::new(vec![object]));
+        let history = Rc::new(RefCell::new(EditHistory::new(DEFAULT_EDIT_HISTORY_LIMIT)));
+        let history_changed: Rc<dyn Fn(bool, bool, bool)> = Rc::new(|_, _, _| {});
+        let objects_changed: Rc<dyn Fn()> = Rc::new(|| {});
+        widgets::chart::update_chart_object(&objects, &history, &history_changed, &objects_changed, &id, |chart| {
+            chart.style.insert("series.smooth".to_string(), serde_json::json!(true));
+        });
+        let smooth = |objects: &Rc<RefCell<Vec<PageObjectV1>>>| match &objects.borrow()[0].kind {
+            PageObjectKindV1::Chart(chart) => chart.style.contains_key("series.smooth"),
+            _ => panic!("still a chart"),
+        };
+        assert!(smooth(&objects));
+        let state = Rc::new(RefCell::new(EditorViewportState::new(PageSetupV1::default(), 612.0, 792.0)));
+        assert!(history.borrow_mut().undo_with(|edit| undo_page_editor_edit(&objects, &state, edit)));
+        assert!(!smooth(&objects));
+        assert!(history.borrow_mut().redo_with(|edit| apply_page_editor_edit(&objects, &state, edit)));
+        assert!(smooth(&objects));
     }
 
     /// Confirms the add-widget popup can build a watermark widget with the confidential preset.

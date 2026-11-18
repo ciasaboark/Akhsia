@@ -1,5 +1,6 @@
 //! Editor-specific widget inspectors and helpers.
 
+pub(crate) mod chart;
 pub(crate) mod current_date;
 pub(crate) mod image;
 pub(crate) mod image_broken_link_dialog;

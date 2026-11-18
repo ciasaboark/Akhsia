@@ -934,6 +934,10 @@ pub(crate) fn draw_simple_object_for_editor(
             draw_line(cr, line);
             true
         }
+        PageObjectKindV1::Chart(chart) => {
+            super::chart_draw::draw_chart(cr, &bounds, chart);
+            true
+        }
         _ => false,
     };
     let _ = cr.restore();
@@ -1010,6 +1014,9 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
             }
             (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
                 draw_watermark(cr, &context, watermark, &widget.bounds);
+            }
+            (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => {
+                super::chart_draw::draw_chart(cr, &widget.bounds, chart);
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 draw_query_table(

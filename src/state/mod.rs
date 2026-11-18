@@ -1,4 +1,5 @@
 mod app_state;
+mod chart;
 pub(crate) mod conditional_formatting;
 mod connection_profile;
 mod connection_runtime_state;
@@ -21,6 +22,7 @@ pub(crate) mod widget_config;
 pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
+pub(crate) use chart::{ChartDataV1, ChartObjectV1, ChartSummaryV1, ChartTypeV1, ChartValueV1};
 pub(crate) use connection_profile::{
     ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
     ConnectionType,

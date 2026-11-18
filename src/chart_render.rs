@@ -50,6 +50,19 @@ impl std::fmt::Display for ChartRenderError {
 
 impl std::error::Error for ChartRenderError {}
 
+/// Returns the data a chart shows before it has columns of its own, so a new chart is something to
+/// look at, and so a template (which has no query) has a chart to place.
+pub(crate) fn sample_line_chart() -> LineChartInput {
+    LineChartInput {
+        categories: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map(String::from).to_vec(),
+        series: vec![
+            ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec() },
+            ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec() },
+        ],
+        title: String::new(),
+    }
+}
+
 /// Returns the options that `charts-rs` reads for a line chart, as JSON text. The size is that of
 /// the frame in points: the library lays the chart out in those units, and the image it makes is
 /// then scaled to the pixel size that was asked for.

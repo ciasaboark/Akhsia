@@ -94,6 +94,8 @@ pub(crate) enum PageRenderWidgetKindV1 {
     ImageFrame,
     /// Query table object.
     QueryTable,
+    /// Chart object.
+    Chart,
 }
 
 /// Human-readable error for render-plan derivation and validation failures.
@@ -646,6 +648,7 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
+        PageObjectKindV1::Chart(_) => PageRenderWidgetKindV1::Chart,
         // Unknown widgets are filtered out before a render widget is built.
         PageObjectKindV1::Unknown(_) => unreachable!("unknown widgets are not part of a render plan"),
     }

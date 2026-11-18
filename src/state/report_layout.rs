@@ -2205,6 +2205,8 @@ pub(crate) enum PageObjectKindV1 {
     Line(LineObjectV1),
     /// Query table frame payload.
     QueryTable(QueryTableFrameObjectV1),
+    /// Chart payload.
+    Chart(super::chart::ChartObjectV1),
     /// A widget this build does not know. It is not drawn on pages, and it is saved unchanged.
     Unknown(UnknownWidgetV1),
 }

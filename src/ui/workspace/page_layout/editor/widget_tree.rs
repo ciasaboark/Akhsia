@@ -33,6 +33,8 @@ pub(crate) enum PageWidgetCreationKindV1 {
     Watermark,
     /// Creates a query table widget.
     QueryTable,
+    /// Creates a chart widget.
+    Chart,
 }
 
 impl PageWidgetCreationKindV1 {
@@ -48,6 +50,7 @@ impl PageWidgetCreationKindV1 {
             Self::Image => "Image",
             Self::Watermark => "Watermark",
             Self::QueryTable => "Query Table",
+            Self::Chart => "Chart",
         }
     }
 
@@ -63,11 +66,12 @@ impl PageWidgetCreationKindV1 {
             Self::Image => "widget-image-symbolic",
             Self::Watermark => "widget-watermark-symbolic",
             Self::QueryTable => "widget-query-table-symbolic",
+            Self::Chart => "widget-chart-symbolic",
         }
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 9] {
+    pub(crate) fn all() -> [Self; 10] {
         [
             Self::Text,
             Self::ReportTitle,
@@ -78,6 +82,7 @@ impl PageWidgetCreationKindV1 {
             Self::Image,
             Self::Watermark,
             Self::QueryTable,
+            Self::Chart,
         ]
     }
 }
@@ -468,6 +473,16 @@ fn widget_tree_label(object: &PageObjectV1, queries: &[AvailableQuery]) -> Strin
                 None => "Query Table".to_string(),
             }
         }
+        PageObjectKindV1::Chart(chart) => {
+            let name = chart
+                .query_uuid()
+                .and_then(|uuid| queries.iter().find(|query| query.uuid == uuid))
+                .map(|query| query.name.clone());
+            match name {
+                Some(name) => format!("{} Chart <{name}>", chart.chart_type.label()),
+                None => format!("{} Chart", chart.chart_type.label()),
+            }
+        }
     }
 }
 
@@ -492,6 +507,7 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
         PageObjectKindV1::Watermark(_) => "widget-watermark-symbolic",
         PageObjectKindV1::Line(_) => "widget-vertical-divider-symbolic",
         PageObjectKindV1::QueryTable(_) => "widget-query-table-symbolic",
+        PageObjectKindV1::Chart(_) => "widget-chart-symbolic",
         PageObjectKindV1::Unknown(_) => "dialog-question-symbolic",
     }
 }
@@ -969,6 +985,7 @@ mod tests {
                 "Image",
                 "Watermark",
                 "Query Table",
+                "Chart",
             ]
         );
     }

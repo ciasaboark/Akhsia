@@ -295,6 +295,16 @@ pub(crate) fn build_template(
                 frame.query_id = String::new();
                 frame.table.columns = Vec::new();
             }
+            PageObjectKindV1::Chart(chart) => {
+                // A chart that is already unlinked and has no columns has nothing taken from it.
+                if !chart.query_id.is_empty() || chart.data != Default::default() {
+                    summary
+                        .changes
+                        .push(TemplateChange::new("Chart", format!("{}, columns removed", unlinked_from(&chart.query_id))));
+                }
+                chart.query_id = String::new();
+                chart.data = Default::default();
+            }
             PageObjectKindV1::TextFrame(frame) => {
                 for run in &mut frame.runs {
                     if let TextRunV1::DatabaseName { query_id, label } = run {
@@ -483,6 +493,11 @@ pub(crate) fn validate_template(file: &AktFileV1) -> Result<(), String> {
             PageObjectKindV1::QueryTable(frame) => {
                 if !frame.query_id.is_empty() || !frame.table.columns.is_empty() {
                     return Err(String::from("A query table in a template must have no query and no columns."));
+                }
+            }
+            PageObjectKindV1::Chart(chart) => {
+                if !chart.query_id.is_empty() || chart.data != Default::default() {
+                    return Err(String::from("A chart in a template must have no query and no columns."));
                 }
             }
             PageObjectKindV1::TextFrame(frame) => {
@@ -676,6 +691,29 @@ mod tests {
         let (_, summary) = build(&layout, &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
         assert!(summary.changes.is_empty(), "{:?}", summary.changes);
         assert_eq!((summary.tables_reset, summary.database_names_reset), (0, 0));
+    }
+
+    #[test]
+    fn a_chart_in_a_template_keeps_its_look_but_not_its_query_or_columns() {
+        let mut layout = PageLayoutV1::default();
+        layout.page_definitions = vec![PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"))];
+        let chart = crate::state::ChartObjectV1 {
+            query_id: "6f9619ff-8b86-d011-b42d-00cf4fc964ff".to_string(),
+            data: crate::state::ChartDataV1 {
+                categories: Some(crate::state::QueryColumnSourceV1::Field { source_id: None, name: "Month".to_string() }),
+                ..Default::default()
+            },
+            style: std::collections::BTreeMap::from([("series.smooth".to_string(), serde_json::json!(true))]),
+            ..Default::default()
+        };
+        layout.objects = vec![object("chart", "set-a", PageObjectKindV1::Chart(chart))];
+        let (file, summary) = build(&layout, &ReportAttachmentsV1::default(), &TemplateExportOptions::default());
+        let PageObjectKindV1::Chart(saved) = &file.page_layout.objects[0].kind else { panic!("the chart stays") };
+        assert!(saved.query_id.is_empty() && saved.data == Default::default());
+        assert_eq!(saved.style["series.smooth"], serde_json::json!(true), "the look stays");
+        assert!(summary.changes.iter().any(|change| change.object == "Chart"), "{:?}", summary.changes);
+        let json = template_to_json(&file).unwrap();
+        assert!(!json.contains("Month") && !json.contains("6f9619ff"));
     }
 
     #[test]

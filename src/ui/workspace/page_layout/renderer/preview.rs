@@ -585,6 +585,12 @@ fn draw_page_object(
                     .unwrap_or_default(),
             );
         }
+        PageObjectKindV1::Chart(chart) => {
+            let _ = context.save();
+            context.scale(scale, scale);
+            super::chart_draw::draw_chart(context, &object.top_left_rect(), chart);
+            let _ = context.restore();
+        }
         PageObjectKindV1::ImageFrame(image_frame) => {
             let rect = scaled_rect(&object.top_left_rect(), scale);
             draw_image_frame(

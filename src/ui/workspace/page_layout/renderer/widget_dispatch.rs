@@ -193,6 +193,8 @@ pub fn render_page_widget_legacy(
         crate::state::PageObjectKindV1::QueryTable(query_table) => {
             render_legacy_query_table(query_table, context, widget, slice_context, draw_sink)
         }
+        // Charts are images; the page renderer draws them, so this text-oriented path has nothing to emit.
+        crate::state::PageObjectKindV1::Chart(_) => Ok(()),
     }
 }
 
