@@ -1,0 +1,154 @@
+//! Draws charts for page widgets.
+//!
+//! A chart is built with `charts-rs` as an SVG and turned into a PNG by the library's own raster
+//! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
+//! printed page. The result is an ordinary image, so the page renderer draws it like any other.
+
+use charts_rs::{LineChart, svg_to_png_with_size};
+use serde_json::{Value, json};
+
+/// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
+/// 4.17 pixels per point is about 300 dpi.
+pub(crate) const PRINT_PIXELS_PER_POINT: f64 = 300.0 / 72.0;
+
+/// The most pixels a chart image may have along one side, so a very large frame at a high
+/// resolution cannot ask for an image that does not fit in memory.
+const MAX_PIXELS_PER_SIDE: u32 = 8192;
+
+/// One line of a line chart.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChartSeries {
+    /// Name shown in the legend.
+    pub(crate) name: String,
+    /// One value for each category; `None` is a gap.
+    pub(crate) values: Vec<Option<f64>>,
+}
+
+/// Everything a line chart is drawn from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LineChartInput {
+    /// The labels along the x axis.
+    pub(crate) categories: Vec<String>,
+    /// The lines.
+    pub(crate) series: Vec<ChartSeries>,
+    /// The title; empty draws none.
+    pub(crate) title: String,
+}
+
+/// A chart that could not be drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChartRenderError {
+    /// What went wrong, in words fit for a log.
+    pub(crate) message: String,
+}
+
+impl std::fmt::Display for ChartRenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChartRenderError {}
+
+/// Returns the options that `charts-rs` reads for a line chart, as JSON text. The size is that of
+/// the frame in points: the library lays the chart out in those units, and the image it makes is
+/// then scaled to the pixel size that was asked for.
+fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: f64) -> Value {
+    let series: Vec<Value> = input
+        .series
+        .iter()
+        .map(|series| json!({ "name": series.name, "data": series.values }))
+        .collect();
+    let mut options = json!({
+        "width": width_points,
+        "height": height_points,
+        "x_axis_data": input.categories,
+        "series_list": series,
+    });
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    options
+}
+
+/// Returns the size in pixels of the image for a frame, never below one pixel and never above the
+/// largest side allowed.
+fn pixel_size(width_points: f64, height_points: f64, pixels_per_point: f64) -> (u32, u32) {
+    let side = |points: f64| ((points * pixels_per_point).round().max(1.0) as u32).min(MAX_PIXELS_PER_SIDE);
+    (side(width_points), side(height_points))
+}
+
+/// Draws a line chart for a frame of the given size in points, as PNG bytes of
+/// `pixels_per_point` pixels for each point.
+pub(crate) fn render_line_chart_png(
+    input: &LineChartInput,
+    width_points: f64,
+    height_points: f64,
+    pixels_per_point: f64,
+) -> Result<Vec<u8>, ChartRenderError> {
+    if !(width_points > 0.0 && height_points > 0.0) {
+        return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
+    }
+    let options = line_chart_options(input, width_points, height_points);
+    let chart = LineChart::from_json(&options.to_string())
+        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    let svg = chart
+        .svg()
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> LineChartInput {
+        LineChartInput {
+            categories: ["Mon", "Tue", "Wed", "Thu", "Fri"].map(String::from).to_vec(),
+            series: vec![
+                ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)] },
+                ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)] },
+            ],
+            title: "Visits".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_line_chart_becomes_a_png_of_the_size_asked_for() {
+        let png = render_line_chart_png(&sample(), 360.0, 216.0, 2.0).expect("the chart draws");
+        let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).expect("a PNG comes back");
+        assert_eq!((image.width(), image.height()), (720, 432));
+    }
+
+    #[test]
+    fn the_chart_is_not_blank() {
+        let png = render_line_chart_png(&sample(), 360.0, 216.0, 1.0).unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let first = *image.get_pixel(0, 0);
+        assert!(image.pixels().any(|pixel| *pixel != first), "a drawn chart has more than one colour");
+    }
+
+    #[test]
+    fn a_chart_with_no_data_still_draws() {
+        let empty = LineChartInput { categories: Vec::new(), series: Vec::new(), title: String::new() };
+        assert!(render_line_chart_png(&empty, 200.0, 120.0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn a_frame_without_size_is_refused_and_a_huge_one_is_limited() {
+        assert!(render_line_chart_png(&sample(), 0.0, 100.0, 1.0).is_err());
+        assert_eq!(pixel_size(100000.0, 10.0, PRINT_PIXELS_PER_POINT), (MAX_PIXELS_PER_SIDE, 42));
+        assert_eq!(pixel_size(0.1, 0.1, 1.0), (1, 1));
+    }
+
+    /// Writes a sample chart for looking at, when `AKHSIA_CHART_PNG` names a file.
+    #[test]
+    fn writes_a_sample_chart_for_inspection() {
+        if let Ok(path) = std::env::var("AKHSIA_CHART_PNG") {
+            let png = render_line_chart_png(&sample(), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
+            std::fs::write(path, png).unwrap();
+        }
+    }
+}
