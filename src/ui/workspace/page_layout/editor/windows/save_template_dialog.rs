@@ -500,7 +500,7 @@ pub(crate) fn show_save_as_template_dialog(
             };
             match replaced {
                 Some(existing) => {
-                    crate::ui::template_editor_window::confirm_overwrite(Some(&form_for_save.window), &existing, save)
+                    crate::ui::template_editor_window::confirm_overwrite(Some(&form_for_save.window), &existing, false, save)
                 }
                 None => save(),
             }

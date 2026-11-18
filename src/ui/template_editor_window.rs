@@ -348,6 +348,14 @@ impl TemplateEditor {
         self.window.add_controller(shortcuts);
     }
 
+    /// Takes this editor out of the list of open editors, and gives back the commands it holds.
+    fn forget(self: &Rc<Self>) {
+        if let Some(handle) = self.handle.borrow_mut().take() {
+            handle.deactivate();
+        }
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, self)));
+    }
+
     fn install_window_handlers(self: &Rc<Self>) {
         // The commands that follow "the" active editor follow the window the user is in.
         let weak = Rc::downgrade(self);
@@ -366,6 +374,10 @@ impl TemplateEditor {
         self.window.connect_close_request(move |_| {
             let Some(editor) = weak.upgrade() else { return glib::Propagation::Proceed };
             if editor.close_allowed.get() || !editor.is_dirty() {
+                // The window is closing now. GTK does not dispose of a closed window while this
+                // editor still holds it, so waiting for it to be destroyed would leave a closed
+                // window in the list of open editors, to be shown again by the next open.
+                editor.forget();
                 return glib::Propagation::Proceed;
             }
             editor.ask_to_save_before_closing(Rc::new(|| {}));
@@ -587,13 +599,14 @@ impl TemplateEditor {
 
     /// Saves the template under its name. A new template is written to its file the first time.
     fn save(self: &Rc<Self>) {
-        self.save_then(Rc::new(|| {}));
+        self.save_then(false, Rc::new(|| {}));
     }
 
     /// Saves the template, then runs `done`. Nothing runs when the save fails or is cancelled.
     ///
-    /// A name another template has is asked about first: saving replaces that template.
-    fn save_then(self: &Rc<Self>, done: Rc<dyn Fn()>) {
+    /// A name another template has is asked about first: saving replaces that template. `closing`
+    /// is set when the save is for closing the window, which the question says.
+    fn save_then(self: &Rc<Self>, closing: bool, done: Rc<dyn Fn()>) {
         if self.page_set.borrow().is_none() {
             return;
         }
@@ -602,13 +615,13 @@ impl TemplateEditor {
         match self.holder_title(&title, own.as_deref()) {
             Some(existing) => {
                 let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing, move || {
+                confirm_overwrite(Some(&self.window), &existing, closing, move || {
                     if let Some(editor) = weak.upgrade() {
-                        editor.store(None, true, done.clone());
+                        editor.store(None, true, closing, done.clone());
                     }
                 });
             }
-            None => self.store(None, false, done),
+            None => self.store(None, false, closing, done),
         }
     }
 
@@ -622,7 +635,7 @@ impl TemplateEditor {
     /// Saves the template in the catalog: as itself, or, with a `new_title`, as a new template
     /// that has that title (Save As). With `overwrite` a template that has the name is replaced.
     /// Runs `done` after a save.
-    fn store(self: &Rc<Self>, new_title: Option<String>, overwrite: bool, done: Rc<dyn Fn()>) {
+    fn store(self: &Rc<Self>, new_title: Option<String>, overwrite: bool, closing: bool, done: Rc<dyn Fn()>) {
         let (catalog, file) = match template_catalog::current()
             .and_then(|catalog| Ok((catalog, self.build_file(new_title.as_deref())?)))
         {
@@ -648,9 +661,9 @@ impl TemplateEditor {
                 // The name was taken after the question was asked, so ask again.
                 let existing_title = catalog.record(&holder).map(|record| record.title).unwrap_or_default();
                 let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing_title, move || {
+                confirm_overwrite(Some(&self.window), &existing_title, closing, move || {
                     if let Some(editor) = weak.upgrade() {
-                        editor.store(new_title.clone(), true, done.clone());
+                        editor.store(new_title.clone(), true, closing, done.clone());
                     }
                 });
             }
@@ -825,19 +838,19 @@ impl TemplateEditor {
         let holder = template_catalog::current().ok().and_then(|catalog| catalog.title_holder(&title, None));
         // Saving as this template's own name is just saving it.
         if holder.is_some() && holder == own {
-            self.save_then(done);
+            self.save_then(false, done);
             return Ok(());
         }
         match self.holder_title(&title, None) {
             Some(existing) => {
                 let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing, move || {
+                confirm_overwrite(Some(&self.window), &existing, false, move || {
                     if let Some(editor) = weak.upgrade() {
-                        editor.store(Some(title.clone()), true, done.clone());
+                        editor.store(Some(title.clone()), true, false, done.clone());
                     }
                 });
             }
-            None => self.store(Some(title), false, done),
+            None => self.store(Some(title), false, false, done),
         }
         Ok(())
     }
@@ -890,7 +903,7 @@ impl TemplateEditor {
                 let weak = Rc::downgrade(&editor);
                 let closed = closed.clone();
                 // A template that was never saved asks for its title first; it closes afterwards.
-                editor.save_then(Rc::new(move || {
+                editor.save_then(true, Rc::new(move || {
                     if let Some(editor) = weak.upgrade() {
                         editor.close_allowed.set(true);
                         editor.window.close();
@@ -1337,8 +1350,9 @@ pub(crate) fn show_message(parent: Option<&gtk::Window>, heading: &str, detail: 
 }
 
 /// Asks before a save replaces the template titled `title`, and runs `confirmed` when the answer
-/// is Overwrite. Cancel leaves everything as it was.
-pub(crate) fn confirm_overwrite(parent: Option<&gtk::Window>, title: &str, confirmed: impl Fn() + 'static) {
+/// is Overwrite. Cancel leaves everything as it was. With `closing` the save is for closing the
+/// window, which the button says, and the window closes after the save.
+pub(crate) fn confirm_overwrite(parent: Option<&gtk::Window>, title: &str, closing: bool, confirmed: impl Fn() + 'static) {
     let dialog = adw::AlertDialog::new(
         Some("Overwrite Template?"),
         Some(&format!(
@@ -1346,16 +1360,26 @@ pub(crate) fn confirm_overwrite(parent: Option<&gtk::Window>, title: &str, confi
         )),
     );
     dialog.add_response("cancel", "Cancel");
-    dialog.add_response("overwrite", "Overwrite");
+    dialog.add_response("overwrite", if closing { "Overwrite and Close" } else { "Overwrite" });
     dialog.set_response_appearance("overwrite", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
+    let confirmed: Rc<dyn Fn()> = Rc::new(confirmed);
+    #[cfg(test)]
+    LAST_OVERWRITE_CONFIRMATION.with(|last| *last.borrow_mut() = Some((closing, confirmed.clone())));
     dialog.connect_response(None, move |_, response| {
         if response == "overwrite" {
             confirmed();
         }
     });
     dialog.present(parent);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the last overwrite question does when it is answered Overwrite, for tests, which cannot
+    /// press the buttons of a libadwaita dialog.
+    static LAST_OVERWRITE_CONFIRMATION: RefCell<Option<(bool, Rc<dyn Fn()>)>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1438,9 +1462,18 @@ mod tests {
         }
     }
 
+    /// The question about unsaved changes that is on screen.
+    fn unsaved_question() -> gtk::Window {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::Window>().ok())
+            .find(|window| window.is::<adw::MessageDialog>() && window.is_visible())
+            .expect("the question about unsaved changes")
+    }
+
     /// Saves, without any question being asked.
     fn save_now(editor: &Rc<TemplateEditor>) {
-        editor.store(None, false, Rc::new(|| {}));
+        editor.store(None, false, false, Rc::new(|| {}));
     }
 
     /// The id of the template a window edits.
@@ -2070,7 +2103,7 @@ mod tests {
 
         // B takes A's name.
         b.set_properties("Invoice", "", "").expect("allowed");
-        b.store(None, true, Rc::new(|| {}));
+        b.store(None, true, false, Rc::new(|| {}));
         assert!(!b.is_dirty() && !b.conflict.get());
         let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
         assert_eq!(live, [id_of(&b)], "A left the list");
@@ -2084,7 +2117,7 @@ mod tests {
         assert!(a.action_enabled("save"));
 
         // A saves: it is live again, and B is the one that was replaced.
-        a.store(None, true, Rc::new(|| {}));
+        a.store(None, true, false, Rc::new(|| {}));
         assert!(!a.replaced.get() && !a.is_dirty() && !a.conflict.get());
         let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
         assert_eq!(live, [id_of(&a)]);
@@ -2093,7 +2126,7 @@ mod tests {
         // B can go its own way by taking another name, which replaces nothing.
         b.set_properties("Invoice, second draft", "", "").expect("allowed");
         assert!(!b.conflict.get());
-        b.store(None, false, Rc::new(|| {}));
+        b.store(None, false, false, Rc::new(|| {}));
         assert_eq!(catalog.list().len(), 2, "both are templates again");
         assert!(!b.replaced.get() && !b.is_dirty());
         OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &a) && !Rc::ptr_eq(open, &b)));
@@ -2135,6 +2168,137 @@ mod tests {
         let editor = window_for(&id).expect("its window");
         OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &editor)));
         assert!(open_template_ids().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Closing the window of a template that another one replaced, saving and overwriting, closes it,
+    /// with the manager window open as it is in use.
+    #[gtk::test]
+    fn closing_a_replaced_editor_with_save_and_overwrite_closes_it() {
+        let (catalog, dir) = catalog("close-replaced");
+        crate::ui::templates_window::open(None, None);
+        let a = TemplateEditor::build(None);
+        a.load(save_new(&catalog, "Invoice"));
+        let b = TemplateEditor::build(None);
+        b.load(save_new(&catalog, "Draft"));
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().extend([a.clone(), b.clone()]));
+        a.window.present();
+        b.window.present();
+        pump_events();
+
+        // B takes A's name and is closed.
+        b.set_properties("Invoice", "", "").expect("allowed");
+        b.store(None, true, false, Rc::new(|| {}));
+        assert!(a.replaced.get());
+        b.window.close();
+        pump_events();
+        assert!(window_for(&id_of(&b)).is_none(), "B is gone");
+
+        // A's close button: the question about unsaved changes comes up, and Save asks about overwriting.
+        assert!(a.window.is_visible());
+        a.window.close();
+        pump_events();
+        crate::ui::confirmation_dialog::response_button(&unsaved_question(), "Save Changes").emit_clicked();
+        pump_events();
+        let (closing, overwrite) =
+            LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow_mut().take()).expect("the overwrite question");
+        assert!(closing, "the question knows the save is for closing, so the button says so");
+        overwrite();
+        pump_events();
+
+        assert!(window_for(&id_of(&a)).is_none(), "A's window is closed");
+        assert!(!a.window.is_visible());
+        let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
+        assert_eq!(live, [id_of(&a)], "A's save took the name back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The close button works however often a template is opened and closed, and after each answer
+    /// to the question about unsaved changes.
+    #[gtk::test]
+    fn the_close_button_works_every_time() {
+        use crate::ui::confirmation_dialog::response_button;
+        let (catalog, dir) = catalog("close-always");
+        let opened = save_new(&catalog, "Invoice");
+        let id = opened.record.id.clone();
+        let path = catalog.path_of(&id);
+
+        // Open and close again and again: each open is a new, working window.
+        let mut seen: Vec<Rc<TemplateEditor>> = Vec::new();
+        for round in 0..3 {
+            open(None, TemplateSource::Existing(path.clone()));
+            let editor = window_for(&id).unwrap_or_else(|| panic!("open in round {round}"));
+            assert!(seen.iter().all(|earlier| !Rc::ptr_eq(earlier, &editor)), "a closed window is not shown again");
+            assert!(editor.window.is_visible(), "round {round}");
+            editor.window.close();
+            pump_events();
+            assert!(!editor.window.is_visible(), "round {round}");
+            assert!(window_for(&id).is_none(), "a closed window is not an open one");
+            assert!(open_template_ids().is_empty());
+            seen.push(editor);
+        }
+
+        // With a change to save, Cancel keeps the window and the button still works; so does Discard.
+        open(None, TemplateSource::Existing(path));
+        let editor = window_for(&id).expect("open");
+        editor
+            .sender
+            .emit(WorkspaceInput::PageEditHistoryChanged { report_id: 0, can_undo: true, can_redo: false, is_dirty: Some(true) });
+        pump_events();
+        for _ in 0..2 {
+            editor.window.close();
+            pump_events();
+            response_button(&unsaved_question(), "Cancel").emit_clicked();
+            pump_events();
+            assert!(editor.window.is_visible() && window_for(&id).is_some(), "Cancel leaves the editor as it was");
+        }
+        editor.window.close();
+        pump_events();
+        response_button(&unsaved_question(), "Discard Changes").emit_clicked();
+        pump_events();
+        assert!(!editor.window.is_visible() && window_for(&id).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancelling the question about overwriting, after Save from the close button, leaves the editor
+    /// open and the close button working.
+    #[gtk::test]
+    fn cancelling_the_overwrite_on_closing_leaves_a_working_editor() {
+        use crate::ui::confirmation_dialog::response_button;
+        let (catalog, dir) = catalog("cancel-overwrite");
+        let a = TemplateEditor::build(None);
+        a.load(save_new(&catalog, "Invoice"));
+        let b = TemplateEditor::build(None);
+        b.load(save_new(&catalog, "Draft"));
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().extend([a.clone(), b.clone()]));
+        a.window.present();
+        b.window.present();
+        b.set_properties("Invoice", "", "").expect("allowed");
+        b.store(None, true, false, Rc::new(|| {}));
+        b.window.close();
+        pump_events();
+        let id = id_of(&a);
+
+        for _ in 0..2 {
+            a.window.close();
+            pump_events();
+            response_button(&unsaved_question(), "Save Changes").emit_clicked();
+            pump_events();
+            // The overwrite question is left unanswered, which is the same as Cancel.
+            let (closing, _) =
+                LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow_mut().take()).expect("the overwrite question");
+            assert!(closing);
+            assert!(a.window.is_visible() && window_for(&id).is_some(), "back in the editor");
+            assert!(a.replaced.get() && a.is_dirty(), "nothing was saved");
+        }
+        assert_eq!(catalog.list().len(), 1, "B still has the name");
+
+        // The button still works: Discard closes it.
+        a.window.close();
+        pump_events();
+        response_button(&unsaved_question(), "Discard Changes").emit_clicked();
+        pump_events();
+        assert!(!a.window.is_visible() && window_for(&id).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
