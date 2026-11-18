@@ -39,6 +39,18 @@ pub(crate) struct SchedulerControl {
     active: Arc<Mutex<Option<(String, RunControl)>>>,
 }
 impl SchedulerControl {
+    /// Publishes cancellation before preparation or notifications can expose a running job.
+    fn begin(&self, id: &str) -> RunControl {
+        let run = RunControl::default();
+        *self.active.lock().expect("Scheduler control mutex") = Some((id.to_owned(), run.clone()));
+        // Exit can race with claiming/preparing work. Recheck after publication
+        // so either stop() sees this handle or this check observes its stop flag.
+        if self.stop.load(Ordering::SeqCst) {
+            run.cancel();
+        }
+        run
+    }
+
     /// Cancels the named active occurrence without affecting future occurrences.
     pub(crate) fn cancel(&self, id: &str) {
         if let Some((active_id, control)) = self
@@ -92,6 +104,15 @@ pub(crate) async fn run(
     let mut configuration_errors = HashSet::new();
     loop {
         let at = now();
+        let active_id = active.as_ref().map(|run| run.record.id.clone());
+        if let Some(id) = active_id {
+            // Schedule deletion cascades its run record. Revoke the detached
+            // worker before it can continue publishing output for a deleted job.
+            if matches!(database.lock().await.run_record(&id).await, Ok(None)) {
+                if let Some(run) = active.take() { run.control.cancel(); }
+                *control.active.lock().expect("Scheduler control mutex") = None;
+            }
+        }
         if let Some(run) = active.as_ref() {
             let completed = match run.result.try_recv() {
                 Ok(result) => Some(result),
@@ -189,8 +210,12 @@ pub(crate) async fn run(
                 .await;
             match selected {
                 Ok(Some(record)) => {
+                    // Publish before the transaction can expose a running row
+                    // to History, covering cancellation throughout preparation.
+                    let run_control = control.begin(&record.id);
                     let claimed = database.lock().await.claim(&record.id, at).await;
                     if !matches!(claimed, Ok(true)) {
+                        *control.active.lock().expect("Scheduler control mutex") = None;
                         continue;
                     }
                     let _ = events.send(SchedulerEvent::Started {
@@ -198,6 +223,9 @@ pub(crate) async fn run(
                         name: record.job_name.clone(),
                     });
                     let preparation = (|| {
+                        if run_control.is_cancelled() {
+                            return Err("Run cancelled.".to_owned());
+                        }
                         let configuration: JobConfiguration = serde_json::from_str(
                             record
                                 .configuration_json
@@ -237,17 +265,19 @@ pub(crate) async fn run(
                                     &database,
                                     &events,
                                     &record,
-                                    "failed",
+                                    if run_control.is_cancelled() {
+                                        "cancelled"
+                                    } else {
+                                        "failed"
+                                    },
                                     &error,
                                     Vec::new(),
                                     at,
                                 )
                                 .await;
+                                *control.active.lock().expect("Scheduler control mutex") = None;
                                 continue;
                             }
-                            let run_control = RunControl::default();
-                            *control.active.lock().expect("Scheduler control mutex") =
-                                Some((record.id.clone(), run_control.clone()));
                             let (sender, receiver) = mpsc::channel();
                             let worker_control = run_control.clone();
                             std::thread::spawn(move || {
@@ -265,12 +295,17 @@ pub(crate) async fn run(
                                 &database,
                                 &events,
                                 &record,
-                                "failed",
+                                if run_control.is_cancelled() {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                },
                                 &error,
                                 Vec::new(),
                                 at,
                             )
-                            .await
+                            .await;
+                            *control.active.lock().expect("Scheduler control mutex") = None;
                         }
                     }
                 }
@@ -330,4 +365,52 @@ pub(crate) fn now() -> i64 {
     relm4::gtk::glib::DateTime::now_utc()
         .expect("System time must be valid")
         .to_unix()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SchedulerControl;
+
+    /// Cancellation must latch before any query handle or worker exists.
+    #[test]
+    fn cancellation_during_preparation_is_retained_and_scoped_to_the_run() {
+        let control = SchedulerControl::default();
+        let first = control.begin("first");
+        // History can expose a claimed job while its frozen report is still
+        // being read. There is deliberately no database query to cancel yet.
+        control.cancel("different");
+        assert!(
+            !first.is_cancelled(),
+            "Other run IDs must not revoke this attempt"
+        );
+        control.cancel("first");
+        assert!(
+            first.is_cancelled(),
+            "Preparation-time cancellation must reach the future worker"
+        );
+        let second = control.begin("second");
+        control.cancel("first");
+        assert!(
+            !second.is_cancelled(),
+            "A previous occurrence must not cancel its successor"
+        );
+    }
+
+    /// Exit must cover both sides of publishing the preparation cancellation handle.
+    #[test]
+    fn shutdown_before_or_during_preparation_revokes_the_run() {
+        let stopped = SchedulerControl::default();
+        stopped.stop();
+        assert!(
+            stopped.begin("late").is_cancelled(),
+            "Dispatch after a stop request must remain revoked"
+        );
+        let preparing = SchedulerControl::default();
+        let run = preparing.begin("preparing");
+        preparing.stop();
+        assert!(
+            run.is_cancelled(),
+            "Exit while preparing must revoke the published handle"
+        );
+    }
 }

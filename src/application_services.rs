@@ -184,7 +184,22 @@ fn install_notifications(
                                 path.parent().filter(|parent| parent.is_dir())
                             };
                             if let Some(target) = target {
-                                showfile::show_path_in_file_manager(target);
+                                if target.is_file() {
+                                    showfile::show_path_in_file_manager(target);
+                                } else {
+                                    // Revealing a directory selects it in its parent;
+                                    // a missing export should open its folder instead.
+                                    gio::AppInfo::launch_default_for_uri_async(
+                                        &gio::File::for_path(target).uri(),
+                                        None::<&gio::AppLaunchContext>,
+                                        None::<&gio::Cancellable>,
+                                        |result| {
+                                            if let Err(error) = result {
+                                                log::warn!("Unable to open scheduled export folder: {error}");
+                                            }
+                                        },
+                                    );
+                                }
                             }
                         }
                     }

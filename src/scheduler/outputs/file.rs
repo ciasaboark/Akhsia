@@ -24,6 +24,8 @@ pub(crate) enum ScheduledExport {
     Xlsx,
     Pdf {
         page_set_id: Option<String>,
+        #[serde(default)]
+        page_set_ids: Option<Vec<String>>,
     },
 }
 
@@ -81,12 +83,12 @@ impl FileOptions {
                     "The selected export query no longer exists. Set Run Options again.".into(),
                 );
             }
-            ScheduledExport::Pdf { page_set_id } => {
+            ScheduledExport::Pdf { page_set_id, page_set_ids } => {
                 let layout = report
                     .page_layout
                     .as_ref()
                     .ok_or("This report has no page layout for PDF export.")?;
-                if page_set_id
+                if page_set_ids.as_ref().is_some_and(|ids| ids.is_empty() || ids.iter().any(|id| !layout.page_definitions.iter().any(|page| &page.id == id))) || page_set_id
                     .as_ref()
                     .is_some_and(|id| !layout.page_definitions.iter().any(|page| &page.id == id))
                 {
@@ -189,7 +191,7 @@ pub(crate) fn execute(
                     };
                     crate::export::xlsx::export_query_results_to_xlsx(path, &worksheets, values)?;
                 }
-                ScheduledExport::Pdf { page_set_id } => {
+                ScheduledExport::Pdf { page_set_id, page_set_ids } => {
                     let mut state = crate::state::AppState::default();
                     state.settings.formats = formats.clone();
                     state.replace_connection_profiles(profiles.to_vec());
@@ -210,11 +212,12 @@ pub(crate) fn execute(
                             &state, &open,
                         )
                         .ok_or("Unable to build the PDF render plan")?;
-                    let pages = page_set_id.as_ref().map(|id| {
+                    let selected = page_set_ids.clone().or_else(|| page_set_id.clone().map(|id| vec![id]));
+                    let pages = selected.as_ref().map(|ids| {
                         plan.pages
                             .iter()
                             .enumerate()
-                            .filter_map(|(index, page)| (&page.page_id == id).then_some(index))
+                            .filter_map(|(index, page)| ids.contains(&page.page_id).then_some(index))
                             .collect::<Vec<_>>()
                     });
                     let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, pages.as_deref()).map_err(|e| format!("{e:?}"))?;

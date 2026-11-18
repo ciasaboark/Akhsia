@@ -2,6 +2,45 @@
 use super::*;
 use crate::state::{ConnectionFieldValue, ConnectionType, QueryPart};
 
+/// Schema overrides use live enabled identities; aliases are labels and cannot become SQL names.
+#[test]
+fn schema_overrides_preserve_defaults_and_reject_stale_choices() {
+    let directory =
+        std::env::temp_dir().join(format!("akhsia-schema-options-{}", uuid::Uuid::new_v4()));
+    let (path, mut profile) = fixture(&directory);
+    let mut report = crate::report_storage::import_report(&path).unwrap();
+    report.selected_schema = Some("frozen_default".into());
+    apply_schema_override(&mut report, None, &[]).unwrap();
+    assert_eq!(
+        report.selected_schema.as_deref(),
+        Some("frozen_default"),
+        "Old schedules must retain the frozen selection without requiring a new override"
+    );
+    // A SQLite profile has no schema picker and must not accept a persisted override.
+    assert!(apply_schema_override(&mut report, Some("tenant_one"), &[profile.clone()]).is_err());
+    profile.connection_type = ConnectionType::Odbc;
+    profile.supports_schemas = true;
+    profile.schemas = vec![crate::state::ConnectionSchema {
+        name: "tenant_one".into(),
+        enabled: true,
+        source: Default::default(),
+        alias: Some("Friendly tenant".into()),
+    }];
+    apply_schema_override(&mut report, Some("tenant_one"), &[profile.clone()]).unwrap();
+    assert_eq!(report.selected_schema.as_deref(), Some("tenant_one"));
+    assert!(
+        apply_schema_override(&mut report, Some("Friendly tenant"), &[profile.clone()]).is_err()
+    );
+    // Disabled/deleted schemas and deleted connections can change after Save.
+    // The runtime check must reject these before any database query is dispatched.
+    profile.schemas[0].enabled = false;
+    assert!(apply_schema_override(&mut report, Some("tenant_one"), &[profile.clone()]).is_err());
+    profile.schemas.clear();
+    assert!(apply_schema_override(&mut report, Some("tenant_one"), &[profile]).is_err());
+    assert!(apply_schema_override(&mut report, Some("tenant_one"), &[]).is_err());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 /// Creates real data and a frozen report, touching only this test's temporary directory.
 fn fixture(directory: &Path) -> (PathBuf, ConnectionProfile) {
     std::fs::create_dir_all(directory).unwrap();
@@ -122,6 +161,40 @@ fn all_query_preflight_missing_connections_and_cancellation() {
         1
     );
     drop(connection);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Unreferenced prompt definitions must not require scheduled values.
+#[test]
+fn unused_required_prompt_does_not_block_scheduled_execution() {
+    let directory =
+        std::env::temp_dir().join(format!("akhsia-unused-prompt-{}", uuid::Uuid::new_v4()));
+    let (path, profile) = fixture(&directory);
+    let mut report = crate::report_storage::import_report(&path).unwrap();
+    // Reports can retain unused definitions after their queries are edited.
+    // The interactive runner omits them; scheduling must use the same filter.
+    report.prompts.push(crate::state::ReportPrompt {
+        variable_name: "unused_required".into(),
+        prompt_message: "Unused".into(),
+        help_text: None,
+        data_type: crate::state::PromptDataType::String(crate::state::PromptStringConfig {
+            min_length: Some(5),
+            ..Default::default()
+        }),
+    });
+    crate::report_storage::save_report(&path, &report, None).unwrap();
+    let prepared = prepare(
+        &path,
+        super::super::configuration::test_configuration(directory.clone()),
+        1700000000,
+        &[profile],
+    )
+    .unwrap();
+    assert!(
+        !prepared.values.contains_key("unused_required"),
+        "Unused prompt must not be resolved or audited"
+    );
+    assert_eq!(execute(prepared, RunControl::default()).unwrap().len(), 1);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

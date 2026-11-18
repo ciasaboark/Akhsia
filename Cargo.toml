@@ -13,6 +13,8 @@ cfb = "0.10"
 directories = "6"
 csv = "1"
 croner = "4.0.3"
+chrono-tz = "0.10.4"
+chrono = "0.4.45"
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
 flexi_logger = "0.31"
 gettextrs = { package = "gettext-rs", version = "0.7", features = ["gettext-system"] }

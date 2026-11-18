@@ -17,6 +17,16 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub snapshot_id: String,
+    /// Original selected file location, retained only as provenance.
+    pub source_path: Option<String>,
+    /// UTC timestamp when this retained snapshot was imported.
+    pub imported_at: Option<i64>,
+    /// Title read from the exact retained copy, independent of the editable job name.
+    pub report_title: Option<String>,
+    /// Filename portion of the original selected path.
+    pub source_filename: Option<String>,
+    /// Algorithm-qualified digest of the retained file bytes, e.g. BLAKE3:<hex>.
+    pub file_hash: Option<String>,
     pub revision: i64,
     pub enabled: bool,
     pub last_enabled_at: Option<i64>,
@@ -27,9 +37,11 @@ pub struct Model {
     pub last_result: Option<String>,
     /// Most recent successful export survives detailed log retention and later failed runs.
     pub last_outputs_json: Option<String>,
+    /// Lifetime number of started attempts, independent of retained history.
+    pub run_count: i64,
 }
 
-/// History deliberately survives job deletion, so it has no cascading ORM relation.
+/// Relations are enforced by the initial schema, including cascading run/event deletion.
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 
@@ -40,6 +52,15 @@ impl ActiveModelBehavior for ActiveModel {}
 pub(crate) struct SnapshotCleanup {
     pub(crate) removed: usize,
     pub(crate) failures: Vec<String>,
+}
+
+/// Only a new recurrence starts a new occurrence namespace. Queued runs retain their inputs.
+fn timing_changed(old: &str, new: &serde_json::Value) -> Result<bool, String> {
+    let old: serde_json::Value = serde_json::from_str(old).map_err(|e| e.to_string())?;
+    Ok(match (old.get("schedule"), new.get("schedule")) {
+        (Some(previous), Some(next)) => previous != next,
+        _ => old != *new,
+    })
 }
 
 impl ApplicationDatabase {
@@ -62,15 +83,18 @@ impl ApplicationDatabase {
             .ok_or("The schedule no longer exists.")?
             .into_active_model();
         job.name = Set(name.trim().into());
+        let timing_changed = timing_changed(job.configuration_json.as_ref(), configuration)?;
         job.configuration_json = Set(configuration.to_string());
-        job.revision = Set(job
-            .revision
-            .as_ref()
-            .checked_add(1)
-            .ok_or("Schedule revision overflow")?);
-        job.checkpoint_at = Set(Some(now));
+        if timing_changed {
+            job.revision = Set(job
+                .revision
+                .as_ref()
+                .checked_add(1)
+                .ok_or("Schedule revision overflow")?);
+            job.checkpoint_at = Set(Some(now));
+        }
         job.update(&transaction).await.map_err(|e| e.to_string())?;
-        cancel_waiting(&transaction, id, now).await?;
+        if timing_changed { cancel_waiting(&transaction, id, now).await?; }
         transaction.commit().await.map_err(|e| e.to_string())
     }
     /// Lists definitions through SeaORM; failures must never become an empty job list.
@@ -95,11 +119,16 @@ impl ApplicationDatabase {
         if name.trim().is_empty() {
             return Err("Schedule name cannot be blank.".into());
         }
-        let (snapshot_id, snapshot) = self.freeze_report(source)?;
+        let (snapshot_id, snapshot, report_title, file_hash) = self.freeze_report(source)?;
         let job = ActiveModel {
             id: Set(uuid::Uuid::new_v4().to_string()),
             name: Set(name.trim().into()),
             snapshot_id: Set(snapshot_id),
+            source_path: Set(Some(absolute_source_path(source))),
+            imported_at: Set(Some(now)),
+            report_title: Set(Some(report_title)),
+            source_filename: Set(source.file_name().map(|name| name.to_string_lossy().into_owned())),
+            file_hash: Set(Some(file_hash)),
             revision: Set(1),
             enabled: Set(enabled),
             last_enabled_at: Set(enabled.then_some(now)),
@@ -109,6 +138,7 @@ impl ApplicationDatabase {
             last_status: Set(None),
             last_result: Set(None),
             last_outputs_json: Set(None),
+            run_count: Set(0),
         };
         match job.insert(&self.connection).await {
             Ok(job) => Ok(job),
@@ -165,7 +195,7 @@ impl ApplicationDatabase {
         if name.is_some_and(|name| name.trim().is_empty()) {
             return Err("Schedule name cannot be blank.".into());
         }
-        let (snapshot_id, snapshot) = self.freeze_report(source)?;
+        let (snapshot_id, snapshot, report_title, file_hash) = self.freeze_report(source)?;
         let result = async {
             let transaction = self.connection.begin().await.map_err(|e| e.to_string())?;
             let mut job = Entity::find_by_id(id)
@@ -175,18 +205,26 @@ impl ApplicationDatabase {
                 .ok_or("The schedule no longer exists.")?
                 .into_active_model();
             job.snapshot_id = Set(snapshot_id);
+            job.source_path = Set(Some(absolute_source_path(source)));
+            job.imported_at = Set(Some(now));
+            job.report_title = Set(Some(report_title));
+            job.source_filename = Set(source.file_name().map(|name| name.to_string_lossy().into_owned()));
+            job.file_hash = Set(Some(file_hash));
             if let Some(name) = name {
                 job.name = Set(name.trim().into());
             }
+            let timing_changed = timing_changed(job.configuration_json.as_ref(), configuration)?;
             job.configuration_json = Set(configuration.to_string());
-            job.revision = Set(job
-                .revision
-                .as_ref()
-                .checked_add(1)
-                .ok_or("Schedule revision overflow")?);
-            job.checkpoint_at = Set(Some(now));
+            if timing_changed {
+                job.revision = Set(job
+                    .revision
+                    .as_ref()
+                    .checked_add(1)
+                    .ok_or("Schedule revision overflow")?);
+                job.checkpoint_at = Set(Some(now));
+            }
             let job = job.update(&transaction).await.map_err(|e| e.to_string())?;
-            cancel_waiting(&transaction, id, now).await?;
+            if timing_changed { cancel_waiting(&transaction, id, now).await?; }
             transaction.commit().await.map_err(|e| e.to_string())?;
             Ok(job)
         }
@@ -199,7 +237,7 @@ impl ApplicationDatabase {
         result
     }
 
-    /// Deletes a definition and cancels its queue entries, retaining independent history.
+    /// Deletes a definition and cascades through its runs and their lifecycle events.
     pub(crate) async fn delete_job(&mut self, id: &str, now: i64) -> Result<(), String> {
         let transaction = self.connection.begin().await.map_err(|e| e.to_string())?;
         cancel_waiting(&transaction, id, now).await?;
@@ -226,13 +264,13 @@ impl ApplicationDatabase {
     pub(crate) async fn cleanup_snapshots(&mut self) -> Result<SnapshotCleanup, String> {
         let jobs = self.jobs().await?;
         let mut referenced: HashSet<String> = jobs.into_iter().map(|job| job.snapshot_id).collect();
-        // Running occurrences retain their original snapshot even if the user
+        // Queued and running occurrences retain their original snapshot even if the user
         // replaces the report or deletes the parent job during execution.
         let active = self
             .connection
             .query_all_raw(sea_orm::Statement::from_string(
                 DbBackend::Sqlite,
-                "SELECT snapshot_id FROM scheduled_runs WHERE status = 'running'",
+                "SELECT snapshot_id FROM scheduled_runs WHERE status IN ('queued','running')",
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -287,7 +325,7 @@ impl ApplicationDatabase {
     }
 
     /// Copies first, validates that exact copy, then publishes its UUID filename.
-    fn freeze_report(&self, source: &Path) -> Result<(String, PathBuf), String> {
+    fn freeze_report(&self, source: &Path) -> Result<(String, PathBuf, String, String), String> {
         let id = uuid::Uuid::new_v4().to_string();
         let destination = self.snapshot_path(&id)?;
         self.snapshot_folder(true)?.ok_or("No snapshot directory")?;
@@ -302,9 +340,13 @@ impl ApplicationDatabase {
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
             output.sync_all().map_err(|e| e.to_string())?;
             drop(output);
-            crate::report_storage::import_report(&staged)?;
+            let report = crate::report_storage::import_report(&staged)?;
+            let mut hasher = blake3::Hasher::new();
+            let mut retained = std::fs::File::open(&staged).map_err(|error| error.to_string())?;
+            hasher.update_reader(&mut retained).map_err(|error| error.to_string())?;
+            let file_hash = format!("BLAKE3:{}", hasher.finalize().to_hex());
             std::fs::rename(&staged, &destination).map_err(|e| e.to_string())?;
-            Ok((id, destination))
+            Ok((id, destination, report.title, file_hash))
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(staged);
@@ -389,6 +431,13 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(job.name, "Example");
+                // Provenance describes the retained bytes, independently of the
+                // editable schedule name and the original file's later lifetime.
+                assert_eq!(job.source_path.as_deref(), Some(source.to_str().unwrap()));
+                assert_eq!(job.source_filename.as_deref(), source.file_name().unwrap().to_str());
+                assert_eq!(job.imported_at, Some(100));
+                assert_eq!(job.report_title.as_deref(), Some(crate::report_storage::import_report(&source).unwrap().title.as_str()));
+                assert_eq!(job.file_hash, Some(format!("BLAKE3:{}", blake3::hash(&original).to_hex())));
                 let snapshot = database.snapshot_path(&job.snapshot_id).unwrap();
                 // Editing and then deleting the source cannot affect the frozen bytes.
                 std::fs::write(&source, b"changed original").unwrap();
@@ -422,6 +471,19 @@ mod tests {
                 assert_ne!(replacement.snapshot_id, job.snapshot_id);
                 assert_eq!(replacement.revision, 4);
                 assert_eq!(replacement.name, "Replacement");
+                assert_eq!(replacement.imported_at, Some(210));
+                // Identical bytes retain the same content hash even though
+                // replacing the source generates a fresh snapshot UUID.
+                assert_eq!(replacement.file_hash, job.file_hash);
+                let replacement_bytes = std::fs::read(database.snapshot_path(&replacement.snapshot_id).unwrap()).unwrap();
+                assert_eq!(replacement.file_hash, Some(format!("BLAKE3:{}", blake3::hash(&replacement_bytes).to_hex())));
+                database.update_job_options(&job.id, "Renamed schedule", &serde_json::json!({"changed": true}), 211).await.unwrap();
+                let updated = database.jobs().await.unwrap().remove(0);
+                assert_eq!(updated.imported_at, replacement.imported_at);
+                assert_eq!(updated.report_title, replacement.report_title);
+                assert_eq!(updated.source_path, replacement.source_path);
+                assert_eq!(updated.source_filename, replacement.source_filename);
+                assert_eq!(updated.file_hash, replacement.file_hash);
                 assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 1);
                 assert!(!snapshot.exists());
                 database.delete_job(&job.id, 220).await.unwrap();
@@ -471,7 +533,7 @@ mod tests {
             });
     }
 
-    /// Replacing or deleting a schedule cannot remove a running occurrence's frozen input.
+    /// Replacement retains active inputs; deleting a schedule removes its runs and snapshots.
     #[test]
     fn running_occurrence_keeps_its_snapshot_and_options() {
         relm4::tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -490,10 +552,9 @@ mod tests {
             assert_eq!(row.try_get::<String>("", "configuration_json").unwrap(), original_options.to_string());
             assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 0);
             database.delete_job(&job.id, 130).await.unwrap();
-            assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 1, "The unused replacement can be removed, but not the active original");
-            assert!(database.snapshot_path(&job.snapshot_id).unwrap().exists());
-            database.connection.execute_unprepared("UPDATE scheduled_runs SET status = 'completed' WHERE id = 'active'").await.unwrap();
-            assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 1);
+            assert!(database.run_record("active").await.unwrap().is_none(), "Deleting the schedule must cascade to active history records too");
+            assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 2);
+            assert!(!database.snapshot_path(&job.snapshot_id).unwrap().exists());
             database.close().await.unwrap();
             std::fs::remove_dir_all(directory).unwrap();
         });
@@ -580,4 +641,10 @@ mod tests {
                 std::fs::remove_dir_all(directory).unwrap();
             });
     }
+}
+
+/// Preserves the selected path as an absolute provenance value without changing symlink spelling.
+fn absolute_source_path(source: &Path) -> String {
+    if source.is_absolute() { source.to_path_buf() }
+    else { std::env::current_dir().unwrap_or_default().join(source) }.to_string_lossy().into_owned()
 }

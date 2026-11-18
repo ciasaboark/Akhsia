@@ -162,3 +162,12 @@ fn host_available() -> bool {
 fn host_available() -> bool {
     true
 }
+
+/// Explains missing desktop tray support without exposing D-Bus/protocol implementation details.
+pub(crate) fn support_error() -> Option<String> {
+    if host_available() {
+        None
+    } else {
+        Some("This desktop does not currently provide a system tray. Enable tray support in your desktop environment to use this option.".into())
+    }
+}

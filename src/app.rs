@@ -128,7 +128,7 @@ fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
 }
 
 /// Returns whether the report query references the reserved selected-schema token.
-fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
+pub(crate) fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
     selected_schema_query_name(report).is_some()
 }
 
@@ -269,7 +269,7 @@ fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
 }
 
 /// Returns prompt definitions used by the query, preserving prompt-manager order.
-fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
+pub(crate) fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
     let used_names = used_prompt_names(report)
         .into_iter()
         .collect::<HashSet<_>>();

@@ -15,6 +15,10 @@ impl Choice {
         let model = gtk::StringList::new(&[]);
         let row = adw::ComboRow::builder().title(title).model(&model).build();
         row.set_use_markup(false);
+        row.set_expression(Some(&gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<&gtk::Expression>, "string")));
+        // The default ComboRow popup ellipsizes long labels. Wrapping factories
+        // keep both the selected time basis and popup choices fully readable.
+        row.set_list_factory(Some(&choice_factory(42)));
         append_row(parent, &row);
         let value = Self {
             row,
@@ -60,8 +64,9 @@ impl Choice {
     }
     /// Hides the entire row including its label and surrounding box.
     pub(super) fn set_visible(&self, visible: bool) {
+        self.row.set_visible(visible);
         if let Some(parent) = self.row.parent() {
-            parent.set_visible(visible);
+            if parent.widget_name() != "schedule-group" { parent.set_visible(visible); }
         }
     }
     /// Disables dependent choices while retaining their value.
@@ -69,8 +74,58 @@ impl Choice {
         self.row.set_sensitive(sensitive);
     }
 }
+
+/// Uses bounded, wrapping labels instead of relying on a popup's default ellipsis.
+fn choice_factory(width: i32) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .width_chars(18)
+            .max_width_chars(width)
+            .build();
+        label.set_margin_top(6);
+        label.set_margin_bottom(6);
+        label.set_margin_start(6);
+        label.set_margin_end(6);
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        if let (Some(value), Some(label)) = (
+            item.item()
+                .and_then(|value| value.downcast::<gtk::StringObject>().ok()),
+            item.child()
+                .and_then(|child| child.downcast::<gtk::Label>().ok()),
+        ) {
+            label.set_text(&value.string());
+            label.set_tooltip_text(Some(&value.string()));
+        }
+    });
+    factory
+}
 /// Gives preference rows themed corners, focus, and separators.
 pub(super) fn append_row(parent: &gtk::Box, row: &impl IsA<gtk::ListBoxRow>) {
+    if parent.widget_name() == "schedule-card" {
+        if let Some(list) = parent.first_child().and_then(|child| child.downcast::<gtk::ListBox>().ok()) {
+            list.append(row.as_ref());
+            return;
+        }
+        let list = gtk::ListBox::new();
+        list.set_widget_name("schedule-group");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.add_css_class("boxed-list");
+        list.append(row.as_ref());
+        parent.append(&list);
+        return;
+    }
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("boxed-list");
@@ -100,4 +155,27 @@ pub(super) fn page(stack: &adw::ViewStack, id: &str, title: &str, icon: &str) ->
         .build();
     stack.add_titled_with_icon(&scroll, Some(id), title, icon);
     body
+}
+
+/// Inserts a field-local warning without breaking the shared boxed-list grouping.
+pub(super) fn input_warning(owner: &impl IsA<gtk::Widget>) -> gtk::Label {
+    let owner = owner.as_ref();
+    let label = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+    label.add_css_class("error");
+    if let Some(list) = owner.parent().and_then(|parent| parent.downcast::<gtk::ListBox>().ok()) {
+        let row = gtk::ListBoxRow::builder().activatable(false).selectable(false).child(&label).visible(false).build();
+        label.set_margin_start(12); label.set_margin_end(12);
+        label.set_margin_top(6); label.set_margin_bottom(8);
+        if let Some(owner) = owner.downcast_ref::<gtk::ListBoxRow>() { list.insert(&row, owner.index() + 1); }
+    } else if let Some(parent) = owner.parent().and_then(|parent| parent.downcast::<gtk::Box>().ok()) {
+        parent.insert_child_after(&label, Some(owner));
+    }
+    label
+}
+/// Updates one warning and removes its layout space when valid or inactive.
+pub(super) fn show_input_warning(label: &gtk::Label, message: Option<&str>) {
+    let message = message.unwrap_or("");
+    label.set_text(message);
+    label.set_visible(!message.is_empty());
+    if let Some(row) = label.parent().and_then(|parent| parent.downcast::<gtk::ListBoxRow>().ok()) { row.set_visible(!message.is_empty()); }
 }

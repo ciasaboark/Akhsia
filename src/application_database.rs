@@ -2,6 +2,7 @@
 
 pub(crate) mod jobs;
 pub(crate) mod runs;
+pub(crate) mod history_search;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -54,6 +55,8 @@ impl ApplicationDatabase {
             .map_err(|e| e.to_string())?;
         let mut options = ConnectOptions::new(sqlite_url(&path)?);
         options.max_connections(1).sqlx_logging(false);
+        // Enforce cascades on every physical connection, including replacements.
+        options.map_sqlx_sqlite_opts(|options| options.foreign_keys(true));
         let connection = Database::connect(options)
             .await
             .map_err(|e| e.to_string())?;
@@ -91,7 +94,7 @@ impl ApplicationDatabase {
     ) -> Result<bool, DbErr> {
         let result = self.connection.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
-            "INSERT INTO scheduled_runs(id, job_id, revision, scheduled_at, priority, status, snapshot_id, configuration_json, job_name) SELECT ?, ?, ?, ?, ?, 'queued', snapshot_id, configuration_json, name FROM scheduled_jobs WHERE id = ? AND revision = ? AND enabled = 1 ON CONFLICT(job_id, revision, scheduled_at) DO NOTHING",
+            "INSERT INTO scheduled_runs(id, job_id, revision, scheduled_at, priority, status, snapshot_id, configuration_json, job_name, report_title, source_filename, enqueued_at) SELECT ?, ?, ?, ?, ?, 'queued', snapshot_id, configuration_json, name, report_title, source_filename, CAST(strftime('%s','now') AS INTEGER) FROM scheduled_jobs WHERE id = ? AND revision = ? AND enabled = 1 ON CONFLICT(job_id, revision, scheduled_at) DO NOTHING",
             [run_id.into(), job_id.into(), revision.into(), scheduled_at.into(),
                 (priority as i32).into(), job_id.into(), revision.into()],
         )).await?;
@@ -108,6 +111,12 @@ impl ApplicationDatabase {
         )).await?;
         let claimed = result.rows_affected() == 1;
         if claimed {
+            // Count starts atomically with the claim: retries cannot double-count,
+            // and a later crash or history cleanup cannot erase this attempt.
+            transaction.execute_raw(Statement::from_sql_and_values(DbBackend::Sqlite,
+                "UPDATE scheduled_jobs SET run_count = run_count + 1 WHERE id = (SELECT job_id FROM scheduled_runs WHERE id = ?)",
+                [run_id.into()],
+            )).await?;
             transaction.execute_raw(Statement::from_sql_and_values(DbBackend::Sqlite,
                 "INSERT INTO scheduled_run_events(run_id,recorded_at,level,message) VALUES (?,?,'started','Report run started.')",
                 [run_id.into(), started_at.into()],
@@ -163,7 +172,10 @@ impl ApplicationDatabase {
 
     /// Waits for the pool to close before releasing the process ownership lock.
     pub(crate) async fn close(self) -> Result<(), DbErr> {
-        self.connection.close().await
+        self.connection.close().await?;
+        // A concurrent fork may briefly hold a duplicate descriptor until exec.
+        // Explicit unlock makes immediate restart independent of that descriptor.
+        self._ownership.unlock().map_err(|error| DbErr::Custom(error.to_string()))
     }
 }
 
@@ -273,11 +285,13 @@ impl MigrationTrait for InitialSchema {
     /// Creates the initial application schema inside the caller's transaction.
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         for sql in [
-            "CREATE TABLE scheduled_jobs (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, snapshot_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), last_enabled_at INTEGER, last_run_at INTEGER, checkpoint_at INTEGER, configuration_json TEXT NOT NULL, last_status TEXT, last_result TEXT, last_outputs_json TEXT)",
-            "CREATE TABLE scheduled_runs (id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL, revision INTEGER NOT NULL, scheduled_at INTEGER NOT NULL, priority INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted','skipped')), snapshot_id TEXT, configuration_json TEXT, job_name TEXT NOT NULL DEFAULT 'Deleted schedule', started_at INTEGER, finished_at INTEGER, prompt_values_json TEXT, outputs_json TEXT, result TEXT, UNIQUE(job_id, revision, scheduled_at))",
+            "CREATE TABLE scheduled_jobs (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, snapshot_id TEXT NOT NULL, source_path TEXT, imported_at INTEGER, report_title TEXT, source_filename TEXT, file_hash TEXT, revision INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), last_enabled_at INTEGER, last_run_at INTEGER, checkpoint_at INTEGER, configuration_json TEXT NOT NULL, last_status TEXT, last_result TEXT, last_outputs_json TEXT, run_count INTEGER NOT NULL DEFAULT 0 CHECK(run_count >= 0))",
+            "CREATE TABLE scheduled_runs (id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE, revision INTEGER NOT NULL, scheduled_at INTEGER NOT NULL, priority INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted','skipped')), snapshot_id TEXT, configuration_json TEXT, job_name TEXT NOT NULL DEFAULT 'Deleted schedule', report_title TEXT, source_filename TEXT, enqueued_at INTEGER, started_at INTEGER, finished_at INTEGER, prompt_values_json TEXT, outputs_json TEXT, result TEXT, UNIQUE(job_id, revision, scheduled_at))",
             "CREATE INDEX scheduled_runs_queue ON scheduled_runs(status, priority DESC, scheduled_at)",
-            "CREATE TABLE scheduled_run_events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, recorded_at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL)",
+            "CREATE TABLE scheduled_run_events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES scheduled_runs(id) ON DELETE CASCADE, recorded_at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL)",
             "CREATE INDEX scheduled_run_events_retention ON scheduled_run_events(recorded_at)",
+            "CREATE INDEX scheduled_runs_job ON scheduled_runs(job_id)",
+            "CREATE INDEX scheduled_run_events_run ON scheduled_run_events(run_id)",
         ] {
             manager.get_connection().execute_unprepared(sql).await?;
         }

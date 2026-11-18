@@ -66,6 +66,7 @@ pub(crate) fn prepare(
     configuration.validate()?;
     let mut report = crate::report_storage::import_report(snapshot_path)?;
     report.queries = report.queries_for_storage();
+    apply_schema_override(&mut report, configuration.schema.as_deref(), profiles)?;
     let validation = crate::prompt_validation::validate_report_prompts(&report);
     if let Some(blocker) =
         crate::prompt_validation::validate_prompt_references(&report, &validation)
@@ -73,7 +74,7 @@ pub(crate) fn prepare(
         return Err(blocker.message());
     }
     let values = crate::ui::blueprint::prompt_dialog::scheduled_values::resolve(
-        &report.prompts,
+        &crate::app::used_prompts(&report),
         &configuration.prompts,
         scheduled_at,
     )?;
@@ -120,6 +121,42 @@ pub(crate) fn prepare(
         snapshot_path: snapshot_path.to_path_buf(),
         filename,
     })
+}
+
+/// Resolves an explicit schema only from the current primary managed connection's enabled schemas.
+pub(crate) fn apply_schema_override(
+    report: &mut ReportDefinition,
+    schema: Option<&str>,
+    profiles: &[ConnectionProfile],
+) -> Result<(), String> {
+    let Some(schema) = schema else { return Ok(()) };
+    let name = report
+        .connection_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            report
+                .queries
+                .first()
+                .and_then(|query| query.connection_name.as_deref())
+        });
+    let profile = profiles
+        .iter()
+        .find(|profile| Some(profile.name.as_str()) == name)
+        .ok_or("The report connection no longer exists. Set Run Options again.")?;
+    if !profile.supports_schemas
+        || !profile
+            .schemas
+            .iter()
+            .any(|entry| entry.enabled && entry.name == schema)
+    {
+        return Err(format!(
+            "Schema {schema} is no longer available for connection {}. Set Run Options again.",
+            profile.name
+        ));
+    }
+    report.selected_schema = Some(schema.to_owned());
+    Ok(())
 }
 
 /// Releases connection workers on every success, failure, or cancellation path.
