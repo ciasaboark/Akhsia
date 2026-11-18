@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::akh_wrapper::{AKH_FLAG_TEMPLATE, RecoveryConfigV1, read_unversioned_akh, write_v1_akh_with_flags};
 use crate::application_database::templates::TemplateRecord;
 use crate::state::PaperSizeV1;
@@ -28,11 +30,13 @@ pub(crate) fn templates_dir() -> Result<PathBuf, String> {
     crate::application_database::ApplicationDatabase::data_directory().map(|folder| folder.join("templates"))
 }
 
-/// The key a title is compared by in the catalog: the BLAKE3 hash of its exact text. Titles are the
-/// same only when they are the same text, so "template 1", "Template 1" and "TemPlate 1" are
-/// three templates.
+/// The key a title is compared by in the catalog: the BLAKE3 hash of its text. Titles are the same
+/// only when they are the same text, so "template 1", "Template 1" and "TemPlate 1" are three
+/// templates. The text is composed first (see `clean_title`, which titles have been through), so
+/// "é" written as "e" with a combining accent has the key of the one character "é".
 pub(crate) fn title_key(title: &str) -> String {
-    blake3::hash(title.as_bytes()).to_hex().to_string()
+    let composed: String = title.nfc().collect();
+    blake3::hash(composed.as_bytes()).to_hex().to_string()
 }
 
 /// The file of the template `id` in `dir`.
@@ -355,6 +359,9 @@ pub(crate) mod tests {
         for other in ["template 1", "TemPlate 1", "TEMPLATE 1", "Template  1", "Template 1 ", "Template 2"] {
             assert_ne!(title_key("Template 1"), title_key(other), "{other:?}");
         }
+        // The same character written two ways is one title.
+        assert_eq!(title_key("Caf\u{e9}"), title_key("Cafe\u{301}"));
+        assert_ne!(title_key("Caf\u{e9}"), title_key("CAF\u{c9}"));
     }
 
     #[test]

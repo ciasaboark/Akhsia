@@ -12,6 +12,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use super::report_layout::{
     ImageLinkPathKindV1, ImageLinkPathV1, ImageSourceV1, PageDefinitionV1, PageLayoutV1, PageObjectKindV1, PageObjectV1,
@@ -174,10 +175,30 @@ fn without_control_characters(text: &str, keep_lines: bool) -> String {
         .collect()
 }
 
-/// A title as it is stored: control characters removed, trimmed, at most `MAX_TITLE_CHARS`.
+/// Characters that take no room and cannot be seen, so a title with one looks like the title
+/// without it: the zero-width space, the word joiner, the byte order mark, the soft hyphen, and the
+/// marks that set the direction of text. The zero-width joiner and non-joiner are kept, because
+/// they change how some scripts and emoji sequences are drawn.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+    )
+}
+
+/// A title as it is stored: control and invisible characters removed, every kind of space made a
+/// plain space, composed (so "e" with a combining accent is the one character "é"), trimmed, at
+/// most `MAX_TITLE_CHARS`. Case and the number of spaces are kept as typed: two titles are the same
+/// only when they are the same text, and this makes the text of two titles that look the same
+/// the same.
 pub(crate) fn clean_title(title: &str) -> String {
-    let cleaned = without_control_characters(title, false);
-    cleaned.trim().chars().take(MAX_TITLE_CHARS).collect::<String>().trim_end().to_owned()
+    let plain: String = without_control_characters(title, false)
+        .chars()
+        .filter(|c| !is_invisible(*c))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .nfc()
+        .collect();
+    plain.trim().chars().take(MAX_TITLE_CHARS).collect::<String>().trim_end().to_owned()
 }
 
 /// A description as it is stored: control characters removed, trimmed, at most
@@ -797,6 +818,26 @@ mod tests {
     fn titles_and_descriptions_are_cleaned_and_capped() {
         assert_eq!(clean_title("  Sales\u{7}\treport \n"), "Sales report");
         assert_eq!(clean_title(&"x".repeat(150)).chars().count(), MAX_TITLE_CHARS);
+    }
+
+    /// Titles that look the same are the same text; titles that look different stay different.
+    #[test]
+    fn a_title_that_looks_like_another_is_the_same_text() {
+        // "e" with a combining accent is the one character "é".
+        assert_eq!(clean_title("Cafe\u{301}"), "Caf\u{e9}");
+        // Every kind of space is a plain space, and the number of them is kept.
+        assert_eq!(clean_title("Sales\u{a0}report"), "Sales report");
+        assert_eq!(clean_title("Sales\u{2003}\u{3000}report"), "Sales  report");
+        assert_eq!(clean_title("\u{a0}Sales report\u{2009}"), "Sales report", "and the ends are trimmed");
+        // Invisible characters are gone.
+        assert_eq!(clean_title("Sa\u{200b}les\u{feff} rep\u{ad}ort\u{202e}"), "Sales report");
+        // Case is kept, so these stay three titles.
+        assert_eq!(clean_title("template 1"), "template 1");
+        assert_ne!(clean_title("Template 1"), clean_title("TemPlate 1"));
+        // The joiners that change how emoji and some scripts are drawn are kept.
+        assert_eq!(clean_title("\u{1f468}\u{200d}\u{1f469}"), "\u{1f468}\u{200d}\u{1f469}");
+        // The limit counts the composed text.
+        assert_eq!(clean_title(&"e\u{301}".repeat(MAX_TITLE_CHARS + 5)).chars().count(), MAX_TITLE_CHARS);
         assert_eq!(clean_description("Line one\r\nLine two\u{0}"), "Line one\nLine two");
         assert_eq!(clean_description(&"y".repeat(900)).chars().count(), MAX_DESCRIPTION_CHARS);
         let result = build_template(
