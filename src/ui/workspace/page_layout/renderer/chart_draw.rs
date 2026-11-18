@@ -92,11 +92,12 @@ fn pixels_per_point(cr: &cairo::Context) -> f64 {
 }
 
 /// Whether the context draws a document, which must never show a stretched chart.
+///
+/// A recording surface is not one: GTK gives a widget's draw function a context on a recording
+/// surface, so that is the screen, and treating it as a document would make every canvas redraw
+/// wait for a print-resolution chart.
 fn is_document(cr: &cairo::Context) -> bool {
-    matches!(
-        cr.target().type_(),
-        cairo::SurfaceType::Pdf | cairo::SurfaceType::Ps | cairo::SurfaceType::Svg | cairo::SurfaceType::Recording
-    )
+    matches!(cr.target().type_(), cairo::SurfaceType::Pdf | cairo::SurfaceType::Ps | cairo::SurfaceType::Svg)
 }
 
 /// Returns the data a chart is drawn from. A chart with no columns chosen shows sample data.
@@ -335,6 +336,26 @@ mod tests {
                 // Drawing that size again is exact and waits for nothing.
                 draw_on_screen(300.0, 120.0, ChartDrawQuality::Responsive);
                 assert_eq!((kept_images(), waiting()), (2, false));
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_recording_surface_is_the_screen_as_gtk_draws_widgets_on_one() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                clear_state();
+                let surface = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None).unwrap();
+                let cr = cairo::Context::new(&surface).unwrap();
+                assert!(!is_document(&cr));
+                draw_chart(&cr, &frame(200.0, 120.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+                assert_eq!(kept_images(), 0, "the first drawing does not hold the canvas up");
+                run_until(&context, || kept_images() == 1);
+                // Resizing makes nothing; the kept image is stretched.
+                draw_chart(&cr, &frame(260.0, 120.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+                assert_eq!(kept_images(), 1);
+                assert!(waiting());
             })
             .unwrap();
     }
