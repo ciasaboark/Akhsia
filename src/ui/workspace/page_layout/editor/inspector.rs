@@ -136,6 +136,13 @@ pub(crate) fn show_selected_object_inspector(
             );
         }
         PageObjectKindV1::Chart(chart) => {
+            // A component chosen in the page components list has a panel of its own.
+            let component = match &primary_target {
+                super::selection::SelectionTargetV1::SubComponent { component_id, .. } => {
+                    super::widget_tree::chart_component_of_row_id(component_id)
+                }
+                super::selection::SelectionTargetV1::Widget { .. } => None,
+            };
             build_chart_inspector(
                 host,
                 state,
@@ -147,6 +154,7 @@ pub(crate) fn show_selected_object_inspector(
                 object.id,
                 object_frame,
                 chart,
+                component,
                 canvas,
             );
         }

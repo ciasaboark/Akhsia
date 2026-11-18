@@ -119,6 +119,35 @@ pub(crate) enum TreeRowKindV1 {
     QueryTableHeader,
     /// One query-table body-column row.
     QueryTableBodyColumn,
+    /// One component of a chart, such as its legend or an axis.
+    ChartComponent,
+}
+
+thread_local! {
+    /// Widgets whose rows should be opened the next time the tree is built, such as a chart that
+    /// has just been given a type and so has components to show.
+    static EXPAND_ON_NEXT_BUILD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Asks for a widget's row to be open the next time the tree is built.
+pub(crate) fn expand_on_next_build(widget_id: &str) {
+    EXPAND_ON_NEXT_BUILD.with(|pending| pending.borrow_mut().push(widget_id.to_string()));
+}
+
+/// Opens the rows that were asked for.
+fn apply_expand_requests(expanded_widget_ids: &mut BTreeSet<String>) {
+    EXPAND_ON_NEXT_BUILD.with(|pending| expanded_widget_ids.extend(pending.borrow_mut().drain(..)));
+}
+
+/// The id of a chart component's row under its widget: the part before the colon is the group a
+/// range selection stays within.
+pub(crate) fn chart_component_row_id(component: crate::state::ChartComponentV1) -> String {
+    format!("component:{}", component.id())
+}
+
+/// Returns the component a selection id names, when it is one of a chart's.
+pub(crate) fn chart_component_of_row_id(row_id: &str) -> Option<crate::state::ChartComponentV1> {
+    crate::state::ChartComponentV1::from_id(row_id.strip_prefix("component:")?)
 }
 
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
@@ -155,6 +184,7 @@ pub(crate) fn build_widget_tree_sidebar(
     list.set_margin_end(6);
     list.set_margin_bottom(10);
 
+    apply_expand_requests(&mut expanded_widget_ids.borrow_mut());
     let nodes = build_widget_tree_nodes(
         objects,
         query_result_column_names,
@@ -331,16 +361,20 @@ fn build_widget_tree_node(
     expanded_widget_ids: &BTreeSet<String>,
     queries: &[AvailableQuery],
 ) -> SelectableNodeV1 {
-    let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_));
+    // A chart has components once it has a type.
+    let has_chart_components = matches!(&object.kind, PageObjectKindV1::Chart(chart) if chart.chart_type.is_some());
+    let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_)) || has_chart_components;
     let expanded = has_children && expanded_widget_ids.contains(&object.id);
-    let children = if expanded {
+    let children = if !expanded {
+        Vec::new()
+    } else if let PageObjectKindV1::Chart(chart) = &object.kind {
+        chart_component_nodes(&object, chart)
+    } else {
         query_table_child_nodes(
             &object,
             query_result_column_names,
             query_result_column_names_by_query_id,
         )
-    } else {
-        Vec::new()
     };
 
     SelectableNodeV1 {
@@ -356,6 +390,31 @@ fn build_widget_tree_node(
         expanded,
         children,
     }
+}
+
+/// Builds the rows of a chart's components, which depend on the chart type.
+fn chart_component_nodes(object: &PageObjectV1, chart: &crate::state::ChartObjectV1) -> Vec<SelectableNodeV1> {
+    let Some(chart_type) = chart.chart_type else {
+        return Vec::new();
+    };
+    chart_type
+        .components()
+        .iter()
+        .map(|component| SelectableNodeV1 {
+            target: SelectionTargetV1::SubComponent {
+                widget_id: object.id.clone(),
+                component_id: chart_component_row_id(*component),
+            },
+            kind: TreeRowKindV1::ChartComponent,
+            label: component.label().to_string(),
+            icon_name: None,
+            depth: 1,
+            z_index: object.z_index,
+            has_children: false,
+            expanded: false,
+            children: Vec::new(),
+        })
+        .collect()
 }
 
 /// Builds the nested query-table child rows for one table widget.
@@ -474,13 +533,20 @@ fn widget_tree_label(object: &PageObjectV1, queries: &[AvailableQuery]) -> Strin
             }
         }
         PageObjectKindV1::Chart(chart) => {
-            let name = chart
-                .query_uuid()
-                .and_then(|uuid| queries.iter().find(|query| query.uuid == uuid))
-                .map(|query| query.name.clone());
-            match name {
-                Some(name) => format!("{} Chart <{name}>", chart.chart_type.label()),
-                None => format!("{} Chart", chart.chart_type.label()),
+            // The queries the chart's series read, once each, in the order the series use them.
+            let mut names: Vec<&str> = Vec::new();
+            for series in &chart.series {
+                if let Some(query) = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid))
+                    && !names.contains(&query.name.as_str())
+                {
+                    names.push(&query.name);
+                }
+            }
+            let label = chart.chart_type.map_or("Chart", crate::state::ChartTypeV1::label);
+            match names.as_slice() {
+                [] => label.to_string(),
+                [name] => format!("{label} <{name}>"),
+                _ => format!("{label} <{} queries>", names.len()),
             }
         }
     }
@@ -812,6 +878,89 @@ mod tests {
         );
         object.z_index = z_index;
         object
+    }
+
+    fn chart_widget(chart_type: Option<crate::state::ChartTypeV1>) -> PageObjectV1 {
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(chart_type);
+        widget("chart", 1, PageObjectKindV1::Chart(chart))
+    }
+
+    fn component_labels(object: PageObjectV1, expanded: &[&str]) -> Vec<String> {
+        let expanded: BTreeSet<String> = expanded.iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
+        nodes[0].children.iter().map(|child| child.label.clone()).collect()
+    }
+
+    #[test]
+    fn a_chart_without_a_type_has_no_components_to_list() {
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(None)],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::from(["chart".to_string()]),
+            &[],
+        );
+        assert!(!nodes[0].has_children && nodes[0].children.is_empty());
+        assert_eq!(nodes[0].label, "Chart");
+    }
+
+    #[test]
+    fn a_charts_components_follow_its_type() {
+        use crate::state::ChartTypeV1::*;
+        assert_eq!(
+            component_labels(chart_widget(Some(Line)), &["chart"]),
+            ["Title", "Legend", "X Axis", "Y Axis", "Grid", "Data Labels"]
+        );
+        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Data Labels"]);
+        assert_eq!(
+            component_labels(chart_widget(Some(Waterfall)), &["chart"]),
+            ["Title", "X Axis", "Y Axis", "Grid", "Data Labels"]
+        );
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(Some(Bar))],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::from(["chart".to_string()]),
+            &[],
+        );
+        assert_eq!(nodes[0].label, "Bar Chart");
+        assert!(nodes[0].has_children && nodes[0].expanded);
+        assert!(nodes[0].children.iter().all(|child| child.kind == TreeRowKindV1::ChartComponent && child.depth == 1));
+    }
+
+    #[test]
+    fn a_collapsed_chart_lists_none_of_its_components() {
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(Some(crate::state::ChartTypeV1::Line))],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::new(),
+            &[],
+        );
+        assert!(nodes[0].has_children && !nodes[0].expanded && nodes[0].children.is_empty());
+    }
+
+    #[test]
+    fn a_component_is_selected_under_an_id_that_names_it() {
+        use super::{chart_component_of_row_id, chart_component_row_id};
+        use crate::state::ChartComponentV1;
+        for component in [ChartComponentV1::Title, ChartComponentV1::XAxis, ChartComponentV1::DataLabels] {
+            assert_eq!(chart_component_of_row_id(&chart_component_row_id(component)), Some(component));
+        }
+        assert_eq!(chart_component_of_row_id("header:3"), None, "a table's row is not a chart component");
+        assert_eq!(chart_component_of_row_id("component:nonsense"), None);
+    }
+
+    #[test]
+    fn a_requested_expansion_is_applied_once() {
+        let mut expanded = BTreeSet::new();
+        super::expand_on_next_build("chart");
+        super::apply_expand_requests(&mut expanded);
+        assert!(expanded.contains("chart"));
+        expanded.clear();
+        super::apply_expand_requests(&mut expanded);
+        assert!(expanded.is_empty(), "the request is used up");
     }
 
     /// Confirms the tree sorts top-level widgets by descending z-index and stable ID.

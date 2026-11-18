@@ -22,7 +22,10 @@ pub(crate) mod widget_config;
 pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
-pub(crate) use chart::{ChartDataV1, ChartObjectV1, ChartSummaryV1, ChartTypeV1, ChartValueV1};
+pub(crate) use chart::{
+    ChartComponentV1, ChartObjectV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, ROLE_CATEGORIES,
+    ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES, RoleColumnV1, SeriesLimitV1,
+};
 pub(crate) use connection_profile::{
     ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
     ConnectionType,

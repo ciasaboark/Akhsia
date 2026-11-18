@@ -20,6 +20,7 @@ use relm4::gtk::{gio, glib};
 
 use crate::chart_render::{LineChartInput, PRINT_PIXELS_PER_POINT, render_line_chart_png, sample_line_chart};
 use crate::image_support::{DecodedImageV1, decoded_image_to_cairo_surface};
+use super::chart_placeholder::{ChartPlaceholder, draw_placeholder};
 use crate::state::{ChartObjectV1, ChartTypeV1, RectV1, length_to_points};
 
 /// How many chart images are kept for reuse.
@@ -100,11 +101,23 @@ fn is_document(cr: &cairo::Context) -> bool {
     matches!(cr.target().type_(), cairo::SurfaceType::Pdf | cairo::SurfaceType::Ps | cairo::SurfaceType::Svg)
 }
 
-/// Returns the data a chart is drawn from. A chart with no columns chosen shows sample data.
-fn input_for(chart: &ChartObjectV1) -> LineChartInput {
-    match chart.chart_type {
-        ChartTypeV1::Line => sample_line_chart(),
+/// Returns what a chart shows instead of a chart, or `None` when it can be drawn.
+fn placeholder_for(chart: &ChartObjectV1) -> Option<ChartPlaceholder> {
+    if chart.chart_type.is_none() {
+        Some(ChartPlaceholder::ChooseType)
+    } else if chart.series.is_empty() {
+        Some(ChartPlaceholder::AddSeries)
+    } else {
+        None
     }
+}
+
+/// Returns the data a chart is drawn from.
+///
+/// The series' own data is not read yet, so a chart that has series shows sample data in the
+/// shape of the chart type.
+fn input_for(_chart: &ChartObjectV1) -> LineChartInput {
+    sample_line_chart()
 }
 
 /// Returns what identifies a chart's content, apart from its size.
@@ -240,6 +253,10 @@ pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObje
         return;
     }
     let density = pixels_per_point(cr);
+    if let Some(placeholder) = placeholder_for(chart) {
+        draw_placeholder(cr, x, y, width, height, placeholder, density);
+        return;
+    }
     let responsive = quality == ChartDrawQuality::Responsive && !is_document(cr);
     if responsive {
         let key = key_for(chart, width, height, density);
@@ -262,8 +279,9 @@ pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObje
         schedule_settle(chart, width, height, density, FIRST_DRAW_DELAY);
         return;
     }
-    if let Some(surface) = chart_surface(chart, width, height, density) {
-        paint_surface(cr, &surface, x, y, width, height);
+    match chart_surface(chart, width, height, density) {
+        Some(surface) => paint_surface(cr, &surface, x, y, width, height),
+        None => draw_placeholder(cr, x, y, width, height, ChartPlaceholder::Failed, density),
     }
 }
 
@@ -271,6 +289,14 @@ pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObje
 mod tests {
     use super::*;
     use crate::state::LengthV1;
+
+    /// A chart that has a type and one series, so it draws a chart and not a placeholder.
+    fn drawable_chart() -> ChartObjectV1 {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        chart.series = vec![crate::state::ChartSeriesV1 { id: "series-1".to_string(), ..Default::default() }];
+        chart
+    }
 
     fn frame(width: f64, height: f64) -> RectV1 {
         RectV1 { x: LengthV1::points(10.0), y: LengthV1::points(10.0), width: LengthV1::points(width), height: LengthV1::points(height) }
@@ -299,7 +325,7 @@ mod tests {
     fn draw_on_screen(width: f64, height: f64, quality: ChartDrawQuality) {
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 600, 400).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
-        draw_chart(&cr, &frame(width, height), &ChartObjectV1::default(), quality);
+        draw_chart(&cr, &frame(width, height), &drawable_chart(), quality);
     }
 
     /// Runs the main loop of a private context until `done` is true or the time is up.
@@ -349,11 +375,11 @@ mod tests {
                 let surface = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None).unwrap();
                 let cr = cairo::Context::new(&surface).unwrap();
                 assert!(!is_document(&cr));
-                draw_chart(&cr, &frame(200.0, 120.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+                draw_chart(&cr, &frame(200.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
                 assert_eq!(kept_images(), 0, "the first drawing does not hold the canvas up");
                 run_until(&context, || kept_images() == 1);
                 // Resizing makes nothing; the kept image is stretched.
-                draw_chart(&cr, &frame(260.0, 120.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+                draw_chart(&cr, &frame(260.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
                 assert_eq!(kept_images(), 1);
                 assert!(waiting());
             })
@@ -366,7 +392,7 @@ mod tests {
         draw_on_screen(200.0, 120.0, ChartDrawQuality::Exact);
         let surface = cairo::PdfSurface::for_stream(400.0, 300.0, std::io::sink()).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
-        draw_chart(&cr, &frame(300.0, 120.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+        draw_chart(&cr, &frame(300.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
         assert!(!waiting(), "a document makes its image at once");
         assert_eq!(kept_images(), 2);
     }
@@ -390,7 +416,7 @@ mod tests {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
-            draw_chart(&cr, &frame(200.0, 100.0), &ChartObjectV1::default(), ChartDrawQuality::Exact);
+            draw_chart(&cr, &frame(200.0, 100.0), &drawable_chart(), ChartDrawQuality::Exact);
         }
         surface.flush();
         let stride = surface.stride() as usize;
@@ -402,18 +428,36 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_that_is_not_set_up_shows_what_to_do_next() {
+        assert_eq!(placeholder_for(&ChartObjectV1::default()), Some(ChartPlaceholder::ChooseType));
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Pie));
+        assert_eq!(placeholder_for(&chart), Some(ChartPlaceholder::AddSeries));
+        assert_eq!(placeholder_for(&drawable_chart()), None);
+        // The placeholder fills the frame at once, with nothing made in the background.
+        clear_state();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            draw_chart(&cr, &frame(200.0, 100.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+        }
+        assert!(painted_pixels(&mut surface) > 0);
+        assert_eq!((kept_images(), waiting()), (0, false));
+    }
+
+    #[test]
     fn a_frame_without_size_draws_nothing() {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 100, 100).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
-            draw_chart(&cr, &frame(0.0, 50.0), &ChartObjectV1::default(), ChartDrawQuality::Exact);
+            draw_chart(&cr, &frame(0.0, 50.0), &drawable_chart(), ChartDrawQuality::Exact);
         }
         assert_eq!(painted_pixels(&mut surface), 0);
     }
 
     #[test]
     fn the_same_chart_is_made_once() {
-        let chart = ChartObjectV1::default();
+        let chart = drawable_chart();
         clear_state();
         let first = chart_surface(&chart, 120.0, 80.0, 1.0).expect("draws");
         let second = chart_surface(&chart, 120.0, 80.0, 1.0).expect("draws");
@@ -432,7 +476,7 @@ mod tests {
         let cr = cairo::Context::new(&surface).unwrap();
         cr.set_source_rgb(0.97, 0.97, 0.9);
         cr.paint().unwrap();
-        draw_chart(&cr, &frame(360.0, 240.0), &ChartObjectV1::default(), ChartDrawQuality::Exact);
+        draw_chart(&cr, &frame(360.0, 240.0), &drawable_chart(), ChartDrawQuality::Exact);
         surface.finish();
     }
 

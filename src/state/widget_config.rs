@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn a_chart_keeps_its_style_and_drops_settings_this_build_does_not_know() {
-        let saved = json!({ "version": 1, "query_id": "", "chart_type": "line", "style": { "series.smooth": true }, "future": 1 });
+        let saved = json!({ "version": 1, "chart_type": "line", "style": { "series.smooth": true }, "future": 1 });
         let (loaded, info) = PageObjectKindV1::load("chart", Some(&saved), &frame());
         let PageObjectKindV1::Chart(chart) = loaded else { panic!("a chart loads as a chart") };
         assert_eq!(chart.style["series.smooth"], json!(true));

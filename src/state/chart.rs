@@ -1,10 +1,13 @@
-//! The settings of a chart widget: which query and columns it draws, and how it looks.
+//! The settings of a chart widget: which kind of chart it is, the series it draws, and how it looks.
 //!
-//! A chart is bound to one report query. The columns it uses are given by role, not by position:
-//! one column for the categories along the x axis, one or more for the values, and optionally one
-//! to split the values into separate series. The look is a sparse map of style options that differ
-//! from the defaults, keyed by stable option ids, so options can be added without changing the
-//! saved format.
+//! A chart has no query of its own. Every series names the report query it reads and the columns
+//! it takes from it, so one chart can draw data from several queries, even from several databases.
+//!
+//! What a series needs depends on the chart type. Each type declares its *roles*: the pieces of
+//! data a series gives it, such as the categories along the x axis and the values to draw. A
+//! series binds each role to a column. A type also says whether a chart may have many series or
+//! only one. The look is a sparse map of style options that differ from the defaults, keyed by
+//! stable option ids, so options can be added without changing the saved format.
 
 use std::collections::BTreeMap;
 
@@ -14,20 +17,210 @@ use serde_json::Value;
 use super::report_layout::{QueryColumnSourceV1, parse_query_id};
 
 /// The kinds of chart a widget can draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChartTypeV1 {
     /// Lines over categories.
-    #[default]
     Line,
+    /// Vertical bars over categories.
+    Bar,
+    /// Horizontal bars over categories.
+    HorizontalBar,
+    /// Slices of a circle.
+    Pie,
+    /// Bars that each start where the previous one ended.
+    Waterfall,
 }
 
-impl ChartTypeV1 {
+/// A part of a chart the user can select and style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ChartComponentV1 {
+    /// The title and subtitle.
+    Title,
+    /// The legend naming the series.
+    Legend,
+    /// The axis along the categories.
+    XAxis,
+    /// The axis along the values.
+    YAxis,
+    /// The grid lines behind the data.
+    Grid,
+    /// The labels written on the data.
+    DataLabels,
+}
+
+impl ChartComponentV1 {
+    /// Stable id of the component, used in selections.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Legend => "legend",
+            Self::XAxis => "x_axis",
+            Self::YAxis => "y_axis",
+            Self::Grid => "grid",
+            Self::DataLabels => "data_labels",
+        }
+    }
+
+    /// Finds a component by its id.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::Grid, Self::DataLabels]
+            .into_iter()
+            .find(|component| component.id() == id)
+    }
+
     /// The name shown to the user.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Line => "Line",
+            Self::Title => "Title",
+            Self::Legend => "Legend",
+            Self::XAxis => "X Axis",
+            Self::YAxis => "Y Axis",
+            Self::Grid => "Grid",
+            Self::DataLabels => "Data Labels",
         }
+    }
+}
+
+/// How many series a chart of one type can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeriesLimitV1 {
+    /// Any number of series, each drawn on the same chart.
+    Many,
+    /// Exactly one series; the chart is about one set of data.
+    One,
+}
+
+/// What kind of column a role takes, so a dialog can offer only the ones that make sense.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoleColumnV1 {
+    /// Any column.
+    Any,
+    /// Columns that hold numbers.
+    Numeric,
+}
+
+/// One piece of data a series gives a chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChartRoleV1 {
+    /// Stable id the role is saved under.
+    pub(crate) id: &'static str,
+    /// The name shown to the user.
+    pub(crate) label: &'static str,
+    /// What the role takes.
+    pub(crate) column: RoleColumnV1,
+    /// Whether a series must have this role to be drawn.
+    pub(crate) required: bool,
+}
+
+/// The role holding the labels along the x axis.
+pub(crate) const ROLE_CATEGORIES: &str = "categories";
+/// The role holding the numbers to draw.
+pub(crate) const ROLE_VALUES: &str = "values";
+/// The role whose distinct values each make a series out of the values.
+pub(crate) const ROLE_SPLIT_BY: &str = "split_by";
+
+/// The role holding the labels of slices.
+pub(crate) const ROLE_LABELS: &str = "labels";
+
+/// The roles of a chart with one value for each label, such as the slices of a pie.
+const LABEL_VALUE_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
+];
+
+/// The roles of a chart that is one series over categories, with nothing to split.
+const SINGLE_CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
+];
+
+/// The components of a chart drawn on axes, with a legend for its several series.
+const AXIS_CHART_COMPONENTS: &[ChartComponentV1] = &[
+    ChartComponentV1::Title,
+    ChartComponentV1::Legend,
+    ChartComponentV1::XAxis,
+    ChartComponentV1::YAxis,
+    ChartComponentV1::Grid,
+    ChartComponentV1::DataLabels,
+];
+
+/// The components of a chart without axes.
+const ROUND_CHART_COMPONENTS: &[ChartComponentV1] =
+    &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::DataLabels];
+
+/// The components of a chart drawn on axes that is a single series, so has no legend to show.
+const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
+    ChartComponentV1::Title,
+    ChartComponentV1::XAxis,
+    ChartComponentV1::YAxis,
+    ChartComponentV1::Grid,
+    ChartComponentV1::DataLabels,
+];
+
+/// The roles of the cartesian charts: lines and bars over categories.
+const CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Split by", column: RoleColumnV1::Any, required: false },
+];
+
+impl ChartTypeV1 {
+    /// Every chart type, in the order they are offered.
+    pub(crate) fn all() -> &'static [ChartTypeV1] {
+        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall]
+    }
+
+    /// The name shown to the user.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Line => "Line Chart",
+            Self::Bar => "Bar Chart",
+            Self::HorizontalBar => "Horizontal Bar Chart",
+            Self::Pie => "Pie Chart",
+            Self::Waterfall => "Waterfall Chart",
+        }
+    }
+
+    /// What one series of this chart is called, as in "Add Line Series".
+    pub(crate) fn series_name(self) -> &'static str {
+        match self {
+            Self::Line => "Line Series",
+            Self::Bar | Self::HorizontalBar => "Bar Series",
+            Self::Pie => "Pie Ring",
+            Self::Waterfall => "Waterfall Series",
+        }
+    }
+
+    /// Whether the chart takes many series or one.
+    pub(crate) fn series_limit(self) -> SeriesLimitV1 {
+        match self {
+            Self::Line | Self::Bar | Self::HorizontalBar | Self::Pie => SeriesLimitV1::Many,
+            Self::Waterfall => SeriesLimitV1::One,
+        }
+    }
+
+    /// The roles a series of this chart has, in the order they are asked for.
+    pub(crate) fn roles(self) -> &'static [ChartRoleV1] {
+        match self {
+            Self::Line | Self::Bar | Self::HorizontalBar => CATEGORY_VALUE_ROLES,
+            Self::Pie => LABEL_VALUE_ROLES,
+            Self::Waterfall => SINGLE_CATEGORY_VALUE_ROLES,
+        }
+    }
+
+    /// The parts of the chart the user can select, in the order they are listed.
+    pub(crate) fn components(self) -> &'static [ChartComponentV1] {
+        match self {
+            Self::Line | Self::Bar | Self::HorizontalBar => AXIS_CHART_COMPONENTS,
+            Self::Pie => ROUND_CHART_COMPONENTS,
+            Self::Waterfall => SINGLE_SERIES_AXIS_COMPONENTS,
+        }
+    }
+
+    /// Finds one of this type's roles by id.
+    pub(crate) fn role(self, id: &str) -> Option<&'static ChartRoleV1> {
+        self.roles().iter().find(|role| role.id == id)
     }
 }
 
@@ -51,70 +244,140 @@ pub(crate) enum ChartSummaryV1 {
 }
 
 impl ChartSummaryV1 {
+    /// Every choice, in the order they are offered.
+    pub(crate) const ALL: [Self; 6] = [Self::AsIs, Self::Sum, Self::Average, Self::Min, Self::Max, Self::Count];
+
     /// Whether this is the default, so it is not written.
     pub(crate) fn is_default(&self) -> bool {
         *self == Self::AsIs
     }
+
+    /// The name shown to the user.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::AsIs => "As is",
+            Self::Sum => "Sum",
+            Self::Average => "Average",
+            Self::Min => "Minimum",
+            Self::Max => "Maximum",
+            Self::Count => "Count",
+        }
+    }
 }
 
-/// One column of values a chart draws.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ChartValueV1 {
-    /// Stable id of this value within the chart.
+/// One series of a chart: the query and columns it reads, and how its rows are combined.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ChartSeriesV1 {
+    /// Stable id of this series within the chart.
     pub(crate) id: String,
-    /// Where the values come from.
-    pub(crate) source: QueryColumnSourceV1,
-    /// The name of the series in the legend; the column's name when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) label: Option<String>,
+    /// The name in the legend. A new series is named "Series 1", "Series 2" and so on, and the user
+    /// can change it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) name: String,
+    /// UUID of the report query the series reads, as text. Anything that is not the UUID of a
+    /// current query leaves the series without data.
+    #[serde(default)]
+    pub(crate) query_id: String,
+    /// The column bound to each role, by role id. A role holds a list so that chart types with a
+    /// role that takes several columns need no change to the saved format.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) roles: BTreeMap<String, Vec<QueryColumnSourceV1>>,
     /// How rows that share a category are combined.
     #[serde(default, skip_serializing_if = "ChartSummaryV1::is_default")]
     pub(crate) summary: ChartSummaryV1,
+    /// The colour of the series, as `#rrggbb`. A new series is given the next colour of an approved
+    /// list, and the user changes it in the series' own panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) color: Option<String>,
 }
 
-/// The columns a chart draws, by role.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ChartDataV1 {
-    /// The column whose values label the x axis.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) categories: Option<QueryColumnSourceV1>,
-    /// The columns to draw. With no split column, each is a series of its own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) values: Vec<ChartValueV1>,
-    /// A column whose distinct values each make a series out of the (single) value column.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) split_by: Option<QueryColumnSourceV1>,
+impl ChartSeriesV1 {
+    /// Returns the UUID of the query this series reads, if the stored value is one.
+    pub(crate) fn query_uuid(&self) -> Option<uuid::Uuid> {
+        parse_query_id(&self.query_id)
+    }
+
+    /// Returns the key the series' data is stored under in render plans: the UUID as text.
+    ///
+    /// Empty when the stored value is not a UUID, which no query data is stored under.
+    pub(crate) fn query_key(&self) -> String {
+        self.query_uuid().map(|uuid| uuid.to_string()).unwrap_or_default()
+    }
+
+    /// Returns the first column bound to a role.
+    pub(crate) fn column(&self, role: &str) -> Option<&QueryColumnSourceV1> {
+        self.roles.get(role).and_then(|columns| columns.first())
+    }
+
+    /// Binds a role to one column, or clears it with `None`.
+    pub(crate) fn set_column(&mut self, role: &str, column: Option<QueryColumnSourceV1>) {
+        match column {
+            Some(column) => {
+                self.roles.insert(role.to_string(), vec![column]);
+            }
+            None => {
+                self.roles.remove(role);
+            }
+        }
+    }
+
+    /// Whether the series has a query and every role its chart type requires.
+    pub(crate) fn is_complete(&self, chart_type: ChartTypeV1) -> bool {
+        self.query_uuid().is_some()
+            && chart_type
+                .roles()
+                .iter()
+                .filter(|role| role.required)
+                .all(|role| self.roles.get(role.id).is_some_and(|columns| !columns.is_empty()))
+    }
 }
 
 /// A chart widget.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartObjectV1 {
-    /// UUID of the report query the chart draws, as text. Empty when none is chosen; anything that
-    /// is not the UUID of a current query leaves the chart without data.
-    #[serde(default)]
-    pub(crate) query_id: String,
-    /// Which kind of chart to draw.
-    #[serde(default)]
-    pub(crate) chart_type: ChartTypeV1,
-    /// The columns drawn.
-    #[serde(default)]
-    pub(crate) data: ChartDataV1,
+    /// Which kind of chart to draw; unset until the user chooses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chart_type: Option<ChartTypeV1>,
+    /// The series, in the order they are drawn and listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) series: Vec<ChartSeriesV1>,
     /// Style options that differ from the defaults, by option id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) style: BTreeMap<String, Value>,
 }
 
 impl ChartObjectV1 {
-    /// Returns the UUID of the query this chart draws, if the stored value is one.
-    pub(crate) fn query_uuid(&self) -> Option<uuid::Uuid> {
-        parse_query_id(&self.query_id)
+    /// Whether the chart has nothing bound to a query, which is how a template's chart is.
+    pub(crate) fn is_unbound(&self) -> bool {
+        self.series.is_empty()
     }
 
-    /// Returns the key the chart's data is stored under in render plans: the UUID as text.
-    ///
-    /// Empty when the stored value is not a UUID, which no query data is stored under.
-    pub(crate) fn query_key(&self) -> String {
-        self.query_uuid().map(|uuid| uuid.to_string()).unwrap_or_default()
+    /// Whether another series can be added: always for a chart type that takes many, and only
+    /// while there is none for one that takes a single series. A chart with no type has none to add.
+    pub(crate) fn can_add_series(&self) -> bool {
+        match self.chart_type.map(ChartTypeV1::series_limit) {
+            None => false,
+            Some(SeriesLimitV1::Many) => true,
+            Some(SeriesLimitV1::One) => self.series.is_empty(),
+        }
+    }
+
+    /// Chooses the chart type. A chart that takes one series keeps only the first when the type
+    /// changes to one that takes a single series; roles the new type does not use stay on the
+    /// series, so changing back loses nothing.
+    pub(crate) fn set_chart_type(&mut self, chart_type: Option<ChartTypeV1>) {
+        self.chart_type = chart_type;
+        if chart_type.map(ChartTypeV1::series_limit) == Some(SeriesLimitV1::One) {
+            self.series.truncate(1);
+        }
+    }
+
+    /// Returns a series id that no series of the chart has.
+    pub(crate) fn next_series_id(&self) -> String {
+        (1..)
+            .map(|number| format!("series-{number}"))
+            .find(|id| self.series.iter().all(|series| &series.id != id))
+            .expect("an unused number exists")
     }
 }
 
@@ -128,49 +391,147 @@ mod tests {
         QueryColumnSourceV1::Field { source_id: None, name: name.to_string() }
     }
 
-    #[test]
-    fn a_new_chart_has_no_query_or_columns_and_writes_almost_nothing() {
-        let chart = ChartObjectV1::default();
-        assert_eq!(chart.chart_type, ChartTypeV1::Line);
-        assert_eq!(chart.query_key(), "");
-        assert_eq!(serde_json::to_value(&chart).unwrap(), json!({ "query_id": "", "chart_type": "line", "data": {} }));
+    const QUERY: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964ff";
+
+    fn series(id: &str) -> ChartSeriesV1 {
+        let mut series = ChartSeriesV1 { id: id.to_string(), query_id: QUERY.to_string(), ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        series.set_column(ROLE_VALUES, Some(field("Sales")));
+        series
     }
 
     #[test]
-    fn a_chart_with_columns_and_style_round_trips() {
-        let chart = ChartObjectV1 {
-            query_id: "6f9619ff-8b86-d011-b42d-00cf4fc964ff".to_string(),
-            chart_type: ChartTypeV1::Line,
-            data: ChartDataV1 {
-                categories: Some(field("Month")),
-                values: vec![ChartValueV1 {
-                    id: "v1".to_string(),
-                    source: field("Sales"),
-                    label: Some("Sales (USD)".to_string()),
-                    summary: ChartSummaryV1::Sum,
-                }],
-                split_by: Some(field("Region")),
-            },
-            style: BTreeMap::from([("series.smooth".to_string(), json!(true))]),
-        };
+    fn a_new_chart_has_no_type_and_no_series_and_writes_nothing() {
+        let chart = ChartObjectV1::default();
+        assert_eq!(chart.chart_type, None);
+        assert!(chart.is_unbound() && !chart.can_add_series());
+        assert_eq!(serde_json::to_value(&chart).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_chart_of_a_many_series_type_takes_series_without_limit() {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        assert!(chart.can_add_series());
+        chart.series = vec![series("a"), series("b"), series("c")];
+        assert!(chart.can_add_series());
+    }
+
+    #[test]
+    fn the_roles_of_the_line_chart_say_what_is_needed() {
+        let roles = ChartTypeV1::Line.roles();
+        assert_eq!(roles.iter().map(|role| role.id).collect::<Vec<_>>(), ["categories", "values", "split_by"]);
+        assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| role.required && role.column == RoleColumnV1::Numeric));
+        assert!(ChartTypeV1::Line.role(ROLE_SPLIT_BY).is_some_and(|role| !role.required));
+        assert!(ChartTypeV1::Line.role("nonsense").is_none());
+    }
+
+    #[test]
+    fn every_chart_type_says_how_many_series_and_which_components_it_has() {
+        use ChartComponentV1::*;
+        let components = |chart_type: ChartTypeV1| chart_type.components().to_vec();
+        assert_eq!(components(ChartTypeV1::Line), [Title, Legend, XAxis, YAxis, Grid, DataLabels]);
+        assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, DataLabels], "a pie has no axes");
+        assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Grid, DataLabels], "one series needs no legend");
+        assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
+        for chart_type in ChartTypeV1::all() {
+            if chart_type.series_limit() == SeriesLimitV1::Many {
+                assert!(chart_type.components().contains(&Legend), "{chart_type:?} names its several series");
+            }
+            assert!(chart_type.roles().iter().any(|role| role.id == ROLE_VALUES), "{chart_type:?} draws values");
+            assert!(!chart_type.label().is_empty() && !chart_type.series_name().is_empty());
+        }
+    }
+
+    #[test]
+    fn components_are_found_by_the_ids_they_are_selected_under() {
+        for chart_type in ChartTypeV1::all() {
+            for component in chart_type.components() {
+                assert_eq!(ChartComponentV1::from_id(component.id()), Some(*component));
+            }
+        }
+        assert_eq!(ChartComponentV1::from_id("nonsense"), None);
+    }
+
+    #[test]
+    fn choosing_a_single_series_type_keeps_only_the_first_series() {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        chart.series = vec![series("a"), series("b")];
+        chart.set_chart_type(Some(ChartTypeV1::Waterfall));
+        assert_eq!(chart.series.len(), 1);
+        assert!(!chart.can_add_series(), "a single-series chart with its series takes no more");
+        chart.series.clear();
+        assert!(chart.can_add_series());
+    }
+
+    #[test]
+    fn a_series_is_complete_with_a_query_and_the_required_roles() {
+        let mut one = series("a");
+        assert!(one.is_complete(ChartTypeV1::Line));
+        one.set_column(ROLE_VALUES, None);
+        assert!(!one.is_complete(ChartTypeV1::Line), "the values are required");
+        let mut two = series("b");
+        two.query_id = "Sales by month".to_string();
+        assert!(!two.is_complete(ChartTypeV1::Line), "a query that is not a UUID is no query");
+        let mut three = series("c");
+        three.set_column(ROLE_SPLIT_BY, None);
+        assert!(three.is_complete(ChartTypeV1::Line), "the split is optional");
+    }
+
+    #[test]
+    fn a_chart_with_series_and_style_round_trips() {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        let mut first = series("series-1");
+        first.name = "Sales (USD)".to_string();
+        first.summary = ChartSummaryV1::Sum;
+        first.color = Some("#336699".to_string());
+        first.set_column(ROLE_SPLIT_BY, Some(field("Region")));
+        chart.series = vec![first, series("series-2")];
+        chart.style.insert("series.smooth".to_string(), json!(true));
         let written = serde_json::to_value(&chart).unwrap();
-        assert_eq!(written["data"]["values"][0]["summary"], "sum");
-        assert_eq!(written["style"]["series.smooth"], true);
+        assert_eq!(written["chart_type"], "line");
+        assert_eq!(written["series"][0]["summary"], "sum");
+        assert_eq!(written["series"][0]["roles"]["values"][0]["name"], "Sales");
         assert_eq!(serde_json::from_value::<ChartObjectV1>(written).unwrap(), chart);
     }
 
     #[test]
-    fn a_value_with_the_default_summary_and_no_label_writes_neither() {
-        let value = ChartValueV1 { id: "v1".to_string(), source: field("Sales"), label: None, summary: ChartSummaryV1::AsIs };
-        let written = serde_json::to_value(&value).unwrap();
-        assert!(written.get("summary").is_none() && written.get("label").is_none());
+    fn a_series_writes_only_what_differs_from_the_default() {
+        let written = serde_json::to_value(series("a")).unwrap();
+        assert!(written.get("name").is_none() && written.get("summary").is_none() && written.get("color").is_none());
+        assert_eq!(written["query_id"], QUERY);
     }
 
     #[test]
     fn the_query_key_is_the_uuid_text_only_when_it_is_one() {
-        let mut chart = ChartObjectV1 { query_id: " 6F9619FF-8B86-D011-B42D-00CF4FC964FF ".to_string(), ..Default::default() };
-        assert_eq!(chart.query_key(), "6f9619ff-8b86-d011-b42d-00cf4fc964ff");
-        chart.query_id = "Sales by month".to_string();
-        assert_eq!(chart.query_key(), "");
+        let mut one = series("a");
+        one.query_id = format!(" {} ", QUERY.to_uppercase());
+        assert_eq!(one.query_key(), QUERY);
+        one.query_id = "Sales by month".to_string();
+        assert_eq!(one.query_key(), "");
+    }
+
+    #[test]
+    fn series_ids_are_unique_even_after_one_is_removed() {
+        let mut chart = ChartObjectV1::default();
+        assert_eq!(chart.next_series_id(), "series-1");
+        chart.series = vec![series("series-1"), series("series-2")];
+        assert_eq!(chart.next_series_id(), "series-3");
+        chart.series.remove(0);
+        assert_eq!(chart.next_series_id(), "series-1");
+    }
+
+    #[test]
+    fn changing_back_keeps_the_roles_a_type_does_not_use() {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        let mut first = series("series-1");
+        first.set_column("size", Some(field("Weight")));
+        chart.series = vec![first.clone()];
+        chart.set_chart_type(None);
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        assert_eq!(chart.series, vec![first], "nothing is lost by choosing a type again");
     }
 }

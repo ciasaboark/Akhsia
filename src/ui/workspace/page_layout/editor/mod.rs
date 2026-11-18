@@ -329,7 +329,12 @@ fn build_editor_page(
         objects
             .borrow()
             .iter()
-            .filter(|object| matches!(object.kind, PageObjectKindV1::QueryTable(_)))
+            
+            .filter(|object| match &object.kind {
+                PageObjectKindV1::QueryTable(_) => true,
+                PageObjectKindV1::Chart(chart) => chart.chart_type.is_some(),
+                _ => false,
+            })
             .map(|object| object.id.clone())
             .collect::<BTreeSet<_>>(),
     ));
@@ -2212,8 +2217,8 @@ mod tests {
     fn widget_tree_add_popup_creates_a_chart_widget() {
         let object = create_new_page_widget(&[], "page-1", &PageSetupV1::default(), 612.0, 792.0, PageWidgetCreationKindV1::Chart);
         let PageObjectKindV1::Chart(chart) = &object.kind else { panic!("a chart is created") };
-        assert_eq!(chart.chart_type, crate::state::ChartTypeV1::Line);
-        assert!(chart.query_id.is_empty() && chart.data == Default::default());
+        assert!(chart.chart_type.is_none(), "no chart type is chosen yet");
+        assert!(chart.is_unbound());
         let rect = object.top_left_rect();
         assert!(length_to_points(rect.width) > 100.0 && length_to_points(rect.height) > 100.0, "it starts big enough to read");
         assert!(PageWidgetCreationKindV1::all().contains(&PageWidgetCreationKindV1::Chart));
