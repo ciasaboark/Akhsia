@@ -163,6 +163,19 @@ mod tests {
         assert_ne!(first.to_raw_none(), other_size.to_raw_none());
     }
 
+    /// Writes a one-page PDF with a chart for looking at, when `AKHSIA_CHART_PDF` names a file.
+    #[test]
+    fn writes_a_sample_pdf_for_inspection() {
+        let Ok(path) = std::env::var("AKHSIA_CHART_PDF") else { return };
+        let file = std::fs::File::create(path).unwrap();
+        let surface = cairo::PdfSurface::for_stream(612.0, 400.0, file).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        cr.set_source_rgb(0.97, 0.97, 0.9);
+        cr.paint().unwrap();
+        draw_chart(&cr, &frame(360.0, 240.0), &ChartObjectV1::default());
+        surface.finish();
+    }
+
     #[test]
     fn a_pdf_gets_a_print_resolution_chart() {
         let surface = cairo::PdfSurface::for_stream(200.0, 120.0, std::io::sink()).unwrap();
