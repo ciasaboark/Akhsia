@@ -3,6 +3,7 @@
 pub(crate) mod jobs;
 pub(crate) mod runs;
 pub(crate) mod history_search;
+pub(crate) mod templates;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -264,9 +265,11 @@ struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
-    /// Keeps this unreleased feature's complete schema in one initial migration.
+    /// One migration for each branch that changes the schema, so a release only runs the steps an
+    /// existing installation can actually need. A branch edits its own migration while it is in
+    /// development; developers reset their local database when that happens.
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema)]
+        vec![Box::new(InitialSchema), Box::new(TemplatesSchema)]
     }
 }
 
@@ -306,6 +309,39 @@ impl MigrationTrait for InitialSchema {
                 .execute_unprepared(&format!("DROP TABLE {table}"))
                 .await?;
         }
+        Ok(())
+    }
+}
+
+/// Catalogs the user's templates. The files are `<id>.akt`, kept next to this database.
+struct TemplatesSchema;
+
+impl MigrationName for TemplatesSchema {
+    /// Uses a stable identity independent of Rust type/module renames.
+    fn name(&self) -> &str {
+        "m20261117_000002_templates"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for TemplatesSchema {
+    /// Creates the template catalog inside the caller's transaction.
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "CREATE TABLE templates (id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1), format_version INTEGER NOT NULL, title TEXT NOT NULL CHECK(length(title) > 0), title_key TEXT NOT NULL CHECK(length(title_key) > 0), description TEXT NOT NULL DEFAULT '', author TEXT, page_size TEXT NOT NULL, orientation TEXT CHECK(orientation IN ('portrait','landscape')), file_hash TEXT NOT NULL, thumbnail BLOB, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER)",
+            // A name belongs to one live template; a replaced template keeps its row, and its name is free.
+            "CREATE UNIQUE INDEX templates_live_title ON templates(title_key) WHERE deleted_at IS NULL",
+            "CREATE INDEX templates_live_updated ON templates(updated_at) WHERE deleted_at IS NULL",
+            "CREATE INDEX templates_deleted ON templates(deleted_at) WHERE deleted_at IS NOT NULL",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
+    }
+
+    /// Reverts only this revision; normal startup never downgrades a database.
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared("DROP TABLE templates").await?;
         Ok(())
     }
 }
@@ -390,7 +426,7 @@ mod tests {
                     .await
                     .unwrap()
                     .len(),
-                1
+                2
             );
             database.close().await.unwrap();
             let reopened = ApplicationDatabase::open(&directory).await.unwrap();
@@ -441,8 +477,8 @@ mod tests {
         relm4::tokio::runtime::Runtime::new().unwrap().block_on(async {
             let directory = std::env::temp_dir().join(format!("akhsia-upgrade-{}", uuid::Uuid::new_v4()));
             let database = ApplicationDatabase::open(&directory).await.unwrap();
-            // An existing database with no application migration represents a
-            // pending initial schema, without inventing a second branch migration.
+            // An installation from before this branch has the earlier migration only, so the
+            // latest one is pending.
             Migrator::down(database.connection(), Some(1)).await.unwrap();
             database.close().await.unwrap();
             // A backup location failure must prevent the upgrade entirely,
@@ -451,7 +487,7 @@ mod tests {
             assert!(ApplicationDatabase::open(&directory).await.is_err());
             std::fs::remove_file(directory.join("backups")).unwrap();
             let database = ApplicationDatabase::open(&directory).await.unwrap();
-            assert!(SchemaManager::new(database.connection()).has_column("scheduled_runs", "snapshot_id").await.unwrap());
+            assert!(SchemaManager::new(database.connection()).has_table("templates").await.unwrap());
             database.close().await.unwrap();
             let backups: Vec<_> = std::fs::read_dir(directory.join("backups")).unwrap().map(|entry| entry.unwrap().path()).collect();
             assert_eq!(backups.len(), 1);
@@ -459,9 +495,9 @@ mod tests {
             // must contain the old schema, proving it preceded the upgrade.
             let backup = rusqlite::Connection::open_with_flags(&backups[0], rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
             let migrations: i64 = backup.query_row("SELECT COUNT(*) FROM seaql_migrations", [], |row| row.get(0)).unwrap();
-            assert_eq!(migrations, 0);
-            let columns: i64 = backup.query_row("SELECT COUNT(*) FROM pragma_table_info('scheduled_runs') WHERE name = 'snapshot_id'", [], |row| row.get(0)).unwrap();
-            assert_eq!(columns, 0);
+            assert_eq!(migrations, 1, "only the earlier migration was applied");
+            let tables: i64 = backup.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'templates'", [], |row| row.get(0)).unwrap();
+            assert_eq!(tables, 0, "the backup has the schema from before the upgrade");
             drop(backup);
             ApplicationDatabase::open(&directory).await.unwrap().close().await.unwrap();
             assert_eq!(std::fs::read_dir(directory.join("backups")).unwrap().count(), 1, "Current schemas must not make a new backup on every startup");
