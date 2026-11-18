@@ -10,7 +10,8 @@ use crate::state::{
     InsetsV1, LengthV1, PageOrientationV1, PageSetupV1, PageUnitSystemV1, PaperSizeV1,
 };
 use crate::state::template::AktFileV1;
-use crate::template_storage::{list_templates, page_size_name, read_template, templates_dir};
+
+use crate::template_storage::page_size_name;
 use crate::ui::templates_window::{thumbnail_area, thumbnail_surface};
 use crate::ui::workspace::page_layout::common::page_templates::PageTemplateV1;
 
@@ -128,7 +129,7 @@ fn user_template_card(
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     title.set_max_width_chars(18);
     content.append(&title);
-    let size = gtk::Label::new(Some(&page_size_name(summary.page_size_points)));
+    let size = gtk::Label::new(Some(&summary.paper_line()));
     size.add_css_class("dim-label");
     size.add_css_class("caption");
     content.append(&size);
@@ -311,8 +312,8 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     templates_page.append(&standard_scroller);
 
     let user_templates: Vec<_> = if show_user_templates {
-        templates_dir()
-            .map(|dir| list_templates(&dir))
+        crate::template_catalog::current()
+            .map(|catalog| catalog.list())
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
@@ -563,7 +564,11 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
                 return;
             }
             Selection::User(path) => {
-                match read_template(&path) {
+                let opened = crate::template_catalog::current().and_then(|catalog| {
+                    let id = catalog.id_of(&path)?;
+                    catalog.open(&id).map(|opened| opened.file)
+                });
+                match opened {
                     Ok(file) => {
                         let layout = &file.page_layout;
                         let setup = layout

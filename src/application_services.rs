@@ -44,7 +44,8 @@ impl ApplicationServices {
         application.connect_startup(move |application| {
             // GApplication emits startup only in the elected primary process.
             // Secondary launches therefore forward requests without touching SQLite.
-            let result = ApplicationDatabase::data_directory().and_then(|directory| {
+            let directory = ApplicationDatabase::data_directory();
+            let result = directory.clone().and_then(|directory| {
                 startup_services
                     .runtime
                     .block_on(ApplicationDatabase::open(&directory))
@@ -54,6 +55,9 @@ impl ApplicationServices {
                     let _ = startup_services
                         .database
                         .set(Arc::new(Mutex::new(database)));
+                    if let Ok(directory) = directory {
+                        install_template_catalog(&startup_services, directory.join("templates"));
+                    }
                     let (events, receiver) = std::sync::mpsc::channel();
                     let task = startup_services
                         .runtime
@@ -155,6 +159,28 @@ impl ApplicationServices {
 }
 
 /// Bridges lifecycle events onto GTK and registers a stable reveal-output application action.
+/// Makes the template catalog available to the windows, and clears out deleted templates a few
+/// minutes after startup, when the application is no longer busy starting.
+fn install_template_catalog(services: &Rc<ApplicationServices>, directory: std::path::PathBuf) {
+    let catalog = crate::template_catalog::TemplateCatalog::new(
+        services.database(),
+        services.runtime.handle().clone(),
+        directory,
+    );
+    crate::template_catalog::install(catalog.clone());
+    // Between two and ten minutes in, at a random moment, so launches do not all clean up together.
+    let delay = gtk::glib::random_int_range(120, 601) as u32;
+    gtk::glib::timeout_add_seconds_local_once(delay, move || {
+        // A template with an editor open is kept, however long ago it was deleted.
+        let open = crate::ui::template_editor_window::open_template_ids();
+        match catalog.purge(&open) {
+            Ok(0) => (),
+            Ok(removed) => log::info!("Removed {removed} deleted template file(s)."),
+            Err(error) => log::warn!("Deleted templates could not be cleared out: {error}"),
+        }
+    });
+}
+
 fn install_notifications(
     application: &gtk::Application,
     database: SharedDatabase,

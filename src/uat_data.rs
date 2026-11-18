@@ -42,7 +42,6 @@ fn gradient(width: u32, height: u32, hue: u8) -> image::RgbaImage {
 fn write_extra_uat_templates() {
     use crate::state::template::{TemplateExportOptions, build_template};
     use crate::state::{PageOrientationV1, PaperSizeV1};
-    use crate::template_storage::{templates_dir, write_template};
     use crate::ui::workspace::page_layout::template_preview::make_thumbnail;
 
     let make = |title: &str, description: &str, paper_size: PaperSizeV1, orientation: PageOrientationV1, updated_ms: u64| {
@@ -76,7 +75,8 @@ fn write_extra_uat_templates() {
         )
         .expect("the template is built");
         file.thumbnail = Some(make_thumbnail(&file).expect("a thumbnail"));
-        write_template(&templates_dir().expect("a templates folder"), &file).expect("the template is written");
+        let data = crate::application_database::ApplicationDatabase::data_directory().expect("a data folder");
+        crate::template_catalog::TemplateCatalog::for_test(&data).save(None, &file, true).expect("the template is written");
     };
     make("A4 Brochure", "Landscape A4 for brochures", PaperSizeV1::A4, PageOrientationV1::Landscape, 1_700_000_000_000);
     make("Tabloid Poster", "Large format, portrait", PaperSizeV1::Tabloid, PageOrientationV1::Portrait, 1_900_000_000_000);

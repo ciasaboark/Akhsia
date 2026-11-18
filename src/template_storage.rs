@@ -1,40 +1,33 @@
-//! The user's templates folder: where templates live, what a template file is called, how a
-//! template is written and read, and how the folder is listed.
+//! Template files: where they are kept, how one is written and read, and the names and small
+//! pictures that go into the catalog.
 //!
-//! The folder is `templates/` beside the application settings. A template's file name is made from
-//! its title: a readable slug, then a short hash of the normalised title, then `.akt`. The same
-//! title always gives the same name, so saving a template again under its title overwrites it, and
-//! two different titles never share a file even when their slugs match.
+//! A template is the file `<id>.akt` in the `templates/` folder of the application data, where `id`
+//! is the template's UUID (see `application_database::templates` for the catalog of them). The
+//! name of a file never depends on the title, so a title can change, and two templates can never
+//! compete for a file.
 
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::akh_wrapper::{
-    AKH_FLAG_TEMPLATE, RecoveryConfigV1, blake3_hash, read_unversioned_akh, write_v1_akh_with_flags,
-};
+use crate::akh_wrapper::{AKH_FLAG_TEMPLATE, RecoveryConfigV1, read_unversioned_akh, write_v1_akh_with_flags};
+use crate::application_database::templates::TemplateRecord;
+use crate::state::PaperSizeV1;
 use crate::state::template::{
     AktFileV1, TemplateThumbnailV1, template_from_json, template_to_json, validate_template,
 };
 
 /// The extension of a template file.
 pub(crate) const TEMPLATE_EXTENSION: &str = "akt";
-/// The most characters of the title that appear in the file name.
-const SLUG_MAX_CHARS: usize = 40;
-/// How many hex digits of the title's hash end the file name.
-const HASH_HEX_CHARS: usize = 8;
-/// Written into what is hashed, so a later change to the normalisation can be told apart. The
-/// normalisation below and this name are frozen together: changing one needs a new name here, and
-/// then existing templates would no longer be found by their title.
-const TITLE_HASH_VERSION: &str = "akt-title-v1";
 
-/// The folder the user's templates are kept in.
+/// The size of the picture kept in the catalog: it fits in a square of this many pixels.
+const CATALOG_THUMBNAIL_PX: u32 = 96;
+/// The quality of that picture, 1 to 100. It is small and only there to show something at once.
+const CATALOG_THUMBNAIL_QUALITY: u8 = 45;
+
+/// The folder the template files are kept in: `templates/` in the application data.
 pub(crate) fn templates_dir() -> Result<PathBuf, String> {
-    let settings = crate::app_settings::preferences_file_path()?;
-    settings
-        .parent()
-        .map(|folder| folder.join("templates"))
-        .ok_or_else(|| String::from("Unable to work out where templates are kept."))
+    crate::application_database::ApplicationDatabase::data_directory().map(|folder| folder.join("templates"))
 }
 
 /// A title as it is compared: Unicode-normalised (NFC), with runs of white space made into one
@@ -44,111 +37,59 @@ pub(crate) fn normalise_title(title: &str) -> String {
     composed.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// The readable part of a file name: lower-case ASCII letters and digits, with every other run of
-/// characters made into one underscore, at most `SLUG_MAX_CHARS` long. A title with nothing usable
-/// in it gives `template`.
-pub(crate) fn title_slug(title: &str) -> String {
-    let mut slug = String::new();
-    let mut pending_separator = false;
-    for character in normalise_title(title).chars() {
-        if character.is_ascii_alphanumeric() {
-            if pending_separator && !slug.is_empty() {
-                slug.push('_');
-            }
-            pending_separator = false;
-            slug.push(character);
-        } else {
-            pending_separator = true;
-        }
-        if slug.len() >= SLUG_MAX_CHARS {
-            break;
-        }
+/// The file of the template `id` in `dir`.
+pub(crate) fn template_file_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.{TEMPLATE_EXTENSION}"))
+}
+
+/// The id a template file is named for: the UUID before `.akt`. Other names are not templates of
+/// the catalog.
+pub(crate) fn template_id_of(path: &Path) -> Option<String> {
+    if !path.extension().is_some_and(|extension| extension == TEMPLATE_EXTENSION) {
+        return None;
     }
-    // The slug is ASCII, so cutting at a byte is cutting at a character.
-    slug.truncate(SLUG_MAX_CHARS);
-    let slug = slug.trim_matches('_').to_owned();
-    if slug.is_empty() { String::from("template") } else { slug }
+    let stem = path.file_stem()?.to_str()?;
+    let uuid = uuid::Uuid::parse_str(stem).ok()?;
+    // Only the canonical spelling names a file of ours.
+    (uuid.to_string() == stem).then(|| stem.to_owned())
 }
 
-/// The first hex digits of the hash of the normalised title.
-fn title_hash(title: &str) -> String {
-    let hash = blake3_hash(format!("{TITLE_HASH_VERSION}\0{}", normalise_title(title)).as_bytes());
-    hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..HASH_HEX_CHARS].to_owned()
-}
-
-/// The file name for a title, such as `large_format_company_branded-3f9a1c2b.akt`.
-pub(crate) fn template_file_name(title: &str) -> String {
-    format!("{}-{}.{TEMPLATE_EXTENSION}", title_slug(title), title_hash(title))
-}
-
-/// Where a template with this title is saved, and what is already there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TemplateTarget {
-    pub(crate) path: PathBuf,
-    /// When the template at `path` was first saved, if a template with this title is there.
-    pub(crate) existing_created_ms: Option<u64>,
-    /// The title of that template as it was written, which may differ from the new title in
-    /// case and spacing.
-    pub(crate) existing_title: Option<String>,
-}
-
-impl TemplateTarget {
-    /// Whether saving would replace a template with the same title.
-    pub(crate) fn overwrites(&self) -> bool {
-        self.existing_created_ms.is_some()
-    }
-}
-
-/// Works out where to save a template titled `title` in `dir`.
+/// A template file written beside its place and not yet put there.
 ///
-/// That is the file named from the title. If a template with the same title is there, it is
-/// overwritten. If the file holds a different title (two titles with the same hash, which is not
-/// expected), the next free name with a number after the hash is used.
-pub(crate) fn resolve_target(dir: &Path, title: &str) -> TemplateTarget {
-    let wanted = normalise_title(title);
-    let base = template_file_name(title);
-    let stem = base.trim_end_matches(&format!(".{TEMPLATE_EXTENSION}")).to_owned();
-    for attempt in 1u32.. {
-        let name = if attempt == 1 {
-            base.clone()
-        } else {
-            format!("{stem}-{attempt}.{TEMPLATE_EXTENSION}")
-        };
-        let path = dir.join(name);
-        if !path.exists() {
-            return TemplateTarget { path, existing_created_ms: None, existing_title: None };
-        }
-        if let Ok(existing) = read_template(&path) {
-            if normalise_title(&existing.template.title) == wanted {
-                return TemplateTarget {
-                    path,
-                    existing_created_ms: Some(existing.template.created_ms),
-                    existing_title: Some(existing.template.title),
-                };
-            }
-        }
-        // A file that cannot be read as a template is not ours to replace: look further.
-    }
-    unreachable!("the attempts are unbounded")
+/// Saving writes the file first, records it in the catalog, and only then puts it in place, so a
+/// save the catalog refuses changes nothing.
+#[derive(Debug)]
+pub(crate) struct StagedTemplate {
+    temporary: PathBuf,
+    target: PathBuf,
+    /// `BLAKE3:<hex>` of the file.
+    pub(crate) hash: String,
 }
 
-/// Saves a template in `dir`, creating the folder if needed, and returns where it went.
-///
-/// The write is atomic: the file is written beside the target and then renamed over it, so a
-/// failure leaves an existing template as it was. An overwritten template keeps its creation time.
-pub(crate) fn write_template(dir: &Path, file: &AktFileV1) -> Result<PathBuf, String> {
+impl StagedTemplate {
+    /// Puts the file in its place, over the one that was there.
+    pub(crate) fn commit(self) -> Result<(), String> {
+        std::fs::rename(&self.temporary, &self.target).map_err(|error| {
+            let _ = std::fs::remove_file(&self.temporary);
+            format!("The template could not be saved ({}): {error}", self.target.display())
+        })
+    }
+
+    /// Throws the written file away.
+    pub(crate) fn discard(self) {
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
+
+/// Writes a template beside `target`, to be put in place with [`StagedTemplate::commit`].
+pub(crate) fn stage_template(target: &Path, file: &AktFileV1) -> Result<StagedTemplate, String> {
     validate_template(file)?;
+    let dir = target.parent().ok_or_else(|| String::from("The template has no folder."))?;
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("The templates folder could not be created ({}): {error}", dir.display()))?;
-    let target = resolve_target(dir, &file.template.title);
-    let mut file = file.clone();
-    if let Some(created) = target.existing_created_ms {
-        file.template.created_ms = created;
-    }
-    let json = template_to_json(&file)?;
-
-    let file_name = target.path.file_name().and_then(|name| name.to_str()).unwrap_or("template.akt");
-    let temporary = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let json = template_to_json(file)?;
+    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("template.akt");
+    let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = write_v1_akh_with_flags(&temporary, json.as_bytes(), RecoveryConfigV1::default(), AKH_FLAG_TEMPLATE)
         .map_err(|error| match error {
             crate::akh_wrapper::WrapperError::Io => format!(
@@ -157,15 +98,22 @@ pub(crate) fn write_template(dir: &Path, file: &AktFileV1) -> Result<PathBuf, St
             ),
             other => format!("The template could not be written ({}): {other:?}", dir.display()),
         })
-        .and_then(|()| {
-            std::fs::rename(&temporary, &target.path)
-                .map_err(|error| format!("The template could not be saved ({}): {error}", target.path.display()))
-        });
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
+        .and_then(|()| file_hash(&temporary));
+    match written {
+        Ok(hash) => Ok(StagedTemplate { temporary, target: target.to_path_buf(), hash }),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(error)
+        }
     }
-    Ok(target.path)
+}
+
+/// `BLAKE3:<hex>` of the bytes of a file.
+pub(crate) fn file_hash(path: &Path) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
+    let mut file = std::fs::File::open(path).map_err(|error| format!("The template could not be read: {error}"))?;
+    hasher.update_reader(&mut file).map_err(|error| format!("The template could not be read: {error}"))?;
+    Ok(format!("BLAKE3:{}", hasher.finalize().to_hex()))
 }
 
 /// Reads a template file. The header flag must say it is a template; a report is refused. The
@@ -185,6 +133,39 @@ pub(crate) fn read_template(path: &Path) -> Result<AktFileV1, String> {
     template_from_json(json)
 }
 
+/// The page size of a template for the catalog: the name of the paper size ("Letter", "A4", ...
+/// or "Custom") and the orientation, which a custom size does not have.
+pub(crate) fn page_description(file: &AktFileV1) -> (String, Option<String>) {
+    let layout = &file.page_layout;
+    let setup = layout
+        .page_definitions
+        .first()
+        .and_then(|definition| definition.setup.as_ref())
+        .unwrap_or(&layout.page_setup);
+    match &setup.paper_size {
+        PaperSizeV1::Custom { .. } => (String::from("Custom"), None),
+        size => {
+            let orientation = match setup.orientation {
+                crate::state::PageOrientationV1::Portrait => "portrait",
+                crate::state::PageOrientationV1::Landscape => "landscape",
+            };
+            (size.label(), Some(orientation.to_owned()))
+        }
+    }
+}
+
+/// The small lossy picture the catalog keeps, made from the thumbnail in the file.
+pub(crate) fn catalog_thumbnail(file: &AktFileV1) -> Option<Vec<u8>> {
+    let thumbnail = file.thumbnail.as_ref()?;
+    let bytes = relm4::gtk::glib::base64_decode(&thumbnail.data_base64);
+    let decoded = crate::image_support::decode_image_bytes(&bytes, &thumbnail.mime_type, None).ok()?;
+    let image = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)?;
+    let small = image::DynamicImage::ImageRgba8(image)
+        .resize(CATALOG_THUMBNAIL_PX, CATALOG_THUMBNAIL_PX, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    crate::image_support::encode_webp(small.as_raw(), small.width(), small.height(), Some(CATALOG_THUMBNAIL_QUALITY)).ok()
+}
+
 /// What the list of templates shows about one template.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TemplateSummary {
@@ -193,37 +174,79 @@ pub(crate) struct TemplateSummary {
     pub(crate) author: Option<String>,
     pub(crate) created_ms: u64,
     pub(crate) updated_ms: u64,
-    /// The size of the page in points, after orientation.
-    pub(crate) page_size_points: (f64, f64),
+    /// The name of the page size: "Letter", "A4", ... or "Custom".
+    pub(crate) page_size: String,
+    /// `portrait` or `landscape`; none for a custom size.
+    pub(crate) orientation: Option<String>,
+    /// The small picture of the catalog, until the larger one is read from the file.
     pub(crate) thumbnail: Option<TemplateThumbnailV1>,
 }
 
 impl TemplateSummary {
-    /// Summarises a template that has been read.
-    pub(crate) fn of(file: &AktFileV1) -> Self {
-        let layout = &file.page_layout;
-        let page_set = layout.page_definitions.first();
-        let page_size_points = page_set.map_or((612.0, 792.0), |definition| {
-            let setup = definition.setup.as_ref().unwrap_or(&layout.page_setup);
-            crate::ui::workspace::page_layout::common::geometry::page_size_points(setup, definition)
-        });
+    /// What the catalog says about a template.
+    pub(crate) fn of(record: &TemplateRecord) -> Self {
         Self {
-            title: file.template.title.clone(),
-            description: file.template.description.clone(),
-            author: file.template.author.clone(),
-            created_ms: file.template.created_ms,
-            updated_ms: file.template.updated_ms,
-            page_size_points,
-            thumbnail: file.thumbnail.clone(),
+            title: record.title.clone(),
+            description: record.description.clone(),
+            author: record.author.clone(),
+            created_ms: u64::try_from(record.created_at).unwrap_or(0).saturating_mul(1000),
+            updated_ms: u64::try_from(record.updated_at).unwrap_or(0).saturating_mul(1000),
+            page_size: record.page_size.clone(),
+            orientation: record.orientation.clone(),
+            thumbnail: record.thumbnail.as_deref().map(|bytes| TemplateThumbnailV1 {
+                mime_type: String::from(crate::image_support::WEBP_MIME_TYPE),
+                width: CATALOG_THUMBNAIL_PX,
+                height: CATALOG_THUMBNAIL_PX,
+                data_base64: relm4::gtk::glib::base64_encode(bytes).to_string(),
+            }),
+        }
+    }
+
+    /// The paper size and orientation as one line: "Letter, portrait", or just "Custom".
+    pub(crate) fn paper_line(&self) -> String {
+        match &self.orientation {
+            Some(orientation) => format!("{}, {orientation}", self.page_size),
+            None => self.page_size.clone(),
         }
     }
 }
 
-/// The name of a page size given in points, for the list of templates and its filter: a standard
+/// One template of the list: where its file is, and what the catalog says about it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TemplateEntry {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) summary: Result<TemplateSummary, String>,
+}
+
+/// The title of a copy of a template titled `title`, which is not the title of any of `taken`:
+/// the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
+/// original's title, so copies do not pile up suffixes. The result fits the longest title.
+pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
+    use crate::state::template::MAX_TITLE_CHARS;
+    let title = title.trim();
+    // "X (Copy 3)" is a copy of "X".
+    let base = title
+        .strip_suffix(')')
+        .and_then(|without| without.rsplit_once(" (Copy "))
+        .filter(|(_, number)| !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit()))
+        .map_or(title, |(base, _)| base);
+    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
+    (1..)
+        .map(|number| {
+            let suffix = format!(" (Copy {number})");
+            let room = MAX_TITLE_CHARS.saturating_sub(suffix.chars().count());
+            let shortened: String = base.chars().take(room).collect();
+            format!("{}{suffix}", shortened.trim_end())
+        })
+        .find(|candidate| !taken.contains(&normalise_title(candidate)))
+        .expect("an unused number exists")
+}
+
+/// The name of a page size given in points, for the cards of the standard templates: a standard
 /// paper size ("Letter", "A4") when it matches one, whichever way round the page is, otherwise the
 /// size in inches.
 pub(crate) fn page_size_name(points: (f64, f64)) -> String {
-    use crate::state::PaperSizeV1;
     let (short, long) = if points.0 <= points.1 { points } else { (points.1, points.0) };
     let standard = [
         PaperSizeV1::Letter,
@@ -252,88 +275,8 @@ pub(crate) fn page_size_name(points: (f64, f64)) -> String {
     format!("{} \u{d7} {} in", inches(short), inches(long))
 }
 
-/// Whether a page of this size is wider than it is tall.
-pub(crate) fn is_landscape(points: (f64, f64)) -> bool {
-    points.0 > points.1
-}
-
-/// One file of the templates folder: its summary, or why it could not be read.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TemplateEntry {
-    pub(crate) path: PathBuf,
-    pub(crate) summary: Result<TemplateSummary, String>,
-}
-
-/// Lists the templates in `dir`, sorted by title (files that cannot be read last, by name). A
-/// missing folder is an empty list. Hidden files, such as the temporary files of a save in
-/// progress, and files that are not `.akt` are skipped.
-pub(crate) fn list_templates(dir: &Path) -> Vec<TemplateEntry> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut templates: Vec<TemplateEntry> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(TEMPLATE_EXTENSION))
-                && !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with('.'))
-        })
-        .map(|path| {
-            let summary = read_template(&path).map(|file| TemplateSummary::of(&file));
-            TemplateEntry { path, summary }
-        })
-        .collect();
-    templates.sort_by(|a, b| match (&a.summary, &b.summary) {
-        (Ok(a_summary), Ok(b_summary)) => normalise_title(&a_summary.title)
-            .cmp(&normalise_title(&b_summary.title))
-            .then_with(|| a.path.cmp(&b.path)),
-        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-        (Err(_), Err(_)) => a.path.cmp(&b.path),
-    });
-    templates
-}
-
-/// Whether saving a template under `title` would replace another template of `dir`. The template
-/// at `own_path` (the one being saved) does not count: it may keep its own title.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn title_in_use(dir: &Path, title: &str, own_path: Option<&Path>) -> bool {
-    let target = resolve_target(dir, title);
-    target.overwrites() && own_path != Some(target.path.as_path())
-}
-
-/// The title of a copy of a template titled `title`, which is not the title of any of `taken`:
-/// the title with " (Copy 1)", or the lowest number that is free. Copying a copy counts from the
-/// original's title, so copies do not pile up suffixes. The result fits the longest title.
-pub(crate) fn copy_title(title: &str, taken: &[String]) -> String {
-    use crate::state::template::MAX_TITLE_CHARS;
-    let title = title.trim();
-    // "X (Copy 3)" is a copy of "X".
-    let base = title
-        .strip_suffix(')')
-        .and_then(|without| without.rsplit_once(" (Copy "))
-        .filter(|(_, number)| !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit()))
-        .map_or(title, |(base, _)| base);
-    let taken: Vec<String> = taken.iter().map(|title| normalise_title(title)).collect();
-    (1..)
-        .map(|number| {
-            let suffix = format!(" (Copy {number})");
-            let room = MAX_TITLE_CHARS.saturating_sub(suffix.chars().count());
-            let shortened: String = base.chars().take(room).collect();
-            format!("{}{suffix}", shortened.trim_end())
-        })
-        .find(|candidate| !taken.contains(&normalise_title(candidate)))
-        .expect("an unused number exists")
-}
-
 /// What a template is called until its maker names it.
 pub(crate) const UNTITLED_TITLE: &str = "Untitled Template";
-
-/// The titles of the templates in `dir` that can be read.
-pub(crate) fn titles_in(dir: &Path) -> Vec<String> {
-    list_templates(dir).into_iter().filter_map(|entry| entry.summary.ok()).map(|summary| summary.title).collect()
-}
 
 /// The title for a template that was just created: "Untitled Template", or with " (1)", " (2)" and
 /// so on, the lowest number that is not the title of any of `taken`.
@@ -345,34 +288,19 @@ pub(crate) fn untitled_title(taken: &[String]) -> String {
         .expect("an unused number exists")
 }
 
-/// Copies the template at `path` into `dir` under a new title (see [`copy_title`]), as a template
-/// made now. The original is left as it is. Returns where the copy was written.
-pub(crate) fn clone_template(dir: &Path, path: &Path, now_ms: u64) -> Result<PathBuf, String> {
-    let mut file = read_template(path)?;
-    file.template.title = copy_title(&file.template.title, &titles_in(dir));
-    file.template.created_ms = now_ms;
-    file.template.updated_ms = now_ms;
-    write_template(dir, &file)
-}
-
-/// Deletes a template file.
-pub(crate) fn delete_template(path: &Path) -> Result<(), String> {
-    std::fs::remove_file(path).map_err(|error| format!("{} could not be deleted: {error}", path.display()))
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::state::template::{TemplateCreatedWith, TemplateInfoV1, TEMPLATE_FORMAT_VERSION, TEMPLATE_KIND};
-    use crate::state::{PageDefinitionV1, PageLayoutV1};
+    use crate::state::template::{TEMPLATE_FORMAT_VERSION, TEMPLATE_KIND, TemplateCreatedWith, TemplateInfoV1};
+    use crate::state::{LengthV1, PageDefinitionV1, PageLayoutV1};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("akhsia-templates-{name}-{}", std::process::id()));
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("akhsia-templates-{name}-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
-    fn template(title: &str, created_ms: u64, updated_ms: u64) -> AktFileV1 {
+    pub(crate) fn template(title: &str, created_ms: u64, updated_ms: u64) -> AktFileV1 {
         let mut layout = PageLayoutV1::default();
         layout.page_definitions = vec![PageDefinitionV1::new_default(String::from("set"), String::from("Set"))];
         AktFileV1 {
@@ -393,17 +321,12 @@ mod tests {
     }
 
     #[test]
-    fn a_title_is_in_use_by_another_template_but_not_by_the_one_being_saved() {
-        let dir = temp_dir("in-use");
-        let invoice = write_template(&dir, &template("Invoice", 10, 20)).expect("written");
-        write_template(&dir, &template("Statement", 10, 20)).expect("written");
-        assert!(title_in_use(&dir, "Statement", Some(&invoice)), "another template has it");
-        assert!(title_in_use(&dir, "  statement ", Some(&invoice)), "whatever its case and spacing");
-        assert!(!title_in_use(&dir, "Invoice", Some(&invoice)), "its own title is free to it");
-        assert!(!title_in_use(&dir, "INVOICE", Some(&invoice)), "in any case");
-        assert!(!title_in_use(&dir, "Receipt", Some(&invoice)));
-        assert!(title_in_use(&dir, "Invoice", None), "a new template cannot take it");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_new_template_is_untitled_with_the_lowest_free_number() {
+        assert_eq!(untitled_title(&[]), "Untitled Template");
+        let taken = vec!["Untitled Template".to_string(), "invoice".to_string()];
+        assert_eq!(untitled_title(&taken), "Untitled Template (1)");
+        let taken = vec!["Untitled Template".to_string(), " untitled template (1) ".to_string(), "Untitled Template (3)".to_string()];
+        assert_eq!(untitled_title(&taken), "Untitled Template (2)");
     }
 
     #[test]
@@ -418,40 +341,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_template_is_untitled_with_the_lowest_free_number() {
-        assert_eq!(untitled_title(&[]), "Untitled Template");
-        let taken = vec!["Untitled Template".to_string(), "invoice".to_string()];
-        assert_eq!(untitled_title(&taken), "Untitled Template (1)");
-        let taken = vec!["Untitled Template".to_string(), " untitled template (1) ".to_string(), "Untitled Template (3)".to_string()];
-        assert_eq!(untitled_title(&taken), "Untitled Template (2)");
-    }
-
-    #[test]
     fn a_copy_of_a_long_title_still_fits() {
         let long = "x".repeat(crate::state::template::MAX_TITLE_CHARS);
         let copy = copy_title(&long, &[]);
         assert_eq!(copy.chars().count(), crate::state::template::MAX_TITLE_CHARS);
         assert!(copy.ends_with(" (Copy 1)"));
-    }
-
-    #[test]
-    fn cloning_writes_a_new_template_and_leaves_the_original_alone() {
-        let dir = temp_dir("clone");
-        let original = write_template(&dir, &template("Invoice", 10, 20)).expect("written");
-        let first = clone_template(&dir, &original, 5_000).expect("cloned");
-        let second = clone_template(&dir, &original, 6_000).expect("cloned again");
-        let third = clone_template(&dir, &first, 7_000).expect("a copy of a copy");
-
-        assert_eq!(read_template(&first).expect("read").template.title, "Invoice (Copy 1)");
-        assert_eq!(read_template(&second).expect("read").template.title, "Invoice (Copy 2)");
-        assert_eq!(read_template(&third).expect("read").template.title, "Invoice (Copy 3)");
-        let copy = read_template(&first).expect("read").template;
-        assert_eq!((copy.created_ms, copy.updated_ms), (5_000, 5_000), "a copy is made now");
-        assert_eq!(copy.description, "A description");
-        let untouched = read_template(&original).expect("read").template;
-        assert_eq!((untouched.title.as_str(), untouched.created_ms, untouched.updated_ms), ("Invoice", 10, 20));
-        assert_eq!(list_templates(&dir).len(), 4);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -463,66 +357,43 @@ mod tests {
     }
 
     #[test]
-    fn slugs_are_readable_safe_and_short() {
-        assert_eq!(title_slug("Large Format / Company Branded"), "large_format_company_branded");
-        assert_eq!(title_slug("  ***  "), "template");
-        assert_eq!(title_slug("\u{65e5}\u{672c}\u{8a9e}"), "template");
-        assert_eq!(title_slug("Q3 Sales (2024)"), "q3_sales_2024");
-        assert_eq!(title_slug("CON"), "con", "a reserved name is safe once the hash is added");
-        let long = title_slug(&"word ".repeat(30));
-        assert!(long.len() <= SLUG_MAX_CHARS && !long.ends_with('_'), "{long}");
-        assert!(title_slug("a/b\\c:d*e?f\"g<h>i|j").chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    }
-
-    #[test]
-    fn a_title_always_gives_the_same_file_and_other_titles_a_different_one() {
-        let name = template_file_name("Large Format / Company Branded");
-        assert!(name.starts_with("large_format_company_branded-") && name.ends_with(".akt"), "{name}");
-        assert_eq!(name.len(), "large_format_company_branded-".len() + HASH_HEX_CHARS + ".akt".len());
-        assert_eq!(name, template_file_name("  LARGE format /  company BRANDED "));
-        // Same slug, different titles: different files.
-        assert_ne!(template_file_name("A / B"), template_file_name("A_B"));
-        assert_ne!(template_file_name("Sales"), template_file_name("Sales 2"));
-    }
-
-    #[test]
     fn page_sizes_are_named_whichever_way_round_they_are() {
         assert_eq!(page_size_name((612.0, 792.0)), "Letter");
         assert_eq!(page_size_name((792.0, 612.0)), "Letter", "landscape is the same size");
         assert_eq!(page_size_name((595.28, 841.89)), "A4");
         assert_eq!(page_size_name((1224.0, 792.0)), "Tabloid");
         assert_eq!(page_size_name((720.0, 1080.0)), "10 \u{d7} 15 in");
-        assert_eq!(page_size_name((648.0, 864.0)), "9 \u{d7} 12 in");
-        assert!(is_landscape((792.0, 612.0)) && !is_landscape((612.0, 792.0)));
     }
 
     #[test]
-    fn a_template_is_written_and_read_back() {
-        let dir = temp_dir("roundtrip");
-        let file = template("Quarterly Sales", 1_000, 1_000);
-        let path = write_template(&dir, &file).expect("written");
-        assert_eq!(path.file_name().unwrap().to_str().unwrap(), template_file_name("Quarterly Sales"));
-        assert_eq!(read_template(&path).expect("read"), file);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn only_a_canonical_uuid_names_a_template_file() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = Path::new("/templates");
+        assert_eq!(template_id_of(&template_file_path(dir, &id)), Some(id.clone()));
+        assert_eq!(template_id_of(Path::new("/templates/invoice-3f9a1c2b.akt")), None, "an old title-named file");
+        assert_eq!(template_id_of(&dir.join(format!("{}.akt", id.to_uppercase()))), None);
+        assert_eq!(template_id_of(&dir.join(format!("{id}.txt"))), None);
+        assert_eq!(template_id_of(&dir.join(format!(".{id}.akt.1.tmp"))), None);
     }
 
     #[test]
-    fn the_same_title_overwrites_and_keeps_the_creation_time() {
-        let dir = temp_dir("overwrite");
-        write_template(&dir, &template("Sales", 1_000, 1_000)).unwrap();
-        let target = resolve_target(&dir, "  sales ");
-        assert!(target.overwrites());
-        assert_eq!(target.existing_created_ms, Some(1_000));
+    fn a_staged_template_is_only_in_place_once_committed() {
+        let dir = temp_dir("stage");
+        let target = template_file_path(&dir, &uuid::Uuid::new_v4().to_string());
+        let staged = stage_template(&target, &template("Quarterly Sales", 1_000, 1_000)).expect("staged");
+        assert!(!target.exists(), "not in place yet");
+        assert!(staged.hash.starts_with("BLAKE3:"));
+        let hash = staged.hash.clone();
+        staged.commit().expect("committed");
+        assert_eq!(read_template(&target).expect("read"), template("Quarterly Sales", 1_000, 1_000));
+        assert_eq!(file_hash(&target).unwrap(), hash, "the hash is of the file that is there");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left behind");
 
-        let again = write_template(&dir, &template("SALES", 9_000, 9_000)).unwrap();
-        assert_eq!(again, target.path);
-        let read = read_template(&again).unwrap();
-        assert_eq!(read.template.title, "SALES");
-        assert_eq!((read.template.created_ms, read.template.updated_ms), (1_000, 9_000));
-        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-        assert_eq!(files.len(), 1, "one file, and no temporary file left behind");
-
-        assert!(!resolve_target(&dir, "Something else").overwrites());
+        // A discarded one changes nothing.
+        let staged = stage_template(&target, &template("Other", 1, 1)).expect("staged");
+        staged.discard();
+        assert_eq!(read_template(&target).unwrap().template.title, "Quarterly Sales");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -533,16 +404,17 @@ mod tests {
     fn a_failed_write_leaves_the_existing_template_alone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("atomic");
-        let path = write_template(&dir, &template("Keep me", 1_000, 1_000)).unwrap();
-        let before = std::fs::read(&path).unwrap();
+        let target = template_file_path(&dir, &uuid::Uuid::new_v4().to_string());
+        stage_template(&target, &template("Keep me", 1_000, 1_000)).unwrap().commit().unwrap();
+        let before = std::fs::read(&target).unwrap();
 
         // A folder that cannot be written to makes the save fail before anything is replaced.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let result = write_template(&dir, &template("Keep me", 1_000, 2_000));
+        let result = stage_template(&target, &template("Keep me", 1_000, 2_000));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert!(result.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&target).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -551,7 +423,7 @@ mod tests {
         let dir = temp_dir("invalid");
         let mut file = template("Bad", 1, 1);
         file.kind = String::from("report");
-        assert!(write_template(&dir, &file).is_err());
+        assert!(stage_template(&template_file_path(&dir, "x"), &file).is_err());
         assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -567,24 +439,41 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_lists_templates_by_title_and_reports_files_it_cannot_read() {
-        let dir = temp_dir("list");
-        assert!(list_templates(&dir).is_empty(), "a missing folder is an empty list");
-        write_template(&dir, &template("beta", 1, 1)).unwrap();
-        write_template(&dir, &template("Alpha", 2, 2)).unwrap();
-        std::fs::write(dir.join("broken.akt"), b"this is not a template").unwrap();
-        std::fs::write(dir.join("notes.txt"), b"ignored").unwrap();
-        std::fs::write(dir.join(".hidden.akt.1.tmp"), b"ignored").unwrap();
+    fn the_page_is_described_by_its_size_name_and_orientation() {
+        let mut file = template("A", 1, 1);
+        assert_eq!(page_description(&file), ("Letter".to_string(), Some("portrait".to_string())));
+        let base = file.page_layout.page_setup.clone();
+        let setup = file.page_layout.page_definitions[0].setup.get_or_insert(base);
+        setup.paper_size = PaperSizeV1::Tabloid;
+        setup.orientation = crate::state::PageOrientationV1::Landscape;
+        assert_eq!(page_description(&file), ("Tabloid".to_string(), Some("landscape".to_string())));
+        let setup = file.page_layout.page_definitions[0].setup.as_mut().unwrap();
+        setup.paper_size = PaperSizeV1::Custom { width: LengthV1::inches(20.1), height: LengthV1::inches(8.5) };
+        assert_eq!(page_description(&file), ("Custom".to_string(), None), "a custom size is just Custom, with no orientation");
+    }
 
-        let listed = list_templates(&dir);
-        assert_eq!(listed.len(), 3);
-        let titles: Vec<_> = listed.iter().filter_map(|entry| entry.summary.as_ref().ok()).map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Alpha", "beta"]);
-        assert!(listed[2].summary.is_err(), "the broken file comes last, as an error");
-        assert_eq!(listed[0].summary.as_ref().unwrap().page_size_points, (612.0, 792.0));
-
-        delete_template(&listed[0].path).unwrap();
-        assert_eq!(list_templates(&dir).len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn the_summary_comes_from_the_catalog_row() {
+        let record = TemplateRecord {
+            id: "a".into(),
+            revision: 3,
+            format_version: 1,
+            title: "Invoice".into(),
+            title_key: "invoice".into(),
+            description: "About".into(),
+            author: Some("Jane".into()),
+            page_size: "A4".into(),
+            orientation: Some("landscape".into()),
+            file_hash: "h".into(),
+            thumbnail: None,
+            created_at: 10,
+            updated_at: 20,
+            deleted_at: None,
+        };
+        let summary = TemplateSummary::of(&record);
+        assert_eq!((summary.created_ms, summary.updated_ms), (10_000, 20_000));
+        assert_eq!(summary.paper_line(), "A4, landscape");
+        let custom = TemplateSummary { page_size: "Custom".into(), orientation: None, ..summary };
+        assert_eq!(custom.paper_line(), "Custom");
     }
 }

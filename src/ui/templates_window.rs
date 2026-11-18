@@ -18,9 +18,7 @@ use std::time::Duration;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 
 use crate::app_settings::TemplateManagerLayout;
-use crate::template_storage::{
-    TemplateEntry, TemplateSummary, clone_template, delete_template, is_landscape, list_templates, page_size_name, templates_dir,
-};
+use crate::template_storage::{TemplateEntry, TemplateSummary};
 use crate::ui::column_layout::{ColumnLayout, ColumnSpec};
 use crate::ui::confirmation_dialog::{build_delete_dialog};
 use adw::prelude::*;
@@ -54,7 +52,7 @@ pub(crate) fn visible_entries<'a>(
                     || summary.title.to_lowercase().contains(&search)
                     || summary.description.to_lowercase().contains(&search)
                     || summary.author.as_deref().is_some_and(|author| author.to_lowercase().contains(&search));
-                let matches_size = size.is_none_or(|wanted| page_size_name(summary.page_size_points) == wanted);
+                let matches_size = size.is_none_or(|wanted| summary.page_size == wanted);
                 matches_search && matches_size
             }
             Err(_) => !filtering,
@@ -75,9 +73,8 @@ pub(crate) fn visible_entries<'a>(
 pub(crate) fn page_sizes(entries: &[TemplateEntry]) -> Vec<String> {
     let mut sizes: Vec<String> = Vec::new();
     for summary in entries.iter().filter_map(|entry| entry.summary.as_ref().ok()) {
-        let name = page_size_name(summary.page_size_points);
-        if !sizes.contains(&name) {
-            sizes.push(name);
+        if !sizes.contains(&summary.page_size) {
+            sizes.push(summary.page_size.clone());
         }
     }
     sizes.sort();
@@ -115,6 +112,14 @@ pub(crate) fn open(parent: Option<&gtk::Window>, reveal: Option<&Path>) {
         manager.reveal(path);
     }
     manager.window.present();
+}
+
+/// Shows the templates again, when the window is open: a save in an editor can change the list, and
+/// a template that was replaced leaves it without any file changing.
+pub(crate) fn refresh() {
+    if let Some(manager) = WINDOW.with(|slot| slot.borrow().clone()) {
+        manager.reload();
+    }
 }
 
 /// How the templates are laid out.
@@ -394,8 +399,7 @@ fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
 /// The paper size of a template as one line: "Letter, portrait", and with `with_date` the day it
 /// was last updated.
 fn paper_text(summary: &TemplateSummary, with_date: bool) -> String {
-    let orientation = if is_landscape(summary.page_size_points) { "landscape" } else { "portrait" };
-    let mut text = format!("{}, {orientation}", page_size_name(summary.page_size_points));
+    let mut text = summary.paper_line();
     if with_date {
         let updated = date_text(summary.updated_ms);
         if !updated.is_empty() {
@@ -487,7 +491,11 @@ fn build_list_row(entry: &TemplateEntry, specs: &Rc<RefCell<Vec<ColumnSpec>>>, o
 impl TemplatesWindow {
     fn build(parent: Option<&gtk::Window>) -> Rc<Self> {
         install_style();
-        let folder = templates_dir().unwrap_or_else(|_| PathBuf::from("templates"));
+        let folder = crate::template_catalog::current()
+            .map(|catalog| catalog.directory().to_path_buf())
+            .unwrap_or_else(|_| PathBuf::from("templates"));
+        // The folder may not exist yet, and a folder that is not there cannot be watched.
+        let _ = std::fs::create_dir_all(&folder);
         let window = adw::Window::new();
         window.set_title(Some("Manage Templates"));
         window.set_default_size(1000, 720);
@@ -955,13 +963,14 @@ impl TemplatesWindow {
     /// Makes a copy of the selected template, titled with " (Copy <n>)", and selects it.
     fn clone_selected(self: &Rc<Self>) {
         let Some(path) = self.selected_path() else { return };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        match clone_template(&self.folder, &path, now_ms) {
+        let cloned = crate::template_catalog::current().and_then(|catalog| {
+            let id = catalog.id_of(&path)?;
+            catalog.clone_template(&id)
+        });
+        match cloned {
             Ok(copy) => {
                 self.reload();
-                self.reveal(&copy);
+                self.reveal(&copy.path);
             }
             Err(message) => crate::ui::template_editor_window::show_message(
                 Some(self.parent()),
@@ -1058,7 +1067,7 @@ impl TemplatesWindow {
     /// Reads the folder again and shows it.
     fn reload(self: &Rc<Self>) {
         let selected = self.selected_path();
-        *self.entries.borrow_mut() = list_templates(&self.folder);
+        *self.entries.borrow_mut() = crate::template_catalog::current().map(|catalog| catalog.list()).unwrap_or_default();
 
         // The size filter lists the sizes that exist now, keeping the choice when it still does.
         let wanted = self.selected_size();
@@ -1243,7 +1252,8 @@ impl TemplatesWindow {
         let weak = Rc::downgrade(self);
         let dialog = build_delete_dialog(
             "template", &name, move || {
-                if let Err(message) = delete_template(&path) {
+                let deleted = crate::template_catalog::current().and_then(|catalog| catalog.delete(&catalog.id_of(&path)?));
+                if let Err(message) = deleted {
                     eprintln!("{message}");
                 }
                 if let Some(manager) = weak.upgrade() {
@@ -1251,7 +1261,7 @@ impl TemplatesWindow {
                 }
             },
         );
-        dialog.alert.set_body("The template file will be deleted from the templates folder. Reports made from it will not be changed.\n\nThis action cannot be undone.");
+        dialog.alert.set_body("The template will be removed from your templates. Reports made from it will not be changed.");
         dialog.window.set_transient_for(Some(&self.window));
         dialog.window.present();
     }
@@ -1595,8 +1605,16 @@ mod tests {
             .is_some_and(|card| card.has_css_class(SELECTED_CARD_CLASS)));
     }
 
+    /// The name and orientation the catalog would hold for a page of this size in points.
+    fn page_of(size: (f64, f64)) -> (String, Option<String>) {
+        let name = if (size.0 - 612.0).abs() < 1.0 || (size.1 - 612.0).abs() < 1.0 { "Letter" } else { "A4" };
+        (name.to_string(), Some(String::from(if size.0 > size.1 { "landscape" } else { "portrait" })))
+    }
+
     fn entry(title: &str, description: &str, author: Option<&str>, size: (f64, f64), updated_ms: u64) -> TemplateEntry {
+        let (page_size, orientation) = page_of(size);
         TemplateEntry {
+            id: title.to_string(),
             path: PathBuf::from(format!("/templates/{title}.akt")),
             summary: Ok(TemplateSummary {
                 title: title.to_string(),
@@ -1604,14 +1622,15 @@ mod tests {
                 author: author.map(str::to_string),
                 created_ms: 1,
                 updated_ms,
-                page_size_points: size,
+                page_size,
+                orientation,
                 thumbnail: None,
             }),
         }
     }
 
     fn broken(name: &str) -> TemplateEntry {
-        TemplateEntry { path: PathBuf::from(format!("/templates/{name}.akt")), summary: Err(String::from("not a template")) }
+        TemplateEntry { id: name.to_string(), path: PathBuf::from(format!("/templates/{name}.akt")), summary: Err(String::from("not a template")) }
     }
 
     fn titles(entries: &[&TemplateEntry]) -> Vec<String> {
