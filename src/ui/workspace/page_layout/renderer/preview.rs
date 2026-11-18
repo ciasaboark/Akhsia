@@ -588,7 +588,12 @@ fn draw_page_object(
         PageObjectKindV1::Chart(chart) => {
             let _ = context.save();
             context.scale(scale, scale);
-            super::chart_draw::draw_chart(context, &object.top_left_rect(), chart);
+            super::chart_draw::draw_chart(
+                context,
+                &object.top_left_rect(),
+                chart,
+                super::chart_draw::ChartDrawQuality::Exact,
+            );
             let _ = context.restore();
         }
         PageObjectKindV1::ImageFrame(image_frame) => {

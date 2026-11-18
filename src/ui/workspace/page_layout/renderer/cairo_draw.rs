@@ -935,7 +935,7 @@ pub(crate) fn draw_simple_object_for_editor(
             true
         }
         PageObjectKindV1::Chart(chart) => {
-            super::chart_draw::draw_chart(cr, &bounds, chart);
+            super::chart_draw::draw_chart(cr, &bounds, chart, super::chart_draw::ChartDrawQuality::Responsive);
             true
         }
         _ => false,
@@ -1016,7 +1016,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                 draw_watermark(cr, &context, watermark, &widget.bounds);
             }
             (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => {
-                super::chart_draw::draw_chart(cr, &widget.bounds, chart);
+                super::chart_draw::draw_chart(cr, &widget.bounds, chart, super::chart_draw::ChartDrawQuality::Exact);
             }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 draw_query_table(
