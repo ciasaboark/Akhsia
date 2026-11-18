@@ -139,8 +139,10 @@ struct TemplateEditor {
     replaced: Cell<bool>,
     /// Whether another live template has the name this one has, so that saving replaces it.
     conflict: Cell<bool>,
-    /// The Save button, which says Overwrite while `conflict` is set.
+    /// The Save button, which says Overwrite while `conflict` is set, and the arrow beside it,
+    /// which is tinted the same.
     save_button: gtk::Button,
+    save_arrow: gtk::Button,
     behavior: Rc<RefCell<EditorBehaviorState>>,
     sender: relm4::Sender<WorkspaceInput>,
     handle: RefCell<Option<ActivePageEditor>>,
@@ -262,6 +264,7 @@ impl TemplateEditor {
             replaced: Cell::new(false),
             conflict: Cell::new(false),
             save_button: save_button.clone(),
+            save_arrow: save_arrow.clone(),
             behavior,
             sender,
             handle: RefCell::new(None),
@@ -552,14 +555,15 @@ impl TemplateEditor {
         let conflict = !title.trim().is_empty()
             && template_catalog::current().is_ok_and(|catalog| catalog.title_holder(&title, own.as_deref()).is_some());
         self.conflict.set(conflict);
-        if conflict {
-            self.save_button.set_label("Overwrite");
-            self.save_button.remove_css_class("suggested-action");
-            self.save_button.add_css_class("destructive-action");
-        } else {
-            self.save_button.set_label("Save");
-            self.save_button.remove_css_class("destructive-action");
-            self.save_button.add_css_class("suggested-action");
+        self.save_button.set_label(if conflict { "Overwrite" } else { "Save" });
+        for button in [&self.save_button, &self.save_arrow] {
+            if conflict {
+                button.remove_css_class("suggested-action");
+                button.add_css_class("destructive-action");
+            } else {
+                button.remove_css_class("destructive-action");
+                button.add_css_class("suggested-action");
+            }
         }
     }
 
@@ -954,6 +958,13 @@ impl TemplateEditor {
         problem.set_xalign(0.0);
         problem.set_wrap(true);
         problem.set_visible(false);
+        // A name another template has is allowed, and says what saving will do.
+        let replaces = gtk::Label::new(None);
+        replaces.add_css_class("warning");
+        replaces.add_css_class("caption");
+        replaces.set_xalign(0.0);
+        replaces.set_wrap(true);
+        replaces.set_visible(false);
         let author_row = adw::EntryRow::builder().title("Author").build();
         author_row.set_text(initial.author.as_deref().unwrap_or(""));
         let author_group = adw::PreferencesGroup::new();
@@ -972,6 +983,7 @@ impl TemplateEditor {
         content.set_margin_end(12);
         content.append(&name_group);
         content.append(&problem);
+        content.append(&replaces);
         content.append(&author_group);
         content.append(&card);
 
@@ -996,8 +1008,8 @@ impl TemplateEditor {
         };
         let refresh: Rc<dyn Fn()> = {
             let weak = Rc::downgrade(self);
-            let (name_row, author_row, problem, apply) =
-                (name_row.clone(), author_row.clone(), problem.clone(), apply.clone());
+            let (name_row, author_row, problem, apply, replaces) =
+                (name_row.clone(), author_row.clone(), problem.clone(), apply.clone(), replaces.clone());
             let description_text = description_text.clone();
             Rc::new(move || {
                 let Some(editor) = weak.upgrade() else { return };
@@ -1012,6 +1024,17 @@ impl TemplateEditor {
                         problem.set_text(message);
                         problem.set_visible(true);
                     }
+                }
+                let own = editor.identity.borrow().as_ref().map(|identity| identity.id.clone());
+                let holder = title.as_ref().ok().and_then(|title| editor.holder_title(title, own.as_deref()));
+                match holder {
+                    Some(existing) => {
+                        replaces.set_text(&format!(
+                            "A template named \u{201c}{existing}\u{201d} already exists. Saving will replace it."
+                        ));
+                        replaces.set_visible(true);
+                    }
+                    None => replaces.set_visible(false),
                 }
                 let author = Some(clean_title(author_row.text().as_str())).filter(|author| !author.is_empty());
                 let changed = title.as_ref().is_ok_and(|title| *title != initial.title)
@@ -2019,6 +2042,7 @@ mod tests {
         assert!(editor.conflict.get());
         assert_eq!(editor.save_button.label().as_deref(), Some("Overwrite"));
         assert!(editor.save_button.has_css_class("destructive-action") && !editor.save_button.has_css_class("suggested-action"));
+        assert!(editor.save_arrow.has_css_class("destructive-action"), "the arrow is tinted with it");
         assert_eq!(editor.holder_title("invoice", Some(&id_of(&editor))).as_deref(), Some("Invoice"));
 
         // Choosing another name takes it back.

@@ -218,7 +218,11 @@ struct TemplatesWindow {
 
 /// A template's thumbnail as a cairo surface, to be drawn scaled into a card.
 pub(crate) fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo::ImageSurface> {
-    let thumbnail = summary.thumbnail.as_ref()?;
+    surface_of(summary.thumbnail.as_ref()?)
+}
+
+/// A thumbnail picture as a cairo surface.
+fn surface_of(thumbnail: &crate::state::template::TemplateThumbnailV1) -> Option<gtk::cairo::ImageSurface> {
     let bytes = glib::base64_decode(&thumbnail.data_base64);
     let decoded = crate::image_support::decode_image_bytes(&bytes, &thumbnail.mime_type, None).ok()?;
     // Cairo wants premultiplied pixels in the machine's byte order: B, G, R, A on little-endian.
@@ -245,13 +249,24 @@ pub(crate) fn thumbnail_surface(summary: &TemplateSummary) -> Option<gtk::cairo:
 
 /// A drawing area of a fixed size that shows a thumbnail scaled to fit, centered.
 pub(crate) fn thumbnail_area(surface: Option<gtk::cairo::ImageSurface>, width_px: i32) -> gtk::DrawingArea {
+    thumbnail_area_with_picture(surface, width_px).0
+}
+
+/// Like [`thumbnail_area`], and the place the picture is kept, so it can be replaced.
+fn thumbnail_area_with_picture(
+    surface: Option<gtk::cairo::ImageSurface>,
+    width_px: i32,
+) -> (gtk::DrawingArea, Rc<RefCell<Option<gtk::cairo::ImageSurface>>>) {
+    let picture = Rc::new(RefCell::new(surface));
     let area = gtk::DrawingArea::new();
     area.set_content_width(width_px);
     area.set_content_height((f64::from(width_px) * 1.3) as i32);
     area.set_halign(gtk::Align::Center);
+    let shown = picture.clone();
     area.set_draw_func(move |_, cr, width, height| {
         let (width, height) = (f64::from(width), f64::from(height));
-        let Some(surface) = &surface else {
+        let shown = shown.borrow();
+        let Some(surface) = shown.as_ref() else {
             return;
         };
         let (image_width, image_height) = (f64::from(surface.width()), f64::from(surface.height()));
@@ -262,6 +277,21 @@ pub(crate) fn thumbnail_area(surface: Option<gtk::cairo::ImageSurface>, width_px
         pattern.set_filter(gtk::cairo::Filter::Best);
         let _ = cr.set_source(&pattern);
         let _ = cr.paint();
+    });
+    (area, picture)
+}
+
+/// Shows the small picture of the catalog at once, then replaces it with the larger one in the
+/// template's file once that has been read, without holding up the window.
+fn thumbnail_area_upgrading(summary: &TemplateSummary, path: &Path, width_px: i32) -> gtk::DrawingArea {
+    let (area, picture) = thumbnail_area_with_picture(thumbnail_surface(summary), width_px);
+    let (shown, path) = (area.clone(), path.to_path_buf());
+    glib::spawn_future_local(async move {
+        let large = relm4::spawn_blocking(move || crate::template_catalog::read_large_thumbnail(&path)).await;
+        if let Some(surface) = large.ok().flatten().as_ref().and_then(surface_of) {
+            *picture.borrow_mut() = Some(surface);
+            shown.queue_draw();
+        }
     });
     area
 }
@@ -353,7 +383,7 @@ fn build_card(entry: &TemplateEntry, on_action: &OnRowAction) -> gtk::Box {
 
     match &entry.summary {
         Ok(summary) => {
-            frame.set_child(Some(&thumbnail_area(thumbnail_surface(summary), THUMBNAIL_WIDTH_PX)));
+            frame.set_child(Some(&thumbnail_area_upgrading(summary, &entry.path, THUMBNAIL_WIDTH_PX)));
 
             let title = gtk::Label::new(Some(&summary.title));
             title.add_css_class("heading");
