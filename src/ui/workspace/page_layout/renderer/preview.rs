@@ -588,7 +588,7 @@ fn draw_page_object(
         PageObjectKindV1::Chart(chart) => {
             let _ = context.save();
             context.scale(scale, scale);
-            super::chart_draw::draw_chart(
+            super::chart_draw::draw_chart_from_report_queries(
                 context,
                 &object.top_left_rect(),
                 chart,

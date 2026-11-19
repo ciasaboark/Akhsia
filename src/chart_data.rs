@@ -3,6 +3,7 @@
 //!
 //! Everything here works on plain values, so it can be tested without a window.
 
+use crate::chart_render::{ChartSeries, LineChartInput};
 use crate::formatting::DataKind;
 use crate::state::{
     ChartSummaryV1, ChartTypeV1, QueryColumnSourceV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS, ROLE_VALUES, RoleColumnV1,
@@ -288,6 +289,104 @@ fn series_title_values(series: &crate::state::ChartSeriesV1) -> String {
     }
 }
 
+/// Builds what a line chart draws from its series, reading each series' query through `result_of`
+/// (which finds a query's result by the key a series saves it under).
+///
+/// A series whose query has no result, or that lacks a column it needs, adds nothing; the others
+/// still draw. Each line is a series of the library's chart, in the order of the chart's series and,
+/// within a series, of its groups. The x axis has a slot for each category in the order they first
+/// appear across all the lines, and a category that appears more than once in a line takes one slot
+/// for each time, so lines of different queries meet on the same categories. A line has a gap
+/// where it has no value. Returns `None` when nothing is left to draw.
+pub(crate) fn line_input<'a>(
+    chart: &crate::state::ChartObjectV1,
+    result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) -> Option<LineChartInput> {
+    let chart_type = chart.chart_type?;
+    // The lines of every series that can be drawn, with the series they belong to.
+    let mut drawn: Vec<(&crate::state::ChartSeriesV1, Vec<ChartLine>)> = Vec::new();
+    for series in &chart.series {
+        if !series.is_complete(chart_type) {
+            continue;
+        }
+        let Some(result) = result_of(&series.query_key()) else {
+            continue;
+        };
+        let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
+        let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
+            continue;
+        };
+        let groups: Vec<usize> =
+            series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
+        let lines = expand_series(result, categories, values, &groups, series.summary);
+        if !lines.is_empty() {
+            drawn.push((series, lines));
+        }
+    }
+    if drawn.is_empty() {
+        return None;
+    }
+    let several = drawn.len() > 1;
+
+    // A slot on the x axis for each category, and for each repeat of it within a line.
+    let mut slots: Vec<(String, usize)> = Vec::new();
+    let mut slot_of: std::collections::HashMap<(String, usize), usize> = std::collections::HashMap::new();
+    for (_, lines) in &drawn {
+        for line in lines {
+            let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+            for point in &line.points {
+                let times = seen.entry(point.category.as_str()).or_insert(0);
+                let key = (point.category.clone(), *times);
+                *times += 1;
+                if !slot_of.contains_key(&key) {
+                    slot_of.insert(key.clone(), slots.len());
+                    slots.push(key);
+                }
+            }
+        }
+    }
+
+    // Colours: a series' own colour goes to its first line, and the other lines take the palette
+    // colours that no series uses, in order.
+    let mut taken: Vec<String> = drawn.iter().filter_map(|(series, _)| series.color.clone()).collect();
+    let mut spare = {
+        let mut index = 0;
+        move |taken: &mut Vec<String>| {
+            let color = crate::state::SERIES_PALETTE
+                .iter()
+                .find(|color| !taken.iter().any(|used| used == **color))
+                .map(|color| color.to_string())
+                .unwrap_or_else(|| {
+                    index += 1;
+                    crate::state::SERIES_PALETTE[index % crate::state::SERIES_PALETTE.len()].to_string()
+                });
+            taken.push(color.clone());
+            color
+        }
+    };
+
+    let mut series_out = Vec::new();
+    for (series, lines) in &drawn {
+        for (position, line) in lines.iter().enumerate() {
+            let mut values = vec![None; slots.len()];
+            let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+            for point in &line.points {
+                let times = seen.entry(point.category.as_str()).or_insert(0);
+                if let Some(slot) = slot_of.get(&(point.category.clone(), *times)) {
+                    values[*slot] = point.value;
+                }
+                *times += 1;
+            }
+            let color = match (position, &series.color) {
+                (0, Some(color)) => color.clone(),
+                _ => spare(&mut taken),
+            };
+            series_out.push(ChartSeries { name: line_name(series, &line.group, several), values, color: Some(color) });
+        }
+    }
+    Some(LineChartInput { categories: slots.into_iter().map(|(category, _)| category).collect(), series: series_out, title: String::new() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +563,104 @@ mod tests {
         series.name = "Revenue".to_string();
         assert_eq!(line_name(&series, "North", true), "Revenue \u{b7} North");
         assert_eq!(line_name(&series, "", true), "Revenue");
+    }
+
+    fn chart_with(series: Vec<crate::state::ChartSeriesV1>) -> crate::state::ChartObjectV1 {
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        chart.series = series;
+        chart
+    }
+
+    const QUERY_A: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964ff";
+    const QUERY_B: &str = "7a9619ff-8b86-d011-b42d-00cf4fc964ff";
+
+    fn series_of_query(id: &str, query: &str, categories: &str, values: &str, groups: &[&str], color: Option<&str>) -> crate::state::ChartSeriesV1 {
+        use crate::state::ROLE_SPLIT_BY;
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut series = crate::state::ChartSeriesV1 { id: id.to_string(), query_id: query.to_string(), color: color.map(String::from), ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field(categories)));
+        series.set_column(ROLE_VALUES, Some(field(values)));
+        series.set_columns(ROLE_SPLIT_BY, groups.iter().map(|name| field(name)).collect());
+        series
+    }
+
+    #[test]
+    fn a_series_becomes_a_line_with_its_colour_and_the_name_of_its_values() {
+        let data = sales();
+        let chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"))]);
+        let input = line_input(&chart, &|key| (key == QUERY_A).then_some(&data)).expect("there is a line");
+        assert_eq!(input.series.len(), 1);
+        assert_eq!((input.series[0].name.as_str(), input.series[0].color.as_deref()), ("Sales", Some("#4c78a8")));
+        // The rows of a month repeat, so each repeat has a slot of its own.
+        assert_eq!(input.categories, ["Jan", "Jan", "Feb", "Feb", "Mar"]);
+        assert_eq!(input.series[0].values, [Some(10.0), Some(20.0), Some(15.0), None, None]);
+    }
+
+    #[test]
+    fn a_grouped_series_is_a_line_for_each_group_named_after_it() {
+        let data = sales();
+        let chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], Some("#4c78a8"))]);
+        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let names: Vec<&str> = input.series.iter().map(|line| line.name.as_str()).collect();
+        assert_eq!(names, ["North", "South"]);
+        assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
+        assert_eq!(input.series[0].values, [Some(10.0), Some(15.0), None]);
+        assert_eq!(input.series[1].values, [Some(20.0), None, None]);
+        // The series' colour is the first line's; the second takes a palette colour no series uses.
+        assert_eq!(input.series[0].color.as_deref(), Some("#4c78a8"));
+        assert_ne!(input.series[1].color.as_deref(), Some("#4c78a8"));
+        assert!(input.series[1].color.is_some());
+    }
+
+    #[test]
+    fn series_from_different_queries_meet_on_the_same_categories() {
+        let a = result(
+            vec![column("Month", DataKind::Text), column("Sales", DataKind::Number)],
+            &[&[Some("Jan"), Some("1")], &[Some("Feb"), Some("2")]],
+        );
+        let b = result(
+            vec![column("M", DataKind::Text), column("Costs", DataKind::Number)],
+            &[&[Some("Feb"), Some("5")], &[Some("Mar"), Some("6")]],
+        );
+        let chart = chart_with(vec![
+            series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
+            series_of_query("b", QUERY_B, "M", "Costs", &[], Some("#f58518")),
+        ]);
+        let input = line_input(&chart, &|key| match key {
+            QUERY_A => Some(&a),
+            QUERY_B => Some(&b),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
+        assert_eq!(input.series[0].values, [Some(1.0), Some(2.0), None]);
+        assert_eq!(input.series[1].values, [None, Some(5.0), Some(6.0)]);
+        assert_eq!(input.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["Sales", "Costs"]);
+    }
+
+    #[test]
+    fn several_series_put_the_series_name_before_a_group() {
+        let data = sales();
+        let chart = chart_with(vec![
+            series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None),
+            series_of_query("b", QUERY_A, "Month", "Sales", &[], None),
+        ]);
+        let names: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        assert_eq!(names, ["Sales \u{b7} North", "Sales \u{b7} South", "Sales"]);
+    }
+
+    #[test]
+    fn a_series_that_cannot_be_read_adds_nothing_and_a_chart_with_nothing_has_no_input() {
+        let data = sales();
+        let missing_column = series_of_query("a", QUERY_A, "Month", "Gone", &[], None);
+        let other_query = series_of_query("b", QUERY_B, "Month", "Sales", &[], Some("#f58518"));
+        let good = series_of_query("c", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"));
+        let chart = chart_with(vec![missing_column.clone(), other_query.clone(), good]);
+        let input = line_input(&chart, &|key| (key == QUERY_A).then_some(&data)).unwrap();
+        assert_eq!(input.series.len(), 1, "only the series that can be read draws");
+        assert!(line_input(&chart_with(vec![missing_column, other_query]), &|key| (key == QUERY_A).then_some(&data)).is_none());
+        assert!(line_input(&chart_with(vec![]), &|_| Some(&data)).is_none());
+        assert!(line_input(&crate::state::ChartObjectV1::default(), &|_| Some(&data)).is_none(), "no type, no chart");
     }
 }

@@ -13,18 +13,22 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Duration;
 
 use relm4::gtk::cairo;
 use relm4::gtk::{gio, glib};
 
-use crate::chart_render::{LineChartInput, PRINT_PIXELS_PER_POINT, render_line_chart_png, sample_line_chart};
+use crate::chart_render::{LineChartInput, PRINT_PIXELS_PER_POINT, render_line_chart_png};
 use crate::image_support::{DecodedImageV1, decoded_image_to_cairo_surface};
 use super::chart_placeholder::{ChartPlaceholder, draw_placeholder};
-use crate::state::{ChartObjectV1, ChartTypeV1, RectV1, length_to_points};
+use crate::state::{ChartObjectV1, QueryResult, RectV1, length_to_points};
 
 /// How many chart images are kept for reuse.
 const CACHE_CAPACITY: usize = 12;
+
+/// How many charts' prepared data are kept.
+const PREPARED_CAPACITY: usize = 8;
 
 /// The lowest resolution a chart is drawn at, in pixels per point, so a chart shown very small is
 /// still legible when the view is zoomed in afterwards.
@@ -58,9 +62,17 @@ struct CacheKey {
     pixels: (u32, u32),
 }
 
+/// What a chart draws, made from its series' data, with what identifies it.
+struct Prepared {
+    /// The lines and categories.
+    input: LineChartInput,
+    /// Identifies the data and look, so an image made from it can be found again.
+    fingerprint: String,
+}
+
 /// A chart image that is waiting for its size to settle.
 struct PendingChart {
-    chart: ChartObjectV1,
+    prepared: Rc<Prepared>,
     width_points: f64,
     height_points: f64,
     density: f64,
@@ -80,6 +92,9 @@ thread_local! {
     static CACHE: RefCell<VecDeque<(CacheKey, cairo::ImageSurface)>> = const { RefCell::new(VecDeque::new()) };
     /// The chart waiting for its size to settle.
     static SETTLE: RefCell<Settle> = RefCell::new(Settle::default());
+    /// The data of the charts drawn most recently, so reading a result is done once, not on every
+    /// redraw. Newest last.
+    static PREPARED: RefCell<VecDeque<(String, Rc<Prepared>)>> = const { RefCell::new(VecDeque::new()) };
 }
 
 /// Returns how many pixels a point of the frame should have: print resolution for documents, the
@@ -112,23 +127,52 @@ fn placeholder_for(chart: &ChartObjectV1) -> Option<ChartPlaceholder> {
     }
 }
 
-/// Returns the data a chart is drawn from.
-///
-/// The series' own data is not read yet, so a chart that has series shows sample data in the
-/// shape of the chart type.
-fn input_for(_chart: &ChartObjectV1) -> LineChartInput {
-    sample_line_chart()
+/// Returns a short description of a result that changes when the result does: where it is, how big
+/// it is, and its first and last rows.
+fn result_signature(result: &QueryResult) -> String {
+    let row = |row: Option<&crate::state::ResultRow>| {
+        row.map(|row| row.values.iter().map(|cell| cell.text.as_deref().unwrap_or("\u{0}")).collect::<Vec<_>>().join("\u{1f}"))
+    };
+    format!(
+        "{:p}:{}:{}:{:?}:{:?}",
+        result as *const QueryResult,
+        result.rows.len(),
+        result.columns.len(),
+        row(result.rows.first()),
+        row(result.rows.last())
+    )
 }
 
-/// Returns what identifies a chart's content, apart from its size.
-fn content_of(chart: &ChartObjectV1, input: &LineChartInput) -> String {
-    format!("{:?}|{:?}", chart.chart_type, input)
+/// Reads what a chart draws from its series' queries, or `None` when there is nothing to draw. The
+/// data is kept, so it is read again only when the series or the results change.
+fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Option<Rc<Prepared>> {
+    let mut key = format!("{:?}|{:?}", chart.chart_type, chart.series);
+    for series in &chart.series {
+        match results(&series.query_key()) {
+            Some(result) => key.push_str(&result_signature(result)),
+            None => key.push_str("-"),
+        }
+    }
+    if let Some(found) = PREPARED.with(|cache| cache.borrow().iter().find(|(known, _)| *known == key).map(|(_, prepared)| prepared.clone())) {
+        return Some(found);
+    }
+    let input = crate::chart_data::line_input(chart, results)?;
+    let fingerprint = blake3::hash(format!("{:?}", input).as_bytes()).to_hex().to_string();
+    let prepared = Rc::new(Prepared { input, fingerprint });
+    PREPARED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= PREPARED_CAPACITY {
+            cache.pop_front();
+        }
+        cache.push_back((key, prepared.clone()));
+    });
+    Some(prepared)
 }
 
 /// Returns the key of the image for a chart of the given size.
-fn key_for(chart: &ChartObjectV1, width_points: f64, height_points: f64, density: f64) -> CacheKey {
+fn key_for(prepared: &Prepared, width_points: f64, height_points: f64, density: f64) -> CacheKey {
     CacheKey {
-        content: content_of(chart, &input_for(chart)),
+        content: prepared.fingerprint.clone(),
         frame_bits: (width_points.to_bits(), height_points.to_bits()),
         pixels: (
             (width_points * density).round().max(1.0) as u32,
@@ -150,12 +194,12 @@ fn cached_of_any_size(content: &str) -> Option<cairo::ImageSurface> {
 }
 
 /// Returns the surface for a chart of the given size, making it when it is not already kept.
-fn chart_surface(chart: &ChartObjectV1, width_points: f64, height_points: f64, density: f64) -> Option<cairo::ImageSurface> {
-    let key = key_for(chart, width_points, height_points, density);
+fn chart_surface(prepared: &Prepared, width_points: f64, height_points: f64, density: f64) -> Option<cairo::ImageSurface> {
+    let key = key_for(prepared, width_points, height_points, density);
     if let Some(surface) = cached(&key) {
         return Some(surface);
     }
-    let png = match render_line_chart_png(&input_for(chart), width_points, height_points, density) {
+    let png = match render_line_chart_png(&prepared.input, width_points, height_points, density) {
         Ok(png) => png,
         Err(error) => {
             log::warn!("A chart could not be drawn: {error}");
@@ -182,10 +226,10 @@ fn keep_png(key: CacheKey, png: &[u8]) -> Option<cairo::ImageSurface> {
 
 /// Asks for the exact image to be made after `delay`, replacing any earlier request and
 /// restarting the wait.
-fn schedule_settle(chart: &ChartObjectV1, width_points: f64, height_points: f64, density: f64, delay: Duration) {
+fn schedule_settle(prepared: &Rc<Prepared>, width_points: f64, height_points: f64, density: f64, delay: Duration) {
     SETTLE.with(|settle| {
         let mut settle = settle.borrow_mut();
-        settle.pending = Some(PendingChart { chart: chart.clone(), width_points, height_points, density });
+        settle.pending = Some(PendingChart { prepared: prepared.clone(), width_points, height_points, density });
         if let Some(timer) = settle.timer.take() {
             timer.destroy();
         }
@@ -209,12 +253,12 @@ fn settle_now() {
         settle.pending.take()
     });
     let Some(pending) = pending else { return };
-    let key = key_for(&pending.chart, pending.width_points, pending.height_points, pending.density);
+    let key = key_for(&pending.prepared, pending.width_points, pending.height_points, pending.density);
     if cached(&key).is_some() {
         crate::ui::workspace::page_layout::editor::queue_active_page_editor_redraw();
         return;
     }
-    let input = input_for(&pending.chart);
+    let input = pending.prepared.input.clone();
     let (width, height, density) = (pending.width_points, pending.height_points, pending.density);
     glib::spawn_future_local(async move {
         let made = gio::spawn_blocking(move || render_line_chart_png(&input, width, height, density)).await;
@@ -246,7 +290,13 @@ fn paint_surface(cr: &cairo::Context, surface: &cairo::ImageSurface, x: f64, y: 
 
 /// Draws a chart in its frame. Does nothing when the chart cannot be drawn, such as for a frame
 /// without size.
-pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObjectV1, quality: ChartDrawQuality) {
+pub(crate) fn draw_chart<'a>(
+    cr: &cairo::Context,
+    bounds: &RectV1,
+    chart: &ChartObjectV1,
+    quality: ChartDrawQuality,
+    results: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) {
     let (x, y) = (length_to_points(bounds.x), length_to_points(bounds.y));
     let (width, height) = (length_to_points(bounds.width), length_to_points(bounds.height));
     if width <= 0.0 || height <= 0.0 {
@@ -257,16 +307,20 @@ pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObje
         draw_placeholder(cr, x, y, width, height, placeholder, density);
         return;
     }
+    let Some(prepared) = prepare(chart, results) else {
+        draw_placeholder(cr, x, y, width, height, ChartPlaceholder::NoData, density);
+        return;
+    };
     let responsive = quality == ChartDrawQuality::Responsive && !is_document(cr);
     if responsive {
-        let key = key_for(chart, width, height, density);
+        let key = key_for(&prepared, width, height, density);
         if let Some(exact) = cached(&key) {
             paint_surface(cr, &exact, x, y, width, height);
             return;
         }
         if let Some(previous) = cached_of_any_size(&key.content) {
             paint_surface(cr, &previous, x, y, width, height);
-            schedule_settle(chart, width, height, density, SETTLE_DELAY);
+            schedule_settle(&prepared, width, height, density, SETTLE_DELAY);
             return;
         }
         // The first time this chart is drawn there is nothing to stretch: show an empty frame and
@@ -276,13 +330,23 @@ pub(crate) fn draw_chart(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObje
         cr.rectangle(x, y, width, height);
         let _ = cr.fill();
         let _ = cr.restore();
-        schedule_settle(chart, width, height, density, FIRST_DRAW_DELAY);
+        schedule_settle(&prepared, width, height, density, FIRST_DRAW_DELAY);
         return;
     }
-    match chart_surface(chart, width, height, density) {
+    match chart_surface(&prepared, width, height, density) {
         Some(surface) => paint_surface(cr, &surface, x, y, width, height),
         None => draw_placeholder(cr, x, y, width, height, ChartPlaceholder::Failed, density),
     }
+}
+
+/// Draws a chart on the editor's canvas or in a preview, reading the series' data from the
+/// report's queries as they are now.
+pub(crate) fn draw_chart_from_report_queries(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObjectV1, quality: ChartDrawQuality) {
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let lookup = |key: &str| {
+        queries.iter().find(|query| query.uuid.to_string() == key).and_then(|query| query.result.as_deref())
+    };
+    draw_chart(cr, bounds, chart, quality, &lookup);
 }
 
 #[cfg(test)]
@@ -290,12 +354,44 @@ mod tests {
     use super::*;
     use crate::state::LengthV1;
 
-    /// A chart that has a type and one series, so it draws a chart and not a placeholder.
+    use crate::formatting::DataKind;
+    use crate::state::{ChartSeriesV1, ChartTypeV1, QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_VALUES};
+
+    const QUERY: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964ff";
+
+    /// A result with a month and a number for it.
+    fn sample_result() -> QueryResult {
+        QueryResult {
+            columns: vec![
+                ResultColumn { name: "Month".to_string(), source: None, kind: DataKind::Text },
+                ResultColumn { name: "Sales".to_string(), source: None, kind: DataKind::Number },
+            ],
+            rows: ["Jan", "Feb", "Mar", "Apr"]
+                .iter()
+                .zip([10, 14, 9, 17])
+                .map(|(month, sales)| ResultRow { values: vec![ResultCell::value(month.to_string()), ResultCell::value(sales.to_string())] })
+                .collect(),
+            row_count: 4,
+        }
+    }
+
+    /// A chart that has a type and one series that reads the sample result, so it draws a chart and
+    /// not a placeholder.
     fn drawable_chart() -> ChartObjectV1 {
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut series = ChartSeriesV1 { id: "series-1".to_string(), query_id: QUERY.to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        series.set_column(ROLE_VALUES, Some(field("Sales")));
         let mut chart = ChartObjectV1::default();
         chart.set_chart_type(Some(ChartTypeV1::Line));
-        chart.series = vec![crate::state::ChartSeriesV1 { id: "series-1".to_string(), ..Default::default() }];
+        chart.series = vec![series];
         chart
+    }
+
+    /// Draws a chart reading the sample result.
+    fn draw_test(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObjectV1, quality: ChartDrawQuality) {
+        let data = sample_result();
+        draw_chart(cr, bounds, chart, quality, &|key| (key == QUERY).then_some(&data));
     }
 
     fn frame(width: f64, height: f64) -> RectV1 {
@@ -325,7 +421,7 @@ mod tests {
     fn draw_on_screen(width: f64, height: f64, quality: ChartDrawQuality) {
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 600, 400).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
-        draw_chart(&cr, &frame(width, height), &drawable_chart(), quality);
+        draw_test(&cr, &frame(width, height), &drawable_chart(), quality);
     }
 
     /// Runs the main loop of a private context until `done` is true or the time is up.
@@ -375,11 +471,11 @@ mod tests {
                 let surface = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None).unwrap();
                 let cr = cairo::Context::new(&surface).unwrap();
                 assert!(!is_document(&cr));
-                draw_chart(&cr, &frame(200.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
+                draw_test(&cr, &frame(200.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
                 assert_eq!(kept_images(), 0, "the first drawing does not hold the canvas up");
                 run_until(&context, || kept_images() == 1);
                 // Resizing makes nothing; the kept image is stretched.
-                draw_chart(&cr, &frame(260.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
+                draw_test(&cr, &frame(260.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
                 assert_eq!(kept_images(), 1);
                 assert!(waiting());
             })
@@ -392,7 +488,7 @@ mod tests {
         draw_on_screen(200.0, 120.0, ChartDrawQuality::Exact);
         let surface = cairo::PdfSurface::for_stream(400.0, 300.0, std::io::sink()).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
-        draw_chart(&cr, &frame(300.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
+        draw_test(&cr, &frame(300.0, 120.0), &drawable_chart(), ChartDrawQuality::Responsive);
         assert!(!waiting(), "a document makes its image at once");
         assert_eq!(kept_images(), 2);
     }
@@ -416,7 +512,7 @@ mod tests {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
-            draw_chart(&cr, &frame(200.0, 100.0), &drawable_chart(), ChartDrawQuality::Exact);
+            draw_test(&cr, &frame(200.0, 100.0), &drawable_chart(), ChartDrawQuality::Exact);
         }
         surface.flush();
         let stride = surface.stride() as usize;
@@ -439,7 +535,30 @@ mod tests {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
-            draw_chart(&cr, &frame(200.0, 100.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+            draw_test(&cr, &frame(200.0, 100.0), &ChartObjectV1::default(), ChartDrawQuality::Responsive);
+        }
+        assert!(painted_pixels(&mut surface) > 0);
+        assert_eq!((kept_images(), waiting()), (0, false));
+    }
+
+    #[test]
+    fn a_chart_draws_the_data_of_its_series_and_a_series_without_data_shows_a_placeholder() {
+        let data = sample_result();
+        let chart = drawable_chart();
+        let prepared = prepare(&chart, &|key| (key == QUERY).then_some(&data)).expect("the series has data");
+        assert_eq!(prepared.input.categories, ["Jan", "Feb", "Mar", "Apr"]);
+        assert_eq!(prepared.input.series.len(), 1);
+        assert_eq!(prepared.input.series[0].values, [Some(10.0), Some(14.0), Some(9.0), Some(17.0)]);
+        assert!(prepare(&chart, &|_| None).is_none(), "a series whose query has no result draws nothing");
+        // The same chart on the same data is prepared once.
+        let again = prepare(&chart, &|key| (key == QUERY).then_some(&data)).unwrap();
+        assert!(Rc::ptr_eq(&prepared, &again));
+        // With no result the frame is filled with the placeholder at once and nothing is made.
+        clear_state();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            draw_chart(&cr, &frame(200.0, 100.0), &chart, ChartDrawQuality::Responsive, &|_| None);
         }
         assert!(painted_pixels(&mut surface) > 0);
         assert_eq!((kept_images(), waiting()), (0, false));
@@ -450,7 +569,7 @@ mod tests {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 100, 100).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
-            draw_chart(&cr, &frame(0.0, 50.0), &drawable_chart(), ChartDrawQuality::Exact);
+            draw_test(&cr, &frame(0.0, 50.0), &drawable_chart(), ChartDrawQuality::Exact);
         }
         assert_eq!(painted_pixels(&mut surface), 0);
     }
@@ -459,11 +578,13 @@ mod tests {
     fn the_same_chart_is_made_once() {
         let chart = drawable_chart();
         clear_state();
-        let first = chart_surface(&chart, 120.0, 80.0, 1.0).expect("draws");
-        let second = chart_surface(&chart, 120.0, 80.0, 1.0).expect("draws");
+        let data = sample_result();
+        let prepared = prepare(&chart, &|key| (key == QUERY).then_some(&data)).expect("there is data to draw");
+        let first = chart_surface(&prepared, 120.0, 80.0, 1.0).expect("draws");
+        let second = chart_surface(&prepared, 120.0, 80.0, 1.0).expect("draws");
         // A reused surface is the very same one.
         assert_eq!(first.to_raw_none(), second.to_raw_none());
-        let other_size = chart_surface(&chart, 130.0, 80.0, 1.0).expect("draws");
+        let other_size = chart_surface(&prepared, 130.0, 80.0, 1.0).expect("draws");
         assert_ne!(first.to_raw_none(), other_size.to_raw_none());
     }
 
@@ -476,7 +597,7 @@ mod tests {
         let cr = cairo::Context::new(&surface).unwrap();
         cr.set_source_rgb(0.97, 0.97, 0.9);
         cr.paint().unwrap();
-        draw_chart(&cr, &frame(360.0, 240.0), &drawable_chart(), ChartDrawQuality::Exact);
+        draw_test(&cr, &frame(360.0, 240.0), &drawable_chart(), ChartDrawQuality::Exact);
         surface.finish();
     }
 
