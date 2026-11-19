@@ -1583,7 +1583,7 @@ fn group_help_button() -> gtk::MenuButton {
 }
 
 /// Makes the Escape key close the window.
-fn install_escape_closes(window: &gtk::Window) {
+pub(crate) fn install_escape_closes(window: &gtk::Window) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let closing = window.downgrade();

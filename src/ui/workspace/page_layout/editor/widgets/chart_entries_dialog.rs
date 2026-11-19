@@ -71,7 +71,6 @@ pub(crate) fn present(parent: Option<&gtk::Window>, series_title: &str, items: V
     let done = gtk::Button::with_label("Done");
     done.add_css_class("suggested-action");
     header.pack_end(&done);
-    root.append(&header);
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.set_margin_top(14);
@@ -121,6 +120,9 @@ pub(crate) fn present(parent: Option<&gtk::Window>, series_title: &str, items: V
     scroller.set_child(Some(&list));
     body.append(&scroller);
     root.append(&body);
+    // The header bar is the window's own title bar, so the window has one set of decorations.
+    window.set_titlebar(Some(&header));
+    super::chart_series_dialog::install_escape_closes(&window);
     window.set_child(Some(&root));
     let closing = window.downgrade();
     done.connect_clicked(move |_| {
@@ -135,6 +137,26 @@ pub(crate) fn present(parent: Option<&gtk::Window>, series_title: &str, items: V
 mod tests {
     use super::*;
     use crate::state::{ChartEntryV1, ChartTypeV1, QueryColumnSourceV1, QueryResult, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_SPLIT_BY, ROLE_VALUES};
+
+    #[relm4::gtk::test]
+    fn the_list_window_uses_the_header_bar_as_its_title_bar_and_closes_with_escape() {
+        adw::init().unwrap();
+        present(None, "Test entries window", Vec::new(), Rc::new(|_| {}));
+        let window = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .find(|window| window.title().as_deref() == Some("Entries \u{b7} Test entries window"))
+            .expect("the window is open");
+        assert!(window.titlebar().is_some_and(|bar| bar.is::<adw::HeaderBar>()), "one set of window decorations");
+        // Escape closes it, as it does when pressed with a control inside it focused.
+        let controllers = window.observe_controllers();
+        for index in 0..controllers.n_items() {
+            if let Ok(keys) = controllers.item(index).unwrap().downcast::<gtk::EventControllerKey>() {
+                keys.emit_by_name::<bool>("key-pressed", &[&gtk::gdk::Key::Escape, &0u32, &gtk::gdk::ModifierType::empty()]);
+            }
+        }
+        assert!(!window.is_visible(), "Escape closed the window");
+    }
 
     #[test]
     fn the_list_has_the_entries_shown_and_those_gone_and_says_what_is_saved_for_each() {

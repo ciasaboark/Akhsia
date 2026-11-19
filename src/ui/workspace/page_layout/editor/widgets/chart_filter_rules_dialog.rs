@@ -29,7 +29,6 @@ pub(crate) fn present(parent: &gtk::Window, column_name: &str, kind: RuleKind, r
     header.pack_end(&done);
     let clear = gtk::Button::with_label("Clear rules");
     header.pack_start(&clear);
-    root.append(&header);
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     for margin in [body.clone().upcast::<gtk::Widget>()] {
@@ -55,6 +54,9 @@ pub(crate) fn present(parent: &gtk::Window, column_name: &str, kind: RuleKind, r
     add.set_halign(gtk::Align::Start);
     body.append(&add);
     root.append(&body);
+    // The header bar is the window's own title bar, so the window has one set of decorations.
+    window.set_titlebar(Some(&header));
+    super::chart_series_dialog::install_escape_closes(&window);
     window.set_child(Some(&root));
 
     view.rebuild();
