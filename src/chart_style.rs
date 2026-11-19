@@ -283,6 +283,46 @@ pub(crate) static SERIES_OPTIONS: &[StyleOption] = &[
     series_opt("series.mark_average", "Highlights", "Line at the average", "", K::Toggle { default: false }, M::MarkLine("average")),
 ];
 
+/// The colour an option has when the chart has not set it: the chart theme's, or for a marker the
+/// chart's background. It is written the way the options are saved: `#rrggbb`, or `#rrggbbaa` when
+/// see-through.
+///
+/// `theme` is the name of the chart's theme, and `background` the colour the user put behind the
+/// chart, if any. The library does not list these values in its schema, but its themes hold them.
+pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> Option<String> {
+    let theme = charts_rs::get_theme(theme);
+    let color = match id {
+        "title.color" => theme.title.font.color,
+        "subtitle.color" => theme.sub_title.font.color,
+        "legend.color" => theme.legend.font.color,
+        "x_axis.color" => theme.x_axis.font.color,
+        "x_axis.line_color" => theme.x_axis.stroke_color,
+        "y_axis.color" => theme.y_axis.font.color,
+        "y_axis.line_color" => theme.y_axis.stroke_color,
+        "grid.color" => theme.grid.stroke_color,
+        "data_labels.color" => theme.series.label.font.color,
+        // The library fills the markers with the chart's background.
+        "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
+        _ => return None,
+    };
+    Some(hex_of(color))
+}
+
+/// Returns the colour behind a chart that has none of its own: the theme's.
+pub(crate) fn theme_background(theme: &str) -> String {
+    hex_of(charts_rs::get_theme(theme).background_color)
+}
+
+/// Writes a colour as `#rrggbb`, with the opacity added when it is not full.
+fn hex_of(color: charts_rs::Color) -> String {
+    if color.a == 255 { color.hex() } else { format!("{}{:02X}", color.hex(), color.a) }
+}
+
+/// Returns the name of the theme a chart's saved style chooses.
+pub(crate) fn theme_of(style: &BTreeMap<String, Value>) -> &str {
+    style.get("chart.theme").and_then(Value::as_str).filter(|name| THEMES.iter().any(|(known, _)| known == name)).unwrap_or("light")
+}
+
 /// Returns the options of a series, in the order they are shown.
 pub(crate) fn series_options() -> impl Iterator<Item = &'static StyleOption> {
     SERIES_OPTIONS.iter()
@@ -706,6 +746,23 @@ mod tests {
 
     fn library_entry<'a>(schema: &'a Value, table: &str, key: &str) -> Option<&'a Value> {
         schema[table].as_array()?.iter().find(|entry| entry["name"] == key)
+    }
+
+    #[test]
+    fn every_colour_option_has_a_default_that_is_the_colour_the_library_draws_with() {
+        for option in OPTIONS.iter().chain(SERIES_OPTIONS).filter(|option| matches!(option.kind, K::Color)) {
+            for (theme, _) in THEMES {
+                let color = default_color(option.id, theme, None).unwrap_or_else(|| panic!("{} has no default in {theme}", option.id));
+                assert!(charts_rs::Color::parse(&color).is_some(), "{}: {color} is not a colour", option.id);
+            }
+        }
+        // The default really is what the library draws with: the dark theme's title is not the light one's.
+        assert_ne!(default_color("title.color", "light", None), default_color("title.color", "dark", None));
+        assert_eq!(default_color("series.marker_color", "light", Some("#336699")).as_deref(), Some("#336699"));
+        assert_eq!(default_color("series.marker_color", "light", None), Some(theme_background("light")));
+        assert_eq!(theme_of(&style(&[("chart.theme", json!("dark"))])), "dark");
+        assert_eq!(theme_of(&style(&[("chart.theme", json!("nonsense"))])), "light");
+        assert_eq!(default_color("title.text", "light", None), None);
     }
 
     #[test]

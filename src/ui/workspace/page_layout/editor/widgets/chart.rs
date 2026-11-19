@@ -69,7 +69,7 @@ pub(crate) fn build_chart_inspector(
         return;
     }
     if let Some(series) = series_id.and_then(|id| chart.series.iter().find(|series| series.id == id)) {
-        host.append(&series_panel(series, &chart.series_style, &context));
+        host.append(&series_panel(series, &chart.series_style, &chart_style_panel::Look::of(&chart), &context));
         return;
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -176,7 +176,7 @@ fn appearance_groups(chart: &ChartObjectV1, context: &SeriesContext) -> Vec<adw:
         let context = context.clone();
         Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
     };
-    let mut groups = chart_style_panel::build_chart_groups(&chart.style, on_change);
+    let mut groups = chart_style_panel::build_chart_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart));
 
     let background = adw::PreferencesGroup::builder().title("Background").build();
     let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
@@ -185,6 +185,7 @@ fn appearance_groups(chart: &ChartObjectV1, context: &SeriesContext) -> Vec<adw:
         true,
         chart.background_color.as_deref(),
     );
+    color.set_default_hex(Some(&chart_style_panel::Look::of(chart).background()));
     {
         let context = context.clone();
         color.connect_hex_changed(move |hex| context.edit_style(|chart| chart.background_color = hex.clone()));
@@ -433,7 +434,12 @@ fn swatch(color: &str) -> gtk::DrawingArea {
 }
 
 /// Builds the panel of one series: the colour of its line, and how its lines are drawn.
-fn series_panel(series: &ChartSeriesV1, defaults: &std::collections::BTreeMap<String, serde_json::Value>, context: &SeriesContext) -> gtk::Box {
+fn series_panel(
+    series: &ChartSeriesV1,
+    defaults: &std::collections::BTreeMap<String, serde_json::Value>,
+    look: &chart_style_panel::Look,
+    context: &SeriesContext,
+) -> gtk::Box {
     let shown = crate::chart_style::series_style_over(defaults, &series.style);
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.set_vexpand(true);
@@ -479,7 +485,7 @@ fn series_panel(series: &ChartSeriesV1, defaults: &std::collections::BTreeMap<St
             })
         })
     };
-    for group in chart_style_panel::build_series_groups(&shown, on_change) {
+    for group in chart_style_panel::build_series_groups(&shown, on_change, look) {
         root.append(&group);
     }
     panel.append(&scroller);
@@ -515,7 +521,7 @@ fn group_panel(
                     })
                 })
             };
-            chart_style_panel::build_axes_groups(&chart.style, on_change)
+            chart_style_panel::build_axes_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart))
         }
         ChartGroupV1::Series => {
             // What every series is drawn with unless it says otherwise.
@@ -523,7 +529,7 @@ fn group_panel(
                 let context = context.clone();
                 Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.series_style, id, value)))
             };
-            chart_style_panel::build_series_groups(&chart.series_style, on_change)
+            chart_style_panel::build_series_groups(&chart.series_style, on_change, &chart_style_panel::Look::of(chart))
         }
     };
     if groups.is_empty() {
@@ -559,7 +565,7 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
         let context = context.clone();
         Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
     };
-    let groups = chart_style_panel::build_groups(component, &chart.style, on_change);
+    let groups = chart_style_panel::build_groups(component, &chart.style, on_change, &chart_style_panel::Look::of(chart));
     if groups.is_empty() {
         let status = adw::StatusPage::builder()
             .icon_name("preferences-system-symbolic")

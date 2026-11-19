@@ -15,6 +15,30 @@ use crate::state::ChartComponentV1;
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 
+/// What the colours of a chart are when it sets none: they come from its theme and background.
+#[derive(Clone, Debug)]
+pub(crate) struct Look {
+    theme: String,
+    background: Option<String>,
+}
+
+impl Look {
+    /// Returns the look of a chart.
+    pub(crate) fn of(chart: &crate::state::ChartObjectV1) -> Self {
+        Self { theme: crate::chart_style::theme_of(&chart.style).to_string(), background: chart.background_color.clone() }
+    }
+
+    /// Returns the colour an option has when the chart has not set it.
+    pub(crate) fn default_color(&self, id: &str) -> Option<String> {
+        crate::chart_style::default_color(id, &self.theme, self.background.as_deref())
+    }
+
+    /// Returns the colour behind a chart that has none of its own.
+    pub(crate) fn background(&self) -> String {
+        crate::chart_style::theme_background(&self.theme)
+    }
+}
+
 /// Receives a change: the id of the option and its new value, or `None` when it was cleared.
 pub(crate) type OnStyleChange = Rc<dyn Fn(&'static str, Option<Value>)>;
 
@@ -24,31 +48,33 @@ pub(crate) fn build_groups(
     component: ChartComponentV1,
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
+    look: &Look,
 ) -> Vec<adw::PreferencesGroup> {
-    groups_for(options_of(component), style, on_change)
+    groups_for(options_of(component), style, on_change, look)
 }
 
 /// Builds the groups of controls for the options of the chart as a whole.
-pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
-    groups_for(chart_options(), style, on_change)
+pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
+    groups_for(chart_options(), style, on_change, look)
 }
 
 /// Builds the groups of controls for how a series draws its lines.
-pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
-    groups_for(series_options(), style, on_change)
+pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
+    groups_for(series_options(), style, on_change, look)
 }
 
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
-pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
+pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
     let options: Vec<&'static StyleOption> = shared_axis_options().into_iter().map(|(x, _)| x).collect();
-    groups_for(options.into_iter(), style, on_change)
+    groups_for(options.into_iter(), style, on_change, look)
 }
 
 fn groups_for(
     options: impl Iterator<Item = &'static StyleOption>,
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
+    look: &Look,
 ) -> Vec<adw::PreferencesGroup> {
     let mut groups: Vec<(&'static str, adw::PreferencesGroup)> = Vec::new();
     for option in options {
@@ -61,7 +87,7 @@ fn groups_for(
         };
         let group = &groups[position].1;
         let current = style.get(option.id);
-        match option_row(option, current, on_change.clone()) {
+        match option_row(option, current, on_change.clone(), look) {
             OptionRow::Row(row) => group.add(&row),
             OptionRow::Widget(widget) => group.add(&card_row(&widget)),
         }
@@ -77,7 +103,7 @@ enum OptionRow {
     Widget(gtk::Widget),
 }
 
-fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: OnStyleChange) -> OptionRow {
+fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: OnStyleChange, look: &Look) -> OptionRow {
     let id = option.id;
     match option.kind {
         StyleKind::Toggle { default } => {
@@ -136,6 +162,7 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: 
         }
         StyleKind::Color => {
             let row = AkhColorSettingRow::configured(option.label, true, true, current.and_then(Value::as_str));
+            row.set_default_hex(look.default_color(option.id).as_deref());
             row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
             OptionRow::Widget(row.upcast())
         }
