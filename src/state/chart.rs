@@ -434,6 +434,9 @@ pub(crate) struct ChartObjectV1 {
     /// Style options that differ from the defaults, by option id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) style: BTreeMap<String, Value>,
+    /// How lines are drawn where a series does not say otherwise, by option id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) series_style: BTreeMap<String, Value>,
     /// The colour behind the chart, as `#rrggbb` or `#rrggbbaa`. Unset leaves the theme's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) background_color: Option<String>,

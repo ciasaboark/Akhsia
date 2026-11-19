@@ -44,6 +44,7 @@ pub(crate) fn build_chart_inspector(
     chart: ChartObjectV1,
     component: Option<ChartComponentV1>,
     series_id: Option<String>,
+    group: Option<crate::ui::workspace::page_layout::editor::widget_tree::ChartGroupV1>,
     canvas: gtk::DrawingArea,
 ) {
     let mode = state.borrow().mode;
@@ -63,8 +64,12 @@ pub(crate) fn build_chart_inspector(
         host.append(&component_panel(component, &chart, &context));
         return;
     }
+    if let Some(group) = group {
+        host.append(&group_panel(group, &chart, &context));
+        return;
+    }
     if let Some(series) = series_id.and_then(|id| chart.series.iter().find(|series| series.id == id)) {
-        host.append(&series_panel(series, &context));
+        host.append(&series_panel(series, &chart.series_style, &context));
         return;
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -428,7 +433,8 @@ fn swatch(color: &str) -> gtk::DrawingArea {
 }
 
 /// Builds the panel of one series: the colour of its line, and how its lines are drawn.
-fn series_panel(series: &ChartSeriesV1, context: &SeriesContext) -> gtk::Box {
+fn series_panel(series: &ChartSeriesV1, defaults: &std::collections::BTreeMap<String, serde_json::Value>, context: &SeriesContext) -> gtk::Box {
+    let shown = crate::chart_style::series_style_over(defaults, &series.style);
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.set_vexpand(true);
     let scroller = gtk::ScrolledWindow::new();
@@ -466,13 +472,72 @@ fn series_panel(series: &ChartSeriesV1, context: &SeriesContext) -> gtk::Box {
         let context = context.clone();
         Rc::new(move |option, value| {
             context.edit_style(|chart| {
+                let defaults = chart.series_style.clone();
                 if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
-                    crate::chart_style::set(&mut series.style, option, value);
+                    crate::chart_style::set_series_override(&mut series.style, &defaults, option, value);
                 }
             })
         })
     };
-    for group in chart_style_panel::build_series_groups(&series.style, on_change) {
+    for group in chart_style_panel::build_series_groups(&shown, on_change) {
+        root.append(&group);
+    }
+    panel.append(&scroller);
+    panel
+}
+
+/// Builds the panel of a group of rows: the settings that apply to everything under it. Choosing
+/// one changes it for all of them.
+fn group_panel(
+    group: crate::ui::workspace::page_layout::editor::widget_tree::ChartGroupV1,
+    chart: &ChartObjectV1,
+    context: &SeriesContext,
+) -> gtk::Box {
+    use crate::ui::workspace::page_layout::editor::widget_tree::ChartGroupV1;
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    panel.set_vexpand(true);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = card_column();
+    scroller.set_child(Some(&root));
+    root.append(&panel_title(group.label()));
+    let groups = match group {
+        ChartGroupV1::Axes => {
+            let on_change: chart_style_panel::OnStyleChange = {
+                let context = context.clone();
+                Rc::new(move |id, value| {
+                    context.edit_style(|chart| {
+                        crate::chart_style::set(&mut chart.style, id, value.clone());
+                        if let Some(twin) = crate::chart_style::y_axis_twin(id) {
+                            crate::chart_style::set(&mut chart.style, twin, value);
+                        }
+                    })
+                })
+            };
+            chart_style_panel::build_axes_groups(&chart.style, on_change)
+        }
+        ChartGroupV1::Series => {
+            // What every series is drawn with unless it says otherwise.
+            let on_change: chart_style_panel::OnStyleChange = {
+                let context = context.clone();
+                Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.series_style, id, value)))
+            };
+            chart_style_panel::build_series_groups(&chart.series_style, on_change)
+        }
+    };
+    if groups.is_empty() {
+        let status = adw::StatusPage::builder()
+            .icon_name("preferences-system-symbolic")
+            .title("No settings yet")
+            .description("This part of the chart has no settings yet.")
+            .vexpand(true)
+            .build();
+        status.add_css_class("compact");
+        panel.append(&status);
+        return panel;
+    }
+    for group in groups {
         root.append(&group);
     }
     panel.append(&scroller);

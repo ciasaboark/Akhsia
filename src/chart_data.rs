@@ -457,7 +457,7 @@ pub(crate) fn line_input<'a>(
                 name: line_name(series, &line.group, several),
                 values,
                 color: Some(color),
-                style: crate::chart_style::apply_series(&series.style),
+                style: crate::chart_style::apply_series(&crate::chart_style::series_style_over(&chart.series_style, &series.style)),
             });
         }
     }

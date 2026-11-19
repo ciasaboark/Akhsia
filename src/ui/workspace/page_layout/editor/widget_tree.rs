@@ -378,7 +378,7 @@ fn build_widget_tree_node(
     let children = if !expanded {
         Vec::new()
     } else if let PageObjectKindV1::Chart(chart) = &object.kind {
-        chart_component_nodes(&object, chart)
+        chart_component_nodes(&object, chart, expanded_widget_ids)
     } else {
         query_table_child_nodes(
             &object,
@@ -402,43 +402,106 @@ fn build_widget_tree_node(
     }
 }
 
-/// Builds the rows of a chart's components, which depend on the chart type.
-fn chart_component_nodes(object: &PageObjectV1, chart: &crate::state::ChartObjectV1) -> Vec<SelectableNodeV1> {
+/// A row of a chart's tree that holds others and has settings of its own: the settings that apply
+/// to everything under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChartGroupV1 {
+    /// The axes.
+    Axes,
+    /// The series.
+    Series,
+}
+
+impl ChartGroupV1 {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Axes => "axes",
+            Self::Series => "series",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Axes => "Axes",
+            Self::Series => "Series",
+        }
+    }
+}
+
+/// The id of a group's row under its chart.
+pub(crate) fn chart_group_row_id(group: ChartGroupV1) -> String {
+    format!("group:{}", group.id())
+}
+
+/// Returns the group a selection id names.
+pub(crate) fn chart_group_of_row_id(row_id: &str) -> Option<ChartGroupV1> {
+    [ChartGroupV1::Axes, ChartGroupV1::Series].into_iter().find(|group| row_id.strip_prefix("group:") == Some(group.id()))
+}
+
+/// The key a row is opened and closed under. A widget's is its id; a group's also names the group.
+fn expand_key(target: &SelectionTargetV1) -> String {
+    match target {
+        SelectionTargetV1::SubComponent { widget_id, component_id } if chart_group_of_row_id(component_id).is_some() => {
+            format!("{widget_id}/{component_id}")
+        }
+        other => other.widget_id().to_string(),
+    }
+}
+
+/// Builds the rows of a chart's components, which depend on the chart type. The axes and the series
+/// are each under a row of their own that can be opened and closed.
+fn chart_component_nodes(object: &PageObjectV1, chart: &crate::state::ChartObjectV1, expanded_widget_ids: &BTreeSet<String>) -> Vec<SelectableNodeV1> {
+    use crate::state::ChartComponentV1 as C;
     let Some(chart_type) = chart.chart_type else {
         return Vec::new();
     };
-    let series = chart.series.iter().map(|series| SelectableNodeV1 {
-        target: SelectionTargetV1::SubComponent {
-            widget_id: object.id.clone(),
-            component_id: chart_series_row_id(&series.id),
-        },
+    let leaf = |component_id: String, label: String, depth: usize| SelectableNodeV1 {
+        target: SelectionTargetV1::SubComponent { widget_id: object.id.clone(), component_id },
         kind: TreeRowKindV1::ChartComponent,
-        label: crate::chart_data::series_title(series),
+        label,
         icon_name: None,
-        depth: 1,
+        depth,
         z_index: object.z_index,
         has_children: false,
         expanded: false,
         children: Vec::new(),
-    });
-    let components = chart_type
-        .components()
-        .iter()
-        .map(|component| SelectableNodeV1 {
-            target: SelectionTargetV1::SubComponent {
-                widget_id: object.id.clone(),
-                component_id: chart_component_row_id(*component),
-            },
+    };
+    let group = |group: ChartGroupV1, children: Vec<SelectableNodeV1>| {
+        let target = SelectionTargetV1::SubComponent { widget_id: object.id.clone(), component_id: chart_group_row_id(group) };
+        let expanded = expanded_widget_ids.contains(&expand_key(&target));
+        SelectableNodeV1 {
+            target,
             kind: TreeRowKindV1::ChartComponent,
-            label: component.label().to_string(),
+            label: group.label().to_string(),
             icon_name: None,
             depth: 1,
             z_index: object.z_index,
-            has_children: false,
-            expanded: false,
-            children: Vec::new(),
-        });
-    series.chain(components).collect()
+            has_children: true,
+            expanded,
+            children: if expanded { children } else { Vec::new() },
+        }
+    };
+    let mut rows = Vec::new();
+    let mut axes_done = false;
+    for component in chart_type.components() {
+        if matches!(component, C::XAxis | C::YAxis) {
+            if !axes_done {
+                axes_done = true;
+                let axes = chart_type
+                    .components()
+                    .iter()
+                    .filter(|component| matches!(component, C::XAxis | C::YAxis))
+                    .map(|component| leaf(chart_component_row_id(*component), component.label().to_string(), 2))
+                    .collect();
+                rows.push(group(ChartGroupV1::Axes, axes));
+            }
+            continue;
+        }
+        rows.push(leaf(chart_component_row_id(*component), component.label().to_string(), 1));
+    }
+    let series = chart.series.iter().map(|series| leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2)).collect();
+    rows.push(group(ChartGroupV1::Series, series));
+    rows
 }
 
 /// Builds the nested query-table child rows for one table widget.
@@ -731,7 +794,7 @@ fn append_tree_node(
             "go-next-symbolic"
         });
         toggle.add_css_class("page-layout-tree-icon");
-        let widget_id = node.target.widget_id().to_string();
+        let widget_id = expand_key(&node.target);
         let expanded_widget_ids_for_toggle = expanded_widget_ids.clone();
         let on_tree_changed_for_toggle = on_tree_changed.clone();
         let toggle_click = gtk::GestureClick::new();
@@ -913,7 +976,15 @@ mod tests {
     fn component_labels(object: PageObjectV1, expanded: &[&str]) -> Vec<String> {
         let expanded: BTreeSet<String> = expanded.iter().map(|id| id.to_string()).collect();
         let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
-        nodes[0].children.iter().map(|child| child.label.clone()).collect()
+        fn flatten(nodes: &[super::SelectableNodeV1], out: &mut Vec<String>) {
+            for node in nodes {
+                out.push(node.label.clone());
+                flatten(&node.children, out);
+            }
+        }
+        let mut labels = Vec::new();
+        flatten(&nodes[0].children, &mut labels);
+        labels
     }
 
     #[test]
@@ -934,12 +1005,17 @@ mod tests {
         use crate::state::ChartTypeV1::*;
         assert_eq!(
             component_labels(chart_widget(Some(Line)), &["chart"]),
-            ["Title", "Legend", "X Axis", "Y Axis", "Grid", "Data Labels"]
+            ["Title", "Legend", "Axes", "Grid", "Data Labels", "Series"]
         );
-        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Data Labels"]);
+        assert_eq!(
+            component_labels(chart_widget(Some(Line)), &["chart", "chart/group:axes"]),
+            ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Grid", "Data Labels", "Series"],
+            "opening the axes lists them under it"
+        );
+        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Data Labels", "Series"]);
         assert_eq!(
             component_labels(chart_widget(Some(Waterfall)), &["chart"]),
-            ["Title", "X Axis", "Y Axis", "Grid", "Data Labels"]
+            ["Title", "Axes", "Grid", "Data Labels", "Series"]
         );
         let nodes = build_widget_tree_nodes(
             &[chart_widget(Some(Bar))],
@@ -951,6 +1027,7 @@ mod tests {
         assert_eq!(nodes[0].label, "Bar Chart");
         assert!(nodes[0].has_children && nodes[0].expanded);
         assert!(nodes[0].children.iter().all(|child| child.kind == TreeRowKindV1::ChartComponent && child.depth == 1));
+        assert!(nodes[0].children.iter().any(|child| child.label == "Series" && child.has_children));
     }
 
     #[test]
@@ -967,11 +1044,17 @@ mod tests {
 
     #[test]
     fn a_component_is_selected_under_an_id_that_names_it() {
-        use super::{chart_component_of_row_id, chart_component_row_id, chart_series_of_row_id, chart_series_row_id};
+        use super::{
+            ChartGroupV1, chart_component_of_row_id, chart_component_row_id, chart_group_of_row_id, chart_group_row_id, chart_series_of_row_id,
+            chart_series_row_id,
+        };
         use crate::state::ChartComponentV1;
         for component in [ChartComponentV1::Title, ChartComponentV1::XAxis, ChartComponentV1::DataLabels] {
             assert_eq!(chart_component_of_row_id(&chart_component_row_id(component)), Some(component));
         }
+        assert_eq!(chart_group_of_row_id(&chart_group_row_id(ChartGroupV1::Axes)), Some(ChartGroupV1::Axes));
+        assert_eq!(chart_group_of_row_id("group:nonsense"), None);
+        assert_eq!(chart_component_of_row_id("group:axes"), None, "a group is not a component");
         assert_eq!(chart_series_of_row_id(&chart_series_row_id("s2")), Some("s2"));
         assert_eq!(chart_series_of_row_id("series:"), None);
         assert_eq!(chart_series_of_row_id("component:title"), None);

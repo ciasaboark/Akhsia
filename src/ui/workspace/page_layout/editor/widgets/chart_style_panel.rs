@@ -10,7 +10,7 @@ use adw::prelude::*;
 use relm4::gtk;
 use serde_json::Value;
 
-use crate::chart_style::{StyleKind, StyleOption, chart_options, options_of, series_options};
+use crate::chart_style::{StyleKind, StyleOption, chart_options, options_of, series_options, shared_axis_options};
 use crate::state::ChartComponentV1;
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
@@ -36,6 +36,13 @@ pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Valu
 /// Builds the groups of controls for how a series draws its lines.
 pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
     groups_for(series_options(), style, on_change)
+}
+
+/// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
+/// reports the id of its X axis option; the caller writes the Y axis' as well.
+pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
+    let options: Vec<&'static StyleOption> = shared_axis_options().into_iter().map(|(x, _)| x).collect();
+    groups_for(options.into_iter(), style, on_change)
 }
 
 fn groups_for(

@@ -288,6 +288,61 @@ pub(crate) fn series_options() -> impl Iterator<Item = &'static StyleOption> {
     SERIES_OPTIONS.iter()
 }
 
+/// Returns the options both axes have, as pairs of the X axis' and the Y axis'. Texts are left
+/// out: a title written once for both axes would be the same on each.
+pub(crate) fn shared_axis_options() -> Vec<(&'static StyleOption, &'static StyleOption)> {
+    options_of(C::XAxis)
+        .filter(|x| !matches!(x.kind, K::Text))
+        .filter_map(|x| {
+            let name = x.id.strip_prefix("x_axis.")?;
+            let y = options_of(C::YAxis).find(|y| y.id.strip_prefix("y_axis.") == Some(name) && y.label == x.label && y.group == x.group)?;
+            Some((x, y))
+        })
+        .collect()
+}
+
+/// Returns the id of the Y axis option that goes with an X axis option both axes have.
+pub(crate) fn y_axis_twin(x_id: &str) -> Option<&'static str> {
+    shared_axis_options().into_iter().find(|(x, _)| x.id == x_id).map(|(_, y)| y.id)
+}
+
+/// Returns what a series is drawn with: the chart's defaults for series, with the series' own
+/// values over them.
+pub(crate) fn series_style_over(defaults: &BTreeMap<String, Value>, own: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let mut merged = defaults.clone();
+    merged.extend(own.iter().map(|(id, value)| (id.clone(), value.clone())));
+    merged
+}
+
+/// Saves a series' own value of an option, or takes it out when there is none or it is what the
+/// series would have anyway: the chart's default for series, or, with none, the option's own
+/// default. A value the series chose that is the option's default is kept when the chart's default
+/// is something else, since it then differs.
+pub(crate) fn set_series_override(
+    own: &mut BTreeMap<String, Value>,
+    defaults: &BTreeMap<String, Value>,
+    id: &str,
+    value: Option<Value>,
+) {
+    let Some(option) = option(id) else { return };
+    match value {
+        Some(value) => {
+            let same = match defaults.get(id) {
+                Some(inherited) => *inherited == value,
+                None => is_default(option, &value),
+            };
+            if same {
+                own.remove(id);
+            } else {
+                own.insert(id.to_string(), value);
+            }
+        }
+        None => {
+            own.remove(id);
+        }
+    }
+}
+
 /// Turns the values a series saved into the options the library is given for each of its lines. A
 /// value of the wrong kind, or for an option that is not known, is left out.
 pub(crate) fn apply_series(style: &BTreeMap<String, Value>) -> Map<String, Value> {
@@ -651,6 +706,33 @@ mod tests {
 
     fn library_entry<'a>(schema: &'a Value, table: &str, key: &str) -> Option<&'a Value> {
         schema[table].as_array()?.iter().find(|entry| entry["name"] == key)
+    }
+
+    #[test]
+    fn the_axes_share_the_options_they_both_have() {
+        let names: Vec<&str> = shared_axis_options().iter().map(|(x, _)| x.id.trim_start_matches("x_axis.")).collect();
+        for expected in ["size", "color", "show", "line_color", "line_width"] {
+            assert!(names.contains(&expected), "{expected} is not shared: {names:?}");
+        }
+        assert!(!names.contains(&"title"), "each axis has its own title");
+        assert!(!names.contains(&"min"), "only the value axis has a range");
+        assert_eq!(y_axis_twin("x_axis.size"), Some("y_axis.size"));
+        assert_eq!(y_axis_twin("x_axis.gap"), None);
+    }
+
+    #[test]
+    fn a_series_follows_the_chart_default_until_it_says_otherwise() {
+        let defaults = style(&[("series.smooth", json!(true))]);
+        let mut own = BTreeMap::new();
+        set_series_override(&mut own, &defaults, "series.smooth", Some(json!(true)));
+        assert!(own.is_empty(), "the same as the default is no override");
+        set_series_override(&mut own, &defaults, "series.smooth", Some(json!(false)));
+        assert_eq!(own["series.smooth"], false, "off is kept, though off is the option's own default");
+        assert_eq!(apply_series(&series_style_over(&defaults, &own))["smooth"], false);
+        set_series_override(&mut own, &defaults, "series.smooth", None);
+        assert_eq!(apply_series(&series_style_over(&defaults, &own))["smooth"], true);
+        set_series_override(&mut own, &BTreeMap::new(), "series.smooth", Some(json!(false)));
+        assert!(own.is_empty(), "with no chart default, the option's default is no override");
     }
 
     #[test]
