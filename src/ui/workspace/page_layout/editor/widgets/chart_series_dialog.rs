@@ -42,6 +42,20 @@ pub(crate) struct DraftFilter {
     pub(crate) mode: FilterModeV1,
     /// The listed values.
     pub(crate) values: Vec<String>,
+    /// The advanced rules, which a value has to pass before the list applies to it.
+    pub(crate) rules: Option<crate::state::FilterRulesV1>,
+}
+
+impl DraftFilter {
+    /// Whether the filter has advanced rules.
+    pub(crate) fn has_rules(&self) -> bool {
+        self.rules.as_ref().is_some_and(|rules| !rules.rules.is_empty())
+    }
+
+    /// Whether the filter lets every row through: no rules, and every value kept.
+    pub(crate) fn is_open(&self) -> bool {
+        self.mode == FilterModeV1::Except && self.values.is_empty() && !self.has_rules()
+    }
 }
 
 /// How many values a filter lists to choose from before it stops.
@@ -70,6 +84,18 @@ pub(crate) fn filter_from_checks(all: &[String], checked: &[bool], include_new: 
 /// Says what a filter keeps, for its chip: the values themselves when there are few, otherwise how
 /// many.
 pub(crate) fn filter_summary(filter: &DraftFilter, all: &[String]) -> String {
+    let listed = filter_summary_of_values(filter, all);
+    match filter.rules.as_ref().map_or(0, |rules| rules.rules.len()) {
+        0 => listed,
+        1 if listed == "All" => String::from("1 rule"),
+        many if listed == "All" => format!("{many} rules"),
+        1 => format!("1 rule \u{b7} {listed}"),
+        many => format!("{many} rules \u{b7} {listed}"),
+    }
+}
+
+/// What a filter keeps of the values it lists, before its rules are mentioned.
+fn filter_summary_of_values(filter: &DraftFilter, all: &[String]) -> String {
     let names = |values: &[String]| values.join(", ");
     match (filter.mode, filter.values.len()) {
         (FilterModeV1::Except, 0) => String::from("All"),
@@ -132,7 +158,7 @@ impl Draft {
     /// left as it is.
     pub(crate) fn add_filter(&mut self, column: usize) {
         if !self.filters.iter().any(|filter| filter.column == column) {
-            self.filters.push(DraftFilter { column, mode: FilterModeV1::Except, values: Vec::new() });
+            self.filters.push(DraftFilter { column, mode: FilterModeV1::Except, values: Vec::new(), rules: None });
         }
     }
 
@@ -241,7 +267,7 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
                 .iter()
                 .filter_map(|filter| {
                     let column = column_index(result, &filter.column)?;
-                    Some(DraftFilter { column, mode: filter.mode, values: filter.values.clone() })
+                    Some(DraftFilter { column, mode: filter.mode, values: filter.values.clone(), rules: filter.rules.clone() })
                 })
                 .collect()
         })
@@ -255,7 +281,7 @@ fn saved_filters(result: &QueryResult, draft: &Draft) -> Vec<ChartFilterV1> {
         .filters
         .iter()
         .filter_map(|filter| {
-            Some(ChartFilterV1 { column: column_source(result, filter.column)?, mode: filter.mode, values: filter.values.clone(), rules: None })
+            Some(ChartFilterV1 { column: column_source(result, filter.column)?, mode: filter.mode, values: filter.values.clone(), rules: filter.rules.clone() })
         })
         .collect()
 }
@@ -1044,7 +1070,14 @@ impl SeriesDialog {
         button.add_css_class("flat");
         button.set_hexpand(true);
         button.set_child(Some(&label));
-        button.set_tooltip_text(Some("Choose which values are drawn"));
+        let rules_text = filter.rules.as_ref().map(|rules| {
+            rules.rules.iter().map(|rule| format!("\u{2022} {}", crate::chart_rules::catalog::describe(rule))).collect::<Vec<_>>().join("\n")
+        });
+        let combiner = if filter.rules.as_ref().is_some_and(|rules| rules.any) { "any of" } else { "all of" };
+        button.set_tooltip_text(Some(&match rules_text.filter(|text| !text.is_empty()) {
+            Some(text) => format!("Choose which values are drawn\nValues must match {combiner}:\n{text}"),
+            None => String::from("Choose which values are drawn"),
+        }));
         if let Some(result) = result {
             button.set_popover(Some(&self.filter_values_popover(position, result, &name, &label)));
         }
@@ -1063,8 +1096,15 @@ impl SeriesDialog {
     /// The list of a filter's values, with a tick for each that is drawn.
     fn filter_values_popover(self: &Rc<Self>, position: usize, result: &QueryResult, name: &str, chip_label: &gtk::Label) -> gtk::Popover {
         let filter = self.draft.borrow().filters[position].clone();
-        let (values, more) = distinct_values(result, filter.column, MAX_FILTER_VALUES);
+        // The advanced rules apply first, so the list shows the values that pass them.
+        let compiled = filter
+            .rules
+            .as_ref()
+            .filter(|rules| !rules.rules.is_empty())
+            .map(|rules| crate::chart_rules::compile(rules, result, filter.column, chrono::Local::now().date_naive()));
+        let (values, more) = crate::chart_data::distinct_values_passing(result, filter.column, MAX_FILTER_VALUES, compiled.as_ref());
         let values = Rc::new(values);
+        let popover = gtk::Popover::new();
         let ticked = checks_of(&filter, &values);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -1073,6 +1113,62 @@ impl SeriesDialog {
         content.set_margin_start(10);
         content.set_margin_end(10);
         content.set_size_request(280, -1);
+        // Taking every choice back, and the way in to the rules.
+        if !filter.is_open() {
+            let clear = gtk::Button::with_label("Clear Filters");
+            clear.add_css_class("flat");
+            clear.set_halign(gtk::Align::Start);
+            let (dialog, popover) = (self.clone(), popover.clone());
+            clear.connect_clicked(move |_| {
+                popover.popdown();
+                if let Some(filter) = dialog.draft.borrow_mut().filters.get_mut(position) {
+                    filter.mode = FilterModeV1::Except;
+                    filter.values.clear();
+                    filter.rules = None;
+                }
+                dialog.changed_columns();
+            });
+            content.append(&clear);
+        }
+        let advanced = gtk::Button::new();
+        let advanced_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let advanced_label = gtk::Label::new(Some(if filter.has_rules() { "Advanced filters (on)" } else { "Advanced filters" }));
+        advanced_label.set_hexpand(true);
+        advanced_label.set_xalign(0.0);
+        advanced_row.append(&advanced_label);
+        advanced_row.append(&gtk::Image::from_icon_name("emblem-system-symbolic"));
+        advanced.set_child(Some(&advanced_row));
+        advanced.add_css_class("flat");
+        advanced.set_tooltip_text(Some("Show only the values that pass rules such as starts with, greater than or this week"));
+        {
+            let (dialog, popover, column_name) = (self.clone(), popover.clone(), name.to_string());
+            let kind = {
+                let column = filter.column;
+                let samples = result.rows.iter().take(200).filter_map(|row| row.values.get(column).and_then(|cell| cell.text.as_deref()));
+                crate::chart_rules::catalog::kind_of(result.columns.get(column).map_or(crate::formatting::DataKind::Unknown, |column| column.kind), samples)
+            };
+            advanced.connect_clicked(move |_| {
+                popover.popdown();
+                let rules = dialog.draft.borrow().filters.get(position).and_then(|filter| filter.rules.clone());
+                let on_rules: crate::ui::workspace::page_layout::editor::widgets::chart_filter_rules_dialog::OnRules = {
+                    let dialog = dialog.clone();
+                    Rc::new(move |rules| {
+                        if let Some(filter) = dialog.draft.borrow_mut().filters.get_mut(position) {
+                            filter.rules = rules;
+                        }
+                        dialog.update_after_filter();
+                    })
+                };
+                // Closing it shows the list again, with the values that pass.
+                let on_close: Rc<dyn Fn()> = {
+                    let dialog = dialog.clone();
+                    Rc::new(move || dialog.changed_columns())
+                };
+                crate::ui::workspace::page_layout::editor::widgets::chart_filter_rules_dialog::present(&dialog.window, &column_name, kind, rules, on_rules, on_close);
+            });
+        }
+        content.append(&advanced);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search values"));
         content.append(&search);
@@ -1190,7 +1286,6 @@ impl SeriesDialog {
                 apply_none();
             });
         }
-        let popover = gtk::Popover::new();
         popover.set_child(Some(&content));
         popover
     }
@@ -1714,14 +1809,14 @@ mod tests {
         // Reading a filter back gives the ticks it was made from, in either mode.
         for include_new in [false, true] {
             let (mode, values) = filter_from_checks(&all, &ticked, include_new);
-            assert_eq!(checks_of(&DraftFilter { column: 0, mode, values }, &all), ticked);
+            assert_eq!(checks_of(&DraftFilter { column: 0, mode, values, rules: None }, &all), ticked);
         }
         assert_eq!(filter_from_checks(&all, &[true; 4], true), (FilterModeV1::Except, vec![]), "everything ticked with new values is no filter");
     }
 
     #[test]
     fn a_filters_chip_says_how_much_it_keeps() {
-        let filter = |mode, values: &[&str]| DraftFilter { column: 0, mode, values: values.iter().map(|value| value.to_string()).collect() };
+        let filter = |mode, values: &[&str]| DraftFilter { column: 0, mode, values: values.iter().map(|value| value.to_string()).collect(), rules: None };
         let all: Vec<String> = ["East", "North", "South", "West"].map(String::from).to_vec();
         assert_eq!(filter_summary(&filter(FilterModeV1::Except, &[]), &all), "All");
         assert_eq!(filter_summary(&filter(FilterModeV1::Except, &["East", "West"]), &all), "All but East, West", "a few values are named");
@@ -1808,7 +1903,7 @@ mod tests {
             draft.set_columns(ROLE_CATEGORIES, vec![column_of("ts")]);
             draft.set_columns(ROLE_VALUES, vec![column_of("value")]);
             draft.set_columns(ROLE_SPLIT_BY, groups.iter().map(|name| column_of(name)).collect());
-            draft.filters = vec![DraftFilter { column: property, mode: FilterModeV1::Only, values: vec!["dpi".to_string()] }];
+            draft.filters = vec![DraftFilter { column: property, mode: FilterModeV1::Only, values: vec!["dpi".to_string()], rules: None }];
             let base = ChartSeriesV1 { id: "s".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
             let series = series_of(&queries, &draft, &base).expect("a complete draft");
             let mut chart = crate::state::ChartObjectV1::default();
@@ -1861,6 +1956,38 @@ mod tests {
         assert_eq!((number_text(10.0), number_text(2.5), number_text(0.1 + 0.2)), ("10".to_string(), "2.5".to_string(), "0.3".to_string()));
     }
 
+    #[test]
+    fn a_filter_with_rules_is_not_open_and_says_how_many_rules_it_has() {
+        use crate::state::{FilterRuleV1, FilterRulesV1, TextOpV1};
+        let all = vec!["North".to_string(), "South".to_string()];
+        let rule = FilterRuleV1::Text { op: TextOpV1::Contains, value: "o".to_string(), ignore_case: true };
+        let with = |mode, values: &[&str], count: usize| DraftFilter {
+            column: 0,
+            mode,
+            values: values.iter().map(|value| value.to_string()).collect(),
+            rules: Some(FilterRulesV1 { any: false, rules: vec![rule.clone(); count] }),
+        };
+        assert!(DraftFilter { column: 0, mode: FilterModeV1::Except, values: vec![], rules: None }.is_open());
+        assert!(DraftFilter { column: 0, mode: FilterModeV1::Except, values: vec![], rules: Some(FilterRulesV1::default()) }.is_open(), "an empty list of rules is no rules");
+        assert!(!with(FilterModeV1::Except, &[], 1).is_open());
+        assert_eq!(filter_summary(&with(FilterModeV1::Except, &[], 1), &all), "1 rule");
+        assert_eq!(filter_summary(&with(FilterModeV1::Except, &[], 3), &all), "3 rules");
+        assert_eq!(filter_summary(&with(FilterModeV1::Except, &["South"], 2), &all), "2 rules \u{b7} All but South");
+        assert_eq!(filter_summary(&with(FilterModeV1::Only, &["North"], 1), &all), "1 rule \u{b7} North");
+    }
+
+    #[test]
+    fn rules_are_saved_with_the_filter_and_found_again() {
+        use crate::state::{FilterRuleV1, FilterRulesV1, TextOpV1};
+        let result = query("Q", &[("Region", DataKind::Text)], &[&["North"], &["South"]]).result.unwrap();
+        let rules = FilterRulesV1 { any: true, rules: vec![FilterRuleV1::Text { op: TextOpV1::StartsWith, value: "N".to_string(), ignore_case: true }] };
+        let mut draft = Draft { query: Some(0), ..Default::default() };
+        draft.filters = vec![DraftFilter { column: 0, mode: FilterModeV1::Except, values: vec![], rules: Some(rules.clone()) }];
+        let saved = saved_filters(&result, &draft);
+        assert_eq!(saved[0].rules.as_ref(), Some(&rules));
+        assert!(!saved[0].is_open(), "a filter that has only rules is kept");
+    }
+
     /// Opens the dialog for looking at, for as many seconds as `AKHSIA_SHOW_DIALOG` says.
     #[relm4::gtk::test]
     #[ignore = "opens a window; run by hand with AKHSIA_SHOW_DIALOG=<seconds>"]
@@ -1894,8 +2021,22 @@ mod tests {
             ),
             AvailableQuery { name: "Quarterly forecast".to_string(), uuid: Uuid::new_v4(), result: None, database_label: Some("Finance DB".to_string()) },
         ]);
-        let base = ChartSeriesV1 { id: "series-1".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
-        show(None, ChartTypeV1::Line, queries, base, false, |_| {});
+        let mut base = ChartSeriesV1 { id: "series-1".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
+        if std::env::var("AKHSIA_SHOW_FILTER").is_ok() {
+            use crate::state::{FilterRuleV1, FilterRulesV1, TextOpV1};
+            let uuid = queries[0].uuid.to_string();
+            base.query_id = uuid;
+            let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+            base.roles.insert("categories".to_string(), vec![field("Month")]);
+            base.roles.insert("values".to_string(), vec![field("Sales")]);
+            base.filters = vec![ChartFilterV1 {
+                column: field("Region"),
+                mode: FilterModeV1::Except,
+                values: vec![],
+                rules: Some(FilterRulesV1 { any: true, rules: vec![FilterRuleV1::Text { op: TextOpV1::StartsWith, value: "N".to_string(), ignore_case: true }] }),
+            }];
+        }
+        show(None, ChartTypeV1::Line, queries, base.clone(), std::env::var("AKHSIA_SHOW_FILTER").is_ok(), |_| {});
         let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
         let context = gtk::glib::MainContext::default();
         while std::time::Instant::now() < end {

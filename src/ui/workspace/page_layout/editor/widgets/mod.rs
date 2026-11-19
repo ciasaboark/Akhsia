@@ -1,6 +1,7 @@
 //! Editor-specific widget inspectors and helpers.
 
 pub(crate) mod chart;
+pub(crate) mod chart_filter_rules_dialog;
 pub(crate) mod chart_series_dialog;
 pub(crate) mod chart_style_panel;
 pub(crate) mod current_date;

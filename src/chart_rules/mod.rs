@@ -11,6 +11,7 @@
 //! A rule that is not filled in yet (text with nothing to look for, a date with no day) asks
 //! nothing, so a rule that is half written does not empty the chart.
 
+pub(crate) mod catalog;
 pub(crate) mod combine;
 pub(crate) mod date;
 pub(crate) mod flags;
