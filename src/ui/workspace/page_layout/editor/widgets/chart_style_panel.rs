@@ -82,6 +82,12 @@ pub(crate) fn build_all_series_groups(
     groups_for(crate::chart_style::series_wide_options().chain(series_options()), &shown, on_change, look)
 }
 
+/// Builds the groups of controls for the right value axis. They are those of the left, and a change
+/// is reported with the id of the left axis' setting, which the caller saves under the right axis' own.
+pub(crate) fn build_right_axis_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
+    groups_for(crate::chart_style::right_axis_options(), &crate::chart_style::right_values(style), on_change, look)
+}
+
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
 pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {

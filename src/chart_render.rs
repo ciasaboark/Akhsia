@@ -26,6 +26,9 @@ pub(crate) struct ChartSeries {
     pub(crate) color: Option<String>,
     /// How the line is drawn, as the library's options for a series: its dashes, marker and so on.
     pub(crate) style: serde_json::Map<String, Value>,
+    /// Which value axis the line is drawn against: 0 is the left, 1 the right. It is 1 only in a
+    /// chart that has two value axes.
+    pub(crate) y_axis_index: usize,
 }
 
 /// Everything a line chart is drawn from.
@@ -43,6 +46,11 @@ pub(crate) struct LineChartInput {
     /// Text put before and after each label along the y axis.
     pub(crate) y_prefix: String,
     pub(crate) y_suffix: String,
+    /// Whether the chart has a second value axis, on the right, for the lines whose index is 1.
+    pub(crate) two_y_axes: bool,
+    /// Text put before and after each label along the right y axis.
+    pub(crate) y2_prefix: String,
+    pub(crate) y2_suffix: String,
     /// The look the user chose, as the library's options.
     pub(crate) style: crate::chart_style::LibraryStyle,
     /// The colour behind the chart, which the library draws and the markers are filled with; none
@@ -78,8 +86,8 @@ pub(crate) fn sample_line_chart() -> LineChartInput {
     LineChartInput {
         categories: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map(String::from).to_vec(),
         series: vec![
-            ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None, style: Default::default() },
-            ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec(), color: None, style: Default::default() },
+            ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None, style: Default::default(), y_axis_index: 0 },
+            ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec(), color: None, style: Default::default(), y_axis_index: 0 },
         ],
         ..Default::default()
     }
@@ -94,6 +102,9 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
         .iter()
         .map(|series| {
             let mut line = json!({ "name": series.name, "data": series.values });
+            if series.y_axis_index != 0 {
+                line["y_axis_index"] = json!(series.y_axis_index);
+            }
             for (key, value) in &series.style {
                 line[key] = value.clone();
             }
@@ -126,7 +137,13 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
     if !input.y_prefix.is_empty() || !input.y_suffix.is_empty() {
         y_axis.insert("axis_formatter".to_string(), json!(label_pattern(&input.y_prefix, &input.y_suffix)));
     }
-    if !y_axis.is_empty() {
+    if input.two_y_axes {
+        let mut right = input.style.y_axis_right.clone();
+        if !input.y2_prefix.is_empty() || !input.y2_suffix.is_empty() {
+            right.insert("axis_formatter".to_string(), json!(label_pattern(&input.y2_prefix, &input.y2_suffix)));
+        }
+        options["y_axis_configs"] = json!([Value::Object(y_axis), Value::Object(right)]);
+    } else if !y_axis.is_empty() {
         options["y_axis_configs"] = json!([Value::Object(y_axis)]);
     }
     options
@@ -172,12 +189,36 @@ mod tests {
         LineChartInput {
             categories: ["Mon", "Tue", "Wed", "Thu", "Fri"].map(String::from).to_vec(),
             series: vec![
-                ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)], color: Some("#c0392b".to_string()), style: Default::default() },
-                ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)], color: None, style: Default::default() },
+                ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)], color: Some("#c0392b".to_string()), style: Default::default(), y_axis_index: 0 },
+                ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)], color: None, style: Default::default(), y_axis_index: 0 },
             ],
             title: "Visits".to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn lines_on_the_right_axis_get_a_second_axis_config_and_the_others_stay_as_they_were() {
+        let mut input = sample();
+        input.two_y_axes = true;
+        input.series[1].y_axis_index = 1;
+        input.style.y_axis.insert("axis_font_size".to_string(), json!(20));
+        input.style.y_axis_right.insert("axis_font_size".to_string(), json!(9));
+        input.y2_suffix = " %".to_string();
+        let options = line_chart_options(&input, 360.0, 216.0);
+        assert!(options["series_list"][0].get("y_axis_index").is_none());
+        assert_eq!(options["series_list"][1]["y_axis_index"], 1);
+        assert_eq!(options["y_axis_configs"][0]["axis_font_size"], 20);
+        assert_eq!(options["y_axis_configs"][1]["axis_font_size"], 9);
+        assert_eq!(options["y_axis_configs"][1]["axis_formatter"], "{c} %");
+        // The library draws it, with a label of the right axis on the right of the chart.
+        let png = render_line_chart_png(&input, 360.0, 216.0, 1.0).unwrap();
+        assert!(!png.is_empty());
+        // With one axis there is one config, and the second one's options are not sent.
+        input.two_y_axes = false;
+        input.series[1].y_axis_index = 0;
+        let options = line_chart_options(&input, 360.0, 216.0);
+        assert_eq!(options["y_axis_configs"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -226,7 +267,17 @@ mod tests {
     #[test]
     fn writes_a_sample_chart_for_inspection() {
         if let Ok(path) = std::env::var("AKHSIA_CHART_PNG") {
-            let png = render_line_chart_png(&sample(), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
+            let mut input = sample();
+            // With AKHSIA_CHART_TWO_AXES, the second line is measured on a right axis of its own.
+            if std::env::var("AKHSIA_CHART_TWO_AXES").is_ok() {
+                input.two_y_axes = true;
+                input.series[1].y_axis_index = 1;
+                input.series[1].color = Some("#2874a6".to_string());
+                input.series[1].values = [2.1, 2.6, 3.0, 2.2, 3.4].map(Some).to_vec();
+                input.y2_suffix = " %".to_string();
+                input.style.y_axis_right.insert("axis_title".to_string(), json!("Rate"));
+            }
+            let png = render_line_chart_png(&input, 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
             std::fs::write(path, png).unwrap();
         }
     }

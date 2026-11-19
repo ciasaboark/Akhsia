@@ -43,6 +43,8 @@ pub(crate) enum ChartComponentV1 {
     XAxis,
     /// The axis along the values.
     YAxis,
+    /// The second axis along the values, on the right, when some series use it.
+    YAxisRight,
     /// The grid lines behind the data.
     Grid,
     /// The labels written on the data.
@@ -57,6 +59,7 @@ impl ChartComponentV1 {
             Self::Legend => "legend",
             Self::XAxis => "x_axis",
             Self::YAxis => "y_axis",
+            Self::YAxisRight => "y_axis_right",
             Self::Grid => "grid",
             Self::DataLabels => "data_labels",
         }
@@ -64,7 +67,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -76,6 +79,7 @@ impl ChartComponentV1 {
             Self::Legend => "Legend",
             Self::XAxis => "X Axis",
             Self::YAxis => "Y Axis",
+            Self::YAxisRight => "Y Axis (Right)",
             Self::Grid => "Grid",
             Self::DataLabels => "Data Labels",
         }
@@ -228,6 +232,34 @@ impl ChartTypeV1 {
     /// Finds one of this type's roles by id.
     pub(crate) fn role(self, id: &str) -> Option<&'static ChartRoleV1> {
         self.roles().iter().find(|role| role.id == id)
+    }
+}
+
+/// Which side's value axis a series is drawn against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChartYAxisV1 {
+    /// The axis on the left, which every series used before there was a choice.
+    #[default]
+    Left,
+    /// The axis on the right.
+    Right,
+}
+
+impl ChartYAxisV1 {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Both sides, in the order they are offered.
+    pub(crate) const ALL: [Self; 2] = [Self::Left, Self::Right];
+
+    /// The name shown to the user.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
     }
 }
 
@@ -592,6 +624,10 @@ pub(crate) struct ChartSeriesV1 {
     /// them all. The others are left out as if they were not in the data.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) entry_limit: usize,
+    /// Which value axis the series is drawn against. Files from before there was a choice have none
+    /// and use the left.
+    #[serde(default, skip_serializing_if = "ChartYAxisV1::is_default")]
+    pub(crate) y_axis: ChartYAxisV1,
     /// What the entries are ranked by when only some are drawn.
     #[serde(default, skip_serializing_if = "ChartRankV1::is_default")]
     pub(crate) rank_by: ChartRankV1,
@@ -729,6 +765,13 @@ impl ChartObjectV1 {
         if chart_type.map(ChartTypeV1::series_limit) == Some(SeriesLimitV1::One) {
             self.series.truncate(1);
         }
+    }
+
+    /// Whether some of the series that are shown use the right axis and some the left, so the chart
+    /// has two value axes. With all on one side there is one axis, whichever side that is.
+    pub(crate) fn uses_both_y_axes(&self) -> bool {
+        let shown = || self.series.iter().filter(|series| !series.hidden);
+        shown().any(|series| series.y_axis == ChartYAxisV1::Left) && shown().any(|series| series.y_axis == ChartYAxisV1::Right)
     }
 
     /// Takes the styling off one entry of a series: its colour and how its line is drawn. Its label

@@ -524,12 +524,14 @@ fn chart_component_nodes(
         if matches!(component, C::XAxis | C::YAxis) {
             if !axes_done {
                 axes_done = true;
-                let axes = chart_type
-                    .components()
-                    .iter()
-                    .filter(|component| matches!(component, C::XAxis | C::YAxis))
-                    .map(|component| leaf(chart_component_row_id(*component), component.label().to_string(), 2))
-                    .collect();
+                let mut axes: Vec<SelectableNodeV1> = Vec::new();
+                for component in chart_type.components().iter().filter(|component| matches!(component, C::XAxis | C::YAxis)) {
+                    axes.push(leaf(chart_component_row_id(*component), super::widgets::chart::component_title(*component, chart).to_string(), 2));
+                    // The second value axis is there only when series use both.
+                    if *component == C::YAxis && chart.uses_both_y_axes() {
+                        axes.push(leaf(chart_component_row_id(C::YAxisRight), C::YAxisRight.label().to_string(), 2));
+                    }
+                }
                 rows.push(group(ChartGroupV1::Axes, axes));
             }
             continue;
@@ -1153,6 +1155,27 @@ mod tests {
         assert_eq!(entries.len(), super::MAX_LISTED_ENTRIES + 1);
         assert_eq!(entries.last().unwrap().label, "\u{2026} 5 more");
         assert_eq!(entries[0].label, "Site 00");
+    }
+
+    #[test]
+    fn the_axes_list_a_second_value_axis_only_when_series_use_both_sides() {
+        use crate::state::{ChartSeriesV1, ChartYAxisV1};
+        let axes_of = |sides: &[ChartYAxisV1]| {
+            let mut chart = crate::state::ChartObjectV1::default();
+            chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+            chart.series = sides.iter().enumerate().map(|(index, side)| ChartSeriesV1 { id: format!("s{index}"), y_axis: *side, ..Default::default() }).collect();
+            let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+            let expanded: BTreeSet<String> = ["chart", "chart/group:axes"].iter().map(|id| id.to_string()).collect();
+            let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
+            let axes = nodes[0].children.iter().find(|node| node.label == "Axes").unwrap();
+            axes.children.iter().map(|node| node.label.clone()).collect::<Vec<_>>()
+        };
+        use ChartYAxisV1::{Left, Right};
+        assert_eq!(axes_of(&[]), ["X Axis", "Y Axis"]);
+        assert_eq!(axes_of(&[Left, Left]), ["X Axis", "Y Axis"]);
+        assert_eq!(axes_of(&[Right]), ["X Axis", "Y Axis"], "one axis is just the Y axis, whichever side");
+        assert_eq!(axes_of(&[Left, Right]), ["X Axis", "Y Axis (Left)", "Y Axis (Right)"]);
+        assert_eq!(super::chart_component_of_row_id(&super::chart_component_row_id(crate::state::ChartComponentV1::YAxisRight)), Some(crate::state::ChartComponentV1::YAxisRight));
     }
 
     fn component_labels(object: PageObjectV1, expanded: &[&str]) -> Vec<String> {

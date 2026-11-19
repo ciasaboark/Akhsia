@@ -119,6 +119,8 @@ pub(crate) struct Draft {
     pub(crate) columns: Vec<(&'static str, Vec<usize>)>,
     /// How rows that share a category are combined.
     pub(crate) summary: ChartSummaryV1,
+    /// Which value axis the series is drawn against.
+    pub(crate) y_axis: crate::state::ChartYAxisV1,
     /// A name that replaces the one the series gets from its data; empty uses that one.
     pub(crate) name: String,
     /// How the values of a role's column are shown, by role id. A role with none follows the
@@ -272,7 +274,7 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
                 .collect()
         })
         .unwrap_or_default();
-    Draft { query, columns, filters, summary: series.summary, name: series.name.clone(), formats: series.formats.clone() }
+    Draft { query, columns, filters, summary: series.summary, y_axis: series.y_axis, name: series.name.clone(), formats: series.formats.clone() }
 }
 
 /// Returns the filters of a draft in their saved form, found again in the chosen result.
@@ -298,6 +300,7 @@ pub(crate) fn series_of(queries: &[AvailableQuery], draft: &Draft, base: &ChartS
         series.set_columns(role, columns.iter().filter_map(|index| column_source(result, *index)).collect());
     }
     series.summary = draft.summary;
+    series.y_axis = draft.y_axis;
     series.filters = saved_filters(result, draft).into_iter().filter(|filter| !filter.is_open()).collect();
     // Only the formats of roles that still have a column are kept.
     series.formats = draft.formats.iter().filter(|(role, _)| !draft.columns_of(role).is_empty()).map(|(role, format)| (role.clone(), format.clone())).collect();
@@ -528,7 +531,7 @@ pub(crate) fn show(
     let draft = if editing {
         draft_of(chart_type, &queries, &base)
     } else {
-        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new(), formats: Default::default() }
+        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, y_axis: Default::default(), name: String::new(), formats: Default::default() }
     };
 
     let header = gtk::HeaderBar::new();
@@ -968,6 +971,7 @@ impl SeriesDialog {
             }
             if bucket.role.id == ROLE_VALUES {
                 bucket.body.append(&self.summary_choice());
+                bucket.body.append(&self.side_choice());
             }
             // The labels along the axis can be shown in a format, such as a date for a timestamp.
             if (bucket.role.id == ROLE_CATEGORIES || bucket.role.id == ROLE_LABELS) && !columns.is_empty() {
@@ -1440,6 +1444,41 @@ impl SeriesDialog {
         expander
     }
 
+    /// The choice of which value axis the series is drawn against, under the y axis. A chart with
+    /// series on both sides has two value axes; with all on one side it has one.
+    fn side_choice(self: &Rc<Self>) -> gtk::Box {
+        use crate::state::ChartYAxisV1;
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_margin_top(4);
+        let label = gtk::Label::new(Some("Side"));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_tooltip_text(Some("Which value axis the series is measured against. With series on both sides the chart has two."));
+        row.append(&label);
+        // Two buttons joined into one control, one of which is always pressed.
+        let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        toggles.add_css_class("linked");
+        let mut first: Option<gtk::ToggleButton> = None;
+        for side in ChartYAxisV1::ALL {
+            let button = gtk::ToggleButton::with_label(side.label());
+            match &first {
+                Some(group) => button.set_group(Some(group)),
+                None => first = Some(button.clone()),
+            }
+            button.set_active(self.draft.borrow().y_axis == side);
+            let dialog = self.clone();
+            button.connect_toggled(move |button| {
+                if button.is_active() && !dialog.syncing.get() && dialog.draft.borrow().y_axis != side {
+                    dialog.draft.borrow_mut().y_axis = side;
+                    dialog.after_change();
+                }
+            });
+            toggles.append(&button);
+        }
+        row.append(&toggles);
+        row
+    }
+
     /// The choice of how rows that share a category are combined, under the y axis.
     fn summary_choice(self: &Rc<Self>) -> gtk::Box {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1654,7 +1693,7 @@ mod tests {
     }
 
     fn fresh() -> Draft {
-        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new(), formats: Default::default() }
+        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, y_axis: Default::default(), name: String::new(), formats: Default::default() }
     }
 
     fn started(queries: &[AvailableQuery]) -> Draft {
@@ -1680,6 +1719,25 @@ mod tests {
         assert!(data_is_complete(ChartTypeV1::Line, &queries, &draft), "the defaults are enough");
         draft.set_columns(ROLE_VALUES, vec![]);
         assert!(!data_is_complete(ChartTypeV1::Line, &queries, &draft), "the y axis is required");
+    }
+
+    #[test]
+    fn a_series_keeps_the_side_of_its_value_axis_and_one_without_a_side_uses_the_left() {
+        use crate::state::ChartYAxisV1;
+        let queries = queries();
+        let mut draft = started(&queries);
+        assert_eq!(draft.y_axis, ChartYAxisV1::Left, "a new series starts on the left");
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        assert_eq!(series_of(&queries, &draft, &base).unwrap().y_axis, ChartYAxisV1::Left);
+        draft.y_axis = ChartYAxisV1::Right;
+        let series = series_of(&queries, &draft, &base).unwrap();
+        assert_eq!(series.y_axis, ChartYAxisV1::Right);
+        assert_eq!(draft_of(ChartTypeV1::Line, &queries, &series).y_axis, ChartYAxisV1::Right, "editing starts from it");
+        // A series saved before there was a choice has none, and the file does not gain one for the left.
+        let old: ChartSeriesV1 = serde_json::from_str(r#"{"id":"old"}"#).unwrap();
+        assert_eq!(old.y_axis, ChartYAxisV1::Left);
+        assert!(!serde_json::to_string(&old).unwrap().contains("y_axis"));
+        assert!(serde_json::to_string(&series).unwrap().contains(r#""y_axis":"right""#));
     }
 
     #[test]

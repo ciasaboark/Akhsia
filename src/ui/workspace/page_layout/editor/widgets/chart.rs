@@ -766,7 +766,8 @@ fn group_panel(
                     context.edit_style(|chart| {
                         crate::chart_style::set(&mut chart.style, id, value.clone());
                         if let Some(twin) = crate::chart_style::y_axis_twin(id) {
-                            crate::chart_style::set(&mut chart.style, twin, value);
+                            crate::chart_style::set(&mut chart.style, twin, value.clone());
+                            crate::chart_style::set_right(&mut chart.style, twin, value);
                         }
                     })
                 })
@@ -805,12 +806,21 @@ fn group_panel(
     }
     root.append(&match group {
         ChartGroupV1::Axes => reset_style_button(chart, context, "Takes the settings off both axes", |chart| {
-            crate::chart_style::reset_components(&mut chart.style, &[ChartComponentV1::XAxis, ChartComponentV1::YAxis]);
+            crate::chart_style::reset_components(&mut chart.style, &[ChartComponentV1::XAxis, ChartComponentV1::YAxis, ChartComponentV1::YAxisRight]);
         }),
         ChartGroupV1::Series => reset_style_button(chart, context, "Takes the colours and line settings off every series and entry", |chart| chart.reset_all_series_style()),
     });
     panel.append(&scroller);
     panel
+}
+
+/// Returns what a part of the chart is called in its panel and in the tree: the Y axis says which
+/// side it is when the chart has two.
+pub(crate) fn component_title(component: ChartComponentV1, chart: &ChartObjectV1) -> &'static str {
+    match component {
+        ChartComponentV1::YAxis if chart.uses_both_y_axes() => "Y Axis (Left)",
+        other => other.label(),
+    }
 }
 
 /// Builds the panel of one part of the chart, such as an axis: the settings the table of style
@@ -823,12 +833,27 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
     scroller.set_vexpand(true);
     let root = card_column();
     scroller.set_child(Some(&root));
-    root.append(&panel_title(component.label()));
+    root.append(&panel_title(component_title(component, chart)));
     let on_change: chart_style_panel::OnStyleChange = {
         let context = context.clone();
-        Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
+        Rc::new(move |id, value| {
+            context.edit_style(|chart| {
+                // The right axis has the settings of the left, saved under ids of its own.
+                if component == ChartComponentV1::YAxisRight {
+                    crate::chart_style::set_right(&mut chart.style, id, value);
+                } else {
+                    crate::chart_style::set(&mut chart.style, id, value);
+                }
+            })
+        })
     };
-    let groups = chart_style_panel::collapsible(chart_style_panel::build_groups(component, &chart.style, on_change, &chart_style_panel::Look::of(chart)));
+    let look = chart_style_panel::Look::of(chart);
+    let groups = if component == ChartComponentV1::YAxisRight {
+        chart_style_panel::build_right_axis_groups(&chart.style, on_change, &look)
+    } else {
+        chart_style_panel::build_groups(component, &chart.style, on_change, &look)
+    };
+    let groups = chart_style_panel::collapsible(groups);
     if groups.is_empty() {
         let status = adw::StatusPage::builder()
             .icon_name("preferences-system-symbolic")

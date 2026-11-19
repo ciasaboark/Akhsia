@@ -615,6 +615,10 @@ fn line_input_with_entries<'a>(
         return None;
     }
     let several = drawn.len() > 1;
+    // Two value axes only when lines of both sides are drawn; on one side there is one axis, and the
+    // library is not asked for an empty one.
+    let two_y_axes = drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
+        && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Right);
 
     // A slot on the x axis for each category, and for each repeat of it within a line.
     let mut slots: Vec<(String, usize)> = Vec::new();
@@ -715,6 +719,7 @@ fn line_input_with_entries<'a>(
                 values,
                 color: Some(color),
                 style: crate::chart_style::apply_series(&style),
+                y_axis_index: usize::from(two_y_axes && series.y_axis == crate::state::ChartYAxisV1::Right),
             });
         }
     }
@@ -736,6 +741,9 @@ fn line_input_with_entries<'a>(
         x_suffix: chart.style_text(crate::state::STYLE_X_SUFFIX),
         y_prefix: chart.style_text(crate::state::STYLE_Y_PREFIX),
         y_suffix: chart.style_text(crate::state::STYLE_Y_SUFFIX),
+        two_y_axes,
+        y2_prefix: chart.style_text(&crate::chart_style::right_id(crate::chart_style::ID_Y_PREFIX)),
+        y2_suffix: chart.style_text(&crate::chart_style::right_id(crate::chart_style::ID_Y_SUFFIX)),
         style: crate::chart_style::apply(&chart.style),
         background: chart.background_color.clone(),
     }, entry_of_line))
@@ -1200,6 +1208,39 @@ mod tests {
         assert_eq!(chart_problems(&chart, &some).len(), 1);
         chart.series[0].hidden = true;
         assert_eq!(chart_problems(&chart, &some), ["Every series is hidden"]);
+    }
+
+    #[test]
+    fn lines_of_both_sides_make_two_value_axes_and_lines_all_on_one_side_make_one() {
+        use crate::state::ChartYAxisV1 as Side;
+        let data = sales();
+        let mut chart = chart_with(vec![
+            series_of_query("a", QUERY_A, "Month", "Sales", &[], None),
+            series_of_query("b", QUERY_A, "Month", "Sales", &[], None),
+        ]);
+        let draw = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap();
+        // Left is what a series uses when it does not say, so a chart from before the choice is as it was.
+        let before = draw(&chart);
+        assert!(!before.two_y_axes && before.series.iter().all(|line| line.y_axis_index == 0));
+        chart.series[1].y_axis = Side::Right;
+        let both = draw(&chart);
+        assert!(both.two_y_axes);
+        assert_eq!(both.series.iter().map(|line| line.y_axis_index).collect::<Vec<_>>(), [0, 1]);
+        assert!(chart.uses_both_y_axes());
+        // All on the right is still one axis, which the chart draws as the first.
+        chart.series[0].y_axis = Side::Right;
+        let right_only = draw(&chart);
+        assert!(!right_only.two_y_axes && right_only.series.iter().all(|line| line.y_axis_index == 0));
+        assert!(!chart.uses_both_y_axes());
+        // A hidden series does not count, so hiding the only one on a side leaves one axis.
+        chart.series[0].y_axis = Side::Left;
+        chart.series[0].hidden = true;
+        assert!(!chart.uses_both_y_axes() && !draw(&chart).two_y_axes);
+        // The text around the labels of the right axis is its own.
+        chart.series[0].hidden = false;
+        chart.style.insert(crate::chart_style::right_id(crate::chart_style::ID_Y_SUFFIX), serde_json::json!(" %"));
+        let input = draw(&chart);
+        assert_eq!((input.y2_suffix.as_str(), input.y_suffix.as_str()), (" %", ""));
     }
 
     #[test]

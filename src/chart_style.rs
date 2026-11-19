@@ -368,6 +368,41 @@ pub(crate) fn y_axis_twin(x_id: &str) -> Option<&'static str> {
     shared_axis_options().into_iter().find(|(x, _)| x.id == x_id).map(|(_, y)| y.id)
 }
 
+/// What the id of a setting of the right value axis starts with. Each has the id of the left axis'
+/// setting it is the twin of, after this instead of `y_axis.`.
+pub(crate) const RIGHT_PREFIX: &str = "y_axis_right.";
+
+/// Returns the id the right axis saves a setting under, for the id of the left axis' one.
+pub(crate) fn right_id(left_id: &str) -> String {
+    format!("{RIGHT_PREFIX}{}", left_id.strip_prefix("y_axis.").unwrap_or(left_id))
+}
+
+/// Returns the options of the right value axis. They are those of the left, with the id of the left
+/// ones as their names; the right axis keeps its own values under [`right_id`]. Whether the axis is
+/// shown is left out: the library hides the value axes together.
+pub(crate) fn right_axis_options() -> impl Iterator<Item = &'static StyleOption> {
+    options_of(C::YAxis).filter(|option| option.id != "y_axis.show")
+}
+
+/// Saves a setting of the right axis, taking it out when it is the default.
+pub(crate) fn set_right(style: &mut BTreeMap<String, Value>, left_id: &str, value: Option<Value>) {
+    let key = right_id(left_id);
+    match (option(left_id), value) {
+        (Some(option), Some(value)) if !is_default(option, &value) => {
+            style.insert(key, value);
+        }
+        _ => {
+            style.remove(&key);
+        }
+    }
+}
+
+/// Returns the saved values of the right axis under the ids of the left ones, for the panel that
+/// shows them.
+pub(crate) fn right_values(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    right_axis_options().filter_map(|option| style.get(&right_id(option.id)).map(|value| (option.id.to_string(), value.clone()))).collect()
+}
+
 /// Returns what a series is drawn with: the chart's defaults for series, with the series' own
 /// values over them.
 pub(crate) fn series_style_over(defaults: &BTreeMap<String, Value>, own: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -456,7 +491,10 @@ pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'
 /// to their defaults. Returns whether there was anything to take out.
 pub(crate) fn reset_components(style: &mut BTreeMap<String, Value>, components: &[ChartComponentV1]) -> bool {
     let before = style.len();
-    style.retain(|id, _| option(id).is_none_or(|option| !option.component.is_some_and(|component| components.contains(&component))));
+    style.retain(|id, _| {
+        let component = if id.starts_with(RIGHT_PREFIX) { Some(C::YAxisRight) } else { option(id).and_then(|option| option.component) };
+        !component.is_some_and(|component| components.contains(&component))
+    });
     style.len() != before
 }
 
@@ -513,6 +551,8 @@ pub(crate) struct LibraryStyle {
     pub(crate) chart: Map<String, Value>,
     /// Options of the first value axis, by the library's name.
     pub(crate) y_axis: Map<String, Value>,
+    /// Options of the second value axis, on the right, by the library's name.
+    pub(crate) y_axis_right: Map<String, Value>,
     /// Whether each point shows its value.
     pub(crate) data_labels: bool,
 }
@@ -522,6 +562,16 @@ pub(crate) struct LibraryStyle {
 pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
     let mut out = LibraryStyle::default();
     for (id, value) in style {
+        if let Some(rest) = id.strip_prefix(RIGHT_PREFIX) {
+            // The right axis has the options of the left, saved under ids of its own.
+            if let Some(option) = option(&format!("y_axis.{rest}"))
+                && let M::YAxis(key) = option.maps
+                && let Some(value) = library_value(option.kind, value)
+            {
+                out.y_axis_right.insert(key.to_string(), value);
+            }
+            continue;
+        }
         let Some(option) = option(id) else { continue };
         match (option.maps, option.kind, value) {
             (M::AxisText, _, _) => {}
@@ -613,6 +663,30 @@ mod tests {
         assert_eq!(style.keys().map(String::as_str).collect::<Vec<_>>(), ["grid.show", "title.size"]);
         assert!(!reset_components(&mut style, &[C::XAxis]), "nothing was left to take out");
         assert!(reset_components(&mut style, &[C::Title]) && !style.contains_key("title.size"));
+    }
+
+    #[test]
+    fn the_right_axis_keeps_its_own_values_under_ids_of_its_own_and_gives_the_library_its_own_options() {
+        let mut style = BTreeMap::new();
+        set(&mut style, "y_axis.size", Some(Value::from(20.0)));
+        set_right(&mut style, "y_axis.size", Some(Value::from(9.0)));
+        set_right(&mut style, "y_axis.title", Some(Value::from("Rate")));
+        assert_eq!(right_id("y_axis.size"), "y_axis_right.size");
+        let library = apply(&style);
+        assert_eq!(library.y_axis.get("axis_font_size"), Some(&Value::from(20)), "the left axis is as it was");
+        assert_eq!(library.y_axis_right.get("axis_font_size"), Some(&Value::from(9)));
+        assert_eq!(library.y_axis_right.get("axis_title"), Some(&Value::from("Rate")));
+        assert!(library.y_axis.get("axis_title").is_none());
+        // The right values are shown under the left ids, the default is not saved, and show is not offered.
+        assert_eq!(right_values(&style).get("y_axis.size"), Some(&Value::from(9.0)));
+        set_right(&mut style, "y_axis.size", Some(Value::from(14.0)));
+        assert!(!style.contains_key("y_axis_right.size"));
+        assert!(right_axis_options().all(|option| option.id != "y_axis.show"));
+        // Resetting the right axis takes its values and not the left's; resetting both takes all.
+        assert!(reset_components(&mut style, &[C::YAxisRight]));
+        assert!(style.contains_key("y_axis.size") && !style.contains_key("y_axis_right.title"));
+        set_right(&mut style, "y_axis.title", Some(Value::from("Rate")));
+        assert!(reset_components(&mut style, &[C::YAxis, C::YAxisRight]) && style.is_empty());
     }
 
     #[test]
