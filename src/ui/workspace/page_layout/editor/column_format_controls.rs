@@ -34,6 +34,11 @@ pub(crate) fn data_format_for_type(index: u32) -> ColumnDataFormatV1 {
 }
 
 /// The row of the data type list a column's format selects.
+/// Returns the name of the data type a format asks for, as the Data Type list shows it.
+pub(crate) fn data_type_name(format: &ColumnDataFormatV1) -> &'static str {
+    DATA_TYPES[data_type_index(format) as usize]
+}
+
 pub(crate) fn data_type_index(format: &ColumnDataFormatV1) -> u32 {
     match format {
         ColumnDataFormatV1::Autodetect => 0,

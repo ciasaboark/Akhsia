@@ -749,6 +749,7 @@ impl ChartObjectV1 {
     /// Takes the styling off what all series are drawn with, and off every series and entry.
     pub(crate) fn reset_all_series_style(&mut self) {
         self.series_style.clear();
+        self.style.remove(crate::chart_style::ID_SERIES_WIDTH);
         self.series.iter_mut().for_each(ChartSeriesV1::reset_style);
     }
 
@@ -920,6 +921,8 @@ mod tests {
         };
         let mut chart = ChartObjectV1::default();
         chart.series_style.insert("series.smooth".to_string(), Value::Bool(true));
+        chart.style.insert(crate::chart_style::ID_SERIES_WIDTH.to_string(), Value::from(6.0));
+        chart.style.insert("title.size".to_string(), Value::from(30.0));
         for id in ["a", "b"] {
             let mut series = series(id);
             series.color = Some("#445566".to_string());
@@ -947,6 +950,7 @@ mod tests {
         assert!(!chart.series[1].style.is_empty(), "the other series is as it was");
         // All series.
         chart.reset_all_series_style();
+        assert!(!chart.style.contains_key(crate::chart_style::ID_SERIES_WIDTH) && chart.style.contains_key("title.size"), "the line width goes and the rest of the chart's style stays");
         assert!(chart.series_style.is_empty() && chart.series.iter().all(|series| series.style.is_empty() && series.color.is_none()));
         assert!(chart.series[1].entries.values().all(|entry| entry.color.is_none() && entry.style.is_empty()));
     }

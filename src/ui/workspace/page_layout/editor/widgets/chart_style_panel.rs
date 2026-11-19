@@ -63,6 +63,25 @@ pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Val
     groups_for(series_options(), style, on_change, look)
 }
 
+/// Builds the groups of controls for what every series is drawn with: its options, and the ones the
+/// chart keeps for all lines, such as their width. `chart_style` is the chart's own style, which
+/// holds the latter; a change is reported with the option's id, and the caller saves it where it
+/// belongs.
+pub(crate) fn build_all_series_groups(
+    series_style: &std::collections::BTreeMap<String, Value>,
+    chart_style: &std::collections::BTreeMap<String, Value>,
+    on_change: OnStyleChange,
+    look: &Look,
+) -> Vec<adw::PreferencesGroup> {
+    let mut shown = series_style.clone();
+    for option in crate::chart_style::series_wide_options() {
+        if let Some(value) = chart_style.get(option.id) {
+            shown.insert(option.id.to_string(), value.clone());
+        }
+    }
+    groups_for(crate::chart_style::series_wide_options().chain(series_options()), &shown, on_change, look)
+}
+
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
 pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {

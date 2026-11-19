@@ -88,6 +88,9 @@ pub(crate) struct StyleOption {
 pub(crate) const ID_X_PREFIX: &str = "x_axis.prefix";
 pub(crate) const ID_X_SUFFIX: &str = "x_axis.suffix";
 pub(crate) const ID_X_SORT: &str = "x_axis.sort";
+/// The width of every line of the chart. The library has one for the whole chart, not one for each
+/// line, so it is saved with the chart and not with a series.
+pub(crate) const ID_SERIES_WIDTH: &str = "series.line_width";
 pub(crate) const ID_Y_PREFIX: &str = "y_axis.prefix";
 pub(crate) const ID_Y_SUFFIX: &str = "y_axis.suffix";
 pub(crate) const ID_DATA_LABELS: &str = "data_labels.show";
@@ -142,6 +145,14 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     // --- The chart as a whole ---
     chart_opt("chart.theme", "Look", "Theme", "The colours of the text, lines and background", K::Choice { choices: THEMES, default: "light" }, M::Chart("theme")),
     chart_opt("chart.padding", "Look", "Padding", "Space around the chart inside its frame", K::Number { min: 0.0, max: 60.0, step: 1.0, digits: 0, default: 5.0 }, M::Margin("margin")),
+    chart_opt(
+        ID_SERIES_WIDTH,
+        "Line",
+        "Line width",
+        "Every line in the chart has this width",
+        K::Number { min: 0.5, max: 12.0, step: 0.5, digits: 1, default: 2.0 },
+        M::Chart("series_stroke_width"),
+    ),
     // --- Title and subtitle ---
     opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
     opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
@@ -451,7 +462,13 @@ pub(crate) fn reset_components(style: &mut BTreeMap<String, Value>, components: 
 
 /// Returns the options of the chart as a whole, in the order they are shown.
 pub(crate) fn chart_options() -> impl Iterator<Item = &'static StyleOption> {
-    OPTIONS.iter().filter(|option| option.component.is_none())
+    OPTIONS.iter().filter(|option| option.component.is_none() && option.id != ID_SERIES_WIDTH)
+}
+
+/// Returns the options about lines that are saved with the chart, since the library has them once
+/// for all lines. They are shown with the settings every series has.
+pub(crate) fn series_wide_options() -> impl Iterator<Item = &'static StyleOption> {
+    OPTIONS.iter().filter(|option| option.id == ID_SERIES_WIDTH)
 }
 
 /// Finds an option by its id.
@@ -596,6 +613,17 @@ mod tests {
         assert_eq!(style.keys().map(String::as_str).collect::<Vec<_>>(), ["grid.show", "title.size"]);
         assert!(!reset_components(&mut style, &[C::XAxis]), "nothing was left to take out");
         assert!(reset_components(&mut style, &[C::Title]) && !style.contains_key("title.size"));
+    }
+
+    #[test]
+    fn the_line_width_is_the_charts_and_reaches_the_library_unless_it_is_the_default() {
+        let mut style = BTreeMap::new();
+        set(&mut style, ID_SERIES_WIDTH, Some(Value::from(5.0)));
+        assert_eq!(apply(&style).chart.get("series_stroke_width"), Some(&Value::from(5.0)));
+        set(&mut style, ID_SERIES_WIDTH, Some(Value::from(2.0)));
+        assert!(style.is_empty(), "the default is not worth saving");
+        assert_eq!(series_wide_options().count(), 1);
+        assert!(chart_options().all(|option| option.id != ID_SERIES_WIDTH), "it is not one of the chart's own settings");
     }
 
     #[test]

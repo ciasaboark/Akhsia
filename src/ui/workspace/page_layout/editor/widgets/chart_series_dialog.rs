@@ -473,6 +473,9 @@ struct SeriesDialog {
     draft: RefCell<Draft>,
     /// Set while the dialog changes widgets itself, so that is not mistaken for the user.
     syncing: Cell<bool>,
+    /// The Format sections the user opened, by role, so one stays open while the boxes are built
+    /// again after a change. They all start closed.
+    open_formats: RefCell<std::collections::HashSet<&'static str>>,
     stack: gtk::Stack,
     tabs: adw::ToggleGroup,
     dots: Vec<gtk::Image>,
@@ -595,6 +598,7 @@ pub(crate) fn show(
         on_done: Rc::new(on_done),
         draft: RefCell::new(draft),
         syncing: Cell::new(false),
+        open_formats: RefCell::new(std::collections::HashSet::new()),
         stack: stack.clone(),
         tabs: tabs.clone(),
         dots,
@@ -1414,11 +1418,25 @@ impl SeriesDialog {
                 dialog.after_change();
             }),
         );
-        let expander = gtk::Expander::new(Some("Format"));
+        // The section starts closed, and says which type is set when one is, so it is plain that a
+        // format is in use without taking up room.
+        let title = match self.draft.borrow().formats.get(role) {
+            Some(format) => format!("Format \u{b7} {}", crate::ui::workspace::page_layout::editor::column_format_controls::data_type_name(format)),
+            None => "Format".to_string(),
+        };
+        let expander = gtk::Expander::new(Some(&title));
         expander.set_margin_top(6);
         expander.set_child(Some(&controls));
-        // An explicit format keeps the section open so it is plain that one is set.
-        expander.set_expanded(self.draft.borrow().formats.contains_key(role));
+        expander.set_expanded(self.open_formats.borrow().contains(role));
+        let dialog = self.clone();
+        expander.connect_expanded_notify(move |expander| {
+            let mut open = dialog.open_formats.borrow_mut();
+            if expander.is_expanded() {
+                open.insert(role);
+            } else {
+                open.remove(role);
+            }
+        });
         expander
     }
 
@@ -2036,7 +2054,20 @@ mod tests {
                 rules: Some(FilterRulesV1 { any: true, rules: vec![FilterRuleV1::Text { op: TextOpV1::StartsWith, value: "N".to_string(), ignore_case: true }] }),
             }];
         }
-        show(None, ChartTypeV1::Line, queries, base.clone(), std::env::var("AKHSIA_SHOW_FILTER").is_ok(), |_| {});
+        // With AKHSIA_SHOW_FORMAT, a series whose x axis has a saved format, to see that its Format
+        // section starts closed.
+        if std::env::var("AKHSIA_SHOW_FORMAT").is_ok() {
+            use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode};
+            let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+            base.query_id = queries[2].uuid.to_string();
+            base.roles.insert("categories".to_string(), vec![field("ts")]);
+            base.roles.insert("values".to_string(), vec![field("value")]);
+            base.formats.insert(
+                "categories".to_string(),
+                ColumnDataFormatV1::Number { format: Some(NumberFormat { mode: NumberMode::EpochMilliseconds, timezone: "UTC".to_string(), pattern: "YYYY-MM-DD".to_string(), ..NumberFormat::default() }) },
+            );
+        }
+        show(None, ChartTypeV1::Line, queries, base.clone(), std::env::var("AKHSIA_SHOW_FILTER").is_ok() || std::env::var("AKHSIA_SHOW_FORMAT").is_ok(), |_| {});
         let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
         let context = gtk::glib::MainContext::default();
         while std::time::Instant::now() < end {

@@ -777,9 +777,15 @@ fn group_panel(
             // What every series is drawn with unless it says otherwise.
             let on_change: chart_style_panel::OnStyleChange = {
                 let context = context.clone();
-                Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.series_style, id, value)))
+                Rc::new(move |id, value| {
+                    context.edit_style(|chart| {
+                        // The width of the lines is the chart's, since the library has one for all of them.
+                        let style = if id == crate::chart_style::ID_SERIES_WIDTH { &mut chart.style } else { &mut chart.series_style };
+                        crate::chart_style::set(style, id, value);
+                    })
+                })
             };
-            chart_style_panel::build_series_groups(&chart.series_style, on_change, &chart_style_panel::Look::of(chart))
+            chart_style_panel::build_all_series_groups(&chart.series_style, &chart.style, on_change, &chart_style_panel::Look::of(chart))
         }
     };
     let groups = chart_style_panel::collapsible(groups);
@@ -941,6 +947,18 @@ mod fixture {
                     vec![item("North", true, "Colour"), item("South", true, ""), item("Location 1", false, "Colour, label"), item("Location 2", false, "Hidden")],
                     Rc::new(|_| {}),
                 );
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                let main = gtk::glib::MainContext::default();
+                while std::time::Instant::now() < end {
+                    main.iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return;
+            }
+            if which == "group" {
+                let panel = group_panel(crate::ui::workspace::page_layout::editor::widget_tree::ChartGroupV1::Series, &chart, &context);
+                let window = gtk::Window::builder().default_width(380).default_height(700).child(&panel).build();
+                window.present();
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
                 let main = gtk::glib::MainContext::default();
                 while std::time::Instant::now() < end {
