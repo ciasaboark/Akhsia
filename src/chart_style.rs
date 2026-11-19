@@ -441,6 +441,14 @@ pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'
     OPTIONS.iter().filter(move |option| option.component == Some(component))
 }
 
+/// Takes the saved values of the options of some parts of a chart out of `style`, so they go back
+/// to their defaults. Returns whether there was anything to take out.
+pub(crate) fn reset_components(style: &mut BTreeMap<String, Value>, components: &[ChartComponentV1]) -> bool {
+    let before = style.len();
+    style.retain(|id, _| option(id).is_none_or(|option| !option.component.is_some_and(|component| components.contains(&component))));
+    style.len() != before
+}
+
 /// Returns the options of the chart as a whole, in the order they are shown.
 pub(crate) fn chart_options() -> impl Iterator<Item = &'static StyleOption> {
     OPTIONS.iter().filter(|option| option.component.is_none())
@@ -575,6 +583,19 @@ mod tests {
         }
         assert_eq!(options_of(C::XAxis).filter(|option| option.group == "Labels").count(), 7);
         assert!(chart_options().count() >= 2, "the chart as a whole has a theme and padding");
+    }
+
+    #[test]
+    fn resetting_a_part_takes_out_its_options_and_no_others() {
+        let mut style = BTreeMap::new();
+        set(&mut style, "title.size", Some(Value::from(30.0)));
+        set(&mut style, "grid.show", Some(Value::Bool(false)));
+        set(&mut style, "x_axis.show", Some(Value::Bool(false)));
+        set(&mut style, "y_axis.show", Some(Value::Bool(false)));
+        assert!(reset_components(&mut style, &[C::XAxis, C::YAxis]));
+        assert_eq!(style.keys().map(String::as_str).collect::<Vec<_>>(), ["grid.show", "title.size"]);
+        assert!(!reset_components(&mut style, &[C::XAxis]), "nothing was left to take out");
+        assert!(reset_components(&mut style, &[C::Title]) && !style.contains_key("title.size"));
     }
 
     #[test]

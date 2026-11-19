@@ -489,6 +489,27 @@ fn visibility_group(shown: bool, what: &str, changed: impl Fn(bool) + 'static) -
     group
 }
 
+/// Builds the button at the foot of a panel that takes the styling off what the panel is for and
+/// everything under it. It is only there to press when it would change something, and the change can
+/// be undone like any other.
+fn reset_style_button(chart: &ChartObjectV1, context: &SeriesContext, tooltip: &str, reset: impl Fn(&mut ChartObjectV1) + Clone + 'static) -> gtk::Button {
+    let mut after = chart.clone();
+    reset(&mut after);
+    let button = gtk::Button::with_label("Reset style");
+    button.add_css_class("pill");
+    button.set_halign(gtk::Align::Center);
+    button.set_margin_top(6);
+    button.set_margin_bottom(12);
+    button.set_sensitive(after != *chart);
+    button.set_tooltip_text(Some(tooltip));
+    let context = context.clone();
+    button.connect_clicked(move |_| {
+        let reset = reset.clone();
+        context.change(move |chart| reset(chart));
+    });
+    button
+}
+
 /// Builds a group with one text row, for what the legend calls a series or an entry. `changed` is
 /// told the text as it is typed, so it should redraw without rebuilding the panel.
 fn label_group(title: &str, row_title: &str, description: &str, text: &str, changed: impl Fn(String) + 'static) -> adw::PreferencesGroup {
@@ -589,6 +610,8 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
     for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
         root.append(&group);
     }
+    let id = series.id.clone();
+    root.append(&reset_style_button(chart, context, "Takes the colours and line settings off this series and all its entries", move |chart| chart.reset_series_style(&id)));
     panel
 }
 
@@ -636,6 +659,8 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
     for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
         root.append(&group);
     }
+    let (id, entry_key) = (series.id.clone(), key.to_string());
+    root.append(&reset_style_button(chart, context, "Takes the colour and line settings off this entry", move |chart| chart.reset_entry_style(&id, &entry_key)));
     panel
 }
 
@@ -694,6 +719,12 @@ fn group_panel(
     for group in groups {
         root.append(&group);
     }
+    root.append(&match group {
+        ChartGroupV1::Axes => reset_style_button(chart, context, "Takes the settings off both axes", |chart| {
+            crate::chart_style::reset_components(&mut chart.style, &[ChartComponentV1::XAxis, ChartComponentV1::YAxis]);
+        }),
+        ChartGroupV1::Series => reset_style_button(chart, context, "Takes the colours and line settings off every series and entry", |chart| chart.reset_all_series_style()),
+    });
     panel.append(&scroller);
     panel
 }
@@ -728,6 +759,9 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
     for group in groups {
         root.append(&group);
     }
+    root.append(&reset_style_button(chart, context, "Takes the settings off this part of the chart", move |chart| {
+        crate::chart_style::reset_components(&mut chart.style, &[component]);
+    }));
     panel.append(&scroller);
     panel
 }

@@ -486,6 +486,33 @@ pub(crate) struct ChartEntryV1 {
     pub(crate) style: BTreeMap<String, Value>,
 }
 
+impl ChartSeriesV1 {
+    /// Takes the styling off one entry, as [`ChartObjectV1::reset_entry_style`] says.
+    pub(crate) fn reset_entry_style(&mut self, key: &str) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.color = None;
+            entry.style.clear();
+            if entry.is_empty() {
+                self.entries.remove(key);
+            }
+        }
+        if key.is_empty() {
+            // The colour of a series without a group is kept on the series itself in older files.
+            self.color = None;
+        }
+    }
+
+    /// Takes the styling off the series and all of its entries, keeping names and what is hidden.
+    pub(crate) fn reset_style(&mut self) {
+        self.style.clear();
+        self.color = None;
+        let keys: Vec<String> = self.entries.keys().cloned().collect();
+        for key in keys {
+            self.reset_entry_style(&key);
+        }
+    }
+}
+
 impl ChartEntryV1 {
     /// Whether the entry says nothing, so it need not be kept.
     pub(crate) fn is_empty(&self) -> bool {
@@ -662,6 +689,27 @@ impl ChartObjectV1 {
         }
     }
 
+    /// Takes the styling off one entry of a series: its colour and how its line is drawn. Its label
+    /// and whether it is shown are not styling and stay.
+    pub(crate) fn reset_entry_style(&mut self, series_id: &str, key: &str) {
+        if let Some(series) = self.series.iter_mut().find(|series| series.id == series_id) {
+            series.reset_entry_style(key);
+        }
+    }
+
+    /// Takes the styling off a series and all of its entries.
+    pub(crate) fn reset_series_style(&mut self, series_id: &str) {
+        if let Some(series) = self.series.iter_mut().find(|series| series.id == series_id) {
+            series.reset_style();
+        }
+    }
+
+    /// Takes the styling off what all series are drawn with, and off every series and entry.
+    pub(crate) fn reset_all_series_style(&mut self) {
+        self.series_style.clear();
+        self.series.iter_mut().for_each(ChartSeriesV1::reset_style);
+    }
+
     /// Returns a series id that no series of the chart has.
     pub(crate) fn next_series_id(&self) -> String {
         (1..)
@@ -818,6 +866,47 @@ mod tests {
         assert_eq!(chart.next_series_id(), "series-3");
         chart.series.remove(0);
         assert_eq!(chart.next_series_id(), "series-1");
+    }
+
+    #[test]
+    fn resetting_style_takes_it_off_an_entry_a_series_or_all_series_and_keeps_names_and_visibility() {
+        let styled = |name: &str, hidden: bool| ChartEntryV1 {
+            name: name.to_string(),
+            hidden,
+            color: Some("#112233".to_string()),
+            style: [("series.smooth".to_string(), Value::Bool(true))].into(),
+        };
+        let mut chart = ChartObjectV1::default();
+        chart.series_style.insert("series.smooth".to_string(), Value::Bool(true));
+        for id in ["a", "b"] {
+            let mut series = series(id);
+            series.color = Some("#445566".to_string());
+            series.style.insert("series.fill".to_string(), Value::Bool(true));
+            series.entries.insert("North".to_string(), styled("Nord", false));
+            series.entries.insert("South".to_string(), styled("", true));
+            series.entries.insert("East".to_string(), ChartEntryV1 { color: Some("#000000".to_string()), ..Default::default() });
+            chart.series.push(series);
+        }
+        // One entry: its colour and style go, its label and visibility stay, and an entry left
+        // saying nothing is dropped.
+        chart.reset_entry_style("a", "North");
+        chart.reset_entry_style("a", "East");
+        let a = &chart.series[0];
+        assert_eq!(a.entries["North"], ChartEntryV1 { name: "Nord".to_string(), ..Default::default() });
+        assert!(!a.entries.contains_key("East"));
+        assert!(a.style.contains_key("series.fill") && chart.series[1].entries["North"].color.is_some(), "nothing else changed");
+        // One series: its style and all its entries'.
+        chart.reset_series_style("a");
+        let a = &chart.series[0];
+        assert!(a.style.is_empty() && a.color.is_none());
+        assert_eq!(a.entries.len(), 2, "North keeps its label and South its hidden flag");
+        assert!(a.entries.values().all(|entry| entry.color.is_none() && entry.style.is_empty()));
+        assert!(a.entries["South"].hidden);
+        assert!(!chart.series[1].style.is_empty(), "the other series is as it was");
+        // All series.
+        chart.reset_all_series_style();
+        assert!(chart.series_style.is_empty() && chart.series.iter().all(|series| series.style.is_empty() && series.color.is_none()));
+        assert!(chart.series[1].entries.values().all(|entry| entry.color.is_none() && entry.style.is_empty()));
     }
 
     #[test]
