@@ -110,7 +110,7 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: 
             OptionRow::Row(row.upcast())
         }
         StyleKind::Color => {
-            let row = AkhColorSettingRow::configured(option.label, false, true, current.and_then(Value::as_str));
+            let row = AkhColorSettingRow::configured(option.label, true, true, current.and_then(Value::as_str));
             row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
             OptionRow::Widget(row.upcast())
         }

@@ -439,6 +439,35 @@ mod tests {
     }
 
     #[test]
+    fn every_colour_option_changes_the_picture_when_it_is_made_see_through() {
+        // What makes the part visible in the sample chart, so a change of its colour can be seen.
+        let companions = [
+            ("title.color", ("title.text", json!("Visits"))),
+            ("subtitle.color", ("subtitle.text", json!("Last week"))),
+            ("x_axis.line_color", ("x_axis.line_width", json!(4.0))),
+            ("y_axis.line_color", ("y_axis.line_width", json!(4.0))),
+            ("data_labels.color", (ID_DATA_LABELS, json!(true))),
+        ];
+        let draw = |id: &str, color: &str| {
+            let mut saved = BTreeMap::new();
+            set(&mut saved, id, Some(json!(color)));
+            if let Some((_, (companion, value))) = companions.iter().find(|(owner, _)| *owner == id) {
+                set(&mut saved, companion, Some(value.clone()));
+            }
+            let mut input = crate::chart_render::sample_line_chart();
+            input.style = apply(&saved);
+            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+        };
+        let mut unchanged = Vec::new();
+        for option in OPTIONS.iter().filter(|option| matches!(option.kind, K::Color)) {
+            if draw(option.id, "#cc3333ff") == draw(option.id, "#cc333340") {
+                unchanged.push(option.id);
+            }
+        }
+        assert!(unchanged.is_empty(), "alpha makes no difference for {unchanged:?}");
+    }
+
+    #[test]
     fn a_number_is_kept_within_its_range() {
         assert_eq!(apply(&style(&[("title.size", json!(500))])).chart["title_font_size"], 72);
         assert_eq!(apply(&style(&[("title.size", json!(1))])).chart["title_font_size"], 6);
