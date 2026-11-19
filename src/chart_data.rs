@@ -502,8 +502,12 @@ fn line_input_with_entries<'a>(
     // A slot on the x axis for each category, and for each repeat of it within a line.
     let mut slots: Vec<(String, usize)> = Vec::new();
     let mut slot_of: std::collections::HashMap<(String, usize), usize> = std::collections::HashMap::new();
-    for (_, lines) in &drawn {
+    for (series, lines) in &drawn {
         for line in lines {
+            // A hidden entry does not draw, so it does not make room on the x axis either.
+            if series.entries.get(&line.group).is_some_and(|entry| entry.hidden) {
+                continue;
+            }
             let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
             for point in &line.points {
                 let times = seen.entry(point.category.as_str()).or_insert(0);
@@ -580,6 +584,10 @@ fn line_input_with_entries<'a>(
                 Some(entry) => crate::chart_style::series_style_over(&style, &entry.style),
                 None => style,
             };
+            // The colour is settled above even for a hidden entry, so hiding one moves no other.
+            if entry.is_some_and(|entry| entry.hidden) {
+                continue;
+            }
             entry_of_line.push((series.id.clone(), line.group.clone()));
             let name = match entry.map(|entry| entry.name.trim()).filter(|name| !name.is_empty()) {
                 Some(name) => name.to_string(),
@@ -592,6 +600,9 @@ fn line_input_with_entries<'a>(
                 style: crate::chart_style::apply_series(&style),
             });
         }
+    }
+    if series_out.is_empty() {
+        return None;
     }
     let categories = slots
         .into_iter()
@@ -962,6 +973,30 @@ mod tests {
         chart.style.insert(crate::chart_style::ID_X_SORT.to_string(), serde_json::json!("asc"));
         let chart = { let mut c = chart; c.series = vec![series_of_query("a", QUERY_A, "Day", "Sales", &[], None)]; c };
         assert_eq!(line_input(&chart, &|_| Some(&text)).unwrap().categories, ["10", "9"]);
+    }
+
+    #[test]
+    fn a_hidden_entry_is_not_drawn_and_moves_no_colour() {
+        use crate::state::ChartEntryV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        let before = line_input(&chart, &|_| Some(&data)).unwrap();
+        let south_before = before.series.iter().find(|line| line.name == "South").unwrap().color.clone();
+        chart.series[0].entries.insert("North".to_string(), ChartEntryV1 { hidden: true, ..Default::default() });
+        let after = line_input(&chart, &|_| Some(&data)).unwrap();
+        assert_eq!(after.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["South"]);
+        assert_eq!(after.series[0].color, south_before, "hiding North does not give South another colour");
+        // With every entry hidden there is nothing to draw.
+        chart.series[0].entries.insert("South".to_string(), ChartEntryV1 { hidden: true, ..Default::default() });
+        assert!(line_input(&chart, &|_| Some(&data)).is_none());
+        // The editor asks for colours with nothing hidden, so a hidden entry still has its colour.
+        let mut shown = chart.clone();
+        for series in &mut shown.series {
+            for entry in series.entries.values_mut() {
+                entry.hidden = false;
+            }
+        }
+        assert_eq!(entry_colors(&shown, &|_| Some(&data)).len(), 2);
     }
 
     #[test]

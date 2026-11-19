@@ -474,6 +474,10 @@ pub(crate) struct ChartEntryV1 {
     /// What the legend calls the entry instead of its group values. Empty uses them.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
+    /// Whether the entry is left out of the chart. It keeps its colour and style, and its colour
+    /// stays taken, so showing it again brings it back as it was and nothing else changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hidden: bool,
     /// The colour of the entry, as `#rrggbb`. Without one it takes the next colour no entry uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) color: Option<String>,
@@ -485,7 +489,7 @@ pub(crate) struct ChartEntryV1 {
 impl ChartEntryV1 {
     /// Whether the entry says nothing, so it need not be kept.
     pub(crate) fn is_empty(&self) -> bool {
-        self.name.is_empty() && self.color.is_none() && self.style.is_empty()
+        self.name.is_empty() && !self.hidden && self.color.is_none() && self.style.is_empty()
     }
 }
 

@@ -108,6 +108,8 @@ pub(crate) struct SelectableNodeV1 {
     pub(crate) expanded: bool,
     /// Nested child rows for widgets that expose selectable sub-components.
     pub(crate) children: Vec<SelectableNodeV1>,
+    /// Whether the label is struck through, as the row of something left out of a chart is.
+    pub(crate) struck: bool,
 }
 
 /// Identifies the kind of row rendered in the widget tree.
@@ -409,6 +411,7 @@ fn build_widget_tree_node(
         has_children,
         expanded,
         children,
+        struck: false,
     }
 }
 
@@ -482,6 +485,7 @@ fn chart_component_nodes(
         has_children: false,
         expanded: false,
         children: Vec::new(),
+        struck: false,
     };
     // A row that opens onto others: a group, or a series with several entries.
     let parent = |component_id: String, label: String, depth: usize, children: Vec<SelectableNodeV1>| {
@@ -497,6 +501,7 @@ fn chart_component_nodes(
             has_children: true,
             expanded,
             children: if expanded { children } else { Vec::new() },
+            struck: false,
         }
     };
     let group = |group: ChartGroupV1, children: Vec<SelectableNodeV1>| parent(chart_group_row_id(group), group.label().to_string(), 1, children);
@@ -524,18 +529,23 @@ fn chart_component_nodes(
         .map(|series| {
             let keys = chart_entry_keys(series, chart_type, queries);
             // A series without a group makes one entry and has no rows under it: its panel holds that entry's colour.
+            let struck = |mut node: SelectableNodeV1, hidden: bool| {
+                node.struck = hidden;
+                node
+            };
             if series.columns(crate::state::ROLE_SPLIT_BY).is_empty() {
-                return leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2);
+                return struck(leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2), series.hidden);
             }
             let entries = keys
                 .iter()
                 .map(|(key, present)| {
                     let title = crate::chart_data::entry_title(series, key);
                     let label = if *present { title } else { format!("{title} (not in the data)") };
-                    leaf(chart_entry_row_id(&series.id, key), label, 3)
+                    let hidden = series.entries.get(key).is_some_and(|entry| entry.hidden);
+                    struck(leaf(chart_entry_row_id(&series.id, key), label, 3), hidden)
                 })
                 .collect();
-            parent(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2, entries)
+            struck(parent(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2, entries), series.hidden)
         })
         .collect();
     rows.push(group(ChartGroupV1::Series, series));
@@ -607,6 +617,7 @@ fn query_table_child_nodes(
             has_children: false,
             expanded: false,
             children: Vec::new(),
+            struck: false,
         });
         rows.push(SelectableNodeV1 {
             target: SelectionTargetV1::SubComponent {
@@ -621,6 +632,7 @@ fn query_table_child_nodes(
             has_children: false,
             expanded: false,
             children: Vec::new(),
+            struck: false,
         });
     }
 
@@ -888,6 +900,13 @@ fn append_tree_node(
         prefix.append(&branch);
     }
     let button = gtk::Label::new(Some(&node.label));
+    if node.struck {
+        // Something left out of a chart stays in the tree, struck through and faded.
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_strikethrough(true));
+        button.set_attributes(Some(&attributes));
+        button.add_css_class("dim-label");
+    }
     button.set_halign(gtk::Align::Fill);
     button.set_hexpand(true);
     button.set_xalign(0.0);
@@ -1052,7 +1071,10 @@ mod tests {
         let mut grouped = series("s1", &["Region"]);
         // An entry with saved settings for a value that is not in today's data is still listed.
         grouped.entries.insert("East".to_string(), crate::state::ChartEntryV1 { color: Some("#112233".to_string()), ..Default::default() });
-        chart.series = vec![grouped, series("s2", &[])];
+        grouped.entries.insert("North".to_string(), crate::state::ChartEntryV1 { hidden: true, ..Default::default() });
+        let mut plain = series("s2", &[]);
+        plain.hidden = true;
+        chart.series = vec![grouped, plain];
         let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
         let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1", "chart/series:s2"].iter().map(|id| id.to_string()).collect();
         let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &queries);
@@ -1061,6 +1083,10 @@ mod tests {
         assert_eq!(labels, ["Sales by Region", "Sales"]);
         let entries: Vec<&str> = series_group.children[0].children.iter().map(|node| node.label.as_str()).collect();
         assert_eq!(entries, ["North", "South", "East (not in the data)"]);
+        // What is hidden is struck through, and only the one that was hidden.
+        let struck: Vec<bool> = series_group.children[0].children.iter().map(|node| node.struck).collect();
+        assert_eq!(struck, [true, false, false], "North is hidden");
+        assert!(!series_group.children[0].struck && series_group.children[1].struck);
         assert!(series_group.children[0].has_children);
         assert!(!series_group.children[1].has_children, "a series without a group makes one entry and has no rows under it");
     }

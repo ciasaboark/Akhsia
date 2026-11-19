@@ -432,6 +432,13 @@ impl SeriesContext {
     /// Returns the colour each entry of the chart is drawn in now, from the query results as they are.
     fn drawn_colors(&self, chart: &ChartObjectV1) -> std::collections::HashMap<(String, String), String> {
         let queries = self.queries();
+        // Nothing is hidden for this, so what is hidden still has the colour it will come back in.
+        let mut shown = chart.clone();
+        for series in &mut shown.series {
+            series.hidden = false;
+            series.entries.values_mut().for_each(|entry| entry.hidden = false);
+        }
+        let chart = &shown;
         crate::chart_data::entry_colors(chart, &|key| {
             queries.iter().find(|query| query.uuid.to_string() == key).and_then(|query| query.result.as_deref())
         })
@@ -473,6 +480,15 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
     crate::ui::workspace::page_layout::editor::panel_rows::card_row(&row)
 }
 
+/// Builds the switch that shows or hides something in the chart. `changed` is told the new state.
+fn visibility_group(shown: bool, what: &str, changed: impl Fn(bool) + 'static) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::SwitchRow::builder().title("Show in the chart").subtitle(format!("Turn off to leave {what} out without deleting it")).active(shown).build();
+    row.connect_active_notify(move |row| changed(row.is_active()));
+    group.add(&row);
+    group
+}
+
 /// Builds a group with one text row, for what the legend calls a series or an entry. `changed` is
 /// told the text as it is typed, so it should redraw without rebuilding the panel.
 fn label_group(title: &str, row_title: &str, description: &str, text: &str, changed: impl Fn(String) + 'static) -> adw::PreferencesGroup {
@@ -505,6 +521,14 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
     let shown = crate::chart_style::series_style_over(&chart.series_style, &series.style);
     let (panel, root) = line_panel_shell(&crate::chart_data::series_title(series));
     let grouped = !series.columns(crate::state::ROLE_SPLIT_BY).is_empty();
+    let (shown_context, shown_id) = (context.clone(), series.id.clone());
+    root.append(&visibility_group(!series.hidden, "the series", move |shown| {
+        shown_context.change(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == shown_id) {
+                series.hidden = !shown;
+            }
+        });
+    }));
     let name_context = context.clone();
     let series_id = series.id.clone();
     root.append(&label_group(
@@ -576,6 +600,21 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
     let own = series.entries.get(key).map(|entry| entry.style.clone()).unwrap_or_default();
     let shown = crate::chart_style::series_style_over(&inherited, &own);
     let (panel, root) = line_panel_shell(&crate::chart_data::entry_title(series, key));
+    let (shown_context, shown_id, shown_key) = (context.clone(), series.id.clone(), key.to_string());
+    let hidden = series.entries.get(key).is_some_and(|entry| entry.hidden);
+    root.append(&visibility_group(!hidden, "the entry", move |shown| {
+        // Rebuilds the panel and the tree, which strikes the row through.
+        let (id, key) = (shown_id.clone(), shown_key.clone());
+        shown_context.change(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
+                let mut entry = series.entries.remove(&key).unwrap_or_default();
+                entry.hidden = !shown;
+                if !entry.is_empty() {
+                    series.entries.insert(key, entry);
+                }
+            }
+        });
+    }));
     let current = series.entries.get(key).map(|entry| entry.name.clone()).unwrap_or_default();
     let label_context = context.clone();
     let (series_id, entry_key) = (series.id.clone(), key.to_string());
