@@ -113,6 +113,8 @@ pub(crate) struct ChartRoleV1 {
     pub(crate) required: bool,
     /// What the role is for, in a few words.
     pub(crate) hint: &'static str,
+    /// Whether the role takes several columns, in an order the user sets, and not just one.
+    pub(crate) multiple: bool,
 }
 
 /// The role holding the labels along the x axis.
@@ -127,14 +129,14 @@ pub(crate) const ROLE_LABELS: &str = "labels";
 
 /// The roles of a chart with one value for each label, such as the slices of a pie.
 const LABEL_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true, hint: "The name of each slice" },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
+    ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true, hint: "The name of each slice", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
 ];
 
 /// The roles of a chart that is one series over categories, with nothing to split.
 const SINGLE_CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis" },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
 ];
 
 /// The components of a chart drawn on axes, with a legend for its several series.
@@ -162,9 +164,9 @@ const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
 
 /// The roles of the cartesian charts: lines and bars over categories.
 const CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
-    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis" },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw" },
-    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Split by", column: RoleColumnV1::Any, required: false, hint: "Draw one line for each different value" },
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "X axis", column: RoleColumnV1::Any, required: true, hint: "The labels along the bottom", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Y axis", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one line for each different value", multiple: true },
 ];
 
 impl ChartTypeV1 {
@@ -275,8 +277,8 @@ impl ChartSummaryV1 {
 pub(crate) struct ChartSeriesV1 {
     /// Stable id of this series within the chart.
     pub(crate) id: String,
-    /// The name in the legend. A new series is named "Series 1", "Series 2" and so on, and the user
-    /// can change it.
+    /// A name that replaces the one the series gets from its data: the group values when it is
+    /// grouped, and the name of the values column when it is not. Empty uses that name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     /// UUID of the report query the series reads, as text. Anything that is not the UUID of a
@@ -312,6 +314,20 @@ impl ChartSeriesV1 {
     /// Returns the first column bound to a role.
     pub(crate) fn column(&self, role: &str) -> Option<&QueryColumnSourceV1> {
         self.roles.get(role).and_then(|columns| columns.first())
+    }
+
+    /// Returns the columns bound to a role, in order.
+    pub(crate) fn columns(&self, role: &str) -> &[QueryColumnSourceV1] {
+        self.roles.get(role).map_or(&[], Vec::as_slice)
+    }
+
+    /// Binds a role to a list of columns; an empty list clears it.
+    pub(crate) fn set_columns(&mut self, role: &str, columns: Vec<QueryColumnSourceV1>) {
+        if columns.is_empty() {
+            self.roles.remove(role);
+        } else {
+            self.roles.insert(role.to_string(), columns);
+        }
     }
 
     /// Binds a role to one column, or clears it with `None`.
@@ -382,15 +398,6 @@ impl ChartObjectV1 {
         }
     }
 
-    /// Returns the name a new series is given: "Series 1", "Series 2" and so on, the first that no
-    /// series of the chart already has.
-    pub(crate) fn next_series_name(&self) -> String {
-        (1..)
-            .map(|number| format!("Series {number}"))
-            .find(|name| self.series.iter().all(|series| &series.name != name))
-            .expect("an unused number exists")
-    }
-
     /// Returns the colour a new series is given: the first of the palette that no series uses, or,
     /// once they are all used, the one that comes up in turn.
     pub(crate) fn next_series_color(&self) -> String {
@@ -456,6 +463,7 @@ mod tests {
     fn the_roles_of_the_line_chart_say_what_is_needed() {
         let roles = ChartTypeV1::Line.roles();
         assert_eq!(roles.iter().map(|role| role.id).collect::<Vec<_>>(), ["categories", "values", "split_by"]);
+        assert_eq!(roles.iter().map(|role| role.label).collect::<Vec<_>>(), ["X axis", "Y axis", "Group by"]);
         assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| role.required && role.column == RoleColumnV1::Numeric));
         assert!(ChartTypeV1::Line.role(ROLE_SPLIT_BY).is_some_and(|role| !role.required));
         assert!(ChartTypeV1::Line.role("nonsense").is_none());
@@ -560,22 +568,31 @@ mod tests {
     }
 
     #[test]
-    fn new_series_are_named_and_coloured_in_turn() {
+    fn new_series_are_coloured_in_turn() {
         let mut chart = ChartObjectV1::default();
-        assert_eq!((chart.next_series_name().as_str(), chart.next_series_color().as_str()), ("Series 1", SERIES_PALETTE[0]));
+        assert_eq!(chart.next_series_color(), SERIES_PALETTE[0]);
         for _ in 0..3 {
             let mut next = series(&chart.next_series_id());
-            next.name = chart.next_series_name();
             next.color = Some(chart.next_series_color());
             chart.series.push(next);
         }
-        let names: Vec<&str> = chart.series.iter().map(|series| series.name.as_str()).collect();
-        assert_eq!(names, ["Series 1", "Series 2", "Series 3"]);
         let colors: Vec<&str> = chart.series.iter().filter_map(|series| series.color.as_deref()).collect();
         assert_eq!(colors, SERIES_PALETTE[..3]);
-        // Removing the middle series frees its colour and name for the next one.
+        // Removing the middle series frees its colour for the next one.
         chart.series.remove(1);
-        assert_eq!((chart.next_series_name().as_str(), chart.next_series_color().as_str()), ("Series 2", SERIES_PALETTE[1]));
+        assert_eq!(chart.next_series_color(), SERIES_PALETTE[1]);
+    }
+
+    #[test]
+    fn a_role_can_take_several_columns_in_order() {
+        let mut one = series("a");
+        one.set_columns(ROLE_SPLIT_BY, vec![field("Division"), field("Site")]);
+        assert_eq!(one.columns(ROLE_SPLIT_BY), [field("Division"), field("Site")]);
+        assert_eq!(one.column(ROLE_SPLIT_BY), Some(&field("Division")));
+        one.set_columns(ROLE_SPLIT_BY, vec![]);
+        assert!(one.columns(ROLE_SPLIT_BY).is_empty() && one.roles.get(ROLE_SPLIT_BY).is_none());
+        assert!(ChartTypeV1::Line.role(ROLE_SPLIT_BY).is_some_and(|role| role.multiple && role.label == "Group by"));
+        assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| !role.multiple));
     }
 
     #[test]

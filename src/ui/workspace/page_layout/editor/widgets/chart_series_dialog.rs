@@ -1,12 +1,17 @@
 //! The dialog that adds a series to a chart, or edits one.
 //!
-//! A series reads one report query, so the choices come in an order: first the query, then the
-//! columns of its result, then a name and a look at what will be drawn. The dialog is a short
-//! workflow of three steps along the top, like the schedule editor. A step opens once the ones
-//! before it have what they need, and the button at the end moves on to the next step and, on the
-//! last one, adds the series (or applies the changes to it).
+//! A series reads one report query. It is set up on three tabs along the top, like the schedule
+//! editor: the series (its name and the query), the data (which columns of the query's result go
+//! where), and a preview of what the data will draw. A tab opens once the ones before it have what
+//! they need, and a dot on a tab says it needs attention.
 //!
-//! What a series needs depends on the chart type: the dialog asks for the roles the type declares.
+//! The data tab works with fields and boxes. The columns of the result are listed, and a column is
+//! dragged into the box for the x axis, the y axis or the groups. The boxes also have a menu, so
+//! nothing needs dragging. The x axis and y axis take one column each, and dropping another
+//! replaces it. The groups take several, in an order the user sets: the series then draws one line
+//! for each different combination of their values.
+//!
+//! What a series needs depends on the chart type: the dialog makes a box for each role it declares.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,41 +19,92 @@ use std::rc::Rc;
 use adw::prelude::*;
 use relm4::gtk;
 
-use crate::chart_data::{DataCheck, check_series, column_index, column_source, columns_for_role, default_columns};
+use crate::chart_data::{DataCheck, check_series, column_index, column_source, columns_for_role, default_columns, expand_series, kind_fits};
 use crate::formatting::DataKind;
 use crate::state::{
-    ChartSeriesV1, ChartSummaryV1, ChartTypeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES,
+    ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES,
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 
-/// The steps of the dialog, in order: the id used for the page and the name on the tab.
-const STEPS: [(&str, &str); 3] = [("source", "Source"), ("data", "Data"), ("details", "Details")];
+/// The tabs, in order: the id of the tab and its name.
+const TABS: [(&str, &str); 3] = [("series", "Series"), ("data", "Data"), ("preview", "Preview")];
 
 /// What the user has chosen so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Draft {
     /// The query, as a position in the list of queries the dialog was given.
     pub(crate) query: Option<usize>,
-    /// The column of each role of the chart type, as a position in the query's result.
-    pub(crate) columns: Vec<(&'static str, Option<usize>)>,
+    /// The columns of each role of the chart type, as positions in the query's result.
+    pub(crate) columns: Vec<(&'static str, Vec<usize>)>,
     /// How rows that share a category are combined.
     pub(crate) summary: ChartSummaryV1,
-    /// The name of the series.
+    /// A name that replaces the one the series gets from its data; empty uses that one.
     pub(crate) name: String,
 }
 
 impl Draft {
-    /// Returns the column chosen for a role.
+    /// Returns the first column chosen for a role.
     pub(crate) fn column(&self, role: &str) -> Option<usize> {
-        self.columns.iter().find(|(id, _)| *id == role).and_then(|(_, column)| *column)
+        self.columns_of(role).first().copied()
     }
 
-    /// Chooses the column of a role.
-    pub(crate) fn set_column(&mut self, role: &str, column: Option<usize>) {
+    /// Returns the columns chosen for a role, in order.
+    pub(crate) fn columns_of(&self, role: &str) -> &[usize] {
+        self.columns.iter().find(|(id, _)| *id == role).map_or(&[], |(_, columns)| columns.as_slice())
+    }
+
+    /// Chooses the columns of a role.
+    pub(crate) fn set_columns(&mut self, role: &str, columns: Vec<usize>) {
         if let Some(entry) = self.columns.iter_mut().find(|(id, _)| *id == role) {
-            entry.1 = column;
+            entry.1 = columns;
         }
     }
+
+    /// Moves a column of a role one place earlier or later.
+    pub(crate) fn move_column(&mut self, role: &str, position: usize, earlier: bool) {
+        let mut columns = self.columns_of(role).to_vec();
+        let target = if earlier { position.checked_sub(1) } else { Some(position + 1) };
+        if let Some(target) = target.filter(|target| *target < columns.len() && position < columns.len()) {
+            columns.swap(position, target);
+            self.set_columns(role, columns);
+        }
+    }
+
+    /// Takes a column out of a role.
+    pub(crate) fn remove_column(&mut self, role: &str, position: usize) {
+        let mut columns = self.columns_of(role).to_vec();
+        if position < columns.len() {
+            columns.remove(position);
+            self.set_columns(role, columns);
+        }
+    }
+}
+
+/// Puts a column into a role, as a drop or a menu choice does: a role that takes one column has it
+/// replaced, and one that takes several gets it added at the end (a column already there stays
+/// where it is). A column the role cannot take is refused, with the reason.
+pub(crate) fn put_column(
+    draft: &mut Draft,
+    role: &ChartRoleV1,
+    result: &QueryResult,
+    column: usize,
+) -> Result<(), &'static str> {
+    let Some(candidate) = result.columns.get(column) else {
+        return Err("That field is not in the result.");
+    };
+    if !kind_fits(role.column, candidate.kind) {
+        return Err("That field is not a number.");
+    }
+    if role.multiple {
+        let mut columns = draft.columns_of(role.id).to_vec();
+        if !columns.contains(&column) {
+            columns.push(column);
+        }
+        draft.set_columns(role.id, columns);
+    } else {
+        draft.set_columns(role.id, vec![column]);
+    }
+    Ok(())
 }
 
 /// Returns the result of the query a draft has chosen, when it has one with columns.
@@ -57,13 +113,13 @@ pub(crate) fn chosen_result<'a>(queries: &'a [AvailableQuery], draft: &Draft) ->
     (!result.columns.is_empty()).then_some(result)
 }
 
-/// Whether the first step has what it needs: a query whose result has columns to choose from.
+/// Whether the first tab has what it needs: a query whose result has columns to choose from.
 pub(crate) fn source_is_complete(queries: &[AvailableQuery], draft: &Draft) -> bool {
     chosen_result(queries, draft).is_some()
 }
 
-/// Whether the second step has what it needs: a column for every role the chart type requires, of
-/// a kind the role takes.
+/// Whether the data tab has what it needs: a column for every role the chart type requires, of a
+/// kind the role takes.
 pub(crate) fn data_is_complete(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> bool {
     let Some(result) = chosen_result(queries, draft) else {
         return false;
@@ -72,18 +128,18 @@ pub(crate) fn data_is_complete(chart_type: ChartTypeV1, queries: &[AvailableQuer
         draft
             .column(role.id)
             .and_then(|index| result.columns.get(index))
-            .is_some_and(|column| crate::chart_data::kind_fits(role.column, column.kind))
+            .is_some_and(|column| kind_fits(role.column, column.kind))
     })
 }
 
 /// Returns the columns a series starts with for a query: the defaults for the roles the type
 /// requires, and nothing for the rest.
-pub(crate) fn start_columns(chart_type: ChartTypeV1, result: Option<&QueryResult>) -> Vec<(&'static str, Option<usize>)> {
+pub(crate) fn start_columns(chart_type: ChartTypeV1, result: Option<&QueryResult>) -> Vec<(&'static str, Vec<usize>)> {
     let defaults = result.map(|result| default_columns(result, chart_type)).unwrap_or_default();
     chart_type
         .roles()
         .iter()
-        .map(|role| (role.id, defaults.iter().find(|(id, _)| *id == role.id).map(|(_, index)| *index)))
+        .map(|role| (role.id, defaults.iter().filter(|(id, _)| *id == role.id).map(|(_, index)| *index).collect()))
         .collect()
 }
 
@@ -96,8 +152,10 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
         .roles()
         .iter()
         .map(|role| {
-            let index = series.column(role.id).zip(result).and_then(|(source, result)| column_index(result, source));
-            (role.id, index)
+            let found = result
+                .map(|result| series.columns(role.id).iter().filter_map(|source| column_index(result, source)).collect())
+                .unwrap_or_default();
+            (role.id, found)
         })
         .collect();
     Draft { query, columns, summary: series.summary, name: series.name.clone() }
@@ -111,20 +169,16 @@ pub(crate) fn series_of(queries: &[AvailableQuery], draft: &Draft, base: &ChartS
     let mut series = base.clone();
     series.query_id = query.uuid.to_string();
     series.roles.clear();
-    for (role, column) in &draft.columns {
-        if let Some(source) = column.and_then(|index| column_source(result, index)) {
-            series.set_column(role, Some(source));
-        }
+    for (role, columns) in &draft.columns {
+        series.set_columns(role, columns.iter().filter_map(|index| column_source(result, *index)).collect());
     }
     series.summary = draft.summary;
-    let name = draft.name.trim();
-    if !name.is_empty() {
-        series.name = name.to_string();
-    }
+    series.name = draft.name.trim().to_string();
     Some(series)
 }
 
-/// Returns a short description of a series for its row in the list: where its data comes from.
+/// Returns a short description of a series for its row in the list: where its data comes from and
+/// how many lines it makes.
 pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery], series: &ChartSeriesV1) -> String {
     let query = series
         .query_uuid()
@@ -141,8 +195,16 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
         if series.summary != ChartSummaryV1::AsIs {
             text.push_str(&format!(" ({})", series.summary.label()));
         }
-        if let Some(split) = name_of(ROLE_SPLIT_BY) {
-            text.push_str(&format!(" by {split}"));
+    }
+    let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
+    if let Some(result) = result
+        && !series.columns(ROLE_SPLIT_BY).is_empty()
+    {
+        let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
+        if let (Some(categories), Some(values)) = (lookup(labels), lookup(ROLE_VALUES)) {
+            let groups: Vec<usize> = series.columns(ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
+            let lines = expand_series(result, categories, values, &groups, series.summary).len();
+            text.push_str(&format!(" · {lines} {}", if lines == 1 { "line" } else { "lines" }));
         }
     }
     text
@@ -171,16 +233,25 @@ fn column_choice(result: &QueryResult, index: usize) -> String {
     }
 }
 
+/// Writes a number the way a person would: no trailing zeros.
+fn number_text(value: f64) -> String {
+    let text = format!("{value:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// Returns the lines that say what a series would draw, and whether there is something to warn about.
 pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, Vec<String>) {
     let plural = |count: usize, one: &str, many: &str| if count == 1 { one.to_string() } else { many.to_string() };
-    let headline = format!(
+    let mut headline = format!(
         "{} {} from {} {}",
         check.points,
         plural(check.points, "point", "points"),
         check.rows,
         plural(check.rows, "row", "rows")
     );
+    if check.lines > 1 {
+        headline = format!("{} lines, {headline}", check.lines);
+    }
     let mut warnings = Vec::new();
     if check.skipped > 0 {
         warnings.push(format!(
@@ -191,12 +262,64 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
         ));
     }
     if check.repeated_categories && summary == ChartSummaryV1::AsIs {
-        warnings.push(String::from("Some categories appear in several rows. Choose how to combine them on the Data tab, or every row is drawn as its own point."));
+        warnings.push(String::from("Some categories appear in several rows. Choose how to combine them, or every row is drawn as its own point."));
+    }
+    if check.lines > 12 {
+        warnings.push(format!("This makes {} lines, which may be hard to read.", check.lines));
     }
     if check.points == 0 {
         warnings.push(String::from("Nothing would be drawn. Check that the query has returned rows."));
     }
     (headline, warnings)
+}
+
+/// Returns the preview text for a draft: what the series draws, line by line.
+pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
+    let labels = if chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
+    let (Some(result), Some(categories), Some(values)) = (chosen_result(queries, draft), draft.column(labels), draft.column(ROLE_VALUES)) else {
+        return (String::from("Nothing to draw yet"), vec![], vec![]);
+    };
+    let groups = draft.columns_of(ROLE_SPLIT_BY);
+    let (headline, warnings) = check_text(check_series(result, categories, values, groups, draft.summary), draft.summary);
+    let lines = expand_series(result, categories, values, groups, draft.summary);
+    let shown: Vec<String> = lines
+        .iter()
+        .take(10)
+        .map(|line| {
+            let name = if line.group.is_empty() { String::from("Line") } else { line.group.clone() };
+            let points: Vec<String> = line
+                .points
+                .iter()
+                .take(6)
+                .map(|point| format!("{} {}", point.category, point.value.map_or_else(|| String::from("–"), number_text)))
+                .collect();
+            let more = if line.points.len() > 6 { format!(", … ({} points)", line.points.len()) } else { String::new() };
+            format!("{name}:  {}{more}", points.join(", "))
+        })
+        .collect();
+    let mut shown = shown;
+    if lines.len() > 10 {
+        shown.push(format!("… and {} more lines", lines.len() - 10));
+    }
+    (headline, warnings, shown)
+}
+
+/// Installs the styles of the boxes the data tab uses, once.
+fn install_styles() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        if let Some(display) = gtk::gdk::Display::default() {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_data(
+                ".chart-bucket { padding: 12px; } \
+                 .chart-bucket.drop-hover { outline: 2px solid @accent_bg_color; outline-offset: -2px; } \
+                 .chart-chip { background-color: alpha(@accent_bg_color, 0.14); border-radius: 8px; padding: 4px 4px 4px 10px; } \
+                 .chart-drop-zone { border: 1px dashed alpha(@window_fg_color, 0.35); border-radius: 8px; padding: 8px 10px; } \
+                 .chart-attention-dot { color: @accent_bg_color; }",
+            );
+            gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    });
 }
 
 /// Everything the open dialog works with.
@@ -208,23 +331,35 @@ struct SeriesDialog {
     editing: bool,
     on_done: Rc<dyn Fn(ChartSeriesV1)>,
     draft: RefCell<Draft>,
-    step: Cell<usize>,
-    /// Set while the dialog changes the tabs itself, so that is not mistaken for a click.
+    /// Set while the dialog changes widgets itself, so that is not mistaken for the user.
     syncing: Cell<bool>,
     stack: gtk::Stack,
     tabs: adw::ToggleGroup,
-    back: gtk::Button,
-    next: gtk::Button,
-    data_page: gtk::Box,
+    dots: Vec<gtk::Image>,
+    primary: gtk::Button,
     name_row: adw::EntryRow,
-    review: RefCell<Vec<(&'static str, gtk::Label)>>,
-    check_row: adw::ActionRow,
-    check_icon: gtk::Image,
+    name_hint: gtk::Label,
+    query_row: adw::ComboRow,
+    query_status: gtk::Label,
+    fields: gtk::ListBox,
+    buckets: Vec<Bucket>,
+    preview_headline: gtk::Label,
+    preview_warnings: gtk::Label,
+    preview_lines: gtk::Label,
+}
+
+/// The box of one role on the data tab.
+struct Bucket {
+    role: ChartRoleV1,
+    /// What changes as the draft changes.
+    body: gtk::Box,
+    /// Why the last drop was refused, when it was.
+    message: gtk::Label,
 }
 
 /// Opens the dialog for a series of a chart.
 ///
-/// `base` is the series to edit, or, when adding, a blank one with the id, name and colour the new
+/// `base` is the series to edit, or, when adding, a blank one with the id and colour the new
 /// series is given. `on_done` receives the finished series.
 pub(crate) fn show(
     parent: Option<&gtk::Window>,
@@ -234,44 +369,50 @@ pub(crate) fn show(
     editing: bool,
     on_done: impl Fn(ChartSeriesV1) + 'static,
 ) {
+    install_styles();
+    crate::ui::scheduler_editor::install_tab_strip_style();
     let window = gtk::Window::new();
     window.set_title(Some(&format!("{} {}", if editing { "Edit" } else { "Add" }, chart_type.series_name())));
     window.set_modal(true);
     window.set_transient_for(parent);
-    window.set_default_size(580, 600);
+    window.set_default_size(680, 640);
 
     let draft = if editing {
         draft_of(chart_type, &queries, &base)
     } else {
-        Draft {
-            query: None,
-            columns: start_columns(chart_type, None),
-            summary: ChartSummaryV1::AsIs,
-            name: base.name.clone(),
-        }
+        Draft { query: None, columns: start_columns(chart_type, None), summary: ChartSummaryV1::AsIs, name: String::new() }
     };
 
     let header = gtk::HeaderBar::new();
     crate::ui::dialog_header::add_cancel_closing(&header, &window);
-    let next = gtk::Button::with_label("Next");
-    next.add_css_class("suggested-action");
-    let back = gtk::Button::with_label("Back");
-    header.pack_end(&next);
-    header.pack_end(&back);
+    let primary = gtk::Button::with_label(if editing { "Apply" } else { "Add Series" });
+    primary.add_css_class("suggested-action");
+    header.pack_end(&primary);
     window.set_titlebar(Some(&header));
 
-    // The tabs along the top, as a segmented control: a tab that is not open yet is dimmed.
-    crate::ui::scheduler_editor::install_tab_strip_style();
+    // The tabs along the top. A tab that is not open yet is dimmed, and a dot marks the one that
+    // needs attention.
     let tabs = adw::ToggleGroup::new();
-    for (name, label) in STEPS {
-        tabs.add(adw::Toggle::builder().name(name).label(label).build());
+    let mut dots = Vec::new();
+    for (name, label) in TABS {
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.set_margin_start(14);
+        content.set_margin_end(14);
+        content.append(&gtk::Label::new(Some(label)));
+        let dot = gtk::Image::from_icon_name("media-record-symbolic");
+        dot.add_css_class("chart-attention-dot");
+        dot.set_pixel_size(10);
+        dot.set_visible(false);
+        content.append(&dot);
+        dots.push(dot);
+        tabs.add(adw::Toggle::builder().name(name).child(&content).build());
     }
     tabs.set_halign(gtk::Align::Center);
     tabs.set_margin_top(8);
     tabs.set_margin_bottom(8);
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     strip.add_css_class("schedule-tab-strip");
-    strip.set_hexpand(true);
+    strip.set_halign(gtk::Align::Fill);
     let strip_inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     strip_inner.set_hexpand(true);
     strip_inner.set_halign(gtk::Align::Center);
@@ -283,12 +424,22 @@ pub(crate) fn show(
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.set_transition_duration(120);
 
-    let data_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let name_row = adw::EntryRow::builder().title("Name").build();
+    let name_row = adw::EntryRow::builder().title("Name (optional)").build();
     name_row.set_text(&draft.name);
-    let check_icon = gtk::Image::from_icon_name("object-select-symbolic");
-    let check_row = adw::ActionRow::builder().title("").build();
-    check_row.add_prefix(&check_icon);
+    let name_hint = gtk::Label::new(None);
+    let query_row = adw::ComboRow::builder().title("Query").build();
+    let query_status = gtk::Label::new(None);
+    let fields = gtk::ListBox::new();
+    let preview_headline = gtk::Label::new(None);
+    let preview_warnings = gtk::Label::new(None);
+    let preview_lines = gtk::Label::new(None);
+
+    let mut bucket_widgets = Vec::new();
+    for role in chart_type.roles() {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let message = gtk::Label::new(None);
+        bucket_widgets.push(Bucket { role: *role, body, message });
+    }
 
     let dialog = Rc::new(SeriesDialog {
         window: window.clone(),
@@ -298,24 +449,25 @@ pub(crate) fn show(
         editing,
         on_done: Rc::new(on_done),
         draft: RefCell::new(draft),
-        step: Cell::new(0),
         syncing: Cell::new(false),
         stack: stack.clone(),
         tabs: tabs.clone(),
-        back: back.clone(),
-        next: next.clone(),
-        data_page: data_page.clone(),
+        dots,
+        primary: primary.clone(),
         name_row: name_row.clone(),
-        review: RefCell::new(Vec::new()),
-        check_row,
-        check_icon,
+        name_hint,
+        query_row,
+        query_status,
+        fields,
+        buckets: bucket_widgets,
+        preview_headline,
+        preview_warnings,
+        preview_lines,
     });
 
-    stack.add_named(&dialog.source_page(), Some("source"));
-    stack.add_named(&page_of(&data_page), Some("data"));
-    stack.add_named(&dialog.details_page(), Some("details"));
-    dialog.rebuild_data_page();
-
+    stack.add_named(&dialog.series_page(), Some("series"));
+    stack.add_named(&dialog.data_page(), Some("data"));
+    stack.add_named(&dialog.preview_page(), Some("preview"));
     let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     body.append(&strip);
     body.append(&stack);
@@ -328,247 +480,485 @@ pub(crate) fn show(
             if dialog.syncing.get() {
                 return;
             }
-            let step = tabs.active_name().and_then(|name| STEPS.iter().position(|(id, _)| *id == name.as_str()));
-            if let Some(step) = step {
-                dialog.go_to(step);
+            if let Some(name) = tabs.active_name() {
+                dialog.stack.set_visible_child_name(&name);
+                dialog.after_change();
             }
         });
     }
     {
         let dialog = dialog.clone();
-        back.connect_clicked(move |_| dialog.go_to(dialog.step.get().saturating_sub(1)));
-    }
-    {
-        let dialog = dialog.clone();
-        next.connect_clicked(move |_| {
-            if dialog.step.get() + 1 < STEPS.len() {
-                dialog.go_to(dialog.step.get() + 1);
-            } else {
-                dialog.finish();
-            }
-        });
+        primary.connect_clicked(move |_| dialog.finish());
     }
     {
         let dialog = dialog.clone();
         name_row.connect_changed(move |row| {
             dialog.draft.borrow_mut().name = row.text().to_string();
+            dialog.update_name_hint();
         });
     }
-    dialog.go_to(0);
+    dialog.rebuild_fields();
+    dialog.rebuild_buckets();
+    dialog.update_name_hint();
+    dialog.stack.set_visible_child_name(TABS[0].0);
+    dialog.after_change();
     window.present();
 }
 
-/// Wraps the groups of a step in a page that scrolls and keeps a comfortable width.
-fn page_of(content: &gtk::Box) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::new();
-    group.add(content);
-    page.add(&group);
-    page
-}
-
 impl SeriesDialog {
-    /// Returns the first step: the list of queries to choose from.
-    fn source_page(self: &Rc<Self>) -> adw::PreferencesPage {
+    /// The first tab: the name and the query.
+    fn series_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::new();
-        let group = adw::PreferencesGroup::builder()
-            .title("Query")
+        let name = adw::PreferencesGroup::builder().title("Name").build();
+        name.add(&self.name_row);
+        self.name_hint.add_css_class("dim-label");
+        self.name_hint.add_css_class("caption");
+        self.name_hint.set_xalign(0.0);
+        self.name_hint.set_wrap(true);
+        self.name_hint.set_margin_top(4);
+        name.add(&self.name_hint);
+        page.add(&name);
+
+        let query = adw::PreferencesGroup::builder()
+            .title("Data")
             .description("The series draws the result of one of the report\u{2019}s queries.")
             .build();
-        if self.queries.is_empty() {
-            let empty = adw::ActionRow::builder()
-                .title("This report has no queries")
-                .subtitle("Add a query to the report, then come back to chart its data.")
-                .build();
-            empty.add_css_class("dim-label");
-            group.add(&empty);
-        }
-        let mut leader: Option<gtk::CheckButton> = None;
-        for (index, query) in self.queries.iter().enumerate() {
-            let check = gtk::CheckButton::new();
-            match &leader {
-                Some(leader) => check.set_group(Some(leader)),
-                None => leader = Some(check.clone()),
-            }
-            check.set_active(self.draft.borrow().query == Some(index));
+        let mut names = vec![String::from("Choose a query")];
+        names.extend(self.queries.iter().map(|query| {
             let ready = query.result.as_deref().is_some_and(|result| !result.columns.is_empty());
-            let mut subtitle = match (&query.database_label, query.result.as_deref()) {
-                (Some(label), Some(result)) if ready => format!("{label} · {} rows", result.rows.len()),
-                (None, Some(result)) if ready => format!("{} rows", result.rows.len()),
-                (Some(label), _) => format!("{label} · not run yet"),
-                (None, _) => String::from("Not run yet"),
-            };
-            if !ready {
-                subtitle.push_str(". Run the query to choose its columns.");
+            if ready { query.name.clone() } else { format!("{} (not run)", query.name) }
+        }));
+        self.query_row.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+        self.query_row.set_selected(self.draft.borrow().query.map_or(0, |index| index as u32 + 1));
+        query.add(&self.query_row);
+        self.query_status.set_xalign(0.0);
+        self.query_status.set_wrap(true);
+        self.query_status.add_css_class("caption");
+        self.query_status.set_margin_top(4);
+        query.add(&self.query_status);
+        page.add(&query);
+        self.update_query_status();
+        let dialog = self.clone();
+        self.query_row.connect_selected_notify(move |row| {
+            if dialog.syncing.get() {
+                return;
             }
-            let row = adw::ActionRow::builder()
-                .title(gtk::glib::markup_escape_text(&query.name))
-                .subtitle(gtk::glib::markup_escape_text(&subtitle))
-                .activatable(ready)
-                .sensitive(ready)
-                .build();
-            row.add_prefix(&check);
-            row.set_activatable_widget(Some(&check));
-            let dialog = self.clone();
-            check.connect_toggled(move |check| {
-                if check.is_active() {
-                    dialog.choose_query(index);
-                }
-            });
-            group.add(&row);
-        }
-        page.add(&group);
+            let selected = row.selected() as usize;
+            dialog.choose_query(selected.checked_sub(1));
+        });
         page
     }
 
     /// Takes a query: the columns start over from the defaults for its result.
-    fn choose_query(self: &Rc<Self>, index: usize) {
+    fn choose_query(self: &Rc<Self>, index: Option<usize>) {
         {
             let mut draft = self.draft.borrow_mut();
-            if draft.query == Some(index) {
+            if draft.query == index {
                 return;
             }
-            draft.query = Some(index);
-            let result = self.queries.get(index).and_then(|query| query.result.as_deref());
+            draft.query = index;
+            let result = index.and_then(|index| self.queries.get(index)).and_then(|query| query.result.as_deref());
             draft.columns = start_columns(self.chart_type, result);
         }
-        self.rebuild_data_page();
-        self.refresh();
+        self.update_query_status();
+        self.rebuild_fields();
+        self.rebuild_buckets();
+        self.update_name_hint();
+        self.after_change();
     }
 
-    /// Builds the second step again for the chosen query: a list of columns for each role, and
-    /// how rows are combined.
-    fn rebuild_data_page(self: &Rc<Self>) {
-        while let Some(child) = self.data_page.first_child() {
-            self.data_page.remove(&child);
+    /// Says what is known about the chosen query: where it is and how big, or why it cannot be used.
+    fn update_query_status(&self) {
+        let draft = self.draft.borrow();
+        for class in ["error", "warning", "dim-label"] {
+            self.query_status.remove_css_class(class);
+        }
+        match draft.query.and_then(|index| self.queries.get(index)) {
+            None => {
+                self.query_status.set_text(if self.queries.is_empty() {
+                    "This report has no queries. Add a query to the report to chart its data."
+                } else {
+                    "Choose the query this series draws."
+                });
+                self.query_status.add_css_class("dim-label");
+            }
+            Some(query) => match query.result.as_deref().filter(|result| !result.columns.is_empty()) {
+                Some(result) => {
+                    let place = query.database_label.as_deref().map(|label| format!("{label} · ")).unwrap_or_default();
+                    self.query_status.set_text(&format!("{place}{} {}", result.rows.len(), if result.rows.len() == 1 { "row" } else { "rows" }));
+                    self.query_status.add_css_class("dim-label");
+                }
+                None => {
+                    self.query_status.set_text("This query has not been run, so its columns are not known. Run it, then choose it again.");
+                    self.query_status.add_css_class("warning");
+                }
+            },
+        }
+    }
+
+    /// Shows how the series will be named: the name it was given, or the one it gets from its data.
+    fn update_name_hint(&self) {
+        let draft = self.draft.borrow();
+        let result = chosen_result(&self.queries, &draft);
+        let name_of = |index: Option<usize>| index.and_then(|index| result.and_then(|result| result.columns.get(index))).map(|column| column.name.clone());
+        let groups = draft.columns_of(ROLE_SPLIT_BY);
+        let text = if !groups.is_empty() {
+            let names: Vec<String> = groups.iter().filter_map(|index| name_of(Some(*index))).collect();
+            format!("The lines are named after their groups ({}).", names.join(", "))
+        } else if !draft.name.trim().is_empty() {
+            format!("Shown in the legend as \u{201c}{}\u{201d}.", draft.name.trim())
+        } else {
+            match name_of(draft.column(ROLE_VALUES)) {
+                Some(values) => format!("Shown in the legend as \u{201c}{values}\u{201d}, unless you give it a name."),
+                None => String::from("Without a name, the series is named after its values."),
+            }
+        };
+        self.name_hint.set_text(&text);
+    }
+
+    /// The second tab: the fields of the result, and a box for each role to drag them into.
+    fn data_page(self: &Rc<Self>) -> gtk::ScrolledWindow {
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        content.set_margin_top(12);
+        content.set_margin_bottom(16);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+
+        let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        left.set_size_request(220, -1);
+        let title = gtk::Label::new(Some("Fields"));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        let hint = gtk::Label::new(Some("Drag a field into a box, or use a box\u{2019}s menu."));
+        hint.add_css_class("dim-label");
+        hint.add_css_class("caption");
+        hint.set_xalign(0.0);
+        hint.set_wrap(true);
+        left.append(&title);
+        left.append(&hint);
+        self.fields.add_css_class("boxed-list");
+        self.fields.set_selection_mode(gtk::SelectionMode::None);
+        left.append(&self.fields);
+
+        let right = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        right.set_hexpand(true);
+        for bucket in &self.buckets {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            card.add_css_class("card");
+            card.add_css_class("chart-bucket");
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = gtk::Label::new(Some(bucket.role.label));
+            name.add_css_class("heading");
+            name.set_xalign(0.0);
+            header.append(&name);
+            if bucket.role.id == ROLE_SPLIT_BY {
+                header.append(&group_help_button());
+            }
+            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            header.append(&spacer);
+            if bucket.role.required {
+                let required = gtk::Label::new(Some("required"));
+                required.add_css_class("dim-label");
+                required.add_css_class("caption");
+                header.append(&required);
+            }
+            card.append(&header);
+            let hint = gtk::Label::new(Some(bucket.role.hint));
+            hint.add_css_class("dim-label");
+            hint.add_css_class("caption");
+            hint.set_xalign(0.0);
+            card.append(&hint);
+            card.append(&bucket.body);
+            bucket.message.add_css_class("error");
+            bucket.message.add_css_class("caption");
+            bucket.message.set_xalign(0.0);
+            bucket.message.set_visible(false);
+            card.append(&bucket.message);
+            right.append(&card);
+
+            // The box takes a field dropped on it.
+            let target = gtk::DropTarget::new(u32::static_type(), gtk::gdk::DragAction::COPY);
+            let (dialog, role) = (self.clone(), bucket.role);
+            target.connect_drop(move |target, value, _, _| {
+                if let Some(widget) = target.widget() {
+                    widget.remove_css_class("drop-hover");
+                }
+                value.get::<u32>().is_ok_and(|index| dialog.put_field(&role, index as usize))
+            });
+            target.connect_enter(|target, _, _| {
+                if let Some(widget) = target.widget() {
+                    widget.add_css_class("drop-hover");
+                }
+                gtk::gdk::DragAction::COPY
+            });
+            target.connect_leave(|target| {
+                if let Some(widget) = target.widget() {
+                    widget.remove_css_class("drop-hover");
+                }
+            });
+            card.add_controller(target);
+        }
+
+        content.append(&left);
+        content.append(&right);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_child(Some(&content));
+        scroller
+    }
+
+    /// Fills the list of fields from the chosen query's result.
+    fn rebuild_fields(self: &Rc<Self>) {
+        while let Some(row) = self.fields.first_child() {
+            self.fields.remove(&row);
         }
         let draft = self.draft.borrow().clone();
         let Some(result) = chosen_result(&self.queries, &draft) else {
-            let note = gtk::Label::new(Some("Choose a query first."));
-            note.add_css_class("dim-label");
-            self.data_page.append(&note);
+            let row = adw::ActionRow::builder().title("No query chosen").subtitle("Choose a query on the Series tab.").activatable(false).build();
+            row.add_css_class("dim-label");
+            self.fields.append(&row);
             return;
         };
-        let columns = adw::PreferencesGroup::builder()
-            .title("Columns")
-            .description("Which columns of the result the series draws.")
-            .build();
-        for role in self.chart_type.roles() {
-            let candidates = columns_for_role(result, role.column);
-            let mut names: Vec<String> = Vec::new();
-            if !role.required {
-                names.push(String::from("None"));
-            }
-            names.extend(candidates.iter().map(|index| column_choice(result, *index)));
-            let selected = draft
-                .column(role.id)
-                .and_then(|column| candidates.iter().position(|candidate| *candidate == column))
-                .map(|position| position + usize::from(!role.required))
-                .unwrap_or(0);
-            let model = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-            let row = adw::ComboRow::builder().title(role.label).subtitle(role.hint).model(&model).build();
-            row.set_selected(selected as u32);
-            let optional = !role.required;
-            let (role_id, dialog) = (role.id, self.clone());
-            row.connect_selected_notify(move |row| {
-                let position = row.selected() as usize;
-                let column = if optional && position == 0 {
-                    None
-                } else {
-                    candidates.get(position - usize::from(optional)).copied()
-                };
-                dialog.draft.borrow_mut().set_column(role_id, column);
-                dialog.refresh();
-            });
-            columns.add(&row);
+        for index in 0..result.columns.len() {
+            let column = &result.columns[index];
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(&column.name))
+                .subtitle(kind_label(column.kind))
+                .activatable(false)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name("list-drag-handle-symbolic"));
+            let source = gtk::DragSource::new();
+            source.set_actions(gtk::gdk::DragAction::COPY);
+            source.connect_prepare(move |_, _, _| Some(gtk::gdk::ContentProvider::for_value(&(index as u32).to_value())));
+            row.add_controller(source);
+            self.fields.append(&row);
         }
-        self.data_page.append(&columns);
-
-        let rows = adw::PreferencesGroup::builder().title("Rows").build();
-        let choices: Vec<&str> = ChartSummaryV1::ALL.iter().map(|summary| summary.label()).collect();
-        let summary_row = adw::ComboRow::builder()
-            .title("Combine rows")
-            .subtitle("How rows that share a category become one point")
-            .model(&gtk::StringList::new(&choices))
-            .build();
-        summary_row.set_selected(ChartSummaryV1::ALL.iter().position(|summary| *summary == draft.summary).unwrap_or(0) as u32);
-        let dialog = self.clone();
-        summary_row.connect_selected_notify(move |row| {
-            if let Some(summary) = ChartSummaryV1::ALL.get(row.selected() as usize) {
-                dialog.draft.borrow_mut().summary = *summary;
-                dialog.refresh();
-            }
-        });
-        rows.add(&summary_row);
-        self.data_page.append(&rows);
     }
 
-    /// Returns the third step: the name, and a look at what the series will draw.
-    fn details_page(self: &Rc<Self>) -> adw::PreferencesPage {
-        let page = adw::PreferencesPage::new();
-        let name = adw::PreferencesGroup::builder().title("Name").description("Shown in the legend.").build();
-        name.add(&self.name_row);
-        page.add(&name);
-
-        let check = adw::PreferencesGroup::builder().title("What will be drawn").build();
-        check.add(&self.check_row);
-        page.add(&check);
-
-        let review = adw::PreferencesGroup::builder().title("Summary").build();
-        let mut labels: Vec<&'static str> = vec!["Query"];
-        labels.extend(self.chart_type.roles().iter().map(|role| role.label));
-        labels.push("Combine rows");
-        for label in labels {
-            let value = gtk::Label::new(None);
-            value.add_css_class("dim-label");
-            value.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            value.set_xalign(1.0);
-            let row = adw::ActionRow::builder().title(label).activatable(false).selectable(false).build();
-            row.add_suffix(&value);
-            review.add(&row);
-            self.review.borrow_mut().push((label, value));
+    /// Puts a field into a role's box. A refused drop says why, below the box.
+    fn put_field(self: &Rc<Self>, role: &ChartRoleV1, column: usize) -> bool {
+        let outcome = {
+            let mut draft = self.draft.borrow_mut();
+            let snapshot = draft.clone();
+            match chosen_result(&self.queries, &snapshot) {
+                Some(result) => put_column(&mut draft, role, result, column),
+                None => Err("Choose a query first."),
+            }
+        };
+        match outcome {
+            Ok(()) => {
+                self.rebuild_buckets();
+                self.update_name_hint();
+                self.after_change();
+                true
+            }
+            Err(reason) => {
+                if let Some(bucket) = self.buckets.iter().find(|bucket| bucket.role.id == role.id) {
+                    bucket.message.set_text(reason);
+                    bucket.message.set_visible(true);
+                }
+                false
+            }
         }
-        page.add(&review);
+    }
+
+    /// Builds what is inside each box again from the draft.
+    fn rebuild_buckets(self: &Rc<Self>) {
+        let draft = self.draft.borrow().clone();
+        let result = chosen_result(&self.queries, &draft);
+        for bucket in &self.buckets {
+            while let Some(child) = bucket.body.first_child() {
+                bucket.body.remove(&child);
+            }
+            bucket.message.set_visible(false);
+            let columns = draft.columns_of(bucket.role.id);
+            if columns.is_empty() {
+                bucket.body.append(&self.empty_zone(&bucket.role, result));
+            } else {
+                for (position, column) in columns.iter().enumerate() {
+                    let name = result.and_then(|result| result.columns.get(*column)).map_or_else(|| String::from("Unknown field"), |column| column.name.clone());
+                    bucket.body.append(&self.chip(&bucket.role, position, columns.len(), &name, result));
+                }
+                if bucket.role.multiple {
+                    bucket.body.append(&self.field_menu(&bucket.role, result, "Add a field"));
+                }
+            }
+            if bucket.role.id == ROLE_VALUES {
+                bucket.body.append(&self.summary_choice());
+            }
+        }
+    }
+
+    /// The dashed place a box shows while it is empty.
+    fn empty_zone(self: &Rc<Self>, role: &ChartRoleV1, result: Option<&QueryResult>) -> gtk::Box {
+        let zone = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        zone.add_css_class("chart-drop-zone");
+        let text = gtk::Label::new(Some("Drop a field here"));
+        text.add_css_class("dim-label");
+        text.set_hexpand(true);
+        text.set_xalign(0.0);
+        zone.append(&text);
+        zone.append(&self.field_menu(role, result, "Choose a field"));
+        zone
+    }
+
+    /// A field in a box: its name, with buttons to change it, move it and take it out.
+    fn chip(self: &Rc<Self>, role: &ChartRoleV1, position: usize, count: usize, name: &str, result: Option<&QueryResult>) -> gtk::Box {
+        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        chip.add_css_class("chart-chip");
+        let label = gtk::Label::new(Some(name));
+        label.set_hexpand(true);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        chip.append(&label);
+        if role.multiple {
+            for (icon, earlier, tip) in [("go-up-symbolic", true, "Move earlier"), ("go-down-symbolic", false, "Move later")] {
+                let button = icon_button(icon, tip);
+                button.set_sensitive(if earlier { position > 0 } else { position + 1 < count });
+                let (dialog, role_id) = (self.clone(), role.id);
+                button.connect_clicked(move |_| {
+                    dialog.draft.borrow_mut().move_column(role_id, position, earlier);
+                    dialog.changed_columns();
+                });
+                chip.append(&button);
+            }
+        } else {
+            chip.append(&self.field_menu(role, result, "Choose another field"));
+        }
+        let remove = icon_button("window-close-symbolic", "Take the field out");
+        let (dialog, role_id) = (self.clone(), role.id);
+        remove.connect_clicked(move |_| {
+            dialog.draft.borrow_mut().remove_column(role_id, position);
+            dialog.changed_columns();
+        });
+        chip.append(&remove);
+        chip
+    }
+
+    /// A menu of the fields a role can take, for choosing without dragging.
+    fn field_menu(self: &Rc<Self>, role: &ChartRoleV1, result: Option<&QueryResult>, tip: &str) -> gtk::MenuButton {
+        let button = gtk::MenuButton::new();
+        button.set_icon_name(if role.multiple { "list-add-symbolic" } else { "pan-down-symbolic" });
+        button.add_css_class("flat");
+        button.set_valign(gtk::Align::Center);
+        button.set_tooltip_text(Some(tip));
+        let popover = gtk::Popover::new();
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let taken: Vec<usize> = self.draft.borrow().columns_of(role.id).to_vec();
+        if let Some(result) = result {
+            for index in columns_for_role(result, role.column) {
+                if role.multiple && taken.contains(&index) {
+                    continue;
+                }
+                let row = gtk::ListBoxRow::new();
+                let label = gtk::Label::new(Some(&column_choice(result, index)));
+                label.set_xalign(0.0);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+                label.set_margin_start(10);
+                label.set_margin_end(10);
+                row.set_child(Some(&label));
+                list.append(&row);
+                let click = gtk::GestureClick::new();
+                let (dialog, role, popover) = (self.clone(), *role, popover.downgrade());
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
+                    dialog.put_field(&role, index);
+                });
+                row.add_controller(click);
+            }
+        }
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_max_content_height(260);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_child(Some(&list));
+        popover.set_child(Some(&scroller));
+        button.set_popover(Some(&popover));
+        button
+    }
+
+    /// The choice of how rows that share a category are combined, under the y axis.
+    fn summary_choice(self: &Rc<Self>) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_margin_top(4);
+        let label = gtk::Label::new(Some("Combine rows"));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        let choices: Vec<&str> = ChartSummaryV1::ALL.iter().map(|summary| summary.label()).collect();
+        let drop_down = gtk::DropDown::from_strings(&choices);
+        drop_down.set_selected(ChartSummaryV1::ALL.iter().position(|summary| *summary == self.draft.borrow().summary).unwrap_or(0) as u32);
+        drop_down.set_tooltip_text(Some("How rows that share a category become one point"));
+        let dialog = self.clone();
+        drop_down.connect_selected_notify(move |drop_down| {
+            if dialog.syncing.get() {
+                return;
+            }
+            if let Some(summary) = ChartSummaryV1::ALL.get(drop_down.selected() as usize) {
+                dialog.draft.borrow_mut().summary = *summary;
+                dialog.after_change();
+            }
+        });
+        row.append(&drop_down);
+        row
+    }
+
+    /// Takes in a change to the columns chosen.
+    fn changed_columns(self: &Rc<Self>) {
+        self.rebuild_buckets();
+        self.update_name_hint();
+        self.after_change();
+    }
+
+    /// The third tab: what the series would draw, as text.
+    fn preview_page(self: &Rc<Self>) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::new();
+        let group = adw::PreferencesGroup::builder().title("What will be drawn").build();
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.add_css_class("card");
+        card.set_margin_top(2);
+        card.set_margin_bottom(2);
+        card.set_margin_start(2);
+        card.set_margin_end(2);
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        inner.set_margin_top(14);
+        inner.set_margin_bottom(14);
+        inner.set_margin_start(14);
+        inner.set_margin_end(14);
+        self.preview_headline.add_css_class("title-4");
+        self.preview_headline.set_xalign(0.0);
+        self.preview_warnings.add_css_class("warning");
+        self.preview_warnings.set_xalign(0.0);
+        self.preview_warnings.set_wrap(true);
+        self.preview_lines.add_css_class("monospace");
+        self.preview_lines.set_xalign(0.0);
+        self.preview_lines.set_wrap(true);
+        self.preview_lines.set_selectable(true);
+        inner.append(&self.preview_headline);
+        inner.append(&self.preview_warnings);
+        inner.append(&self.preview_lines);
+        card.append(&inner);
+        group.add(&card);
+        page.add(&group);
         page
     }
 
-    /// Fills in the review and the check of the data from the draft.
-    fn refresh_details(&self) {
-        let draft = self.draft.borrow().clone();
-        let result = chosen_result(&self.queries, &draft);
-        let query_name = draft.query.and_then(|index| self.queries.get(index)).map(|query| query.name.as_str()).unwrap_or("");
-        for (label, value_label) in self.review.borrow().iter() {
-            let value = match *label {
-                "Query" => query_name.to_string(),
-                "Combine rows" => draft.summary.label().to_string(),
-                other => {
-                    let role = self.chart_type.roles().iter().find(|role| role.label == other);
-                    role.and_then(|role| draft.column(role.id))
-                        .zip(result)
-                        .and_then(|(index, result)| result.columns.get(index))
-                        .map_or_else(|| String::from("None"), |column| column.name.clone())
-                }
-            };
-            value_label.set_text(&value);
-        }
-        let labels = if self.chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
-        match (result, draft.column(labels), draft.column(ROLE_VALUES)) {
-            (Some(result), Some(categories), Some(values)) => {
-                let (headline, warnings) = check_text(check_series(result, categories, values, draft.summary), draft.summary);
-                self.check_row.set_title(&headline);
-                self.check_row.set_subtitle(&gtk::glib::markup_escape_text(&warnings.join("\n")));
-                self.check_row.set_subtitle_lines(0);
-                self.check_icon.set_icon_name(Some(if warnings.is_empty() { "object-select-symbolic" } else { "dialog-warning-symbolic" }));
-            }
-            _ => {
-                self.check_row.set_title("Nothing to draw yet");
-                self.check_row.set_subtitle("");
-                self.check_icon.set_icon_name(Some("dialog-warning-symbolic"));
-            }
-        }
+    /// Fills in the preview from the draft.
+    fn update_preview(&self) {
+        let (headline, warnings, lines) = preview_lines(self.chart_type, &self.queries, &self.draft.borrow());
+        self.preview_headline.set_text(&headline);
+        self.preview_warnings.set_text(&warnings.join("\n"));
+        self.preview_warnings.set_visible(!warnings.is_empty());
+        self.preview_lines.set_text(&lines.join("\n\n"));
+        self.preview_lines.set_visible(!lines.is_empty());
     }
 
-    /// Whether each step has what it needs, and so whether the step after it is open.
+    /// Whether each tab has what it needs.
     fn completion(&self) -> [bool; 3] {
         let draft = self.draft.borrow();
         let source = source_is_complete(&self.queries, &draft);
@@ -576,43 +966,29 @@ impl SeriesDialog {
         [source, data, data]
     }
 
-    /// Opens a step, if the steps before it are complete.
-    fn go_to(self: &Rc<Self>, step: usize) {
+    /// Brings the tabs and the button in line with the draft: a tab opens once the ones before it
+    /// are complete, the first tab that is not complete has a dot, and the series can be added once
+    /// every tab is complete.
+    fn after_change(self: &Rc<Self>) {
         let completion = self.completion();
-        let allowed = (0..step).all(|earlier| completion[earlier]);
-        let step = if allowed { step.min(STEPS.len() - 1) } else { self.step.get() };
-        self.step.set(step);
-        if step == 2 {
-            self.refresh_details();
-        }
-        self.stack.set_visible_child_name(STEPS[step].0);
-        self.refresh();
-    }
-
-    /// Brings the tabs and the buttons in line with the draft.
-    fn refresh(&self) {
-        let completion = self.completion();
-        let step = self.step.get();
+        let open = [true, completion[0], completion[0] && completion[1]];
+        let first_incomplete = (0..2).find(|index| !completion[*index]);
         self.syncing.set(true);
-        for (index, (name, _)) in STEPS.iter().enumerate() {
+        for (index, (name, _)) in TABS.iter().enumerate() {
             if let Some(toggle) = self.tabs.toggle_by_name(name) {
-                toggle.set_enabled(index == 0 || (0..index).all(|earlier| completion[earlier]));
+                toggle.set_enabled(open[index]);
             }
+            self.dots[index].set_visible(first_incomplete == Some(index));
         }
-        self.tabs.set_active_name(Some(STEPS[step].0));
+        // A tab that has closed because an earlier one needs attention cannot stay open.
+        let current = self.stack.visible_child_name().and_then(|name| TABS.iter().position(|(id, _)| *id == name.as_str())).unwrap_or(0);
+        let shown = if open[current] { current } else { first_incomplete.unwrap_or(0) };
+        self.stack.set_visible_child_name(TABS[shown].0);
+        self.tabs.set_active_name(Some(TABS[shown].0));
         self.syncing.set(false);
-        self.back.set_visible(step > 0);
-        let last = step + 1 == STEPS.len();
-        self.next.set_label(if !last {
-            "Next"
-        } else if self.editing {
-            "Apply"
-        } else {
-            "Add Series"
-        });
-        self.next.set_sensitive(completion[step]);
-        if step == 2 {
-            self.refresh_details();
+        self.primary.set_sensitive(completion[0] && completion[1]);
+        if shown == 2 {
+            self.update_preview();
         }
     }
 
@@ -624,6 +1000,46 @@ impl SeriesDialog {
             self.window.close();
         }
     }
+}
+
+/// Builds a small flat icon button.
+fn icon_button(icon: &str, tip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.add_css_class("circular");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(tip));
+    button
+}
+
+/// The (?) button beside the groups, with examples of what grouping does.
+fn group_help_button() -> gtk::MenuButton {
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("help-about-symbolic");
+    button.add_css_class("flat");
+    button.add_css_class("circular");
+    button.set_tooltip_text(Some("What grouping does"));
+    let popover = gtk::Popover::new();
+    let text = gtk::Label::new(None);
+    text.set_use_markup(true);
+    text.set_wrap(true);
+    text.set_max_width_chars(44);
+    text.set_xalign(0.0);
+    text.set_margin_top(10);
+    text.set_margin_bottom(10);
+    text.set_margin_start(12);
+    text.set_margin_end(12);
+    text.set_markup(
+        "<b>No group: one line</b>\n\
+         <tt>Month   Sales\nJan     10\nFeb     12</tt>\n\
+         A single line of the Sales values.\n\n\
+         <b>Group by Region: a line for each region</b>\n\
+         <tt>Month   Region   Sales\nJan     North    10\nJan     South    20\nFeb     North    12</tt>\n\
+         One line for North and one for South, found from the data. Add more fields to group by several, and use the arrows to set their order.",
+    );
+    popover.set_child(Some(&text));
+    button.set_popover(Some(&popover));
+    button
 }
 
 /// Makes the Escape key close the window.
@@ -670,13 +1086,183 @@ mod tests {
 
     fn queries() -> Vec<AvailableQuery> {
         vec![
-            query("Sales by month", &[("Month", DataKind::Text), ("Sales", DataKind::Number), ("Costs", DataKind::Number)], &[&["Jan", "10", "4"], &["Feb", "12", "5"]]),
+            query(
+                "Sales by month",
+                &[("Month", DataKind::Text), ("Region", DataKind::Text), ("Sales", DataKind::Number), ("Costs", DataKind::Number)],
+                &[&["Jan", "North", "10", "4"], &["Jan", "South", "20", "5"], &["Feb", "North", "12", "5"], &["Feb", "South", "x", "6"]],
+            ),
             AvailableQuery { name: "Not run".to_string(), uuid: Uuid::new_v4(), result: None, database_label: None },
         ]
     }
 
     fn fresh() -> Draft {
-        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), summary: ChartSummaryV1::AsIs, name: "Series 1".to_string() }
+        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), summary: ChartSummaryV1::AsIs, name: String::new() }
+    }
+
+    fn started(queries: &[AvailableQuery]) -> Draft {
+        let mut draft = fresh();
+        draft.query = Some(0);
+        draft.columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
+        draft
+    }
+
+    fn role(id: &str) -> ChartRoleV1 {
+        *ChartTypeV1::Line.role(id).expect("the line chart has the role")
+    }
+
+    #[test]
+    fn the_tabs_open_one_after_another_as_their_choices_are_made() {
+        let queries = queries();
+        let mut draft = fresh();
+        assert!(!source_is_complete(&queries, &draft), "no query chosen");
+        draft.query = Some(1);
+        assert!(!source_is_complete(&queries, &draft), "a query that has not run has no columns");
+        let mut draft = started(&queries);
+        assert!(source_is_complete(&queries, &draft));
+        assert!(data_is_complete(ChartTypeV1::Line, &queries, &draft), "the defaults are enough");
+        draft.set_columns(ROLE_VALUES, vec![]);
+        assert!(!data_is_complete(ChartTypeV1::Line, &queries, &draft), "the y axis is required");
+    }
+
+    #[test]
+    fn a_new_series_starts_with_the_defaults_of_its_query_and_no_groups() {
+        let queries = queries();
+        let columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
+        assert_eq!(columns, [(ROLE_CATEGORIES, vec![0]), (ROLE_VALUES, vec![2]), (ROLE_SPLIT_BY, vec![])]);
+        assert!(start_columns(ChartTypeV1::Line, None).iter().all(|(_, columns)| columns.is_empty()));
+    }
+
+    #[test]
+    fn dropping_on_a_single_box_replaces_the_field() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        assert_eq!(put_column(&mut draft, &role(ROLE_CATEGORIES), result, 1), Ok(()));
+        assert_eq!(draft.columns_of(ROLE_CATEGORIES), [1], "the x axis has the new field only");
+        assert_eq!(put_column(&mut draft, &role(ROLE_VALUES), result, 3), Ok(()));
+        assert_eq!(draft.columns_of(ROLE_VALUES), [3]);
+    }
+
+    #[test]
+    fn the_y_axis_refuses_a_field_that_is_not_a_number() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        assert_eq!(put_column(&mut draft, &role(ROLE_VALUES), result, 1), Err("That field is not a number."));
+        assert_eq!(draft.columns_of(ROLE_VALUES), [2], "nothing changed");
+        assert!(put_column(&mut draft, &role(ROLE_VALUES), result, 99).is_err());
+    }
+
+    #[test]
+    fn the_group_box_takes_several_fields_in_order_without_repeats() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        let group = role(ROLE_SPLIT_BY);
+        for column in [1, 0, 1] {
+            put_column(&mut draft, &group, result, column).unwrap();
+        }
+        assert_eq!(draft.columns_of(ROLE_SPLIT_BY), [1, 0], "a field already there stays where it is");
+        draft.move_column(ROLE_SPLIT_BY, 1, true);
+        assert_eq!(draft.columns_of(ROLE_SPLIT_BY), [0, 1]);
+        draft.move_column(ROLE_SPLIT_BY, 1, false);
+        assert_eq!(draft.columns_of(ROLE_SPLIT_BY), [0, 1], "the last cannot move later");
+        draft.move_column(ROLE_SPLIT_BY, 0, true);
+        assert_eq!(draft.columns_of(ROLE_SPLIT_BY), [0, 1], "the first cannot move earlier");
+        draft.remove_column(ROLE_SPLIT_BY, 0);
+        assert_eq!(draft.columns_of(ROLE_SPLIT_BY), [1]);
+    }
+
+    #[test]
+    fn a_finished_draft_becomes_a_series_that_keeps_its_id_and_colour() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        put_column(&mut draft, &role(ROLE_SPLIT_BY), result, 1).unwrap();
+        draft.summary = ChartSummaryV1::Sum;
+        draft.name = "  Revenue ".to_string();
+        let base = ChartSeriesV1 { id: "series-7".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
+        let series = series_of(&queries, &draft, &base).expect("a complete draft makes a series");
+        assert_eq!((series.id.as_str(), series.color.as_deref()), ("series-7", Some("#4c78a8")));
+        assert_eq!(series.name, "Revenue", "the name is trimmed");
+        assert_eq!(series.query_id, queries[0].uuid.to_string());
+        assert_eq!(series.summary, ChartSummaryV1::Sum);
+        assert_eq!(series.column(ROLE_VALUES), Some(&QueryColumnSourceV1::Field { source_id: None, name: "Sales".to_string() }));
+        assert_eq!(series.columns(ROLE_SPLIT_BY).len(), 1);
+        assert!(series.is_complete(ChartTypeV1::Line));
+        draft.name = "   ".to_string();
+        assert_eq!(series_of(&queries, &draft, &base).unwrap().name, "", "no name: it is named from its data");
+        assert!(series_of(&queries, &Draft::default(), &base).is_none());
+    }
+
+    #[test]
+    fn editing_starts_from_the_series_and_drops_what_is_gone() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        put_column(&mut draft, &role(ROLE_SPLIT_BY), result, 1).unwrap();
+        let base = ChartSeriesV1 { id: "series-1".to_string(), ..Default::default() };
+        let mut series = series_of(&queries, &draft, &base).unwrap();
+        series.summary = ChartSummaryV1::Average;
+        let again = draft_of(ChartTypeV1::Line, &queries, &series);
+        assert_eq!((again.query, again.column(ROLE_CATEGORIES), again.column(ROLE_VALUES)), (Some(0), Some(0), Some(2)));
+        assert_eq!((again.columns_of(ROLE_SPLIT_BY), again.summary), ([1].as_slice(), ChartSummaryV1::Average));
+        // The query is gone: nothing is chosen, so the first tab asks again.
+        let none = draft_of(ChartTypeV1::Line, &[], &series);
+        assert_eq!(none.query, None);
+        assert!(none.columns_of(ROLE_VALUES).is_empty());
+    }
+
+    #[test]
+    fn a_series_is_described_by_where_its_data_comes_from_and_how_many_lines_it_makes() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        assert_eq!(describe_series(ChartTypeV1::Line, &queries, &series_of(&queries, &draft, &base).unwrap()), "Sales by month · Month → Sales");
+        draft.summary = ChartSummaryV1::Sum;
+        put_column(&mut draft, &role(ROLE_SPLIT_BY), result, 1).unwrap();
+        assert_eq!(
+            describe_series(ChartTypeV1::Line, &queries, &series_of(&queries, &draft, &base).unwrap()),
+            "Sales by month · Month → Sales (Sum) · 2 lines"
+        );
+        let mut gone = series_of(&queries, &draft, &base).unwrap();
+        gone.query_id = Uuid::new_v4().to_string();
+        assert!(describe_series(ChartTypeV1::Line, &queries, &gone).starts_with("Query not found"));
+    }
+
+    #[test]
+    fn the_check_says_what_will_be_drawn_and_warns_about_what_is_off() {
+        let ok = DataCheck { rows: 12, lines: 1, points: 12, skipped: 0, repeated_categories: false };
+        assert_eq!(check_text(ok, ChartSummaryV1::AsIs), (String::from("12 points from 12 rows"), vec![]));
+        let grouped = DataCheck { rows: 12, lines: 3, points: 12, skipped: 0, repeated_categories: false };
+        assert_eq!(check_text(grouped, ChartSummaryV1::AsIs).0, "3 lines, 12 points from 12 rows");
+        let one = DataCheck { rows: 1, lines: 1, points: 1, skipped: 1, repeated_categories: false };
+        assert_eq!(check_text(one, ChartSummaryV1::AsIs).1, ["1 value is not a number and will be left out."]);
+        let repeated = DataCheck { rows: 8, lines: 1, points: 8, skipped: 0, repeated_categories: true };
+        assert_eq!(check_text(repeated, ChartSummaryV1::AsIs).1.len(), 1);
+        assert!(check_text(repeated, ChartSummaryV1::Sum).1.is_empty(), "a summary answers the repeats");
+        let many = DataCheck { rows: 100, lines: 20, points: 100, skipped: 0, repeated_categories: false };
+        assert!(check_text(many, ChartSummaryV1::AsIs).1.iter().any(|warning| warning.contains("20 lines")));
+        assert!(!check_text(DataCheck::default(), ChartSummaryV1::AsIs).1.is_empty(), "nothing to draw is warned about");
+    }
+
+    #[test]
+    fn the_preview_lists_each_line_with_its_first_points() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = started(&queries);
+        put_column(&mut draft, &role(ROLE_SPLIT_BY), result, 1).unwrap();
+        let (headline, warnings, lines) = preview_lines(ChartTypeV1::Line, &queries, &draft);
+        assert_eq!(headline, "2 lines, 4 points from 4 rows");
+        assert_eq!(warnings, ["1 value is not a number and will be left out."]);
+        assert_eq!(lines, ["North:  Jan 10, Feb 12", "South:  Jan 20, Feb –"]);
+        assert_eq!(preview_lines(ChartTypeV1::Line, &queries, &fresh()).0, "Nothing to draw yet");
+    }
+
+    #[test]
+    fn numbers_in_the_preview_have_no_trailing_zeros() {
+        assert_eq!((number_text(10.0), number_text(2.5), number_text(0.1 + 0.2)), ("10".to_string(), "2.5".to_string(), "0.3".to_string()));
     }
 
     /// Opens the dialog for looking at, for as many seconds as `AKHSIA_SHOW_DIALOG` says.
@@ -690,13 +1276,13 @@ mod tests {
         let queries = Rc::new(vec![
             query(
                 "Monthly sales",
-                &[("Month", DataKind::Text), ("Region", DataKind::Text), ("Sales", DataKind::Number), ("Costs", DataKind::Number)],
-                &[&["Jan", "North", "10", "4"], &["Jan", "South", "12", "5"], &["Feb", "North", "9", "3"], &["Feb", "South", "x", "2"]],
+                &[("Month", DataKind::Text), ("Region", DataKind::Text), ("Product", DataKind::Text), ("Sales", DataKind::Number), ("Costs", DataKind::Number)],
+                &[&["Jan", "North", "A", "10", "4"], &["Jan", "South", "A", "12", "5"], &["Feb", "North", "B", "9", "3"], &["Feb", "South", "B", "x", "2"]],
             ),
             query("Headcount", &[("Team", DataKind::Text), ("People", DataKind::Number)], &[&["A", "3"], &["B", "5"]]),
             AvailableQuery { name: "Quarterly forecast".to_string(), uuid: Uuid::new_v4(), result: None, database_label: Some("Finance DB".to_string()) },
         ]);
-        let base = ChartSeriesV1 { id: "series-1".to_string(), name: "Series 1".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
+        let base = ChartSeriesV1 { id: "series-1".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
         show(None, ChartTypeV1::Line, queries, base, false, |_| {});
         let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
         let context = gtk::glib::MainContext::default();
@@ -704,107 +1290,5 @@ mod tests {
             context.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-    }
-
-    #[test]
-    fn the_steps_open_one_after_another_as_their_choices_are_made() {
-        let queries = queries();
-        let mut draft = fresh();
-        assert!(!source_is_complete(&queries, &draft), "no query chosen");
-        draft.query = Some(1);
-        assert!(!source_is_complete(&queries, &draft), "a query that has not run has no columns");
-        draft.query = Some(0);
-        assert!(source_is_complete(&queries, &draft));
-        assert!(!data_is_complete(ChartTypeV1::Line, &queries, &draft), "no columns chosen yet");
-        draft.columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
-        assert!(data_is_complete(ChartTypeV1::Line, &queries, &draft), "the defaults are enough");
-        draft.set_column(ROLE_VALUES, None);
-        assert!(!data_is_complete(ChartTypeV1::Line, &queries, &draft), "the values are required");
-    }
-
-    #[test]
-    fn a_text_column_cannot_be_the_values() {
-        let queries = queries();
-        let mut draft = fresh();
-        draft.query = Some(0);
-        draft.columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
-        draft.set_column(ROLE_VALUES, Some(0));
-        assert!(!data_is_complete(ChartTypeV1::Line, &queries, &draft));
-    }
-
-    #[test]
-    fn a_new_series_starts_with_the_defaults_of_its_query() {
-        let queries = queries();
-        let columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
-        assert_eq!(columns, [(ROLE_CATEGORIES, Some(0)), (ROLE_VALUES, Some(1)), (ROLE_SPLIT_BY, None)]);
-        assert_eq!(start_columns(ChartTypeV1::Line, None), [(ROLE_CATEGORIES, None), (ROLE_VALUES, None), (ROLE_SPLIT_BY, None)]);
-    }
-
-    #[test]
-    fn a_finished_draft_becomes_a_series_that_keeps_its_id_and_colour() {
-        let queries = queries();
-        let mut draft = fresh();
-        draft.query = Some(0);
-        draft.columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
-        draft.summary = ChartSummaryV1::Sum;
-        draft.name = "  Revenue ".to_string();
-        let base = ChartSeriesV1 { id: "series-7".to_string(), name: "Series 7".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
-        let series = series_of(&queries, &draft, &base).expect("a complete draft makes a series");
-        assert_eq!((series.id.as_str(), series.color.as_deref()), ("series-7", Some("#4c78a8")));
-        assert_eq!(series.name, "Revenue", "the name is trimmed");
-        assert_eq!(series.query_id, queries[0].uuid.to_string());
-        assert_eq!(series.summary, ChartSummaryV1::Sum);
-        assert_eq!(series.column(ROLE_VALUES), Some(&QueryColumnSourceV1::Field { source_id: None, name: "Sales".to_string() }));
-        assert!(series.is_complete(ChartTypeV1::Line));
-        draft.name = "   ".to_string();
-        assert_eq!(series_of(&queries, &draft, &base).unwrap().name, "Series 7", "a blank name keeps the default");
-        assert!(series_of(&queries, &Draft::default(), &base).is_none());
-    }
-
-    #[test]
-    fn editing_starts_from_the_series_and_drops_what_is_gone() {
-        let queries = queries();
-        let mut draft = fresh();
-        draft.query = Some(0);
-        draft.columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
-        let base = ChartSeriesV1 { id: "series-1".to_string(), name: "Series 1".to_string(), ..Default::default() };
-        let mut series = series_of(&queries, &draft, &base).unwrap();
-        series.summary = ChartSummaryV1::Average;
-        let again = draft_of(ChartTypeV1::Line, &queries, &series);
-        assert_eq!((again.query, again.column(ROLE_CATEGORIES), again.column(ROLE_VALUES)), (Some(0), Some(0), Some(1)));
-        assert_eq!(again.summary, ChartSummaryV1::Average);
-        // The query is gone: nothing is chosen, so the first step asks again.
-        let none = draft_of(ChartTypeV1::Line, &[], &series);
-        assert_eq!(none.query, None);
-        assert_eq!(none.column(ROLE_VALUES), None);
-    }
-
-    #[test]
-    fn a_series_is_described_by_where_its_data_comes_from() {
-        let queries = queries();
-        let mut series = ChartSeriesV1 { id: "s".to_string(), query_id: queries[0].uuid.to_string(), ..Default::default() };
-        let field = |name: &str| Some(QueryColumnSourceV1::Field { source_id: None, name: name.to_string() });
-        series.set_column(ROLE_CATEGORIES, field("Month"));
-        series.set_column(ROLE_VALUES, field("Sales"));
-        assert_eq!(describe_series(ChartTypeV1::Line, &queries, &series), "Sales by month · Month → Sales");
-        series.summary = ChartSummaryV1::Sum;
-        series.set_column(ROLE_SPLIT_BY, field("Region"));
-        assert_eq!(describe_series(ChartTypeV1::Line, &queries, &series), "Sales by month · Month → Sales (Sum) by Region");
-        series.query_id = Uuid::new_v4().to_string();
-        assert!(describe_series(ChartTypeV1::Line, &queries, &series).starts_with("Query not found"));
-    }
-
-    #[test]
-    fn the_check_says_what_will_be_drawn_and_warns_about_what_is_off() {
-        let ok = DataCheck { rows: 12, points: 12, skipped: 0, repeated_categories: false };
-        assert_eq!(check_text(ok, ChartSummaryV1::AsIs), (String::from("12 points from 12 rows"), vec![]));
-        let one = DataCheck { rows: 1, points: 1, skipped: 1, repeated_categories: false };
-        let (headline, warnings) = check_text(one, ChartSummaryV1::AsIs);
-        assert_eq!(headline, "1 point from 1 row");
-        assert_eq!(warnings, ["1 value is not a number and will be left out."]);
-        let repeated = DataCheck { rows: 8, points: 8, skipped: 0, repeated_categories: true };
-        assert_eq!(check_text(repeated, ChartSummaryV1::AsIs).1.len(), 1);
-        assert!(check_text(repeated, ChartSummaryV1::Sum).1.is_empty(), "a summary answers the repeats");
-        assert!(!check_text(DataCheck::default(), ChartSummaryV1::AsIs).1.is_empty(), "nothing to draw is warned about");
     }
 }

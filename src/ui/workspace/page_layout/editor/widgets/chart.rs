@@ -193,7 +193,6 @@ impl SeriesContext {
         let editing = existing.is_some();
         let base = existing.unwrap_or_else(|| ChartSeriesV1 {
             id: chart.next_series_id(),
-            name: chart.next_series_name(),
             color: Some(chart.next_series_color()),
             ..Default::default()
         });
@@ -223,20 +222,17 @@ fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::P
     let add_tooltip = if context.can_add { None } else { Some("A template has no queries to chart") };
     match chart_type.series_limit() {
         SeriesLimitV1::Many => {
-            let add = gtk::Button::with_label("Add Series");
-            add.add_css_class("suggested-action");
+            // A small flat button that sits in the header like a link, not a primary action.
+            let add = gtk::Button::new();
+            add.set_child(Some(&adw::ButtonContent::builder().icon_name("list-add-symbolic").label("Add").build()));
+            add.add_css_class("flat");
             add.set_valign(gtk::Align::Center);
             add.set_sensitive(context.can_add && chart.can_add_series());
-            add.set_tooltip_text(add_tooltip);
+            add.set_tooltip_text(Some(add_tooltip.unwrap_or("Add a series")));
             let (add_context, add_chart) = (context.clone(), chart.clone());
             add.connect_clicked(move |_| add_context.open_dialog(&add_chart, None));
             group.set_header_suffix(Some(&add));
-            if chart.series.is_empty() {
-                group.add(&empty_row("No series yet"));
-            }
-            for series in &chart.series {
-                group.add(&series_row(chart, chart_type, &queries, series, true, context));
-            }
+            group.add(&series_list(chart, chart_type, &queries, context));
         }
         SeriesLimitV1::One => match chart.series.first() {
             None => {
@@ -257,6 +253,53 @@ fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::P
     Some(group)
 }
 
+/// How many rows of series the list shows before it scrolls.
+const MAX_SERIES_ROWS: i32 = 10;
+/// How tall a row of a series is, with its two lines of text, in pixels.
+const SERIES_ROW_HEIGHT: i32 = 64;
+/// How tall the list is while there is nothing in it, so it is plain that something belongs there.
+const EMPTY_LIST_HEIGHT: i32 = 168;
+
+/// Builds the list of a chart's series. It is tall even when empty, as a sign that something
+/// belongs in it, grows with the series, and scrolls after about ten.
+fn series_list(chart: &ChartObjectV1, chart_type: ChartTypeV1, queries: &[AvailableQuery], context: &SeriesContext) -> gtk::Widget {
+    if chart.series.is_empty() {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        card.set_size_request(-1, EMPTY_LIST_HEIGHT);
+        card.set_valign(gtk::Align::Fill);
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        inner.set_vexpand(true);
+        inner.set_valign(gtk::Align::Center);
+        let icon = gtk::Image::from_icon_name("view-list-symbolic");
+        icon.set_pixel_size(32);
+        icon.add_css_class("dim-label");
+        let title = gtk::Label::new(Some("No series yet"));
+        title.add_css_class("dim-label");
+        let hint = gtk::Label::new(Some(if context.can_add { "Add a series to draw data from a query." } else { "A template has no queries to chart." }));
+        hint.add_css_class("dim-label");
+        hint.add_css_class("caption");
+        inner.append(&icon);
+        inner.append(&title);
+        inner.append(&hint);
+        card.append(&inner);
+        return card.upcast();
+    }
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    for series in &chart.series {
+        list.append(&series_row(chart, chart_type, queries, series, true, context));
+    }
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_max_content_height(MAX_SERIES_ROWS * SERIES_ROW_HEIGHT);
+    scroller.set_min_content_height(EMPTY_LIST_HEIGHT.min(chart.series.len() as i32 * SERIES_ROW_HEIGHT));
+    scroller.set_child(Some(&list));
+    scroller.upcast()
+}
+
 /// Builds the row that stands in for a series that is not there.
 fn empty_row(title: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(gtk::glib::markup_escape_text(title)).activatable(false).selectable(false).build();
@@ -275,7 +318,7 @@ fn series_row(
     context: &SeriesContext,
 ) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
-        .title(gtk::glib::markup_escape_text(&series.name))
+        .title(gtk::glib::markup_escape_text(&crate::chart_data::series_title(series)))
         .subtitle(gtk::glib::markup_escape_text(&chart_series_dialog::describe_series(chart_type, queries, series)))
         .activatable(false)
         .selectable(false)
