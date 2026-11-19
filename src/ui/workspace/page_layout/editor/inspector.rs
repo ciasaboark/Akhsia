@@ -137,13 +137,14 @@ pub(crate) fn show_selected_object_inspector(
         }
         PageObjectKindV1::Chart(chart) => {
             // A component chosen in the page components list has a panel of its own.
-            let (component, series_id, group) = match &primary_target {
+            let (component, series_id, entry, group) = match &primary_target {
                 super::selection::SelectionTargetV1::SubComponent { component_id, .. } => (
                     super::widget_tree::chart_component_of_row_id(component_id),
                     super::widget_tree::chart_series_of_row_id(component_id).map(str::to_string),
+                    super::widget_tree::chart_entry_of_row_id(component_id).map(|(series, key)| (series.to_string(), key.to_string())),
                     super::widget_tree::chart_group_of_row_id(component_id),
                 ),
-                super::selection::SelectionTargetV1::Widget { .. } => (None, None, None),
+                super::selection::SelectionTargetV1::Widget { .. } => (None, None, None, None),
             };
             build_chart_inspector(
                 host,
@@ -158,6 +159,7 @@ pub(crate) fn show_selected_object_inspector(
                 chart,
                 component,
                 series_id,
+                entry,
                 group,
                 canvas,
             );

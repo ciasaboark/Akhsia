@@ -44,6 +44,7 @@ pub(crate) fn build_chart_inspector(
     chart: ChartObjectV1,
     component: Option<ChartComponentV1>,
     series_id: Option<String>,
+    entry: Option<(String, String)>,
     group: Option<crate::ui::workspace::page_layout::editor::widget_tree::ChartGroupV1>,
     canvas: gtk::DrawingArea,
 ) {
@@ -68,8 +69,14 @@ pub(crate) fn build_chart_inspector(
         host.append(&group_panel(group, &chart, &context));
         return;
     }
+    if let Some((series_id, key)) = entry {
+        if let Some(series) = chart.series.iter().find(|series| series.id == series_id) {
+            host.append(&entry_panel(&chart, series, &key, &context));
+            return;
+        }
+    }
     if let Some(series) = series_id.and_then(|id| chart.series.iter().find(|series| series.id == id)) {
-        host.append(&series_panel(series, &chart.series_style, &chart_style_panel::Look::of(&chart), &context));
+        host.append(&series_panel(&chart, series, &context));
         return;
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -249,7 +256,6 @@ impl SeriesContext {
         let editing = existing.is_some();
         let base = existing.unwrap_or_else(|| ChartSeriesV1 {
             id: chart.next_series_id(),
-            color: Some(chart.next_series_color()),
             ..Default::default()
         });
         let parent = self.host.root().and_then(|root| root.downcast::<gtk::Window>().ok());
@@ -422,14 +428,53 @@ fn series_row(
     row
 }
 
-/// Builds the panel of one series: the colour of its line, and how its lines are drawn.
-fn series_panel(
-    series: &ChartSeriesV1,
-    defaults: &std::collections::BTreeMap<String, serde_json::Value>,
-    look: &chart_style_panel::Look,
-    context: &SeriesContext,
-) -> gtk::Box {
-    let shown = crate::chart_style::series_style_over(defaults, &series.style);
+impl SeriesContext {
+    /// Returns the colour each entry of the chart is drawn in now, from the query results as they are.
+    fn drawn_colors(&self, chart: &ChartObjectV1) -> std::collections::HashMap<(String, String), String> {
+        let queries = self.queries();
+        crate::chart_data::entry_colors(chart, &|key| {
+            queries.iter().find(|query| query.uuid.to_string() == key).and_then(|query| query.result.as_deref())
+        })
+    }
+
+    /// Changes one entry of a series, adding it when it is new and taking it out again when it ends
+    /// up saying nothing.
+    fn edit_entry(&self, series_id: &str, key: &str, update: impl FnOnce(&mut crate::state::ChartEntryV1)) {
+        self.edit_style(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id) {
+                let mut entry = series.entries.remove(key).unwrap_or_default();
+                update(&mut entry);
+                if !entry.is_empty() {
+                    series.entries.insert(key.to_string(), entry);
+                }
+            }
+        });
+    }
+}
+
+/// Builds the row that sets the colour of an entry. An entry without a colour takes a free one, so
+/// that colour is shown, and the button gives it back.
+fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context: &SeriesContext) -> adw::PreferencesRow {
+    let own = series.entries.get(key).and_then(|entry| entry.color.clone());
+    // What the entry would be drawn in with no colour of its own.
+    let automatic = {
+        let mut without = chart.clone();
+        if let Some(entry) = without.series.iter_mut().find(|known| known.id == series.id) {
+            if let Some(entry) = entry.entries.get_mut(key) {
+                entry.color = None;
+            }
+        }
+        context.drawn_colors(&without).get(&(series.id.clone(), key.to_string())).cloned()
+    };
+    let row = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured("Line colour", false, true, own.as_deref());
+    row.set_default_hex(automatic.as_deref());
+    let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
+    row.connect_hex_changed(move |hex| context.edit_entry(&series_id, &key, |entry| entry.color = hex));
+    crate::ui::workspace::page_layout::editor::panel_rows::card_row(&row)
+}
+
+/// Builds the scrolling column that a series' or an entry's panel is made in, with its title.
+fn line_panel_shell(title: &str) -> (gtk::Box, gtk::Box) {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.set_vexpand(true);
     let scroller = gtk::ScrolledWindow::new();
@@ -437,34 +482,52 @@ fn series_panel(
     scroller.set_vexpand(true);
     let root = card_column();
     scroller.set_child(Some(&root));
-    root.append(&panel_title(&crate::chart_data::series_title(series)));
+    root.append(&panel_title(title));
+    panel.append(&scroller);
+    (panel, root)
+}
 
-    let color_group = adw::PreferencesGroup::builder().title("Colour").build();
-    let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
-        "Line colour",
-        false,
-        false,
-        Some(series.color.as_deref().unwrap_or(crate::state::SERIES_PALETTE[0])),
-    );
-    let id = series.id.clone();
-    {
-        let context = context.clone();
-        let id = id.clone();
-        color.connect_hex_changed(move |hex| {
-            if let Some(hex) = hex {
-                context.edit_style(|chart| {
-                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
-                        series.color = Some(hex);
+/// Builds the panel of one series: how its lines are drawn, over the chart's defaults for series.
+/// A series without a group makes one entry, so its colour is here. For one with a group the
+/// colours are in the panels of its entries, and a button keeps the ones in use.
+fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesContext) -> gtk::Box {
+    let look = chart_style_panel::Look::of(chart);
+    let shown = crate::chart_style::series_style_over(&chart.series_style, &series.style);
+    let (panel, root) = line_panel_shell(&crate::chart_data::series_title(series));
+    let grouped = !series.columns(crate::state::ROLE_SPLIT_BY).is_empty();
+    if !grouped {
+        let color_group = adw::PreferencesGroup::builder().title("Colour").build();
+        color_group.add(&entry_color_row(chart, series, "", context));
+        root.append(&color_group);
+    } else {
+        let colors = adw::PreferencesGroup::builder().title("Colours").build();
+        let row = adw::ActionRow::builder()
+            .title("Keep the current colours")
+            .subtitle("Gives each entry now in the data the colour it has, so the colours stay put when values come and go")
+            .activatable(false)
+            .build();
+        row.set_subtitle_lines(3);
+        let pin = gtk::Button::with_label("Keep");
+        pin.set_valign(gtk::Align::Center);
+        let (pin_context, pin_chart, series_id) = (context.clone(), chart.clone(), series.id.clone());
+        pin.connect_clicked(move |_| {
+            let drawn = pin_context.drawn_colors(&pin_chart);
+            pin_context.change(|chart| {
+                if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id) {
+                    for ((id, key), color) in &drawn {
+                        if *id == series_id {
+                            series.entries.entry(key.clone()).or_default().color.get_or_insert_with(|| color.clone());
+                        }
                     }
-                });
-            }
+                }
+            });
         });
+        row.add_suffix(&pin);
+        colors.add(&row);
+        root.append(&colors);
     }
-    color_group.add(&crate::ui::workspace::page_layout::editor::panel_rows::card_row(&color));
-    root.append(&color_group);
-
     let on_change: chart_style_panel::OnStyleChange = {
-        let context = context.clone();
+        let (context, id) = (context.clone(), series.id.clone());
         Rc::new(move |option, value| {
             context.edit_style(|chart| {
                 let defaults = chart.series_style.clone();
@@ -474,10 +537,35 @@ fn series_panel(
             })
         })
     };
-    for group in chart_style_panel::build_series_groups(&shown, on_change, look) {
+    for group in chart_style_panel::build_series_groups(&shown, on_change, &look) {
         root.append(&group);
     }
-    panel.append(&scroller);
+    panel
+}
+
+/// Builds the panel of one entry of a series: its colour, and how its line is drawn where that
+/// differs from the series, which in turn differs from the chart's defaults for series.
+fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context: &SeriesContext) -> gtk::Box {
+    let look = chart_style_panel::Look::of(chart);
+    let inherited = crate::chart_style::series_style_over(&chart.series_style, &series.style);
+    let own = series.entries.get(key).map(|entry| entry.style.clone()).unwrap_or_default();
+    let shown = crate::chart_style::series_style_over(&inherited, &own);
+    let (panel, root) = line_panel_shell(&crate::chart_data::entry_title(series, key));
+    let color_group = adw::PreferencesGroup::builder().title("Colour").build();
+    color_group.add(&entry_color_row(chart, series, key, context));
+    root.append(&color_group);
+    let on_change: chart_style_panel::OnStyleChange = {
+        let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
+        Rc::new(move |option, value| {
+            let inherited = inherited.clone();
+            context.edit_entry(&series_id, &key, |entry| {
+                crate::chart_style::set_series_override(&mut entry.style, &inherited, option, value);
+            })
+        })
+    };
+    for group in chart_style_panel::build_series_groups(&shown, on_change, &look) {
+        root.append(&group);
+    }
     panel
 }
 
@@ -654,6 +742,25 @@ mod fixture {
             host: gtk::Box::new(gtk::Orientation::Vertical, 0),
             can_add: true,
         };
+        // With AKHSIA_SHOW_PANEL=series or entry, shows that panel instead of the section.
+        if let Ok(which) = std::env::var("AKHSIA_SHOW_PANEL") {
+            let field = crate::state::QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() };
+            chart.series[0].set_columns(crate::state::ROLE_SPLIT_BY, vec![field]);
+            chart.series[0].entries.insert(
+                "North".to_string(),
+                crate::state::ChartEntryV1 { color: Some("#e45756".to_string()), style: Default::default() },
+            );
+            let panel = if which == "entry" { entry_panel(&chart, &chart.series[0], "North", &context) } else { series_panel(&chart, &chart.series[0], &context) };
+            let window = gtk::Window::builder().default_width(380).default_height(900).child(&panel).build();
+            window.present();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            let main = gtk::glib::MainContext::default();
+            while std::time::Instant::now() < end {
+                main.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            return;
+        }
         let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
         page.set_margin_top(12);
         page.set_margin_bottom(12);

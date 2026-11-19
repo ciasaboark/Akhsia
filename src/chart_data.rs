@@ -344,6 +344,28 @@ pub(crate) fn series_title(series: &crate::state::ChartSeriesV1) -> String {
     if groups.is_empty() { value } else { format!("{value} by {}", groups.join(", ")) }
 }
 
+/// Returns the keys of the entries a series makes from a query result, in the order they are drawn:
+/// the group values of each line, joined with " \u{b7} ", and one empty key for a series without a
+/// group. A series that cannot be read from the result has none.
+pub(crate) fn entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate::state::ChartTypeV1, result: &QueryResult) -> Vec<String> {
+    if !series.is_complete(chart_type) {
+        return Vec::new();
+    }
+    let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
+    let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
+        return Vec::new();
+    };
+    let groups: Vec<usize> = series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
+    let filters = resolve_filters(result, &series.filters);
+    expand_series(result, categories, values, &groups, &filters, series.summary).into_iter().map(|line| line.group).collect()
+}
+
+/// Returns what an entry is called: its group values, or, for a series without a group, the
+/// series' name.
+pub(crate) fn entry_title(series: &crate::state::ChartSeriesV1, key: &str) -> String {
+    if key.is_empty() { series_title(series) } else { key.to_string() }
+}
+
 /// Returns the name of one line of a series: the group it is for, or, with no group, the name of
 /// the series. When the chart has several series, a grouped line also starts with the series' name
 /// so lines of different series can be told apart.
@@ -394,6 +416,26 @@ pub(crate) fn line_input<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
 ) -> Option<LineChartInput> {
+    line_input_with_entries(chart, result_of).map(|(input, _)| input)
+}
+
+/// Returns the colour each entry is drawn in now, by series id and entry key, including the ones
+/// that take a free colour because they were given none.
+pub(crate) fn entry_colors<'a>(
+    chart: &crate::state::ChartObjectV1,
+    result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) -> std::collections::HashMap<(String, String), String> {
+    let Some((input, entries)) = line_input_with_entries(chart, result_of) else {
+        return std::collections::HashMap::new();
+    };
+    entries.into_iter().zip(input.series).filter_map(|(entry, line)| line.color.map(|color| (entry, color))).collect()
+}
+
+/// Builds the input like [`line_input`], with the series id and entry key of each line, in order.
+fn line_input_with_entries<'a>(
+    chart: &crate::state::ChartObjectV1,
+    result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) -> Option<(LineChartInput, Vec<(String, String)>)> {
     let chart_type = chart.chart_type?;
     // The lines of every series that can be drawn, with the series they belong to.
     let mut drawn: Vec<(&crate::state::ChartSeriesV1, Vec<ChartLine>)> = Vec::new();
@@ -445,9 +487,14 @@ pub(crate) fn line_input<'a>(
         }
     }
 
-    // Colours: a series' own colour goes to its first line, and the other lines take the palette
-    // colours that no series uses, in order.
-    let mut taken: Vec<String> = drawn.iter().filter_map(|(series, _)| series.color.clone()).collect();
+    // Colours: an entry's own colour is its colour. A series' own colour, from before entries had
+    // theirs, goes to its first line when that has none. The other lines take the palette colours
+    // that nothing uses, in order. The colours of entries that are not in today's data count as
+    // used, so a value that returns finds its colour free.
+    let mut taken: Vec<String> = drawn
+        .iter()
+        .flat_map(|(series, _)| series.color.iter().cloned().chain(series.entries.values().filter_map(|entry| entry.color.clone())))
+        .collect();
     let mut spare = {
         let mut index = 0;
         move |taken: &mut Vec<String>| {
@@ -465,6 +512,7 @@ pub(crate) fn line_input<'a>(
     };
 
     let mut series_out = Vec::new();
+    let mut entry_of_line = Vec::new();
     for (series, lines) in &drawn {
         for (position, line) in lines.iter().enumerate() {
             let mut values = vec![None; slots.len()];
@@ -476,15 +524,24 @@ pub(crate) fn line_input<'a>(
                 }
                 *times += 1;
             }
-            let color = match (position, &series.color) {
-                (0, Some(color)) => color.clone(),
+            let entry = series.entries.get(&line.group);
+            let color = match (entry.and_then(|entry| entry.color.as_ref()), position, &series.color) {
+                (Some(color), _, _) => color.clone(),
+                (None, 0, Some(color)) => color.clone(),
                 _ => spare(&mut taken),
             };
+            // The chart's default for series, then the series' own, then the entry's.
+            let style = crate::chart_style::series_style_over(&chart.series_style, &series.style);
+            let style = match entry {
+                Some(entry) => crate::chart_style::series_style_over(&style, &entry.style),
+                None => style,
+            };
+            entry_of_line.push((series.id.clone(), line.group.clone()));
             series_out.push(ChartSeries {
                 name: line_name(series, &line.group, several),
                 values,
                 color: Some(color),
-                style: crate::chart_style::apply_series(&crate::chart_style::series_style_over(&chart.series_style, &series.style)),
+                style: crate::chart_style::apply_series(&style),
             });
         }
     }
@@ -495,7 +552,7 @@ pub(crate) fn line_input<'a>(
             None => category,
         })
         .collect();
-    Some(LineChartInput {
+    Some((LineChartInput {
         categories,
         series: series_out,
         title: String::new(),
@@ -505,7 +562,7 @@ pub(crate) fn line_input<'a>(
         y_suffix: chart.style_text(crate::state::STYLE_Y_SUFFIX),
         style: crate::chart_style::apply(&chart.style),
         background: chart.background_color.clone(),
-    })
+    }, entry_of_line))
 }
 
 #[cfg(test)]
@@ -775,6 +832,50 @@ mod tests {
         chart.series[0].hidden = false;
         chart.series[1].hidden = false;
         assert!(line_input(&chart, &|_| Some(&data)).unwrap().series.len() > 1, "showing it again brings it back");
+    }
+
+    #[test]
+    fn an_entry_is_coloured_and_styled_by_its_group_value_over_its_series_and_the_chart() {
+        use crate::state::ChartEntryV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        // The chart makes lines smooth, the series makes them not, and the entry makes one smooth again.
+        chart.series_style.insert("series.smooth".to_string(), serde_json::json!(true));
+        chart.series[0].style.insert("series.smooth".to_string(), serde_json::json!(false));
+        chart.series[0].entries.insert(
+            "South".to_string(),
+            ChartEntryV1 { color: Some("#112233".to_string()), style: [("series.smooth".to_string(), serde_json::json!(true))].into() },
+        );
+        let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
+        let south = lines.iter().find(|line| line.name == "South").unwrap();
+        let north = lines.iter().find(|line| line.name == "North").unwrap();
+        assert_eq!(south.color.as_deref(), Some("#112233"));
+        assert_ne!(north.color.as_deref(), Some("#112233"), "an entry without a colour takes a free one");
+        assert_eq!(south.style.get("smooth"), Some(&serde_json::json!(true)), "the entry's own style wins over the series'");
+        assert_ne!(north.style.get("smooth"), Some(&serde_json::json!(true)), "the series' wins over the chart's");
+    }
+
+    #[test]
+    fn an_entry_for_a_value_that_is_not_there_changes_nothing_and_keeps_its_colour_free() {
+        use crate::state::ChartEntryV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        let reserved = crate::state::SERIES_PALETTE[0].to_string();
+        chart.series[0].entries.insert("Location 1".to_string(), ChartEntryV1 { color: Some(reserved.clone()), style: Default::default() });
+        let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
+        assert_eq!(lines.len(), 2, "no line for a value that has no rows");
+        assert!(lines.iter().all(|line| line.color.as_deref() != Some(reserved.as_str())), "the colour of the missing entry is not given away");
+    }
+
+    #[test]
+    fn entry_keys_are_the_group_values_or_one_empty_key_without_a_group() {
+        let data = sales();
+        let grouped = series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None);
+        let plain = series_of_query("b", QUERY_A, "Month", "Sales", &[], None);
+        assert_eq!(entry_keys(&grouped, crate::state::ChartTypeV1::Line, &data), ["North", "South"]);
+        assert_eq!(entry_keys(&plain, crate::state::ChartTypeV1::Line, &data), [""]);
+        assert_eq!(entry_title(&plain, ""), series_title(&plain));
+        assert_eq!(entry_title(&grouped, "North"), "North");
     }
 
     #[test]

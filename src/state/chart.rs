@@ -467,6 +467,25 @@ impl ChartFilterV1 {
     }
 }
 
+/// How one entry of a series is drawn where that differs from the series. An entry is one thing a
+/// series draws: a line for each group value, or a single one when the series has no group.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ChartEntryV1 {
+    /// The colour of the entry, as `#rrggbb`. Without one it takes the next colour no entry uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) color: Option<String>,
+    /// How the entry is drawn where that differs from its series, by option id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) style: BTreeMap<String, Value>,
+}
+
+impl ChartEntryV1 {
+    /// Whether the entry says nothing, so it need not be kept.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.color.is_none() && self.style.is_empty()
+    }
+}
+
 /// One series of a chart: the query and columns it reads, and how its rows are combined.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartSeriesV1 {
@@ -494,12 +513,18 @@ pub(crate) struct ChartSeriesV1 {
     /// with none shows its column as the application formats that column's type.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) formats: BTreeMap<String, crate::formatting::ColumnDataFormatV1>,
+    /// What differs for single entries of the series, by the entry's key: the group values it is
+    /// for, joined with " \u{b7} ", and empty for a series without a group. They are kept by value,
+    /// not by position, so a value that appears or goes away does not disturb the others, and one
+    /// that is missing today keeps its settings for when it returns.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) entries: BTreeMap<String, ChartEntryV1>,
     /// Whether the series is left out of the chart. It keeps its settings, so showing it again
     /// brings it back as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) hidden: bool,
-    /// The colour of the series, as `#rrggbb`. A new series is given the next colour of an approved
-    /// list, and the user changes it in the series' own panel.
+    /// The colour of the series' first entry, from before entries had colours of their own. Nothing
+    /// sets it now, and an entry's own colour wins over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) color: Option<String>,
     /// How the series' lines are drawn where that differs from the default, by option id.
@@ -628,17 +653,6 @@ impl ChartObjectV1 {
         if chart_type.map(ChartTypeV1::series_limit) == Some(SeriesLimitV1::One) {
             self.series.truncate(1);
         }
-    }
-
-    /// Returns the colour a new series is given: the first of the palette that no series uses, or,
-    /// once they are all used, the one that comes up in turn.
-    pub(crate) fn next_series_color(&self) -> String {
-        SERIES_PALETTE
-            .iter()
-            .find(|color| self.series.iter().all(|series| series.color.as_deref() != Some(**color)))
-            .copied()
-            .unwrap_or(SERIES_PALETTE[self.series.len() % SERIES_PALETTE.len()])
-            .to_string()
     }
 
     /// Returns a series id that no series of the chart has.
@@ -797,22 +811,6 @@ mod tests {
         assert_eq!(chart.next_series_id(), "series-3");
         chart.series.remove(0);
         assert_eq!(chart.next_series_id(), "series-1");
-    }
-
-    #[test]
-    fn new_series_are_coloured_in_turn() {
-        let mut chart = ChartObjectV1::default();
-        assert_eq!(chart.next_series_color(), SERIES_PALETTE[0]);
-        for _ in 0..3 {
-            let mut next = series(&chart.next_series_id());
-            next.color = Some(chart.next_series_color());
-            chart.series.push(next);
-        }
-        let colors: Vec<&str> = chart.series.iter().filter_map(|series| series.color.as_deref()).collect();
-        assert_eq!(colors, SERIES_PALETTE[..3]);
-        // Removing the middle series frees its colour for the next one.
-        chart.series.remove(1);
-        assert_eq!(chart.next_series_color(), SERIES_PALETTE[1]);
     }
 
     #[test]
