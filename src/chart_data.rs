@@ -433,6 +433,54 @@ pub(crate) fn entry_keys_in_data(series: &crate::state::ChartSeriesV1, chart_typ
     expand_series(result, categories, values, &groups, &[], series.summary).into_iter().map(|line| line.group).collect()
 }
 
+/// Says what is wrong with a series that cannot be drawn, in words for the person editing the
+/// chart, or `None` when it can be drawn. It is for the editor only: a page that is viewed, printed
+/// or saved as a PDF says nothing of this, and shows its generic placeholder.
+pub(crate) fn series_problem<'a>(
+    series: &crate::state::ChartSeriesV1,
+    chart_type: crate::state::ChartTypeV1,
+    result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) -> Option<String> {
+    if !series.is_complete(chart_type) {
+        return Some("Choose the query and the columns this series needs".to_string());
+    }
+    let Some(result) = result_of(&series.query_key()) else {
+        return Some("Its query has no result yet: it may not have run, or it is not in this report".to_string());
+    };
+    let missing = |source: &QueryColumnSourceV1| match source {
+        QueryColumnSourceV1::Field { name, .. } if column_index(result, source).is_none() => Some(format!("The column {name} is not in the query's result")),
+        _ => None,
+    };
+    for role in [ROLE_CATEGORIES, ROLE_VALUES] {
+        if let Some(problem) = series.column(role).and_then(missing) {
+            return Some(problem);
+        }
+    }
+    if let Some(problem) = series.columns(crate::state::ROLE_SPLIT_BY).iter().find_map(|source| missing(source)) {
+        return Some(problem);
+    }
+    if entry_keys(series, chart_type, result).is_empty() {
+        return Some(if series.filters.is_empty() { "Its query returned no rows".to_string() } else { "No rows pass its filters".to_string() });
+    }
+    None
+}
+
+/// Says why a chart has nothing to draw, for the editor: what is wrong with each series that is
+/// shown, or that all of them are hidden. Empty when something can be drawn.
+pub(crate) fn chart_problems<'a>(chart: &crate::state::ChartObjectV1, result_of: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Vec<String> {
+    let Some(chart_type) = chart.chart_type else { return Vec::new() };
+    let shown: Vec<&crate::state::ChartSeriesV1> = chart.series.iter().filter(|series| !series.hidden).collect();
+    if shown.is_empty() {
+        return if chart.series.is_empty() { Vec::new() } else { vec!["Every series is hidden".to_string()] };
+    }
+    let problems: Vec<String> = shown
+        .iter()
+        .map(|series| series_problem(series, chart_type, result_of).map(|problem| format!("{}: {problem}", series_title(series))))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    problems
+}
+
 /// Returns the entries of a series to list, with whether the data has each: the ones its query
 /// result makes now, then those with saved settings whose value is not in the data at all. A value
 /// that is in the data but left out by a filter or by the limit is not listed: it was left out on
@@ -1117,6 +1165,41 @@ mod tests {
         }];
         assert_eq!(entry_keys(&series, line_type, &data), ["North"]);
         assert_eq!(entry_keys_in_data(&series, line_type, &data), ["North", "South"]);
+    }
+
+    #[test]
+    fn the_editor_is_told_what_is_wrong_with_a_series_that_cannot_be_drawn() {
+        let data = sales();
+        let some = |key: &str| (key == QUERY_A).then_some(&data);
+        let line_type = crate::state::ChartTypeV1::Line;
+        let good = series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None);
+        assert_eq!(series_problem(&good, line_type, &some), None);
+        // The query has no result, and the key is not even a query of the report.
+        let elsewhere = series_of_query("b", QUERY_B, "Month", "Sales", &[], None);
+        assert!(series_problem(&elsewhere, line_type, &some).unwrap().contains("no result yet"));
+        // A column that is not in the result is named.
+        let gone = series_of_query("c", QUERY_A, "Day", "Sales", &[], None);
+        assert_eq!(series_problem(&gone, line_type, &some).unwrap(), "The column Day is not in the query's result");
+        let gone_group = series_of_query("d", QUERY_A, "Month", "Sales", &["Site"], None);
+        assert!(series_problem(&gone_group, line_type, &some).unwrap().contains("Site"));
+        // Nothing chosen yet.
+        assert!(series_problem(&crate::state::ChartSeriesV1::default(), line_type, &some).unwrap().contains("Choose"));
+        // Filters that take every row away.
+        let mut filtered = series_of_query("e", QUERY_A, "Month", "Sales", &[], None);
+        filtered.filters = vec![crate::state::ChartFilterV1 {
+            column: QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() },
+            mode: crate::state::FilterModeV1::Only,
+            values: vec!["Nowhere".to_string()],
+            rules: None,
+        }];
+        assert_eq!(series_problem(&filtered, line_type, &some).unwrap(), "No rows pass its filters");
+        // For the chart: nothing is said when something draws, and hidden series are not blamed.
+        let mut chart = chart_with(vec![good.clone(), gone.clone()]);
+        assert!(chart_problems(&chart, &some).is_empty(), "one series draws, so the chart does");
+        chart.series = vec![gone.clone()];
+        assert_eq!(chart_problems(&chart, &some).len(), 1);
+        chart.series[0].hidden = true;
+        assert_eq!(chart_problems(&chart, &some), ["Every series is hidden"]);
     }
 
     #[test]

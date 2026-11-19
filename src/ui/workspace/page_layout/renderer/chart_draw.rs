@@ -22,7 +22,7 @@ use relm4::gtk::{gio, glib};
 
 use crate::chart_render::{LineChartInput, PRINT_PIXELS_PER_POINT, render_line_chart_png};
 use crate::image_support::{DecodedImageV1, decoded_image_to_cairo_surface};
-use super::chart_placeholder::{ChartPlaceholder, draw_placeholder};
+use super::chart_placeholder::{ChartPlaceholder, draw_placeholder, draw_placeholder_with_detail};
 use crate::state::{ChartObjectV1, QueryResult, RectV1, length_to_points};
 
 /// How many chart images are kept for reuse.
@@ -378,8 +378,26 @@ fn draw_chart_content<'a>(
     }
 }
 
-/// Draws a chart on the editor's canvas or in a preview, reading the series' data from the
-/// report's queries as they are now.
+/// Draws a chart on the page editor's canvas. It is the one place that says what is wrong when a
+/// chart has nothing to draw, as the person editing can fix it; a page that is viewed, printed or
+/// saved shows the generic placeholder and no more.
+pub(crate) fn draw_chart_for_editor(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObjectV1, quality: ChartDrawQuality) {
+    let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+    let lookup = |key: &str| queries.iter().find(|query| query.uuid.to_string() == key).and_then(|query| query.result.as_deref());
+    if placeholder_for(chart).is_none() && prepare(chart, &lookup).is_none() {
+        let problems = crate::chart_data::chart_problems(chart, &lookup);
+        if !problems.is_empty() {
+            let (x, y) = (length_to_points(bounds.x), length_to_points(bounds.y));
+            let (width, height) = (length_to_points(bounds.width), length_to_points(bounds.height));
+            let detail = problems.iter().take(2).cloned().collect::<Vec<_>>().join("\n");
+            draw_placeholder_with_detail(cr, x, y, width, height, ChartPlaceholder::NoData, pixels_per_point(cr), Some(&detail));
+            return;
+        }
+    }
+    draw_chart(cr, bounds, chart, quality, &lookup);
+}
+
+/// Draws a chart in a preview, reading the series' data from the report's queries as they are now.
 pub(crate) fn draw_chart_from_report_queries(cr: &cairo::Context, bounds: &RectV1, chart: &ChartObjectV1, quality: ChartDrawQuality) {
     let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
     let lookup = |key: &str| {

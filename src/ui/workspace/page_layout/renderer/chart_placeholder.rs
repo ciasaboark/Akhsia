@@ -87,8 +87,24 @@ fn icon_surface(placeholder: ChartPlaceholder, pixels: u32) -> Option<cairo::Ima
     Some(surface)
 }
 
-/// Draws a placeholder filling the frame: a quiet box with an icon over a line of text.
+/// Draws a placeholder filling the frame: a quiet box with an icon over a line of text. This is what
+/// a page shows when it is viewed, printed or saved, so it never says more than the text above.
 pub(crate) fn draw_placeholder(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, placeholder: ChartPlaceholder, density: f64) {
+    draw_placeholder_with_detail(cr, x, y, width, height, placeholder, density, None);
+}
+
+/// Draws a placeholder like [`draw_placeholder`], with a second line that says what is wrong. Only the
+/// page editor passes one, since the person editing is the one who can fix it.
+pub(crate) fn draw_placeholder_with_detail(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    placeholder: ChartPlaceholder,
+    density: f64,
+    detail: Option<&str>,
+) {
     if width <= 0.0 || height <= 0.0 {
         return;
     }
@@ -117,7 +133,10 @@ pub(crate) fn draw_placeholder(cr: &cairo::Context, x: f64, y: f64, width: f64, 
     layout.set_width(((width - 16.0).max(10.0) * f64::from(pango::SCALE)) as i32);
     layout.set_wrap(pango::WrapMode::WordChar);
     layout.set_alignment(pango::Alignment::Center);
-    layout.set_text(placeholder.text());
+    match detail {
+        Some(detail) => layout.set_text(&format!("{}\n{detail}", placeholder.text())),
+        None => layout.set_text(placeholder.text()),
+    }
     let (_, text_height) = layout.pixel_size();
     let text_height = f64::from(text_height);
 
@@ -193,6 +212,43 @@ mod tests {
         assert_ne!(painted(&mut normal, 30, 30), painted(&mut error, 30, 30), "the error box has its own colour");
         assert!(ChartPlaceholder::Failed.is_error() && !ChartPlaceholder::ChooseType.is_error());
         assert!(ChartPlaceholder::Failed.text().contains("could not be drawn"));
+    }
+
+    #[test]
+    fn only_a_placeholder_drawn_with_detail_says_more_and_the_plain_one_never_does() {
+        let count_ink = |detail: Option<&str>| {
+            let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 300, 200).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            draw_placeholder_with_detail(&cr, 20.0, 20.0, 240.0, 160.0, ChartPlaceholder::NoData, 2.0, detail);
+            drop(cr);
+            let background = painted(&mut surface, 30, 30);
+            let mut changed = 0;
+            for y in 22..178 {
+                for x in 22..258 {
+                    if painted(&mut surface, x, y) != background {
+                        changed += 1;
+                    }
+                }
+            }
+            changed
+        };
+        let plain = count_ink(None);
+        assert!(count_ink(Some("Series 1: The column Day is not in the query's result")) > plain, "the detail adds a line");
+        // The plain function is the one pages that are viewed or printed use, and it takes no detail.
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 300, 200).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        draw_placeholder(&cr, 20.0, 20.0, 240.0, 160.0, ChartPlaceholder::NoData, 2.0);
+        drop(cr);
+        let background = painted(&mut surface, 30, 30);
+        let mut changed = 0;
+        for y in 22..178 {
+            for x in 22..258 {
+                if painted(&mut surface, x, y) != background {
+                    changed += 1;
+                }
+            }
+        }
+        assert_eq!(changed, plain);
     }
 
     #[test]

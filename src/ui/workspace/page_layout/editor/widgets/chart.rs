@@ -423,6 +423,15 @@ fn series_row(
     remove.set_tooltip_text(Some("Remove the series"));
     let (remove_context, id) = (context.clone(), series.id.clone());
     remove.connect_clicked(move |_| remove_context.remove(id.clone()));
+    // What is wrong with the series, said here and on the canvas for the person editing; a page that
+    // is viewed or printed says nothing of it.
+    let lookup = |key: &str| queries.iter().find(|query| query.uuid.to_string() == key).and_then(|query| query.result.as_deref());
+    if let Some(problem) = (!series.hidden).then(|| crate::chart_data::series_problem(series, chart_type, &lookup)).flatten() {
+        let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        warning.set_tooltip_text(Some(&problem));
+        warning.add_css_class("warning");
+        row.add_suffix(&warning);
+    }
     row.add_suffix(&edit);
     row.add_suffix(&remove);
     row

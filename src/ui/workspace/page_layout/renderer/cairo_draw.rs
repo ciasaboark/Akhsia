@@ -935,7 +935,7 @@ pub(crate) fn draw_simple_object_for_editor(
             true
         }
         PageObjectKindV1::Chart(chart) => {
-            super::chart_draw::draw_chart_from_report_queries(cr, &bounds, chart, super::chart_draw::ChartDrawQuality::Responsive);
+            super::chart_draw::draw_chart_for_editor(cr, &bounds, chart, super::chart_draw::ChartDrawQuality::Responsive);
             true
         }
         _ => false,
