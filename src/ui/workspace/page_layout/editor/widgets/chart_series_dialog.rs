@@ -67,13 +67,17 @@ pub(crate) fn filter_from_checks(all: &[String], checked: &[bool], include_new: 
     if include_new { (FilterModeV1::Except, pick(false)) } else { (FilterModeV1::Only, pick(true)) }
 }
 
-/// Says how much a filter keeps, for its chip.
-pub(crate) fn filter_summary(filter: &DraftFilter, all_count: usize) -> String {
+/// Says what a filter keeps, for its chip: the values themselves when there are few, otherwise how
+/// many.
+pub(crate) fn filter_summary(filter: &DraftFilter, all: &[String]) -> String {
+    let names = |values: &[String]| values.join(", ");
     match (filter.mode, filter.values.len()) {
         (FilterModeV1::Except, 0) => String::from("All"),
+        (FilterModeV1::Except, 1..=2) => format!("All but {}", names(&filter.values)),
         (FilterModeV1::Except, left_out) => format!("All but {left_out}"),
         (FilterModeV1::Only, 0) => String::from("None"),
-        (FilterModeV1::Only, kept) if all_count > 0 => format!("{kept} of {all_count}"),
+        (FilterModeV1::Only, 1..=2) => names(&filter.values),
+        (FilterModeV1::Only, kept) if !all.is_empty() => format!("{kept} of {}", all.len()),
         (FilterModeV1::Only, kept) => format!("{kept}"),
     }
 }
@@ -1018,7 +1022,7 @@ impl SeriesDialog {
         chip.add_css_class("chart-chip");
         let (values, _) = result.map(|result| distinct_values(result, filter.column, MAX_FILTER_VALUES)).unwrap_or_default();
         let name = result.and_then(|result| result.columns.get(filter.column)).map_or_else(|| String::from("Unknown field"), |column| column.name.clone());
-        let label = gtk::Label::new(Some(&format!("{name}  ·  {}", filter_summary(&filter, values.len()))));
+        let label = gtk::Label::new(Some(&format!("{name}  ·  {}", filter_summary(&filter, &values))));
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -1132,7 +1136,7 @@ impl SeriesDialog {
                     };
                     filter.mode = mode;
                     filter.values = listed;
-                    filter_summary(filter, values.len())
+                    filter_summary(filter, &values)
                 };
                 chip_label.set_text(&format!("{name}  ·  {summary}"));
                 dialog.update_after_filter();
@@ -1669,10 +1673,13 @@ mod tests {
     #[test]
     fn a_filters_chip_says_how_much_it_keeps() {
         let filter = |mode, values: &[&str]| DraftFilter { column: 0, mode, values: values.iter().map(|value| value.to_string()).collect() };
-        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &[]), 4), "All");
-        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &["East", "West"]), 4), "All but 2");
-        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &["North"]), 4), "1 of 4");
-        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &[]), 4), "None");
+        let all: Vec<String> = ["East", "North", "South", "West"].map(String::from).to_vec();
+        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &[]), &all), "All");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &["East", "West"]), &all), "All but East, West", "a few values are named");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &["East", "North", "West"]), &all), "All but 3");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &["North"]), &all), "North");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &["North", "South", "West"]), &all), "3 of 4");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &[]), &all), "None");
     }
 
     #[test]
@@ -1721,6 +1728,51 @@ mod tests {
         assert!(warnings.iter().any(|warning| warning.contains("filters leave no rows")), "{warnings:?}");
     }
 
+    /// The setting of a report that had printers send their properties: one row for each property
+    /// of each printer at each time.
+    fn printer_settings() -> AvailableQuery {
+        query(
+            "Printer settings",
+            &[("id", DataKind::Number), ("ts", DataKind::Number), ("printer_id", DataKind::Number), ("property", DataKind::Text), ("value", DataKind::Number)],
+            &[
+                &["1", "1765152000000", "4", "dpi", "203"],
+                &["2", "1765152000000", "4", "label_length", "1250"],
+                &["3", "1765238400000", "4", "dpi", "203"],
+                &["4", "1765238400000", "4", "label_length", "1300"],
+                &["5", "1765152000000", "8", "dpi", "300"],
+                &["6", "1765152000000", "8", "label_length", "1700"],
+                &["7", "1765238400000", "8", "label_length", "1650"],
+            ],
+        )
+    }
+
+    #[test]
+    fn a_series_filtered_to_one_property_draws_only_that_property_however_it_is_grouped() {
+        let queries = vec![printer_settings()];
+        let result = queries[0].result.as_deref().unwrap();
+        let property = result.columns.iter().position(|column| column.name == "property").unwrap();
+        for groups in [vec![], vec!["property"], vec!["printer_id", "property"]] {
+            let mut draft = fresh();
+            draft.query = Some(0);
+            draft.columns = start_columns(ChartTypeV1::Line, Some(result));
+            let column_of = |name: &str| result.columns.iter().position(|column| column.name == name).unwrap();
+            draft.set_columns(ROLE_CATEGORIES, vec![column_of("ts")]);
+            draft.set_columns(ROLE_VALUES, vec![column_of("value")]);
+            draft.set_columns(ROLE_SPLIT_BY, groups.iter().map(|name| column_of(name)).collect());
+            draft.filters = vec![DraftFilter { column: property, mode: FilterModeV1::Only, values: vec!["dpi".to_string()] }];
+            let base = ChartSeriesV1 { id: "s".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };
+            let series = series_of(&queries, &draft, &base).expect("a complete draft");
+            let mut chart = crate::state::ChartObjectV1::default();
+            chart.set_chart_type(Some(ChartTypeV1::Line));
+            chart.series = vec![series];
+            let input = crate::chart_data::line_input(&chart, &|_| Some(result)).expect("there are lines");
+            // Only the dpi rows reach the chart: 203 and 300, and never a label length.
+            let drawn: Vec<f64> = input.series.iter().flat_map(|line| line.values.iter().flatten().copied()).collect();
+            assert!(!drawn.is_empty() && drawn.iter().all(|value| *value == 203.0 || *value == 300.0), "{groups:?}: {drawn:?}");
+            assert!(input.series.iter().all(|line| !line.name.contains("label_length")), "{groups:?}: {:?}", input.series.iter().map(|line| &line.name).collect::<Vec<_>>());
+        }
+    }
+
     #[test]
     fn numbers_in_the_preview_have_no_trailing_zeros() {
         assert_eq!((number_text(10.0), number_text(2.5), number_text(0.1 + 0.2)), ("10".to_string(), "2.5".to_string(), "0.3".to_string()));
@@ -1741,6 +1793,22 @@ mod tests {
                 &[&["Jan", "North", "A", "10", "4"], &["Jan", "South", "A", "12", "5"], &["Feb", "North", "B", "9", "3"], &["Feb", "South", "B", "x", "2"]],
             ),
             query("Headcount", &[("Team", DataKind::Text), ("People", DataKind::Number)], &[&["A", "3"], &["B", "5"]]),
+            query(
+                "Printer settings",
+                &[("id", DataKind::Number), ("ts", DataKind::Number), ("printer_id", DataKind::Number), ("property", DataKind::Text), ("value", DataKind::Number)],
+                &[
+                    &["1", "1765152000000", "4", "dpi", "203"],
+                    &["2", "1765152000000", "4", "label_length", "1250"],
+                    &["3", "1765152000000", "4", "speed", "6"],
+                    &["4", "1765238400000", "4", "dpi", "203"],
+                    &["5", "1765238400000", "4", "label_length", "1300"],
+                    &["6", "1765238400000", "4", "speed", "6"],
+                    &["7", "1765152000000", "8", "dpi", "300"],
+                    &["8", "1765152000000", "8", "label_length", "1700"],
+                    &["9", "1765238400000", "8", "dpi", "300"],
+                    &["10", "1765238400000", "8", "label_length", "1650"],
+                ],
+            ),
             AvailableQuery { name: "Quarterly forecast".to_string(), uuid: Uuid::new_v4(), result: None, database_label: Some("Finance DB".to_string()) },
         ]);
         let base = ChartSeriesV1 { id: "series-1".to_string(), color: Some("#4c78a8".to_string()), ..Default::default() };

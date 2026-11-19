@@ -68,12 +68,10 @@ pub(crate) fn build_chart_inspector(
         object_id.clone(),
         canvas.clone(),
     ));
-    let (can_add, queries) = {
-        let state = state.borrow();
-        (state.mode == EditorMode::Report, state.queries.clone())
-    };
+    let mode = state.borrow().mode;
+    let can_add = mode == EditorMode::Report;
     let context = SeriesContext {
-        queries,
+        mode,
         objects: objects.clone(),
         history: history.clone(),
         history_changed: history_changed.clone(),
@@ -161,8 +159,8 @@ fn chart_type_group(
 /// What the series controls need to change the chart.
 #[derive(Clone)]
 struct SeriesContext {
-    /// The queries a series of this chart can read: the report's, or none in a template.
-    queries: Rc<Vec<AvailableQuery>>,
+    /// Which kind of editor the chart is in, which decides the queries its series can read.
+    mode: EditorMode,
     objects: Rc<RefCell<Vec<PageObjectV1>>>,
     history: Rc<RefCell<EditHistory<PageEditorEdit>>>,
     history_changed: Rc<dyn Fn(bool, bool, bool)>,
@@ -176,6 +174,13 @@ struct SeriesContext {
 }
 
 impl SeriesContext {
+    /// The queries a series of this chart can read, as they are now: the report's, or none in a
+    /// template. They are looked up each time, not kept from when the editor opened, so the dialog
+    /// and the canvas always work from the same results.
+    fn queries(&self) -> Rc<Vec<AvailableQuery>> {
+        crate::ui::workspace::page_layout::editor::queries_for_mode(self.mode)
+    }
+
     /// Changes the chart, then rebuilds the panel and the page components list.
     fn change(&self, update: impl FnOnce(&mut ChartObjectV1)) {
         update_chart_object(&self.objects, &self.history, &self.history_changed, &self.objects_changed, &self.object_id, update);
@@ -198,7 +203,7 @@ impl SeriesContext {
         });
         let parent = self.host.root().and_then(|root| root.downcast::<gtk::Window>().ok());
         let context = self.clone();
-        chart_series_dialog::show(parent.as_ref(), chart_type, self.queries.clone(), base, editing, move |series| {
+        chart_series_dialog::show(parent.as_ref(), chart_type, self.queries(), base, editing, move |series| {
             context.change(|chart| match chart.series.iter_mut().find(|known| known.id == series.id) {
                 Some(known) => *known = series,
                 None => chart.series.push(series),
@@ -217,7 +222,7 @@ impl SeriesContext {
 /// is chosen.
 fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::PreferencesGroup> {
     let chart_type = chart.chart_type?;
-    let queries = context.queries.clone();
+    let queries = context.queries();
     let group = adw::PreferencesGroup::builder().title("Series").build();
     let add_tooltip = if context.can_add { None } else { Some("A template has no queries to chart") };
     match chart_type.series_limit() {
