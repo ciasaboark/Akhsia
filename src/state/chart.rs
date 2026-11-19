@@ -357,6 +357,9 @@ pub(crate) struct ChartSeriesV1 {
     /// list, and the user changes it in the series' own panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) color: Option<String>,
+    /// How the series' lines are drawn where that differs from the default, by option id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) style: BTreeMap<String, Value>,
 }
 
 impl ChartSeriesV1 {

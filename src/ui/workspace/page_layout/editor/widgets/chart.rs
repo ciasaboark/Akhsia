@@ -43,6 +43,7 @@ pub(crate) fn build_chart_inspector(
     object_frame: PageFrameV1,
     chart: ChartObjectV1,
     component: Option<ChartComponentV1>,
+    series_id: Option<String>,
     canvas: gtk::DrawingArea,
 ) {
     let mode = state.borrow().mode;
@@ -60,6 +61,10 @@ pub(crate) fn build_chart_inspector(
     };
     if let Some(component) = component {
         host.append(&component_panel(component, &chart, &context));
+        return;
+    }
+    if let Some(series) = series_id.and_then(|id| chart.series.iter().find(|series| series.id == id)) {
+        host.append(&series_panel(series, &context));
         return;
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -420,6 +425,58 @@ fn swatch(color: &str) -> gtk::DrawingArea {
         let _ = cr.stroke();
     });
     area
+}
+
+/// Builds the panel of one series: the colour of its line, and how its lines are drawn.
+fn series_panel(series: &ChartSeriesV1, context: &SeriesContext) -> gtk::Box {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    panel.set_vexpand(true);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    let root = card_column();
+    scroller.set_child(Some(&root));
+    root.append(&panel_title(&crate::chart_data::series_title(series)));
+
+    let color_group = adw::PreferencesGroup::builder().title("Colour").build();
+    let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
+        "Line colour",
+        false,
+        false,
+        Some(series.color.as_deref().unwrap_or(crate::state::SERIES_PALETTE[0])),
+    );
+    let id = series.id.clone();
+    {
+        let context = context.clone();
+        let id = id.clone();
+        color.connect_hex_changed(move |hex| {
+            if let Some(hex) = hex {
+                context.edit_style(|chart| {
+                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
+                        series.color = Some(hex);
+                    }
+                });
+            }
+        });
+    }
+    color_group.add(&crate::ui::workspace::page_layout::editor::panel_rows::card_row(&color));
+    root.append(&color_group);
+
+    let on_change: chart_style_panel::OnStyleChange = {
+        let context = context.clone();
+        Rc::new(move |option, value| {
+            context.edit_style(|chart| {
+                if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
+                    crate::chart_style::set(&mut series.style, option, value);
+                }
+            })
+        })
+    };
+    for group in chart_style_panel::build_series_groups(&series.style, on_change) {
+        root.append(&group);
+    }
+    panel.append(&scroller);
+    panel
 }
 
 /// Builds the panel of one part of the chart, such as an axis: the settings the table of style

@@ -150,6 +150,16 @@ pub(crate) fn chart_component_of_row_id(row_id: &str) -> Option<crate::state::Ch
     crate::state::ChartComponentV1::from_id(row_id.strip_prefix("component:")?)
 }
 
+/// The id of a series' row under its chart.
+pub(crate) fn chart_series_row_id(series_id: &str) -> String {
+    format!("series:{series_id}")
+}
+
+/// Returns the id of the series a selection id names, when it is one of a chart's.
+pub(crate) fn chart_series_of_row_id(row_id: &str) -> Option<&str> {
+    row_id.strip_prefix("series:").filter(|id| !id.is_empty())
+}
+
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
 pub(crate) fn build_widget_tree_sidebar(
     _report_title: &str,
@@ -397,7 +407,21 @@ fn chart_component_nodes(object: &PageObjectV1, chart: &crate::state::ChartObjec
     let Some(chart_type) = chart.chart_type else {
         return Vec::new();
     };
-    chart_type
+    let series = chart.series.iter().map(|series| SelectableNodeV1 {
+        target: SelectionTargetV1::SubComponent {
+            widget_id: object.id.clone(),
+            component_id: chart_series_row_id(&series.id),
+        },
+        kind: TreeRowKindV1::ChartComponent,
+        label: crate::chart_data::series_title(series),
+        icon_name: None,
+        depth: 1,
+        z_index: object.z_index,
+        has_children: false,
+        expanded: false,
+        children: Vec::new(),
+    });
+    let components = chart_type
         .components()
         .iter()
         .map(|component| SelectableNodeV1 {
@@ -413,8 +437,8 @@ fn chart_component_nodes(object: &PageObjectV1, chart: &crate::state::ChartObjec
             has_children: false,
             expanded: false,
             children: Vec::new(),
-        })
-        .collect()
+        });
+    series.chain(components).collect()
 }
 
 /// Builds the nested query-table child rows for one table widget.
@@ -943,11 +967,15 @@ mod tests {
 
     #[test]
     fn a_component_is_selected_under_an_id_that_names_it() {
-        use super::{chart_component_of_row_id, chart_component_row_id};
+        use super::{chart_component_of_row_id, chart_component_row_id, chart_series_of_row_id, chart_series_row_id};
         use crate::state::ChartComponentV1;
         for component in [ChartComponentV1::Title, ChartComponentV1::XAxis, ChartComponentV1::DataLabels] {
             assert_eq!(chart_component_of_row_id(&chart_component_row_id(component)), Some(component));
         }
+        assert_eq!(chart_series_of_row_id(&chart_series_row_id("s2")), Some("s2"));
+        assert_eq!(chart_series_of_row_id("series:"), None);
+        assert_eq!(chart_series_of_row_id("component:title"), None);
+        assert_eq!(chart_component_of_row_id("series:s2"), None, "a series is not a component");
         assert_eq!(chart_component_of_row_id("header:3"), None, "a table's row is not a chart component");
         assert_eq!(chart_component_of_row_id("component:nonsense"), None);
     }

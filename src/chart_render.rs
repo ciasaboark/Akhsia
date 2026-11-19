@@ -24,6 +24,8 @@ pub(crate) struct ChartSeries {
     pub(crate) values: Vec<Option<f64>>,
     /// The colour of the line as `#rrggbb`; `None` takes the chart's own palette.
     pub(crate) color: Option<String>,
+    /// How the line is drawn, as the library's options for a series: its dashes, marker and so on.
+    pub(crate) style: serde_json::Map<String, Value>,
 }
 
 /// Everything a line chart is drawn from.
@@ -76,8 +78,8 @@ pub(crate) fn sample_line_chart() -> LineChartInput {
     LineChartInput {
         categories: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map(String::from).to_vec(),
         series: vec![
-            ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None },
-            ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec(), color: None },
+            ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None, style: Default::default() },
+            ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec(), color: None, style: Default::default() },
         ],
         ..Default::default()
     }
@@ -92,6 +94,9 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
         .iter()
         .map(|series| {
             let mut line = json!({ "name": series.name, "data": series.values });
+            for (key, value) in &series.style {
+                line[key] = value.clone();
+            }
             if input.style.data_labels {
                 line["label_show"] = json!(true);
             }
@@ -167,8 +172,8 @@ mod tests {
         LineChartInput {
             categories: ["Mon", "Tue", "Wed", "Thu", "Fri"].map(String::from).to_vec(),
             series: vec![
-                ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)], color: Some("#c0392b".to_string()) },
-                ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)], color: None },
+                ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)], color: Some("#c0392b".to_string()), style: Default::default() },
+                ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)], color: None, style: Default::default() },
             ],
             title: "Visits".to_string(),
             ..Default::default()

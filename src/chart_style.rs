@@ -55,6 +55,14 @@ pub(crate) enum Maps {
     DataLabels,
     /// Text around the labels of an axis. It is put together with its pair by the chart, not here.
     AxisText,
+    /// The value is the library's value for this option of a line.
+    Series(&'static str),
+    /// The value is the library's value for this field of a line's marker.
+    Symbol(&'static str),
+    /// A switch that marks the highest or lowest point of a line (`max` or `min`).
+    MarkPoint(&'static str),
+    /// A switch that draws a line across the chart at the average, highest or lowest value.
+    MarkLine(&'static str),
 }
 
 /// One option a part of a chart offers.
@@ -238,6 +246,90 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")),
 ];
 
+/// Makes an option of a series: how its lines are drawn.
+const fn series_opt(
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    kind: StyleKind,
+    maps: Maps,
+) -> StyleOption {
+    StyleOption { id, component: None, group, label, hint, kind, maps }
+}
+
+const DASHES: &[(&str, &str)] = &[("", "Solid"), ("6,4", "Dashed"), ("2,3", "Dotted"), ("8,3,2,3", "Dash and dot")];
+const STEPS: &[(&str, &str)] = &[("", "None"), ("start", "Step at start"), ("middle", "Step in middle"), ("end", "Step at end")];
+const MARKERS: &[(&str, &str)] = &[
+    ("circle", "Circle"),
+    ("rect", "Square"),
+    ("triangle", "Triangle"),
+    ("diamond", "Diamond"),
+    ("none", "None"),
+];
+
+/// What a series lets the user change about how its lines are drawn, in the order they are shown.
+/// The colour of the line is the series' own field, not one of these.
+pub(crate) static SERIES_OPTIONS: &[StyleOption] = &[
+    series_opt("series.dash", "Line", "Line style", "", K::Choice { choices: DASHES, default: "" }, M::Series("stroke_dash_array")),
+    series_opt("series.smooth", "Line", "Smooth curve", "Round the corners between points", K::Toggle { default: false }, M::Series("smooth")),
+    series_opt("series.step", "Line", "Steps", "Hold each value until the next point", K::Choice { choices: STEPS, default: "" }, M::Series("step")),
+    series_opt("series.fill", "Line", "Fill area", "Colour the area under the line", K::Toggle { default: false }, M::Series("fill")),
+    series_opt("series.marker", "Markers", "Shape", "", K::Choice { choices: MARKERS, default: "circle" }, M::Symbol("type")),
+    series_opt("series.marker_size", "Markers", "Size", "", K::Number { min: 1.0, max: 20.0, step: 1.0, digits: 0, default: 3.0 }, M::Symbol("size")),
+    series_opt("series.marker_color", "Markers", "Fill colour", "The chart's background when not set", K::Color, M::Symbol("color")),
+    series_opt("series.mark_max", "Highlights", "Mark the highest point", "", K::Toggle { default: false }, M::MarkPoint("max")),
+    series_opt("series.mark_min", "Highlights", "Mark the lowest point", "", K::Toggle { default: false }, M::MarkPoint("min")),
+    series_opt("series.mark_average", "Highlights", "Line at the average", "", K::Toggle { default: false }, M::MarkLine("average")),
+];
+
+/// Returns the options of a series, in the order they are shown.
+pub(crate) fn series_options() -> impl Iterator<Item = &'static StyleOption> {
+    SERIES_OPTIONS.iter()
+}
+
+/// Turns the values a series saved into the options the library is given for each of its lines. A
+/// value of the wrong kind, or for an option that is not known, is left out.
+pub(crate) fn apply_series(style: &BTreeMap<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let mut symbol = Map::new();
+    let mut points = Vec::new();
+    let mut lines = Vec::new();
+    for option in SERIES_OPTIONS {
+        let Some(value) = style.get(option.id) else { continue };
+        match (option.maps, option.kind, value) {
+            (M::Series(key), kind, value) => {
+                if let Some(value) = library_value(kind, value) {
+                    out.insert(key.to_string(), value);
+                }
+            }
+            (M::Symbol(key), kind, value) => {
+                // The library writes "none" as a type, which is not an empty choice.
+                let value = match (kind, value) {
+                    (K::Choice { .. }, Value::String(text)) if text == "none" => Some(Value::from("none")),
+                    _ => library_value(kind, value),
+                };
+                if let Some(value) = value {
+                    symbol.insert(key.to_string(), value);
+                }
+            }
+            (M::MarkPoint(category), K::Toggle { .. }, Value::Bool(true)) => points.push(serde_json::json!({ "category": category })),
+            (M::MarkLine(category), K::Toggle { .. }, Value::Bool(true)) => lines.push(serde_json::json!({ "category": category })),
+            _ => {}
+        }
+    }
+    if !symbol.is_empty() {
+        out.insert("symbol".to_string(), Value::Object(symbol));
+    }
+    if !points.is_empty() {
+        out.insert("mark_points".to_string(), Value::Array(points));
+    }
+    if !lines.is_empty() {
+        out.insert("mark_lines".to_string(), Value::Array(lines));
+    }
+    out
+}
+
 /// Returns the options of a part of the chart, in the order they are shown.
 pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'static StyleOption> {
     OPTIONS.iter().filter(move |option| option.component == Some(component))
@@ -250,7 +342,7 @@ pub(crate) fn chart_options() -> impl Iterator<Item = &'static StyleOption> {
 
 /// Finds an option by its id.
 pub(crate) fn option(id: &str) -> Option<&'static StyleOption> {
-    OPTIONS.iter().find(|option| option.id == id)
+    OPTIONS.iter().chain(SERIES_OPTIONS).find(|option| option.id == id)
 }
 
 /// Returns the saved value of an option, or `None` when it is the default.
@@ -333,6 +425,7 @@ pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
                 out.chart.insert("grid_stroke_color".to_string(), Value::from("transparent"));
             }
             (M::DataLabels, K::Toggle { .. }, Value::Bool(show)) => out.data_labels = *show,
+            // A series' options are applied to its own lines, with `apply_series`.
             _ => {}
         }
     }
@@ -561,6 +654,84 @@ mod tests {
     }
 
     #[test]
+    fn every_series_option_is_one_the_library_has() {
+        let schema = schema();
+        for option in SERIES_OPTIONS {
+            let check_choices = |entry: &Value, choices: &[(&str, &str)]| {
+                let known: Vec<&str> = entry["values"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+                for (value, _) in choices.iter().filter(|(value, _)| !value.is_empty()) {
+                    assert!(known.contains(value), "{}: {value} is not one of the library's {known:?}", option.id);
+                }
+            };
+            match option.maps {
+                M::Series(key) => {
+                    let entry = library_entry(&schema, "series", key).unwrap_or_else(|| panic!("{}: no {key}", option.id));
+                    let kind = entry["type"].as_str().unwrap();
+                    match option.kind {
+                        K::Toggle { .. } => assert_eq!(kind, "bool", "{}", option.id),
+                        K::Choice { choices, .. } => {
+                            assert!(kind == "string" || kind == "enum", "{}", option.id);
+                            if kind == "enum" {
+                                check_choices(entry, choices);
+                            }
+                        }
+                        other => panic!("{}: {other:?} is not expected here", option.id),
+                    }
+                }
+                M::Symbol(key) => {
+                    let entry = library_entry(&schema, "series", "symbol").expect("the library has series symbols");
+                    let field = entry["fields"].as_array().unwrap().iter().find(|field| field["name"] == key);
+                    let field = field.unwrap_or_else(|| panic!("{}: the library's symbol has no {key}", option.id));
+                    if let K::Choice { choices, .. } = option.kind {
+                        check_choices(field, choices);
+                    }
+                }
+                M::MarkPoint(category) | M::MarkLine(category) => {
+                    let table = if matches!(option.maps, M::MarkPoint(_)) { "mark_points" } else { "mark_lines" };
+                    let entry = library_entry(&schema, "series", table).unwrap_or_else(|| panic!("no {table}"));
+                    let field = entry["fields"].as_array().unwrap().iter().find(|field| field["name"] == "category").unwrap();
+                    check_choices(field, &[(category, "")]);
+                }
+                other => panic!("{}: {other:?} is not a series option", option.id),
+            }
+        }
+    }
+
+    fn series_picture(pairs: &[(&str, Value)]) -> Vec<u8> {
+        let mut input = crate::chart_render::sample_line_chart();
+        input.series[0].style = apply_series(&style(pairs));
+        crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+    }
+
+    #[test]
+    fn every_series_option_changes_the_picture() {
+        let plain = series_picture(&[]);
+        for option in SERIES_OPTIONS {
+            let value = match option.kind {
+                K::Toggle { default } => json!(!default),
+                K::Choice { choices, default } => json!(choices.iter().find(|(value, _)| *value != default).map(|(value, _)| *value).unwrap()),
+                K::Number { min, max, default, .. } => json!(if (default - max).abs() > 1e-9 { max } else { min }),
+                K::Color => json!("#cc0000"),
+                _ => unreachable!(),
+            };
+            assert_ne!(plain, series_picture(&[(option.id, value.clone())]), "{} = {value} does not change the picture", option.id);
+        }
+    }
+
+    #[test]
+    fn a_series_saves_only_what_differs_and_leaves_the_library_the_rest() {
+        let mut saved = BTreeMap::new();
+        set(&mut saved, "series.smooth", Some(json!(true)));
+        set(&mut saved, "series.marker", Some(json!("circle")));
+        assert_eq!(saved.len(), 1, "the default marker is not saved");
+        let out = apply_series(&style(&[("series.marker", json!("none")), ("series.mark_max", json!(true)), ("series.mark_min", json!(false))]));
+        assert_eq!(out["symbol"]["type"], "none");
+        assert_eq!(out["mark_points"], json!([{ "category": "max" }]));
+        assert!(!out.contains_key("mark_lines") && !out.contains_key("smooth"));
+        assert!(apply_series(&BTreeMap::new()).is_empty());
+    }
+
+    #[test]
     fn every_option_is_one_the_library_has_and_of_a_kind_it_accepts() {
         let schema = schema();
         for option in OPTIONS {
@@ -569,7 +740,7 @@ mod tests {
                 M::YAxis(key) => ("y_axis", key),
                 M::GridVisible => ("base", "grid_stroke_color"),
                 M::DataLabels => ("series", "label_show"),
-                M::AxisText => continue,
+                M::AxisText | M::Series(_) | M::Symbol(_) | M::MarkPoint(_) | M::MarkLine(_) => continue,
             };
             let entry = library_entry(&schema, table, key).unwrap_or_else(|| panic!("{}: the library has no {key} in {table}", option.id));
             let kind = entry["type"].as_str().unwrap();

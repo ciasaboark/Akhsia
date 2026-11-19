@@ -453,7 +453,12 @@ pub(crate) fn line_input<'a>(
                 (0, Some(color)) => color.clone(),
                 _ => spare(&mut taken),
             };
-            series_out.push(ChartSeries { name: line_name(series, &line.group, several), values, color: Some(color) });
+            series_out.push(ChartSeries {
+                name: line_name(series, &line.group, several),
+                values,
+                color: Some(color),
+                style: crate::chart_style::apply_series(&series.style),
+            });
         }
     }
     let categories = slots
