@@ -148,6 +148,10 @@ fn result_signature(result: &QueryResult) -> String {
 /// data is kept, so it is read again only when the series or the results change.
 fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Option<Rc<Prepared>> {
     let mut key = format!("{:?}|{:?}|{:?}|{:?}", chart.chart_type, chart.series, chart.style, chart.background_color);
+    // "This week" is a different set of rows tomorrow, so a chart with such rules is read again when the day changes.
+    if chart.series.iter().any(|series| series.filters.iter().any(|filter| filter.has_rules())) {
+        key.push_str(&chrono::Local::now().date_naive().to_string());
+    }
     for series in &chart.series {
         match results(&series.query_key()) {
             Some(result) => key.push_str(&result_signature(result)),

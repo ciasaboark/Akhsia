@@ -307,9 +307,150 @@ pub(crate) struct ChartFilterV1 {
     /// The listed values, as text; a blank is [`BLANK_VALUE`].
     #[serde(default)]
     pub(crate) values: Vec<String>,
+    /// Rules a value has to pass first. The list of values then applies to what passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rules: Option<FilterRulesV1>,
+}
+
+/// What a rule on text compares with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TextOpV1 {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+}
+
+/// What a rule on numbers asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NumberOpV1 {
+    Equals,
+    NotEquals,
+    Greater,
+    Less,
+    Between,
+    /// The `value` largest, counting every row that ties with the last.
+    Top,
+    /// The `value` smallest, counting every row that ties with the last.
+    Bottom,
+    AboveAverage,
+    BelowAverage,
+}
+
+/// What a rule on dates asks. The relative ones are worked out on the day the chart is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DateOpV1 {
+    Equals,
+    Before,
+    After,
+    Between,
+    Yesterday,
+    Today,
+    Tomorrow,
+    LastWeek,
+    ThisWeek,
+    NextWeek,
+    LastMonth,
+    ThisMonth,
+    NextMonth,
+    LastQuarter,
+    ThisQuarter,
+    NextQuarter,
+    LastYear,
+    ThisYear,
+    NextYear,
+    YearToDate,
+    /// The day of the week, in `number` (1 is Monday).
+    DayOfWeek,
+    /// The month, in `number` (1 is January).
+    Month,
+    /// The day of the month, in `number`.
+    DayOfMonth,
+}
+
+/// What a rule on times of day asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TimeOpV1 {
+    Equals,
+    NotEquals,
+    Greater,
+    Less,
+    Between,
+}
+
+/// One rule a value is tested with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum FilterRuleV1 {
+    Text {
+        op: TextOpV1,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        ignore_case: bool,
+    },
+    Number {
+        op: NumberOpV1,
+        /// What is compared with, the lower end of a range, or how many for top and bottom.
+        #[serde(default)]
+        value: f64,
+        /// The upper end of a range.
+        #[serde(default)]
+        upper: f64,
+        /// Whether a value equal to `value` passes a greater or less than rule, or the lower end of a range.
+        #[serde(default)]
+        low_inclusive: bool,
+        /// Whether a value equal to `upper` passes a range.
+        #[serde(default)]
+        high_inclusive: bool,
+    },
+    Date {
+        op: DateOpV1,
+        /// A day as `YYYY-MM-DD`; the first of a range.
+        #[serde(default)]
+        from: String,
+        /// The last day of a range.
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        number: u32,
+    },
+    Time {
+        op: TimeOpV1,
+        /// A time as `HH:MM` or `HH:MM:SS`; the first of a range.
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+    },
+    /// Whether the value is blank (or, with `blank` false, is not).
+    Blank { blank: bool },
+    /// A true or false value.
+    Boolean { value: bool },
+}
+
+/// A filter's rules and how they combine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FilterRulesV1 {
+    /// Whether a value passes when it passes any one rule, and not all of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) any: bool,
+    #[serde(default)]
+    pub(crate) rules: Vec<FilterRuleV1>,
 }
 
 impl ChartFilterV1 {
+    /// Whether the filter has rules to apply.
+    pub(crate) fn has_rules(&self) -> bool {
+        self.rules.as_ref().is_some_and(|rules| !rules.rules.is_empty())
+    }
+
     /// Whether a row with this value (`None` for blank) is drawn.
     pub(crate) fn passes(&self, value: Option<&str>) -> bool {
         let value = value.unwrap_or(BLANK_VALUE);
@@ -322,7 +463,7 @@ impl ChartFilterV1 {
 
     /// Whether the filter lets every row through.
     pub(crate) fn is_open(&self) -> bool {
-        self.mode == FilterModeV1::Except && self.values.is_empty()
+        self.mode == FilterModeV1::Except && self.values.is_empty() && !self.has_rules()
     }
 }
 
@@ -672,11 +813,11 @@ mod tests {
 
     #[test]
     fn a_filter_keeps_or_drops_the_values_it_lists() {
-        let only = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Only, values: vec!["North".into(), BLANK_VALUE.into()] };
+        let only = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Only, values: vec!["North".into(), BLANK_VALUE.into()], rules: None };
         assert!(only.passes(Some("North")) && only.passes(None) && !only.passes(Some("South")) && !only.passes(Some("north")));
-        let except = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()] };
+        let except = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()], rules: None };
         assert!(except.passes(Some("North")) && except.passes(Some("East")) && !except.passes(Some("South")), "a new value is let through");
-        assert!(ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec![] }.is_open());
+        assert!(ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec![], rules: None }.is_open());
         assert!(!only.is_open() && !except.is_open());
     }
 
@@ -684,7 +825,7 @@ mod tests {
     fn a_series_with_filters_round_trips_and_writes_none_when_it_has_none() {
         let mut one = series("a");
         assert!(serde_json::to_value(&one).unwrap().get("filters").is_none());
-        one.filters = vec![ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()] }];
+        one.filters = vec![ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()], rules: None }];
         let written = serde_json::to_value(&one).unwrap();
         assert_eq!(written["filters"][0]["mode"], "except");
         assert_eq!(serde_json::from_value::<ChartSeriesV1>(written).unwrap(), one);

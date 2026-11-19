@@ -255,7 +255,7 @@ fn saved_filters(result: &QueryResult, draft: &Draft) -> Vec<ChartFilterV1> {
         .filters
         .iter()
         .filter_map(|filter| {
-            Some(ChartFilterV1 { column: column_source(result, filter.column)?, mode: filter.mode, values: filter.values.clone() })
+            Some(ChartFilterV1 { column: column_source(result, filter.column)?, mode: filter.mode, values: filter.values.clone(), rules: None })
         })
         .collect()
 }

@@ -112,38 +112,65 @@ pub(crate) fn compare_group_values(a: &str, b: &str) -> std::cmp::Ordering {
 const BLANK_GROUP: &str = BLANK_VALUE;
 
 /// A filter with its column found in a result.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ResolvedFilter<'a> {
     /// The position of the column in the result.
     pub(crate) column: usize,
     /// The filter.
     pub(crate) filter: &'a ChartFilterV1,
+    /// Its rules, worked out for this column and today.
+    pub(crate) rules: Option<crate::chart_rules::CompiledRules>,
 }
 
 /// Finds the columns of a series' filters in a result. A filter whose column is not in the result
 /// is left out.
 pub(crate) fn resolve_filters<'a>(result: &QueryResult, filters: &'a [ChartFilterV1]) -> Vec<ResolvedFilter<'a>> {
+    resolve_filters_on(result, filters, chrono::Local::now().date_naive())
+}
+
+/// Like [`resolve_filters`], with relative dates such as "this week" counted from `today`.
+pub(crate) fn resolve_filters_on<'a>(result: &QueryResult, filters: &'a [ChartFilterV1], today: chrono::NaiveDate) -> Vec<ResolvedFilter<'a>> {
     filters
         .iter()
-        .filter_map(|filter| column_index(result, &filter.column).map(|column| ResolvedFilter { column, filter }))
+        .filter_map(|filter| {
+            let column = column_index(result, &filter.column)?;
+            let rules = filter.rules.as_ref().filter(|rules| !rules.rules.is_empty()).map(|rules| crate::chart_rules::compile(rules, result, column, today));
+            Some(ResolvedFilter { column, filter, rules })
+        })
         .collect()
 }
 
 /// Whether a row passes every filter.
 fn row_passes(row: &crate::state::ResultRow, filters: &[ResolvedFilter<'_>]) -> bool {
-    filters
-        .iter()
-        .all(|resolved| resolved.filter.passes(row.values.get(resolved.column).and_then(|cell| cell.text.as_deref())))
+    filters.iter().all(|resolved| {
+        let value = row.values.get(resolved.column).and_then(|cell| cell.text.as_deref());
+        resolved.rules.as_ref().is_none_or(|rules| rules.passes(value)) && resolved.filter.passes(value)
+    })
 }
 
 /// Returns the values a column has, sorted as groups are, with blanks called [`BLANK_VALUE`], for
 /// choosing among in a filter. At most `limit` are returned; the second part says whether there
 /// were more.
 pub(crate) fn distinct_values(result: &QueryResult, column: usize, limit: usize) -> (Vec<String>, bool) {
+    distinct_values_passing(result, column, limit, None)
+}
+
+/// Like [`distinct_values`], for the values that pass `rules` only, which is what a filter's list
+/// shows once it has rules.
+pub(crate) fn distinct_values_passing(
+    result: &QueryResult,
+    column: usize,
+    limit: usize,
+    rules: Option<&crate::chart_rules::CompiledRules>,
+) -> (Vec<String>, bool) {
     let mut values: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for row in &result.rows {
-        let value = row.values.get(column).and_then(|cell| cell.text.as_deref()).unwrap_or(BLANK_VALUE);
+        let cell = row.values.get(column).and_then(|cell| cell.text.as_deref());
+        if rules.is_some_and(|rules| !rules.passes(cell)) {
+            continue;
+        }
+        let value = cell.unwrap_or(BLANK_VALUE);
         if seen.insert(value) {
             values.push(value.to_string());
         }
@@ -763,7 +790,7 @@ mod tests {
         use crate::state::{ChartFilterV1, FilterModeV1};
         let data = sales();
         let region = QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() };
-        let only_north = [ChartFilterV1 { column: region.clone(), mode: FilterModeV1::Only, values: vec!["North".to_string()] }];
+        let only_north = [ChartFilterV1 { column: region.clone(), mode: FilterModeV1::Only, values: vec!["North".to_string()], rules: None }];
         let filters = resolve_filters(&data, &only_north);
         let lines = expand_series(&data, 0, 2, &[], &filters, ChartSummaryV1::Sum);
         let points: Vec<(&str, Option<f64>)> = lines[0].points.iter().map(|point| (point.category.as_str(), point.value)).collect();
@@ -774,14 +801,40 @@ mod tests {
         let month = QueryColumnSourceV1::Field { source_id: None, name: "Month".to_string() };
         let gone = QueryColumnSourceV1::Field { source_id: None, name: "Gone".to_string() };
         let two = [
-            ChartFilterV1 { column: region, mode: FilterModeV1::Only, values: vec!["North".to_string()] },
-            ChartFilterV1 { column: month, mode: FilterModeV1::Except, values: vec!["Jan".to_string()] },
-            ChartFilterV1 { column: gone, mode: FilterModeV1::Only, values: vec![] },
+            ChartFilterV1 { column: region, mode: FilterModeV1::Only, values: vec!["North".to_string()], rules: None },
+            ChartFilterV1 { column: month, mode: FilterModeV1::Except, values: vec!["Jan".to_string()], rules: None },
+            ChartFilterV1 { column: gone, mode: FilterModeV1::Only, values: vec![], rules: None },
         ];
         let filters = resolve_filters(&data, &two);
         assert_eq!(filters.len(), 2);
         let lines = expand_series(&data, 0, 2, &[], &filters, ChartSummaryV1::AsIs);
         assert_eq!(lines[0].points.iter().map(|point| point.category.as_str()).collect::<Vec<_>>(), ["Feb", "Mar"]);
+    }
+
+    #[test]
+    fn rules_apply_first_and_the_ticked_values_apply_to_what_passed_them() {
+        use crate::state::{ChartFilterV1, FilterModeV1, FilterRuleV1, FilterRulesV1, TextOpV1};
+        let data = sales();
+        let region = QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() };
+        let rules = |any, rules| Some(FilterRulesV1 { any, rules });
+        let starts = |value: &str| FilterRuleV1::Text { op: TextOpV1::StartsWith, value: value.to_string(), ignore_case: true };
+        let count = |filter: ChartFilterV1| {
+            let filters = resolve_filters(&data, std::slice::from_ref(&filter));
+            check_series(&data, 0, 2, &[], &filters, ChartSummaryV1::Sum).rows_used
+        };
+        let filter = |mode, values: &[&str], rules| ChartFilterV1 { column: region.clone(), mode, values: values.iter().map(|v| v.to_string()).collect(), rules };
+        // Three rows are North, three are South.
+        assert_eq!(count(filter(FilterModeV1::Except, &[], rules(false, vec![starts("no")]))), 3, "the rule alone");
+        assert_eq!(count(filter(FilterModeV1::Except, &[], rules(false, vec![starts("no"), starts("so")]))), 0, "no region is both");
+        assert_eq!(count(filter(FilterModeV1::Except, &[], rules(true, vec![starts("no"), starts("so")]))), 6, "either");
+        // The ticked values are then taken from what passed: South is ticked, but the rule keeps only North.
+        assert_eq!(count(filter(FilterModeV1::Only, &["South"], rules(false, vec![starts("no")]))), 0);
+        assert_eq!(count(filter(FilterModeV1::Only, &["North"], rules(false, vec![starts("no")]))), 3);
+        assert_eq!(count(filter(FilterModeV1::Except, &["North"], rules(true, vec![starts("no"), starts("so")]))), 3, "all but North, of those the rules let in");
+        // The list shows the values that pass the rules.
+        let compiled = crate::chart_rules::compile(&rules(false, vec![starts("no")]).unwrap(), &data, 1, chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
+        assert_eq!(distinct_values_passing(&data, 1, 10, Some(&compiled)).0, ["North"]);
+        assert_eq!(distinct_values_passing(&data, 1, 10, None).0, ["North", "South"]);
     }
 
     #[test]
@@ -793,6 +846,7 @@ mod tests {
             column: QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() },
             mode: FilterModeV1::Except,
             values: vec!["South".to_string()],
+            rules: None,
         }];
         let input = line_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
         assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);

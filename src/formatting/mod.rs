@@ -20,7 +20,8 @@ use crate::app_settings::NullDisplayMode;
 use currency::find_currency;
 use duration::{DurationTemplate, DurationUnit, parse_duration};
 pub(crate) use moment::current_date_text;
-use moment::{DateTimeParts, MomentPattern, parse_temporal};
+pub(crate) use moment::parse_temporal;
+use moment::{DateTimeParts, MomentPattern};
 use number_template::{Decimal, NumberTemplate};
 
 /// What kind of values a column holds.
