@@ -140,7 +140,9 @@ pub(crate) fn show_selected_object_inspector(
             let (component, series_id, entry, group) = match &primary_target {
                 super::selection::SelectionTargetV1::SubComponent { component_id, .. } => (
                     super::widget_tree::chart_component_of_row_id(component_id),
-                    super::widget_tree::chart_series_of_row_id(component_id).map(str::to_string),
+                    super::widget_tree::chart_series_of_row_id(component_id)
+                        .or_else(|| super::widget_tree::chart_more_of_row_id(component_id))
+                        .map(str::to_string),
                     super::widget_tree::chart_entry_of_row_id(component_id).map(|(series, key)| (series.to_string(), key.to_string())),
                     super::widget_tree::chart_group_of_row_id(component_id),
                 ),

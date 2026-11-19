@@ -172,6 +172,19 @@ pub(crate) fn chart_entry_of_row_id(row_id: &str) -> Option<(&str, &str)> {
     row_id.strip_prefix("entry:").and_then(|rest| rest.split_once('/')).filter(|(series_id, _)| !series_id.is_empty())
 }
 
+/// How many entries of a series the tree lists before it says how many more there are.
+const MAX_LISTED_ENTRIES: usize = 25;
+
+/// The id of the row that stands for the entries a series' row does not list.
+pub(crate) fn chart_more_row_id(series_id: &str) -> String {
+    format!("more:{series_id}")
+}
+
+/// Returns the id of the series whose unlisted entries a selection id stands for.
+pub(crate) fn chart_more_of_row_id(row_id: &str) -> Option<&str> {
+    row_id.strip_prefix("more:").filter(|id| !id.is_empty())
+}
+
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
 pub(crate) fn build_widget_tree_sidebar(
     _report_title: &str,
@@ -527,7 +540,8 @@ fn chart_component_nodes(
         .series
         .iter()
         .map(|series| {
-            let keys = chart_entry_keys(series, chart_type, queries);
+            let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
+            let keys = crate::chart_data::listed_entries(series, chart_type, result);
             // A series without a group makes one entry and has no rows under it: its panel holds that entry's colour.
             let struck = |mut node: SelectableNodeV1, hidden: bool| {
                 node.struck = hidden;
@@ -536,8 +550,10 @@ fn chart_component_nodes(
             if series.columns(crate::state::ROLE_SPLIT_BY).is_empty() {
                 return struck(leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2), series.hidden);
             }
-            let entries = keys
+            let more = keys.len().saturating_sub(MAX_LISTED_ENTRIES);
+            let mut entries: Vec<SelectableNodeV1> = keys
                 .iter()
+                .take(MAX_LISTED_ENTRIES)
                 .map(|(key, present)| {
                     let title = crate::chart_data::entry_title(series, key);
                     let label = if *present { title } else { format!("{title} (not in the data)") };
@@ -545,31 +561,15 @@ fn chart_component_nodes(
                     struck(leaf(chart_entry_row_id(&series.id, key), label, 3), hidden)
                 })
                 .collect();
+            if more > 0 {
+                // Selecting it shows the series' panel, which has the list of every entry.
+                entries.push(leaf(chart_more_row_id(&series.id), format!("\u{2026} {more} more"), 3));
+            }
             struck(parent(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2, entries), series.hidden)
         })
         .collect();
     rows.push(group(ChartGroupV1::Series, series));
     rows
-}
-
-/// Returns the entries of a series to list, with whether the data has each: the ones its query
-/// result makes now, then those with saved settings whose value is not in the data at all. A value
-/// that is in the data but left out by a filter or by the limit is not listed: it was left out on
-/// purpose.
-fn chart_entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate::state::ChartTypeV1, queries: &[AvailableQuery]) -> Vec<(String, bool)> {
-    let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
-    let Some(result) = result else {
-        // Without a result nothing is known to be missing, so what was saved is listed as it is.
-        return series.entries.keys().map(|key| (key.clone(), true)).collect();
-    };
-    let mut keys: Vec<(String, bool)> = crate::chart_data::entry_keys(series, chart_type, result).into_iter().map(|key| (key, true)).collect();
-    let in_data = crate::chart_data::entry_keys_in_data(series, chart_type, result);
-    for key in series.entries.keys() {
-        if !keys.iter().any(|(listed, _)| listed == key) && !in_data.contains(key) {
-            keys.push((key.clone(), false));
-        }
-    }
-    keys
 }
 
 /// Builds the nested query-table child rows for one table widget.
@@ -1126,6 +1126,35 @@ mod tests {
         assert_eq!(entries, ["East", "South", "West (not in the data)"], "North was left out by the limit, so it is not shown at all");
     }
 
+    #[test]
+    fn a_series_with_many_entries_lists_the_first_and_says_how_many_more() {
+        use crate::state::{QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_SPLIT_BY, ROLE_VALUES};
+        let column = |name: &str| ResultColumn { name: name.to_string(), source: Some(format!("t.{name}")), kind: crate::formatting::DataKind::Text };
+        let rows: Vec<[String; 3]> = (0..30).map(|number| ["Jan".to_string(), format!("Site {number:02}"), number.to_string()]).collect();
+        let result = crate::state::QueryResult {
+            columns: vec![column("Month"), column("Site"), column("Sales")],
+            rows: rows.iter().map(|row| ResultRow { values: row.iter().map(|text| ResultCell::value(text.clone())).collect() }).collect(),
+            row_count: rows.len(),
+        };
+        let uuid = uuid::Uuid::new_v4();
+        let queries = [super::AvailableQuery { name: "Q".to_string(), uuid, result: Some(std::rc::Rc::new(result)), database_label: None }];
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut series = crate::state::ChartSeriesV1 { id: "s1".to_string(), query_id: uuid.to_string(), ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        series.set_column(ROLE_VALUES, Some(field("Sales")));
+        series.set_columns(ROLE_SPLIT_BY, vec![field("Site")]);
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+        chart.series = vec![series];
+        let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+        let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1"].iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &queries);
+        let entries = &nodes[0].children.iter().find(|node| node.label == "Series").unwrap().children[0].children;
+        assert_eq!(entries.len(), super::MAX_LISTED_ENTRIES + 1);
+        assert_eq!(entries.last().unwrap().label, "\u{2026} 5 more");
+        assert_eq!(entries[0].label, "Site 00");
+    }
+
     fn component_labels(object: PageObjectV1, expanded: &[&str]) -> Vec<String> {
         let expanded: BTreeSet<String> = expanded.iter().map(|id| id.to_string()).collect();
         let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
@@ -1210,6 +1239,8 @@ mod tests {
         assert_eq!(chart_component_of_row_id("group:axes"), None, "a group is not a component");
         assert_eq!(chart_series_of_row_id(&chart_series_row_id("s2")), Some("s2"));
         assert_eq!(chart_series_of_row_id("series:"), None);
+        assert_eq!(super::chart_more_of_row_id(&super::chart_more_row_id("s3")), Some("s3"));
+        assert_eq!(super::chart_more_of_row_id("more:"), None);
         assert_eq!(chart_series_of_row_id("component:title"), None);
         // An entry's id names its series and its key, and the key may hold anything, even a slash.
         let id = chart_entry_row_id("series-2", "North / East");

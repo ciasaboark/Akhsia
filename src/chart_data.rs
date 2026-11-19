@@ -433,6 +433,29 @@ pub(crate) fn entry_keys_in_data(series: &crate::state::ChartSeriesV1, chart_typ
     expand_series(result, categories, values, &groups, &[], series.summary).into_iter().map(|line| line.group).collect()
 }
 
+/// Returns the entries of a series to list, with whether the data has each: the ones its query
+/// result makes now, then those with saved settings whose value is not in the data at all. A value
+/// that is in the data but left out by a filter or by the limit is not listed: it was left out on
+/// purpose.
+pub(crate) fn listed_entries(
+    series: &crate::state::ChartSeriesV1,
+    chart_type: crate::state::ChartTypeV1,
+    result: Option<&QueryResult>,
+) -> Vec<(String, bool)> {
+    let Some(result) = result else {
+        // Without a result nothing is known to be missing, so what was saved is listed as it is.
+        return series.entries.keys().map(|key| (key.clone(), true)).collect();
+    };
+    let mut keys: Vec<(String, bool)> = entry_keys(series, chart_type, result).into_iter().map(|key| (key, true)).collect();
+    let in_data = entry_keys_in_data(series, chart_type, result);
+    for key in series.entries.keys() {
+        if !keys.iter().any(|(listed, _)| listed == key) && !in_data.contains(key) {
+            keys.push((key.clone(), false));
+        }
+    }
+    keys
+}
+
 /// Returns what an entry is called: its group values, or, for a series without a group, the
 /// series' name.
 pub(crate) fn entry_title(series: &crate::state::ChartSeriesV1, key: &str) -> String {

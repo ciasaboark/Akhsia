@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 use crate::ui::workspace::page_layout::editor::EditorMode;
-use super::{chart_series_dialog, chart_style_panel};
+use super::{chart_entries_dialog, chart_series_dialog, chart_style_panel};
 
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
@@ -444,6 +444,31 @@ impl SeriesContext {
         })
     }
 
+    /// Opens the list of every entry of a series over the window `from` is in.
+    fn show_entries(&self, chart: &ChartObjectV1, series_id: &str, from: &impl IsA<gtk::Widget>) {
+        let (Some(chart_type), Some(series)) = (chart.chart_type, chart.series.iter().find(|series| series.id == series_id)) else {
+            return;
+        };
+        let queries = self.queries();
+        let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.clone());
+        let items = chart_entries_dialog::items_of(series, chart_type, result.as_deref());
+        let parent = from.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+        let (context, series_id) = (self.clone(), series_id.to_string());
+        chart_entries_dialog::present(
+            parent.as_ref(),
+            &crate::chart_data::series_title(series),
+            items,
+            Rc::new(move |key| {
+                let id = series_id.clone();
+                context.change(move |chart| {
+                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
+                        series.entries.remove(&key);
+                    }
+                });
+            }),
+        );
+    }
+
     /// Changes one entry of a series, adding it when it is new and taking it out again when it ends
     /// up saying nothing.
     fn edit_entry(&self, series_id: &str, key: &str, update: impl FnOnce(&mut crate::state::ChartEntryV1)) {
@@ -535,7 +560,7 @@ fn line_panel_shell(title: &str) -> (gtk::Box, gtk::Box) {
 }
 
 /// Builds the group that says how many of a grouped series' entries are drawn, and which ones.
-fn entries_group(series: &ChartSeriesV1, context: &SeriesContext) -> adw::PreferencesGroup {
+fn entries_group(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesContext) -> adw::PreferencesGroup {
     use crate::state::ChartRankV1;
     let group = adw::PreferencesGroup::builder().title("Entries").description("Draw only the best entries; the others are left out as if they were not in the data").build();
     let count = crate::ui::workspace::page_layout::editor::panel_rows::spin_row("Show only the top", series.entry_limit as f64, 0.0, 500.0, 1.0, 0);
@@ -564,6 +589,16 @@ fn entries_group(series: &ChartSeriesV1, context: &SeriesContext) -> adw::Prefer
     });
     group.add(&count);
     group.add(&rank);
+    let all = adw::ActionRow::builder()
+        .title("Show all entries")
+        .subtitle("See every entry, and delete the saved settings of ones whose value has gone from the data")
+        .activatable(true)
+        .build();
+    all.set_subtitle_lines(3);
+    all.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let (all_context, all_chart, all_id) = (context.clone(), chart.clone(), series.id.clone());
+    all.connect_activated(move |row| all_context.show_entries(&all_chart, &all_id, row));
+    group.add(&all);
     group
 }
 
@@ -628,7 +663,7 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
         row.add_suffix(&pin);
         colors.add(&row);
         root.append(&colors);
-        root.append(&entries_group(series, context));
+        root.append(&entries_group(chart, series, context));
     }
     let on_change: chart_style_panel::OnStyleChange = {
         let (context, id) = (context.clone(), series.id.clone());
@@ -889,6 +924,22 @@ mod fixture {
                 "North".to_string(),
                 crate::state::ChartEntryV1 { color: Some("#e45756".to_string()), ..Default::default() },
             );
+            if which == "entries" {
+                let item = |key: &str, in_data: bool, saved: &str| chart_entries_dialog::EntryItem { key: key.to_string(), title: key.to_string(), in_data, saved: saved.to_string() };
+                chart_entries_dialog::present(
+                    None,
+                    "Series 1",
+                    vec![item("North", true, "Colour"), item("South", true, ""), item("Location 1", false, "Colour, label"), item("Location 2", false, "Hidden")],
+                    Rc::new(|_| {}),
+                );
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                let main = gtk::glib::MainContext::default();
+                while std::time::Instant::now() < end {
+                    main.iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return;
+            }
             let panel = if which == "entry" { entry_panel(&chart, &chart.series[0], "North", &context) } else { series_panel(&chart, &chart.series[0], &context) };
             let window = gtk::Window::builder().default_width(380).default_height(900).child(&panel).build();
             window.present();
