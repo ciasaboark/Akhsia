@@ -23,8 +23,8 @@ pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
 pub(crate) use chart::{
-    ChartComponentV1, ChartObjectV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, ROLE_CATEGORIES,
-    ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES, RoleColumnV1, SERIES_PALETTE, SeriesLimitV1,
+    BLANK_VALUE, ChartComponentV1, ChartFilterV1, ChartObjectV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, ROLE_CATEGORIES,
+    ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES, FilterModeV1, RoleColumnV1, SERIES_PALETTE, SeriesLimitV1,
 };
 pub(crate) use connection_profile::{
     ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,

@@ -6,7 +6,8 @@
 use crate::chart_render::{ChartSeries, LineChartInput};
 use crate::formatting::DataKind;
 use crate::state::{
-    ChartSummaryV1, ChartTypeV1, QueryColumnSourceV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS, ROLE_VALUES, RoleColumnV1,
+    BLANK_VALUE, ChartFilterV1, ChartSummaryV1, ChartTypeV1, QueryColumnSourceV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS,
+    ROLE_VALUES, RoleColumnV1,
 };
 
 /// Returns the position of the result column a saved column refers to. A column is found by its
@@ -94,7 +95,7 @@ pub(crate) struct ChartLine {
 }
 
 /// Compares two group values so that numbers sort as numbers and text sorts without regard to case.
-fn compare_group_values(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_group_values(a: &str, b: &str) -> std::cmp::Ordering {
     // Numbers come first, then text, then the blank.
     let rank = |value: &str| match (value == BLANK_GROUP, value.trim().parse::<f64>().is_ok()) {
         (true, _) => 2,
@@ -108,7 +109,50 @@ fn compare_group_values(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// What a line is called when its group has no value.
-const BLANK_GROUP: &str = "(blank)";
+const BLANK_GROUP: &str = BLANK_VALUE;
+
+/// A filter with its column found in a result.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResolvedFilter<'a> {
+    /// The position of the column in the result.
+    pub(crate) column: usize,
+    /// The filter.
+    pub(crate) filter: &'a ChartFilterV1,
+}
+
+/// Finds the columns of a series' filters in a result. A filter whose column is not in the result
+/// is left out.
+pub(crate) fn resolve_filters<'a>(result: &QueryResult, filters: &'a [ChartFilterV1]) -> Vec<ResolvedFilter<'a>> {
+    filters
+        .iter()
+        .filter_map(|filter| column_index(result, &filter.column).map(|column| ResolvedFilter { column, filter }))
+        .collect()
+}
+
+/// Whether a row passes every filter.
+fn row_passes(row: &crate::state::ResultRow, filters: &[ResolvedFilter<'_>]) -> bool {
+    filters
+        .iter()
+        .all(|resolved| resolved.filter.passes(row.values.get(resolved.column).and_then(|cell| cell.text.as_deref())))
+}
+
+/// Returns the values a column has, sorted as groups are, with blanks called [`BLANK_VALUE`], for
+/// choosing among in a filter. At most `limit` are returned; the second part says whether there
+/// were more.
+pub(crate) fn distinct_values(result: &QueryResult, column: usize, limit: usize) -> (Vec<String>, bool) {
+    let mut values: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for row in &result.rows {
+        let value = row.values.get(column).and_then(|cell| cell.text.as_deref()).unwrap_or(BLANK_VALUE);
+        if seen.insert(value) {
+            values.push(value.to_string());
+        }
+    }
+    values.sort_by(|a, b| compare_group_values(a, b));
+    let more = values.len() > limit;
+    values.truncate(limit);
+    (values, more)
+}
 
 /// Combines the values of one point.
 fn combine(summary: ChartSummaryV1, values: &[f64], rows: usize) -> Option<f64> {
@@ -124,7 +168,7 @@ fn combine(summary: ChartSummaryV1, values: &[f64], rows: usize) -> Option<f64> 
 
 /// Turns a result into the lines a series draws.
 ///
-/// Rows are walked once. A row with no category is left out. Rows that share the values of the
+/// Rows are walked once. A row that fails a filter is left out, and so is a row with no category. Rows that share the values of the
 /// group columns belong to one line; the lines are sorted by those values, in the order the group
 /// columns are listed. Within a line, rows that share a category make one point when there is a
 /// summary, and each row is a point of its own when there is none. A value that is not a number
@@ -134,6 +178,7 @@ pub(crate) fn expand_series(
     categories: usize,
     value: usize,
     groups: &[usize],
+    filters: &[ResolvedFilter<'_>],
     summary: ChartSummaryV1,
 ) -> Vec<ChartLine> {
     struct Accumulating {
@@ -143,6 +188,9 @@ pub(crate) fn expand_series(
     }
     let mut lines: Vec<Accumulating> = Vec::new();
     for row in &result.rows {
+        if !row_passes(row, filters) {
+            continue;
+        }
         let Some(category) = row.values.get(categories).and_then(|cell| cell.text.as_deref()) else {
             continue;
         };
@@ -203,6 +251,8 @@ pub(crate) fn expand_series(
 pub(crate) struct DataCheck {
     /// How many rows the result has.
     pub(crate) rows: usize,
+    /// How many of them pass the filters.
+    pub(crate) rows_used: usize,
     /// How many lines the series draws.
     pub(crate) lines: usize,
     /// How many points the lines have in all.
@@ -219,10 +269,12 @@ pub(crate) fn check_series(
     categories: usize,
     value: usize,
     groups: &[usize],
+    filters: &[ResolvedFilter<'_>],
     summary: ChartSummaryV1,
 ) -> DataCheck {
-    let lines = expand_series(result, categories, value, groups, summary);
-    let mut check = DataCheck { rows: result.rows.len(), lines: lines.len(), ..Default::default() };
+    let lines = expand_series(result, categories, value, groups, filters, summary);
+    let rows_used = result.rows.iter().filter(|row| row_passes(row, filters)).count();
+    let mut check = DataCheck { rows: result.rows.len(), rows_used, lines: lines.len(), ..Default::default() };
     for line in &lines {
         check.points += line.points.len();
         let mut seen: Vec<&str> = Vec::new();
@@ -237,6 +289,7 @@ pub(crate) fn check_series(
         check.skipped = result
             .rows
             .iter()
+            .filter(|row| row_passes(row, filters))
             .filter(|row| row.values.get(categories).is_some_and(|cell| cell.text.is_some()))
             .filter(|row| {
                 !row.values
@@ -318,7 +371,8 @@ pub(crate) fn line_input<'a>(
         };
         let groups: Vec<usize> =
             series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
-        let lines = expand_series(result, categories, values, &groups, series.summary);
+        let filters = resolve_filters(result, &series.filters);
+        let lines = expand_series(result, categories, values, &groups, &filters, series.summary);
         if !lines.is_empty() {
             drawn.push((series, lines));
         }
@@ -466,7 +520,7 @@ mod tests {
 
     #[test]
     fn an_ungrouped_series_is_one_line_in_row_order() {
-        let lines = expand_series(&sales(), 0, 2, &[], ChartSummaryV1::AsIs);
+        let lines = expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::AsIs);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].group, "");
         let points: Vec<(&str, Option<f64>)> = lines[0].points.iter().map(|point| (point.category.as_str(), point.value)).collect();
@@ -475,21 +529,21 @@ mod tests {
 
     #[test]
     fn a_summary_makes_one_point_for_each_category() {
-        let line = &expand_series(&sales(), 0, 2, &[], ChartSummaryV1::Sum)[0];
+        let line = &expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::Sum)[0];
         let points: Vec<(&str, Option<f64>)> = line.points.iter().map(|point| (point.category.as_str(), point.value)).collect();
         assert_eq!(points, [("Jan", Some(30.0)), ("Feb", Some(15.0)), ("Mar", None)], "Mar has no number to add");
-        let average = &expand_series(&sales(), 0, 2, &[], ChartSummaryV1::Average)[0];
+        let average = &expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::Average)[0];
         assert_eq!(average.points[0].value, Some(15.0));
-        let count = &expand_series(&sales(), 0, 2, &[], ChartSummaryV1::Count)[0];
+        let count = &expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::Count)[0];
         assert_eq!(count.points.iter().map(|point| point.value).collect::<Vec<_>>(), [Some(2.0), Some(2.0), Some(1.0)]);
-        let min = &expand_series(&sales(), 0, 2, &[], ChartSummaryV1::Min)[0];
-        let max = &expand_series(&sales(), 0, 2, &[], ChartSummaryV1::Max)[0];
+        let min = &expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::Min)[0];
+        let max = &expand_series(&sales(), 0, 2, &[], &[], ChartSummaryV1::Max)[0];
         assert_eq!((min.points[0].value, max.points[0].value), (Some(10.0), Some(20.0)));
     }
 
     #[test]
     fn a_group_column_makes_a_line_for_each_value_found() {
-        let lines = expand_series(&sales(), 0, 2, &[1], ChartSummaryV1::AsIs);
+        let lines = expand_series(&sales(), 0, 2, &[1], &[], ChartSummaryV1::AsIs);
         let names: Vec<&str> = lines.iter().map(|line| line.group.as_str()).collect();
         assert_eq!(names, ["North", "South"], "sorted by the group");
         assert_eq!(lines[0].points.iter().map(|point| point.category.as_str()).collect::<Vec<_>>(), ["Jan", "Feb", "Mar"]);
@@ -508,7 +562,7 @@ mod tests {
             ],
         );
         let names = |groups: &[usize]| {
-            expand_series(&data, 0, 3, groups, ChartSummaryV1::Sum).into_iter().map(|line| line.group).collect::<Vec<_>>()
+            expand_series(&data, 0, 3, groups, &[], ChartSummaryV1::Sum).into_iter().map(|line| line.group).collect::<Vec<_>>()
         };
         assert_eq!(names(&[1, 2]), ["North \u{b7} A", "North \u{b7} B", "South \u{b7} A", "South \u{b7} B"]);
         assert_eq!(names(&[2, 1]), ["A \u{b7} North", "A \u{b7} South", "B \u{b7} North", "B \u{b7} South"], "the order of the columns decides the order");
@@ -520,19 +574,19 @@ mod tests {
             vec![column("Month", DataKind::Text), column("Year", DataKind::Number), column("Sales", DataKind::Number)],
             &[&[Some("Jan"), Some("10"), Some("1")], &[Some("Jan"), Some("9"), Some("1")], &[Some("Jan"), None, Some("1")]],
         );
-        let names: Vec<String> = expand_series(&data, 0, 2, &[1], ChartSummaryV1::Sum).into_iter().map(|line| line.group).collect();
+        let names: Vec<String> = expand_series(&data, 0, 2, &[1], &[], ChartSummaryV1::Sum).into_iter().map(|line| line.group).collect();
         assert_eq!(names, ["9", "10", "(blank)"].map(String::from), "9 before 10, and the blank last");
     }
 
     #[test]
     fn the_check_counts_lines_and_points_and_tells_what_is_left_out() {
         let result = sales();
-        let as_is = check_series(&result, 0, 2, &[], ChartSummaryV1::AsIs);
-        assert_eq!(as_is, DataCheck { rows: 6, lines: 1, points: 5, skipped: 2, repeated_categories: true });
-        let summed = check_series(&result, 0, 2, &[], ChartSummaryV1::Sum);
+        let as_is = check_series(&result, 0, 2, &[], &[], ChartSummaryV1::AsIs);
+        assert_eq!(as_is, DataCheck { rows: 6, rows_used: 6, lines: 1, points: 5, skipped: 2, repeated_categories: true });
+        let summed = check_series(&result, 0, 2, &[], &[], ChartSummaryV1::Sum);
         assert_eq!((summed.points, summed.repeated_categories), (3, false), "Jan, Feb and Mar");
-        assert_eq!(check_series(&result, 0, 2, &[], ChartSummaryV1::Count).skipped, 0, "counting rows needs no numbers");
-        let grouped = check_series(&result, 0, 2, &[1], ChartSummaryV1::AsIs);
+        assert_eq!(check_series(&result, 0, 2, &[], &[], ChartSummaryV1::Count).skipped, 0, "counting rows needs no numbers");
+        let grouped = check_series(&result, 0, 2, &[1], &[], ChartSummaryV1::AsIs);
         assert_eq!((grouped.lines, grouped.repeated_categories), (2, false), "each region has each month once");
     }
 
@@ -662,5 +716,63 @@ mod tests {
         assert!(line_input(&chart_with(vec![missing_column, other_query]), &|key| (key == QUERY_A).then_some(&data)).is_none());
         assert!(line_input(&chart_with(vec![]), &|_| Some(&data)).is_none());
         assert!(line_input(&crate::state::ChartObjectV1::default(), &|_| Some(&data)).is_none(), "no type, no chart");
+    }
+
+    #[test]
+    fn a_filter_drops_the_rows_that_fail_it_before_anything_else() {
+        use crate::state::{ChartFilterV1, FilterModeV1};
+        let data = sales();
+        let region = QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() };
+        let only_north = [ChartFilterV1 { column: region.clone(), mode: FilterModeV1::Only, values: vec!["North".to_string()] }];
+        let filters = resolve_filters(&data, &only_north);
+        let lines = expand_series(&data, 0, 2, &[], &filters, ChartSummaryV1::Sum);
+        let points: Vec<(&str, Option<f64>)> = lines[0].points.iter().map(|point| (point.category.as_str(), point.value)).collect();
+        assert_eq!(points, [("Jan", Some(10.0)), ("Feb", Some(15.0)), ("Mar", None)]);
+        let check = check_series(&data, 0, 2, &[], &filters, ChartSummaryV1::Sum);
+        assert_eq!((check.rows, check.rows_used), (6, 3));
+        // Two filters both have to pass; a filter on a column that is gone is left out.
+        let month = QueryColumnSourceV1::Field { source_id: None, name: "Month".to_string() };
+        let gone = QueryColumnSourceV1::Field { source_id: None, name: "Gone".to_string() };
+        let two = [
+            ChartFilterV1 { column: region, mode: FilterModeV1::Only, values: vec!["North".to_string()] },
+            ChartFilterV1 { column: month, mode: FilterModeV1::Except, values: vec!["Jan".to_string()] },
+            ChartFilterV1 { column: gone, mode: FilterModeV1::Only, values: vec![] },
+        ];
+        let filters = resolve_filters(&data, &two);
+        assert_eq!(filters.len(), 2);
+        let lines = expand_series(&data, 0, 2, &[], &filters, ChartSummaryV1::AsIs);
+        assert_eq!(lines[0].points.iter().map(|point| point.category.as_str()).collect::<Vec<_>>(), ["Feb", "Mar"]);
+    }
+
+    #[test]
+    fn a_chart_draws_only_what_the_filters_of_its_series_let_through() {
+        use crate::state::{ChartFilterV1, FilterModeV1};
+        let data = sales();
+        let mut series = series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"));
+        series.filters = vec![ChartFilterV1 {
+            column: QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() },
+            mode: FilterModeV1::Except,
+            values: vec!["South".to_string()],
+        }];
+        let input = line_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
+        assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
+        assert_eq!(input.series[0].values, [Some(10.0), Some(15.0), None]);
+    }
+
+    #[test]
+    fn the_values_of_a_column_are_listed_once_sorted_with_blanks_named() {
+        let data = result(
+            vec![column("Region", DataKind::Text), column("Year", DataKind::Number)],
+            &[
+                &[Some("South"), Some("10")],
+                &[Some("north"), Some("9")],
+                &[None, Some("10")],
+                &[Some("South"), None],
+            ],
+        );
+        assert_eq!(distinct_values(&data, 0, 10), (vec!["north".to_string(), "South".to_string(), "(blank)".to_string()], false));
+        assert_eq!(distinct_values(&data, 1, 10).0, ["9", "10", "(blank)"]);
+        let (limited, more) = distinct_values(&data, 0, 2);
+        assert_eq!((limited.len(), more), (2, true));
     }
 }

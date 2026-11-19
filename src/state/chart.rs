@@ -272,6 +272,51 @@ impl ChartSummaryV1 {
     }
 }
 
+/// What a filter lists: the values that are drawn, or the values that are not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FilterModeV1 {
+    /// Only the rows whose value is listed are drawn. A value that is not listed, such as one that
+    /// turns up later, is left out.
+    #[default]
+    Only,
+    /// Every row is drawn except those whose value is listed. A value that turns up later is drawn.
+    Except,
+}
+
+/// What a blank (null) value is called in a filter's list.
+pub(crate) const BLANK_VALUE: &str = "(blank)";
+
+/// A filter on one column of a series' query: which of its values are drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ChartFilterV1 {
+    /// The column the filter looks at.
+    pub(crate) column: QueryColumnSourceV1,
+    /// Whether `values` are the ones kept or the ones left out.
+    #[serde(default)]
+    pub(crate) mode: FilterModeV1,
+    /// The listed values, as text; a blank is [`BLANK_VALUE`].
+    #[serde(default)]
+    pub(crate) values: Vec<String>,
+}
+
+impl ChartFilterV1 {
+    /// Whether a row with this value (`None` for blank) is drawn.
+    pub(crate) fn passes(&self, value: Option<&str>) -> bool {
+        let value = value.unwrap_or(BLANK_VALUE);
+        let listed = self.values.iter().any(|listed| listed == value);
+        match self.mode {
+            FilterModeV1::Only => listed,
+            FilterModeV1::Except => !listed,
+        }
+    }
+
+    /// Whether the filter lets every row through.
+    pub(crate) fn is_open(&self) -> bool {
+        self.mode == FilterModeV1::Except && self.values.is_empty()
+    }
+}
+
 /// One series of a chart: the query and columns it reads, and how its rows are combined.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartSeriesV1 {
@@ -292,6 +337,9 @@ pub(crate) struct ChartSeriesV1 {
     /// How rows that share a category are combined.
     #[serde(default, skip_serializing_if = "ChartSummaryV1::is_default")]
     pub(crate) summary: ChartSummaryV1,
+    /// Filters that choose which rows of the query are drawn. A row has to pass all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) filters: Vec<ChartFilterV1>,
     /// The colour of the series, as `#rrggbb`. A new series is given the next colour of an approved
     /// list, and the user changes it in the series' own panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -581,6 +629,26 @@ mod tests {
         // Removing the middle series frees its colour for the next one.
         chart.series.remove(1);
         assert_eq!(chart.next_series_color(), SERIES_PALETTE[1]);
+    }
+
+    #[test]
+    fn a_filter_keeps_or_drops_the_values_it_lists() {
+        let only = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Only, values: vec!["North".into(), BLANK_VALUE.into()] };
+        assert!(only.passes(Some("North")) && only.passes(None) && !only.passes(Some("South")) && !only.passes(Some("north")));
+        let except = ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()] };
+        assert!(except.passes(Some("North")) && except.passes(Some("East")) && !except.passes(Some("South")), "a new value is let through");
+        assert!(ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec![] }.is_open());
+        assert!(!only.is_open() && !except.is_open());
+    }
+
+    #[test]
+    fn a_series_with_filters_round_trips_and_writes_none_when_it_has_none() {
+        let mut one = series("a");
+        assert!(serde_json::to_value(&one).unwrap().get("filters").is_none());
+        one.filters = vec![ChartFilterV1 { column: field("Region"), mode: FilterModeV1::Except, values: vec!["South".into()] }];
+        let written = serde_json::to_value(&one).unwrap();
+        assert_eq!(written["filters"][0]["mode"], "except");
+        assert_eq!(serde_json::from_value::<ChartSeriesV1>(written).unwrap(), one);
     }
 
     #[test]

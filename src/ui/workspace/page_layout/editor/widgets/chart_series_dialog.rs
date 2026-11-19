@@ -19,19 +19,70 @@ use std::rc::Rc;
 use adw::prelude::*;
 use relm4::gtk;
 
-use crate::chart_data::{DataCheck, check_series, column_index, column_source, columns_for_role, default_columns, expand_series, kind_fits};
+use crate::chart_data::{
+    DataCheck, check_series, column_index, column_source, columns_for_role, default_columns, distinct_values, expand_series, kind_fits,
+    resolve_filters,
+};
 use crate::formatting::DataKind;
 use crate::state::{
-    ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES,
+    ChartFilterV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, FilterModeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS,
+    ROLE_SPLIT_BY, ROLE_VALUES,
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 
 /// The tabs, in order: the id of the tab and its name.
 const TABS: [(&str, &str); 3] = [("series", "Series"), ("data", "Data"), ("preview", "Preview")];
 
+/// A filter being set up: the column it looks at and which of its values are kept or left out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftFilter {
+    /// The column, as a position in the query's result.
+    pub(crate) column: usize,
+    /// Whether `values` are kept or left out.
+    pub(crate) mode: FilterModeV1,
+    /// The listed values.
+    pub(crate) values: Vec<String>,
+}
+
+/// How many values a filter lists to choose from before it stops.
+const MAX_FILTER_VALUES: usize = 500;
+
+/// Returns which of the values a filter keeps, in the order of `all`.
+pub(crate) fn checks_of(filter: &DraftFilter, all: &[String]) -> Vec<bool> {
+    all.iter()
+        .map(|value| {
+            let listed = filter.values.iter().any(|listed| listed == value);
+            (filter.mode == FilterModeV1::Only) == listed
+        })
+        .collect()
+}
+
+/// Turns the values that are ticked into what a filter saves. With "include new values" the
+/// filter lists the ones left out, so a value that turns up later is drawn; without it, the filter
+/// lists the ones kept.
+pub(crate) fn filter_from_checks(all: &[String], checked: &[bool], include_new: bool) -> (FilterModeV1, Vec<String>) {
+    let pick = |wanted: bool| {
+        all.iter().zip(checked).filter(|(_, ticked)| **ticked == wanted).map(|(value, _)| value.clone()).collect::<Vec<_>>()
+    };
+    if include_new { (FilterModeV1::Except, pick(false)) } else { (FilterModeV1::Only, pick(true)) }
+}
+
+/// Says how much a filter keeps, for its chip.
+pub(crate) fn filter_summary(filter: &DraftFilter, all_count: usize) -> String {
+    match (filter.mode, filter.values.len()) {
+        (FilterModeV1::Except, 0) => String::from("All"),
+        (FilterModeV1::Except, left_out) => format!("All but {left_out}"),
+        (FilterModeV1::Only, 0) => String::from("None"),
+        (FilterModeV1::Only, kept) if all_count > 0 => format!("{kept} of {all_count}"),
+        (FilterModeV1::Only, kept) => format!("{kept}"),
+    }
+}
+
 /// What the user has chosen so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Draft {
+    /// The filters that choose which rows are drawn.
+    pub(crate) filters: Vec<DraftFilter>,
     /// The query, as a position in the list of queries the dialog was given.
     pub(crate) query: Option<usize>,
     /// The columns of each role of the chart type, as positions in the query's result.
@@ -67,6 +118,21 @@ impl Draft {
         if let Some(target) = target.filter(|target| *target < columns.len() && position < columns.len()) {
             columns.swap(position, target);
             self.set_columns(role, columns);
+        }
+    }
+
+    /// Starts a filter on a column that lets every row through. A column that already has one is
+    /// left as it is.
+    pub(crate) fn add_filter(&mut self, column: usize) {
+        if !self.filters.iter().any(|filter| filter.column == column) {
+            self.filters.push(DraftFilter { column, mode: FilterModeV1::Except, values: Vec::new() });
+        }
+    }
+
+    /// Takes a filter away.
+    pub(crate) fn remove_filter(&mut self, position: usize) {
+        if position < self.filters.len() {
+            self.filters.remove(position);
         }
     }
 
@@ -158,7 +224,30 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
             (role.id, found)
         })
         .collect();
-    Draft { query, columns, summary: series.summary, name: series.name.clone() }
+    let filters = result
+        .map(|result| {
+            series
+                .filters
+                .iter()
+                .filter_map(|filter| {
+                    let column = column_index(result, &filter.column)?;
+                    Some(DraftFilter { column, mode: filter.mode, values: filter.values.clone() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Draft { query, columns, filters, summary: series.summary, name: series.name.clone() }
+}
+
+/// Returns the filters of a draft in their saved form, found again in the chosen result.
+fn saved_filters(result: &QueryResult, draft: &Draft) -> Vec<ChartFilterV1> {
+    draft
+        .filters
+        .iter()
+        .filter_map(|filter| {
+            Some(ChartFilterV1 { column: column_source(result, filter.column)?, mode: filter.mode, values: filter.values.clone() })
+        })
+        .collect()
 }
 
 /// Turns a finished draft into the series it describes, keeping what the draft does not decide
@@ -173,6 +262,7 @@ pub(crate) fn series_of(queries: &[AvailableQuery], draft: &Draft, base: &ChartS
         series.set_columns(role, columns.iter().filter_map(|index| column_source(result, *index)).collect());
     }
     series.summary = draft.summary;
+    series.filters = saved_filters(result, draft).into_iter().filter(|filter| !filter.is_open()).collect();
     series.name = draft.name.trim().to_string();
     Some(series)
 }
@@ -196,6 +286,9 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
             text.push_str(&format!(" ({})", series.summary.label()));
         }
     }
+    if series.filters.iter().any(|filter| !filter.is_open()) {
+        text.push_str(" · filtered");
+    }
     let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
     if let Some(result) = result
         && !series.columns(ROLE_SPLIT_BY).is_empty()
@@ -203,7 +296,8 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
         let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
         if let (Some(categories), Some(values)) = (lookup(labels), lookup(ROLE_VALUES)) {
             let groups: Vec<usize> = series.columns(ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
-            let lines = expand_series(result, categories, values, &groups, series.summary).len();
+            let filters = resolve_filters(result, &series.filters);
+            let lines = expand_series(result, categories, values, &groups, &filters, series.summary).len();
             text.push_str(&format!(" · {lines} {}", if lines == 1 { "line" } else { "lines" }));
         }
     }
@@ -246,9 +340,12 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
         "{} {} from {} {}",
         check.points,
         plural(check.points, "point", "points"),
-        check.rows,
-        plural(check.rows, "row", "rows")
+        check.rows_used,
+        plural(check.rows_used, "row", "rows")
     );
+    if check.rows_used < check.rows {
+        headline.push_str(&format!(" ({} left out by filters)", check.rows - check.rows_used));
+    }
     if check.lines > 1 {
         headline = format!("{} lines, {headline}", check.lines);
     }
@@ -267,7 +364,9 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
     if check.lines > 12 {
         warnings.push(format!("This makes {} lines, which may be hard to read.", check.lines));
     }
-    if check.points == 0 {
+    if check.points == 0 && check.rows > 0 && check.rows_used == 0 {
+        warnings.push(String::from("The filters leave no rows, so nothing would be drawn."));
+    } else if check.points == 0 {
         warnings.push(String::from("Nothing would be drawn. Check that the query has returned rows."));
     }
     (headline, warnings)
@@ -280,8 +379,10 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
         return (String::from("Nothing to draw yet"), vec![], vec![]);
     };
     let groups = draft.columns_of(ROLE_SPLIT_BY);
-    let (headline, warnings) = check_text(check_series(result, categories, values, groups, draft.summary), draft.summary);
-    let lines = expand_series(result, categories, values, groups, draft.summary);
+    let saved = saved_filters(result, draft);
+    let filters = resolve_filters(result, &saved);
+    let (headline, warnings) = check_text(check_series(result, categories, values, groups, &filters, draft.summary), draft.summary);
+    let lines = expand_series(result, categories, values, groups, &filters, draft.summary);
     let shown: Vec<String> = lines
         .iter()
         .take(10)
@@ -343,6 +444,11 @@ struct SeriesDialog {
     query_status: gtk::Label,
     fields: gtk::ListBox,
     buckets: Vec<Bucket>,
+    /// What is inside the filters box, and why the last drop on it was refused.
+    filter_body: gtk::Box,
+    filter_message: gtk::Label,
+    /// The text of each filter's chip, so it can change while its list is open.
+    filter_labels: RefCell<Vec<gtk::Label>>,
     preview_headline: gtk::Label,
     preview_warnings: gtk::Label,
     preview_lines: gtk::Label,
@@ -380,7 +486,7 @@ pub(crate) fn show(
     let draft = if editing {
         draft_of(chart_type, &queries, &base)
     } else {
-        Draft { query: None, columns: start_columns(chart_type, None), summary: ChartSummaryV1::AsIs, name: String::new() }
+        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new() }
     };
 
     let header = gtk::HeaderBar::new();
@@ -460,6 +566,9 @@ pub(crate) fn show(
         query_status,
         fields,
         buckets: bucket_widgets,
+        filter_body: gtk::Box::new(gtk::Orientation::Vertical, 6),
+        filter_message: gtk::Label::new(None),
+        filter_labels: RefCell::new(Vec::new()),
         preview_headline,
         preview_warnings,
         preview_lines,
@@ -559,6 +668,7 @@ impl SeriesDialog {
             draft.query = index;
             let result = index.and_then(|index| self.queries.get(index)).and_then(|query| query.result.as_deref());
             draft.columns = start_columns(self.chart_type, result);
+            draft.filters.clear();
         }
         self.update_query_status();
         self.rebuild_fields();
@@ -616,16 +726,18 @@ impl SeriesDialog {
         self.name_hint.set_text(&text);
     }
 
-    /// The second tab: the fields of the result, and a box for each role to drag them into.
-    fn data_page(self: &Rc<Self>) -> gtk::ScrolledWindow {
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        content.set_margin_top(12);
-        content.set_margin_bottom(16);
-        content.set_margin_start(16);
-        content.set_margin_end(16);
+    /// The second tab: the fields of the result on the left, which scroll on their own, and a box
+    /// for each role and for the filters on the right, which scroll on their own too.
+    fn data_page(self: &Rc<Self>) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        page.set_vexpand(true);
 
         let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        left.set_size_request(220, -1);
+        left.set_size_request(240, -1);
+        left.set_margin_top(12);
+        left.set_margin_bottom(12);
+        left.set_margin_start(16);
+        left.set_margin_end(8);
         let title = gtk::Label::new(Some("Fields"));
         title.add_css_class("heading");
         title.set_xalign(0.0);
@@ -638,74 +750,99 @@ impl SeriesDialog {
         left.append(&hint);
         self.fields.add_css_class("boxed-list");
         self.fields.set_selection_mode(gtk::SelectionMode::None);
-        left.append(&self.fields);
+        self.fields.set_valign(gtk::Align::Start);
+        let fields_scroller = gtk::ScrolledWindow::new();
+        fields_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        fields_scroller.set_vexpand(true);
+        fields_scroller.set_child(Some(&self.fields));
+        left.append(&fields_scroller);
 
         let right = gtk::Box::new(gtk::Orientation::Vertical, 12);
         right.set_hexpand(true);
+        right.set_margin_top(12);
+        right.set_margin_bottom(16);
+        right.set_margin_start(8);
+        right.set_margin_end(16);
         for bucket in &self.buckets {
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            card.add_css_class("card");
-            card.add_css_class("chart-bucket");
-            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let name = gtk::Label::new(Some(bucket.role.label));
-            name.add_css_class("heading");
-            name.set_xalign(0.0);
-            header.append(&name);
-            if bucket.role.id == ROLE_SPLIT_BY {
-                header.append(&group_help_button());
-            }
-            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            spacer.set_hexpand(true);
-            header.append(&spacer);
-            if bucket.role.required {
-                let required = gtk::Label::new(Some("required"));
-                required.add_css_class("dim-label");
-                required.add_css_class("caption");
-                header.append(&required);
-            }
-            card.append(&header);
-            let hint = gtk::Label::new(Some(bucket.role.hint));
-            hint.add_css_class("dim-label");
-            hint.add_css_class("caption");
-            hint.set_xalign(0.0);
-            card.append(&hint);
-            card.append(&bucket.body);
-            bucket.message.add_css_class("error");
-            bucket.message.add_css_class("caption");
-            bucket.message.set_xalign(0.0);
-            bucket.message.set_visible(false);
-            card.append(&bucket.message);
+            let card = self.bucket_card(bucket.role.label, bucket.role.hint, bucket.role.required, bucket.role.id == ROLE_SPLIT_BY, &bucket.body, &bucket.message);
             right.append(&card);
-
-            // The box takes a field dropped on it.
-            let target = gtk::DropTarget::new(u32::static_type(), gtk::gdk::DragAction::COPY);
-            let (dialog, role) = (self.clone(), bucket.role);
-            target.connect_drop(move |target, value, _, _| {
-                if let Some(widget) = target.widget() {
-                    widget.remove_css_class("drop-hover");
-                }
-                value.get::<u32>().is_ok_and(|index| dialog.put_field(&role, index as usize))
-            });
-            target.connect_enter(|target, _, _| {
-                if let Some(widget) = target.widget() {
-                    widget.add_css_class("drop-hover");
-                }
-                gtk::gdk::DragAction::COPY
-            });
-            target.connect_leave(|target| {
-                if let Some(widget) = target.widget() {
-                    widget.remove_css_class("drop-hover");
-                }
-            });
-            card.add_controller(target);
+            let role = bucket.role;
+            let dialog = self.clone();
+            self.accept_drops(&card, move |index| dialog.put_field(&role, index));
         }
+        let filters = self.bucket_card("Filters", "Only draw rows whose value is ticked.", false, false, &self.filter_body, &self.filter_message);
+        right.append(&filters);
+        let dialog = self.clone();
+        self.accept_drops(&filters, move |index| dialog.add_filter(index));
 
-        content.append(&left);
-        content.append(&right);
-        let scroller = gtk::ScrolledWindow::new();
-        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scroller.set_child(Some(&content));
-        scroller
+        let right_scroller = gtk::ScrolledWindow::new();
+        right_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        right_scroller.set_hexpand(true);
+        right_scroller.set_vexpand(true);
+        right_scroller.set_child(Some(&right));
+        page.append(&left);
+        page.append(&right_scroller);
+        page
+    }
+
+    /// Builds the card of one box: its name, what it is for, and where its contents go.
+    fn bucket_card(&self, name: &str, hint: &str, required: bool, with_help: bool, body: &gtk::Box, message: &gtk::Label) -> gtk::Box {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        card.add_css_class("chart-bucket");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let title = gtk::Label::new(Some(name));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        header.append(&title);
+        if with_help {
+            header.append(&group_help_button());
+        }
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        header.append(&spacer);
+        if required {
+            let required = gtk::Label::new(Some("required"));
+            required.add_css_class("dim-label");
+            required.add_css_class("caption");
+            header.append(&required);
+        }
+        card.append(&header);
+        let hint = gtk::Label::new(Some(hint));
+        hint.add_css_class("dim-label");
+        hint.add_css_class("caption");
+        hint.set_xalign(0.0);
+        card.append(&hint);
+        card.append(body);
+        message.add_css_class("error");
+        message.add_css_class("caption");
+        message.set_xalign(0.0);
+        message.set_visible(false);
+        card.append(message);
+        card
+    }
+
+    /// Makes a card take a field dropped on it; `take` says whether the field was used.
+    fn accept_drops(&self, card: &gtk::Box, take: impl Fn(usize) -> bool + 'static) {
+        let target = gtk::DropTarget::new(u32::static_type(), gtk::gdk::DragAction::COPY);
+        target.connect_drop(move |target, value, _, _| {
+            if let Some(widget) = target.widget() {
+                widget.remove_css_class("drop-hover");
+            }
+            value.get::<u32>().is_ok_and(|index| take(index as usize))
+        });
+        target.connect_enter(|target, _, _| {
+            if let Some(widget) = target.widget() {
+                widget.add_css_class("drop-hover");
+            }
+            gtk::gdk::DragAction::COPY
+        });
+        target.connect_leave(|target| {
+            if let Some(widget) = target.widget() {
+                widget.remove_css_class("drop-hover");
+            }
+        });
+        card.add_controller(target);
     }
 
     /// Fills the list of fields from the chosen query's result.
@@ -765,6 +902,7 @@ impl SeriesDialog {
 
     /// Builds what is inside each box again from the draft.
     fn rebuild_buckets(self: &Rc<Self>) {
+        self.rebuild_filters();
         let draft = self.draft.borrow().clone();
         let result = chosen_result(&self.queries, &draft);
         for bucket in &self.buckets {
@@ -788,6 +926,260 @@ impl SeriesDialog {
                 bucket.body.append(&self.summary_choice());
             }
         }
+    }
+
+    /// Starts a filter on a field dropped on the filters box or chosen from its menu.
+    fn add_filter(self: &Rc<Self>, column: usize) -> bool {
+        let known = chosen_result(&self.queries, &self.draft.borrow()).is_some_and(|result| column < result.columns.len());
+        if !known {
+            self.filter_message.set_text("Choose a query first.");
+            self.filter_message.set_visible(true);
+            return false;
+        }
+        self.draft.borrow_mut().add_filter(column);
+        self.changed_columns();
+        true
+    }
+
+    /// Builds what is inside the filters box again from the draft.
+    fn rebuild_filters(self: &Rc<Self>) {
+        while let Some(child) = self.filter_body.first_child() {
+            self.filter_body.remove(&child);
+        }
+        self.filter_labels.borrow_mut().clear();
+        self.filter_message.set_visible(false);
+        let draft = self.draft.borrow().clone();
+        let result = chosen_result(&self.queries, &draft);
+        if draft.filters.is_empty() {
+            let zone = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            zone.add_css_class("chart-drop-zone");
+            let text = gtk::Label::new(Some("Drop a field here"));
+            text.add_css_class("dim-label");
+            text.set_hexpand(true);
+            text.set_xalign(0.0);
+            zone.append(&text);
+            zone.append(&self.filter_field_menu(result, "Filter on a field"));
+            self.filter_body.append(&zone);
+            return;
+        }
+        for position in 0..draft.filters.len() {
+            self.filter_body.append(&self.filter_chip(position, result));
+        }
+        self.filter_body.append(&self.filter_field_menu(result, "Filter on another field"));
+    }
+
+    /// A menu of the fields that can be filtered on.
+    fn filter_field_menu(self: &Rc<Self>, result: Option<&QueryResult>, tip: &str) -> gtk::MenuButton {
+        let button = gtk::MenuButton::new();
+        button.set_icon_name("list-add-symbolic");
+        button.add_css_class("flat");
+        button.set_valign(gtk::Align::Center);
+        button.set_tooltip_text(Some(tip));
+        let popover = gtk::Popover::new();
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let taken: Vec<usize> = self.draft.borrow().filters.iter().map(|filter| filter.column).collect();
+        if let Some(result) = result {
+            for index in (0..result.columns.len()).filter(|index| !taken.contains(index)) {
+                let row = gtk::ListBoxRow::new();
+                let label = gtk::Label::new(Some(&column_choice(result, index)));
+                label.set_xalign(0.0);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+                label.set_margin_start(10);
+                label.set_margin_end(10);
+                row.set_child(Some(&label));
+                list.append(&row);
+                let click = gtk::GestureClick::new();
+                let (dialog, popover) = (self.clone(), popover.downgrade());
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
+                    dialog.add_filter(index);
+                });
+                row.add_controller(click);
+            }
+        }
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_max_content_height(260);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_child(Some(&list));
+        popover.set_child(Some(&scroller));
+        button.set_popover(Some(&popover));
+        button
+    }
+
+    /// A filter in its box: its field and how much it keeps, which opens the list of its values.
+    fn filter_chip(self: &Rc<Self>, position: usize, result: Option<&QueryResult>) -> gtk::Box {
+        let filter = self.draft.borrow().filters[position].clone();
+        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        chip.add_css_class("chart-chip");
+        let (values, _) = result.map(|result| distinct_values(result, filter.column, MAX_FILTER_VALUES)).unwrap_or_default();
+        let name = result.and_then(|result| result.columns.get(filter.column)).map_or_else(|| String::from("Unknown field"), |column| column.name.clone());
+        let label = gtk::Label::new(Some(&format!("{name}  ·  {}", filter_summary(&filter, values.len()))));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let button = gtk::MenuButton::new();
+        button.add_css_class("flat");
+        button.set_hexpand(true);
+        button.set_child(Some(&label));
+        button.set_tooltip_text(Some("Choose which values are drawn"));
+        if let Some(result) = result {
+            button.set_popover(Some(&self.filter_values_popover(position, result, &name, &label)));
+        }
+        self.filter_labels.borrow_mut().push(label);
+        chip.append(&button);
+        let remove = icon_button("window-close-symbolic", "Take the filter away");
+        let dialog = self.clone();
+        remove.connect_clicked(move |_| {
+            dialog.draft.borrow_mut().remove_filter(position);
+            dialog.changed_columns();
+        });
+        chip.append(&remove);
+        chip
+    }
+
+    /// The list of a filter's values, with a tick for each that is drawn.
+    fn filter_values_popover(self: &Rc<Self>, position: usize, result: &QueryResult, name: &str, chip_label: &gtk::Label) -> gtk::Popover {
+        let filter = self.draft.borrow().filters[position].clone();
+        let (values, more) = distinct_values(result, filter.column, MAX_FILTER_VALUES);
+        let values = Rc::new(values);
+        let ticked = checks_of(&filter, &values);
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.set_margin_top(10);
+        content.set_margin_bottom(10);
+        content.set_margin_start(10);
+        content.set_margin_end(10);
+        content.set_size_request(280, -1);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search values"));
+        content.append(&search);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let all = gtk::Button::with_label("All");
+        let none = gtk::Button::with_label("None");
+        all.add_css_class("flat");
+        none.add_css_class("flat");
+        actions.append(&all);
+        actions.append(&none);
+        content.append(&actions);
+
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let checks: Rc<Vec<gtk::CheckButton>> = Rc::new(
+            values
+                .iter()
+                .zip(&ticked)
+                .map(|(value, ticked)| {
+                    let check = gtk::CheckButton::with_label(value);
+                    check.set_active(*ticked);
+                    check.set_margin_top(4);
+                    check.set_margin_bottom(4);
+                    check.set_margin_start(6);
+                    let row = gtk::ListBoxRow::new();
+                    row.set_child(Some(&check));
+                    row.set_activatable(false);
+                    list.append(&row);
+                    check
+                })
+                .collect(),
+        );
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_max_content_height(260);
+        scroller.set_min_content_height(80);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_child(Some(&list));
+        content.append(&scroller);
+        if more {
+            let note = gtk::Label::new(Some(&format!("Showing the first {MAX_FILTER_VALUES} values of {name}.")));
+            note.add_css_class("dim-label");
+            note.add_css_class("caption");
+            note.set_xalign(0.0);
+            content.append(&note);
+        }
+        let include_new = gtk::CheckButton::with_label("Include new values");
+        include_new.set_active(filter.mode == FilterModeV1::Except);
+        include_new.set_tooltip_text(Some("Draw values that are not in the list yet, such as ones that turn up later"));
+        content.append(&include_new);
+
+        // Search hides the values that do not match.
+        {
+            let (search_entry, values) = (search.clone(), values.clone());
+            list.set_filter_func(move |row| {
+                let wanted = search_entry.text().to_lowercase();
+                wanted.is_empty() || usize::try_from(row.index()).ok().and_then(|index| values.get(index)).is_some_and(|value| value.to_lowercase().contains(&wanted))
+            });
+            let list = list.clone();
+            search.connect_search_changed(move |_| list.invalidate_filter());
+        }
+
+        // Every change is kept at once, and the chip says how much is drawn.
+        let bulk = Rc::new(Cell::new(false));
+        let apply: Rc<dyn Fn()> = {
+            let (dialog, values, checks, include_new, chip_label, name) =
+                (self.clone(), values.clone(), checks.clone(), include_new.clone(), chip_label.clone(), name.to_string());
+            Rc::new(move || {
+                let flags: Vec<bool> = checks.iter().map(|check| check.is_active()).collect();
+                let (mode, listed) = filter_from_checks(&values, &flags, include_new.is_active());
+                let summary = {
+                    let mut draft = dialog.draft.borrow_mut();
+                    let Some(filter) = draft.filters.get_mut(position) else {
+                        return;
+                    };
+                    filter.mode = mode;
+                    filter.values = listed;
+                    filter_summary(filter, values.len())
+                };
+                chip_label.set_text(&format!("{name}  ·  {summary}"));
+                dialog.update_after_filter();
+            })
+        };
+        for check in checks.iter() {
+            let (apply, bulk) = (apply.clone(), bulk.clone());
+            check.connect_toggled(move |_| {
+                if !bulk.get() {
+                    apply();
+                }
+            });
+        }
+        {
+            let apply_new = apply.clone();
+            include_new.connect_toggled(move |_| apply_new());
+            let (checks_all, list_all, bulk_all, apply_all) = (checks.clone(), list.clone(), bulk.clone(), apply.clone());
+            all.connect_clicked(move |_| {
+                bulk_all.set(true);
+                for (index, check) in checks_all.iter().enumerate() {
+                    if list_all.row_at_index(index as i32).is_some_and(|row| row.is_child_visible()) {
+                        check.set_active(true);
+                    }
+                }
+                bulk_all.set(false);
+                apply_all();
+            });
+            let (checks_none, list_none, bulk_none, apply_none) = (checks.clone(), list.clone(), bulk.clone(), apply.clone());
+            none.connect_clicked(move |_| {
+                bulk_none.set(true);
+                for (index, check) in checks_none.iter().enumerate() {
+                    if list_none.row_at_index(index as i32).is_some_and(|row| row.is_child_visible()) {
+                        check.set_active(false);
+                    }
+                }
+                bulk_none.set(false);
+                apply_none();
+            });
+        }
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&content));
+        popover
+    }
+
+    /// Takes in a change to a filter without rebuilding the boxes, which would close its list.
+    fn update_after_filter(self: &Rc<Self>) {
+        self.after_change();
     }
 
     /// The dashed place a box shows while it is empty.
@@ -1096,7 +1488,7 @@ mod tests {
     }
 
     fn fresh() -> Draft {
-        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), summary: ChartSummaryV1::AsIs, name: String::new() }
+        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new() }
     }
 
     fn started(queries: &[AvailableQuery]) -> Draft {
@@ -1233,16 +1625,16 @@ mod tests {
 
     #[test]
     fn the_check_says_what_will_be_drawn_and_warns_about_what_is_off() {
-        let ok = DataCheck { rows: 12, lines: 1, points: 12, skipped: 0, repeated_categories: false };
+        let ok = DataCheck { rows: 12, rows_used: 12, lines: 1, points: 12, skipped: 0, repeated_categories: false };
         assert_eq!(check_text(ok, ChartSummaryV1::AsIs), (String::from("12 points from 12 rows"), vec![]));
-        let grouped = DataCheck { rows: 12, lines: 3, points: 12, skipped: 0, repeated_categories: false };
+        let grouped = DataCheck { rows: 12, rows_used: 12, lines: 3, points: 12, skipped: 0, repeated_categories: false };
         assert_eq!(check_text(grouped, ChartSummaryV1::AsIs).0, "3 lines, 12 points from 12 rows");
-        let one = DataCheck { rows: 1, lines: 1, points: 1, skipped: 1, repeated_categories: false };
+        let one = DataCheck { rows: 1, rows_used: 1, lines: 1, points: 1, skipped: 1, repeated_categories: false };
         assert_eq!(check_text(one, ChartSummaryV1::AsIs).1, ["1 value is not a number and will be left out."]);
-        let repeated = DataCheck { rows: 8, lines: 1, points: 8, skipped: 0, repeated_categories: true };
+        let repeated = DataCheck { rows: 8, rows_used: 8, lines: 1, points: 8, skipped: 0, repeated_categories: true };
         assert_eq!(check_text(repeated, ChartSummaryV1::AsIs).1.len(), 1);
         assert!(check_text(repeated, ChartSummaryV1::Sum).1.is_empty(), "a summary answers the repeats");
-        let many = DataCheck { rows: 100, lines: 20, points: 100, skipped: 0, repeated_categories: false };
+        let many = DataCheck { rows: 100, rows_used: 100, lines: 20, points: 100, skipped: 0, repeated_categories: false };
         assert!(check_text(many, ChartSummaryV1::AsIs).1.iter().any(|warning| warning.contains("20 lines")));
         assert!(!check_text(DataCheck::default(), ChartSummaryV1::AsIs).1.is_empty(), "nothing to draw is warned about");
     }
@@ -1258,6 +1650,75 @@ mod tests {
         assert_eq!(warnings, ["1 value is not a number and will be left out."]);
         assert_eq!(lines, ["North:  Jan 10, Feb 12", "South:  Jan 20, Feb –"]);
         assert_eq!(preview_lines(ChartTypeV1::Line, &queries, &fresh()).0, "Nothing to draw yet");
+    }
+
+    #[test]
+    fn ticking_values_makes_a_filter_that_keeps_them_or_one_that_drops_the_rest() {
+        let all: Vec<String> = ["East", "North", "South", "West"].map(String::from).to_vec();
+        let ticked = [false, true, true, false];
+        assert_eq!(filter_from_checks(&all, &ticked, false), (FilterModeV1::Only, vec!["North".to_string(), "South".to_string()]));
+        assert_eq!(filter_from_checks(&all, &ticked, true), (FilterModeV1::Except, vec!["East".to_string(), "West".to_string()]));
+        // Reading a filter back gives the ticks it was made from, in either mode.
+        for include_new in [false, true] {
+            let (mode, values) = filter_from_checks(&all, &ticked, include_new);
+            assert_eq!(checks_of(&DraftFilter { column: 0, mode, values }, &all), ticked);
+        }
+        assert_eq!(filter_from_checks(&all, &[true; 4], true), (FilterModeV1::Except, vec![]), "everything ticked with new values is no filter");
+    }
+
+    #[test]
+    fn a_filters_chip_says_how_much_it_keeps() {
+        let filter = |mode, values: &[&str]| DraftFilter { column: 0, mode, values: values.iter().map(|value| value.to_string()).collect() };
+        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &[]), 4), "All");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Except, &["East", "West"]), 4), "All but 2");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &["North"]), 4), "1 of 4");
+        assert_eq!(filter_summary(&filter(FilterModeV1::Only, &[]), 4), "None");
+    }
+
+    #[test]
+    fn a_column_gets_one_filter_and_filters_can_be_taken_away() {
+        let mut draft = fresh();
+        draft.add_filter(1);
+        draft.add_filter(1);
+        draft.add_filter(3);
+        assert_eq!(draft.filters.iter().map(|filter| filter.column).collect::<Vec<_>>(), [1, 3]);
+        assert!(draft.filters.iter().all(|filter| filter.mode == FilterModeV1::Except && filter.values.is_empty()));
+        draft.remove_filter(0);
+        assert_eq!(draft.filters.len(), 1);
+        draft.remove_filter(9);
+        assert_eq!(draft.filters.len(), 1);
+    }
+
+    #[test]
+    fn filters_are_saved_with_the_series_and_an_open_one_is_not() {
+        let queries = queries();
+        let mut draft = started(&queries);
+        draft.add_filter(1);
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        assert!(series_of(&queries, &draft, &base).unwrap().filters.is_empty(), "a filter that lets everything through is not saved");
+        draft.filters[0].mode = FilterModeV1::Only;
+        draft.filters[0].values = vec!["North".to_string()];
+        let series = series_of(&queries, &draft, &base).unwrap();
+        assert_eq!(series.filters.len(), 1);
+        assert_eq!(series.filters[0].values, ["North"]);
+        let again = draft_of(ChartTypeV1::Line, &queries, &series);
+        assert_eq!(again.filters, draft.filters, "editing starts from the saved filter");
+        assert!(describe_series(ChartTypeV1::Line, &queries, &series).ends_with("filtered"));
+    }
+
+    #[test]
+    fn the_preview_counts_the_rows_the_filters_use_and_warns_when_none_are_left() {
+        let queries = queries();
+        let mut draft = started(&queries);
+        draft.add_filter(1);
+        draft.filters[0].mode = FilterModeV1::Only;
+        draft.filters[0].values = vec!["North".to_string()];
+        let (headline, _, lines) = preview_lines(ChartTypeV1::Line, &queries, &draft);
+        assert_eq!(headline, "2 points from 2 rows (2 left out by filters)");
+        assert_eq!(lines, ["Line:  Jan 10, Feb 12"]);
+        draft.filters[0].values = vec!["Nowhere".to_string()];
+        let (_, warnings, _) = preview_lines(ChartTypeV1::Line, &queries, &draft);
+        assert!(warnings.iter().any(|warning| warning.contains("filters leave no rows")), "{warnings:?}");
     }
 
     #[test]
