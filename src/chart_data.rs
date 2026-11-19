@@ -401,7 +401,7 @@ pub(crate) fn line_input<'a>(
     // shared by all of them.
     let mut label_formatter: Option<crate::formatting::ColumnFormatter> = None;
     for series in &chart.series {
-        if !series.is_complete(chart_type) {
+        if series.hidden || !series.is_complete(chart_type) {
             continue;
         }
         let Some(result) = result_of(&series.query_key()) else {
@@ -758,6 +758,23 @@ mod tests {
         assert_eq!(input.series[0].values, [Some(1.0), Some(2.0), None]);
         assert_eq!(input.series[1].values, [None, Some(5.0), Some(6.0)]);
         assert_eq!(input.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["Sales", "Costs"]);
+    }
+
+    #[test]
+    fn a_hidden_series_is_left_out_and_a_chart_of_only_hidden_series_has_no_input() {
+        let data = sales();
+        let mut chart = chart_with(vec![
+            series_of_query("a", QUERY_A, "Month", "Sales", &[], None),
+            series_of_query("b", QUERY_A, "Month", "Sales", &["Region"], None),
+        ]);
+        chart.series[1].hidden = true;
+        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        assert_eq!(input.series.len(), 1, "only the shown series is drawn");
+        chart.series[0].hidden = true;
+        assert!(line_input(&chart, &|_| Some(&data)).is_none());
+        chart.series[0].hidden = false;
+        chart.series[1].hidden = false;
+        assert!(line_input(&chart, &|_| Some(&data)).unwrap().series.len() > 1, "showing it again brings it back");
     }
 
     #[test]

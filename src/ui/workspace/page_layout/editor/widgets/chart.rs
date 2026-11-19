@@ -310,26 +310,27 @@ fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::P
                 row.add_suffix(&configure);
                 group.add(&row);
             }
-            Some(series) => group.add(&series_row(chart, chart_type, &queries, series, false, context)),
+            Some(series) => group.add(&series_row(chart, chart_type, &queries, series, context)),
         },
     }
     Some(group)
 }
 
+/// How many rows of series the list is tall enough for even when it holds fewer.
+const MIN_SERIES_ROWS: i32 = 4;
 /// How many rows of series the list shows before it scrolls.
 const MAX_SERIES_ROWS: i32 = 10;
-/// How tall a row of a series is, with its two lines of text, in pixels.
-const SERIES_ROW_HEIGHT: i32 = 64;
-/// How tall the list is while there is nothing in it, so it is plain that something belongs there.
-const EMPTY_LIST_HEIGHT: i32 = 168;
+/// How tall a row of a series is, with its one line of text, in pixels.
+const SERIES_ROW_HEIGHT: i32 = 50;
 
-/// Builds the list of a chart's series. It is tall even when empty, as a sign that something
-/// belongs in it, grows with the series, and scrolls after about ten.
+/// Builds the list of a chart's series as a card like the ones around it. It is tall enough for four
+/// rows even when it holds fewer, as a sign that more belong in it, grows with the series, and
+/// scrolls after ten.
 fn series_list(chart: &ChartObjectV1, chart_type: ChartTypeV1, queries: &[AvailableQuery], context: &SeriesContext) -> gtk::Widget {
     if chart.series.is_empty() {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("card");
-        card.set_size_request(-1, EMPTY_LIST_HEIGHT);
+        card.set_size_request(-1, MIN_SERIES_ROWS * SERIES_ROW_HEIGHT);
         card.set_valign(gtk::Align::Fill);
         let inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
         inner.set_vexpand(true);
@@ -348,17 +349,23 @@ fn series_list(chart: &ChartObjectV1, chart_type: ChartTypeV1, queries: &[Availa
         card.append(&inner);
         return card.upcast();
     }
+    // The card is the scroller, not the list: a boxed list inside a scroller is clipped square and
+    // loses its shadow. Rows are told apart by separators instead of the boxed list's borders.
     let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
+    list.set_header_func(|row, before| {
+        row.set_header(before.map(|_| gtk::Separator::new(gtk::Orientation::Horizontal)).as_ref());
+    });
     for series in &chart.series {
-        list.append(&series_row(chart, chart_type, queries, series, true, context));
+        list.append(&series_row(chart, chart_type, queries, series, context));
     }
     let scroller = gtk::ScrolledWindow::new();
+    scroller.add_css_class("card");
+    scroller.set_overflow(gtk::Overflow::Hidden);
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_propagate_natural_height(true);
+    scroller.set_min_content_height(MIN_SERIES_ROWS * SERIES_ROW_HEIGHT);
     scroller.set_max_content_height(MAX_SERIES_ROWS * SERIES_ROW_HEIGHT);
-    scroller.set_min_content_height(EMPTY_LIST_HEIGHT.min(chart.series.len() as i32 * SERIES_ROW_HEIGHT));
     scroller.set_child(Some(&list));
     scroller.upcast()
 }
@@ -370,26 +377,34 @@ fn empty_row(title: &str) -> adw::ActionRow {
     row
 }
 
-/// Builds one row of the series section: the name and where its data comes from, with buttons to
-/// edit and remove it. A chart of several series also shows the colour of each as a swatch.
+/// Builds one row of the series section: the name, cut short with an ellipsis when it is long,
+/// with buttons to edit and remove it. What the series draws is in the tooltip.
 fn series_row(
     chart: &ChartObjectV1,
     chart_type: ChartTypeV1,
     queries: &[AvailableQuery],
     series: &ChartSeriesV1,
-    show_swatch: bool,
     context: &SeriesContext,
 ) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
-        .title(gtk::glib::markup_escape_text(&crate::chart_data::series_title(series)))
-        .subtitle(gtk::glib::markup_escape_text(&chart_series_dialog::describe_series(chart_type, queries, series)))
-        .activatable(false)
-        .selectable(false)
-        .build();
-    row.set_subtitle_lines(2);
-    if show_swatch {
-        row.add_prefix(&swatch(series.color.as_deref().unwrap_or(crate::state::SERIES_PALETTE[0])));
-    }
+    // A hidden series keeps its place in the list, with its name faded, so it is plain what is left out.
+    let name = gtk::glib::markup_escape_text(&crate::chart_data::series_title(series));
+    let title = if series.hidden { format!("<span alpha=\"50%\">{name}</span>") } else { name.to_string() };
+    let row = adw::ActionRow::builder().title(title).activatable(false).selectable(false).build();
+    row.set_title_lines(1);
+    let visible = gtk::Button::from_icon_name(if series.hidden { "view-conceal-symbolic" } else { "view-reveal-symbolic" });
+    visible.add_css_class("flat");
+    visible.set_valign(gtk::Align::Center);
+    visible.set_tooltip_text(Some(if series.hidden { "Show the series in the chart" } else { "Hide the series from the chart" }));
+    let (visible_context, visible_id, now_hidden) = (context.clone(), series.id.clone(), series.hidden);
+    visible.connect_clicked(move |_| {
+        visible_context.change(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == visible_id) {
+                series.hidden = !now_hidden;
+            }
+        });
+    });
+    row.add_prefix(&visible);
+    row.set_tooltip_text(Some(&chart_series_dialog::describe_series(chart_type, queries, series)));
     let edit = gtk::Button::from_icon_name("document-edit-symbolic");
     edit.add_css_class("flat");
     edit.set_valign(gtk::Align::Center);
@@ -405,32 +420,6 @@ fn series_row(
     row.add_suffix(&edit);
     row.add_suffix(&remove);
     row
-}
-
-/// Draws a square of a series' colour, 24 pixels across, that says which colour it has. It is not
-/// a control.
-fn swatch(color: &str) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::new();
-    area.set_content_width(24);
-    area.set_content_height(24);
-    area.set_valign(gtk::Align::Center);
-    let color = gtk::gdk::RGBA::parse(color).unwrap_or(gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 1.0));
-    area.set_draw_func(move |_, cr, width, height| {
-        let (width, height) = (f64::from(width), f64::from(height));
-        let radius = 5.0;
-        cr.new_sub_path();
-        cr.arc(width - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
-        cr.arc(width - radius, height - radius, radius, 0.0, std::f64::consts::FRAC_PI_2);
-        cr.arc(radius, height - radius, radius, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-        cr.arc(radius, radius, radius, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
-        cr.close_path();
-        cr.set_source_rgba(f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()), 1.0);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.18);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-    });
-    area
 }
 
 /// Builds the panel of one series: the colour of its line, and how its lines are drawn.
@@ -627,5 +616,63 @@ pub(crate) fn set_chart_snapshot(objects: &Rc<RefCell<Vec<PageObjectV1>>>, objec
         && let PageObjectKindV1::Chart(current) = &mut object.kind
     {
         *current = chart;
+    }
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::*;
+    use crate::state::ChartTypeV1;
+
+    /// Opens the series section for looking at, for as many seconds as `AKHSIA_SHOW_SERIES` says,
+    /// with as many series as `AKHSIA_SHOW_COUNT` says (default 6, the third one hidden).
+    #[relm4::gtk::test]
+    #[ignore = "opens a window; run by hand with AKHSIA_SHOW_SERIES=<seconds>"]
+    fn present_the_series_section() {
+        let Some(seconds) = std::env::var("AKHSIA_SHOW_SERIES").ok().and_then(|value| value.parse::<u64>().ok()) else {
+            return;
+        };
+        let count: usize = std::env::var("AKHSIA_SHOW_COUNT").ok().and_then(|value| value.parse().ok()).unwrap_or(6);
+        adw::init().unwrap();
+        let mut chart = ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        for index in 0..count {
+            chart.series.push(ChartSeriesV1 {
+                id: format!("s{index}"),
+                name: if index == 1 { "A series with a name far too long to fit on one line of the panel".to_string() } else { format!("Series {}", index + 1) },
+                hidden: index == 2,
+                ..Default::default()
+            });
+        }
+        let context = SeriesContext {
+            mode: EditorMode::Template,
+            objects: Rc::new(RefCell::new(Vec::new())),
+            history: Rc::new(RefCell::new(crate::state::EditHistory::new(10))),
+            history_changed: Rc::new(|_, _, _| {}),
+            objects_changed: Rc::new(|| {}),
+            object_id: "chart".to_string(),
+            canvas: gtk::DrawingArea::new(),
+            host: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            can_add: true,
+        };
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        page.set_margin_top(12);
+        page.set_margin_bottom(12);
+        page.set_margin_start(12);
+        page.set_margin_end(12);
+        let above = adw::PreferencesGroup::builder().title("Above").build();
+        above.add(&adw::ActionRow::builder().title("Chart type").build());
+        page.append(&above);
+        page.append(&series_group(&chart, &context).unwrap());
+        let below = adw::PreferencesGroup::builder().title("Below").build();
+        below.add(&adw::ActionRow::builder().title("Theme").build());
+        page.append(&below);
+        let window = gtk::Window::builder().default_width(380).default_height(900).child(&page).build();
+        window.present();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        let main = gtk::glib::MainContext::default();
+        while std::time::Instant::now() < end {
+            main.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }

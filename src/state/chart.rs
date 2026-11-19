@@ -494,6 +494,10 @@ pub(crate) struct ChartSeriesV1 {
     /// with none shows its column as the application formats that column's type.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) formats: BTreeMap<String, crate::formatting::ColumnDataFormatV1>,
+    /// Whether the series is left out of the chart. It keeps its settings, so showing it again
+    /// brings it back as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hidden: bool,
     /// The colour of the series, as `#rrggbb`. A new series is given the next colour of an approved
     /// list, and the user changes it in the series' own panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
