@@ -231,6 +231,37 @@ impl ChartTypeV1 {
     }
 }
 
+/// What decides which lines of a grouped series are kept when it shows only some of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChartRankV1 {
+    /// The highest value the line ever reaches, so one that stays low and then jumps is kept.
+    #[default]
+    Highest,
+    /// The sum of its values, which favours lines that are large throughout.
+    Total,
+    /// Its last value in the data, for who is on top now.
+    Latest,
+}
+
+impl ChartRankV1 {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every way of ranking, in the order they are offered.
+    pub(crate) const ALL: [Self; 3] = [Self::Highest, Self::Total, Self::Latest];
+
+    /// The name shown to the user.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Highest => "Highest value",
+            Self::Total => "Total",
+            Self::Latest => "Latest value",
+        }
+    }
+}
+
 /// How the rows that share a category (and split value) are combined into one point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -520,6 +551,10 @@ impl ChartEntryV1 {
     }
 }
 
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
 /// One series of a chart: the query and columns it reads, and how its rows are combined.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartSeriesV1 {
@@ -553,6 +588,13 @@ pub(crate) struct ChartSeriesV1 {
     /// that is missing today keeps its settings for when it returns.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) entries: BTreeMap<String, ChartEntryV1>,
+    /// How many of the series' entries are drawn, the best ones by [`Self::rank_by`]; zero draws
+    /// them all. The others are left out as if they were not in the data.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) entry_limit: usize,
+    /// What the entries are ranked by when only some are drawn.
+    #[serde(default, skip_serializing_if = "ChartRankV1::is_default")]
+    pub(crate) rank_by: ChartRankV1,
     /// Whether the series is left out of the chart. It keeps its settings, so showing it again
     /// brings it back as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -534,6 +534,39 @@ fn line_panel_shell(title: &str) -> (gtk::Box, gtk::Box) {
     (panel, root)
 }
 
+/// Builds the group that says how many of a grouped series' entries are drawn, and which ones.
+fn entries_group(series: &ChartSeriesV1, context: &SeriesContext) -> adw::PreferencesGroup {
+    use crate::state::ChartRankV1;
+    let group = adw::PreferencesGroup::builder().title("Entries").description("Draw only the best entries; the others are left out as if they were not in the data").build();
+    let count = crate::ui::workspace::page_layout::editor::panel_rows::spin_row("Show only the top", series.entry_limit as f64, 0.0, 500.0, 1.0, 0);
+    count.set_subtitle("0 shows every entry");
+    let (count_context, count_id) = (context.clone(), series.id.clone());
+    count.connect_value_notify(move |row| {
+        let limit = row.value() as usize;
+        count_context.change(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == count_id) {
+                series.entry_limit = limit;
+            }
+        });
+    });
+    let labels: Vec<&str> = ChartRankV1::ALL.iter().map(|rank| rank.label()).collect();
+    let selected = ChartRankV1::ALL.iter().position(|rank| *rank == series.rank_by).unwrap_or(0) as u32;
+    let rank = crate::ui::workspace::page_layout::editor::panel_rows::choice_row("Rank by", &labels, selected);
+    rank.set_sensitive(series.entry_limit > 0);
+    let (rank_context, rank_id) = (context.clone(), series.id.clone());
+    rank.connect_selected_notify(move |row| {
+        let chosen = ChartRankV1::ALL.get(row.selected() as usize).copied().unwrap_or_default();
+        rank_context.change(|chart| {
+            if let Some(series) = chart.series.iter_mut().find(|series| series.id == rank_id) {
+                series.rank_by = chosen;
+            }
+        });
+    });
+    group.add(&count);
+    group.add(&rank);
+    group
+}
+
 /// Builds the panel of one series: how its lines are drawn, over the chart's defaults for series.
 /// A series without a group makes one entry, so its colour is here. For one with a group the
 /// colours are in the panels of its entries, and a button keeps the ones in use.
@@ -595,6 +628,7 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
         row.add_suffix(&pin);
         colors.add(&row);
         root.append(&colors);
+        root.append(&entries_group(series, context));
     }
     let on_change: chart_style_panel::OnStyleChange = {
         let (context, id) = (context.clone(), series.id.clone());

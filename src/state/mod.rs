@@ -23,7 +23,7 @@ pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
 pub(crate) use chart::{
-    BLANK_VALUE, ChartComponentV1, ChartEntryV1, ChartFilterV1, ChartObjectV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, ROLE_CATEGORIES,
+    BLANK_VALUE, ChartComponentV1, ChartEntryV1, ChartFilterV1, ChartObjectV1, ChartRankV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, ROLE_CATEGORIES,
     ROLE_LABELS, ROLE_SPLIT_BY, ROLE_VALUES, STYLE_X_PREFIX, STYLE_X_SUFFIX, STYLE_Y_PREFIX, STYLE_Y_SUFFIX, FilterModeV1, FilterRuleV1, FilterRulesV1, TextOpV1, NumberOpV1, DateOpV1, TimeOpV1, RoleColumnV1, SERIES_PALETTE, SeriesLimitV1,
 };
 pub(crate) use connection_profile::{

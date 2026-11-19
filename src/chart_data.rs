@@ -79,6 +79,36 @@ pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> 
     chosen
 }
 
+/// Keeps the best `limit` of some lines by what `rank` says, in the order they came in. A limit of
+/// zero keeps them all. A line with no value to rank by comes last, and lines that rank the same keep
+/// the earlier ones first.
+pub(crate) fn limit_lines(lines: Vec<ChartLine>, limit: usize, rank: crate::state::ChartRankV1) -> Vec<ChartLine> {
+    use crate::state::ChartRankV1 as Rank;
+    if limit == 0 || lines.len() <= limit {
+        return lines;
+    }
+    let score = |line: &ChartLine| -> Option<f64> {
+        let values = line.points.iter().filter_map(|point| point.value);
+        match rank {
+            Rank::Highest => values.fold(None, |best: Option<f64>, value| Some(best.map_or(value, |best| best.max(value)))),
+            Rank::Total => line.points.iter().any(|point| point.value.is_some()).then(|| values.sum()),
+            Rank::Latest => values.last(),
+        }
+    };
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    let scores: Vec<Option<f64>> = lines.iter().map(score).collect();
+    order.sort_by(|a, b| match (scores[*a], scores[*b]) {
+        (Some(a), Some(b)) => b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    let mut kept: Vec<usize> = order.into_iter().take(limit).collect();
+    kept.sort_unstable();
+    let mut lines: Vec<Option<ChartLine>> = lines.into_iter().map(Some).collect();
+    kept.into_iter().filter_map(|index| lines[index].take()).collect()
+}
+
 /// Compares two categories of a column of a kind, to put them in order. Numbers go by value, dates
 /// and times by when they are, and anything else by its text as written, without regard to case
 /// and without reading a number or a date into it. What cannot be read as its kind comes last.
@@ -384,7 +414,23 @@ pub(crate) fn entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate
     };
     let groups: Vec<usize> = series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
     let filters = resolve_filters(result, &series.filters);
-    expand_series(result, categories, values, &groups, &filters, series.summary).into_iter().map(|line| line.group).collect()
+    let lines = limit_lines(expand_series(result, categories, values, &groups, &filters, series.summary), series.entry_limit, series.rank_by);
+    lines.into_iter().map(|line| line.group).collect()
+}
+
+/// Returns the keys of every entry the query result has for a series, whatever its filters and limit
+/// leave out. An entry the user left out on purpose is still in the data; only one that is not there
+/// at all is gone.
+pub(crate) fn entry_keys_in_data(series: &crate::state::ChartSeriesV1, chart_type: crate::state::ChartTypeV1, result: &QueryResult) -> Vec<String> {
+    if !series.is_complete(chart_type) {
+        return Vec::new();
+    }
+    let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
+    let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
+        return Vec::new();
+    };
+    let groups: Vec<usize> = series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
+    expand_series(result, categories, values, &groups, &[], series.summary).into_iter().map(|line| line.group).collect()
 }
 
 /// Returns what an entry is called: its group values, or, for a series without a group, the
@@ -485,7 +531,7 @@ fn line_input_with_entries<'a>(
         let groups: Vec<usize> =
             series.columns(crate::state::ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
         let filters = resolve_filters(result, &series.filters);
-        let lines = expand_series(result, categories, values, &groups, &filters, series.summary);
+        let lines = limit_lines(expand_series(result, categories, values, &groups, &filters, series.summary), series.entry_limit, series.rank_by);
         if !lines.is_empty() {
             if label_formatter.is_none() {
                 category_kind = result.columns.get(categories).map_or(DataKind::Unknown, |column| column.kind);
@@ -997,6 +1043,57 @@ mod tests {
             }
         }
         assert_eq!(entry_colors(&shown, &|_| Some(&data)).len(), 2);
+    }
+
+    #[test]
+    fn only_the_best_lines_are_kept_by_the_way_they_are_ranked_and_in_their_own_order() {
+        use crate::state::ChartRankV1 as Rank;
+        let line = |group: &str, values: &[Option<f64>]| ChartLine {
+            group: group.to_string(),
+            points: values.iter().enumerate().map(|(index, value)| ChartPoint { category: index.to_string(), value: *value }).collect(),
+        };
+        let lines = vec![
+            line("steady", &[Some(50.0), Some(50.0), Some(50.0), Some(50.0)]),
+            line("jumps", &[Some(1.0), Some(1.0), Some(1.0), Some(90.0)]),
+            line("fades", &[Some(80.0), Some(20.0), Some(5.0), Some(1.0)]),
+            line("empty", &[None, None, None, None]),
+        ];
+        let kept = |limit: usize, rank: Rank| limit_lines(lines.clone(), limit, rank).into_iter().map(|line| line.group).collect::<Vec<_>>();
+        // The one that stays low and then jumps is in by its highest value, and the lines keep their order.
+        assert_eq!(kept(2, Rank::Highest), ["jumps", "fades"]);
+        assert_eq!(kept(2, Rank::Total), ["steady", "fades"]);
+        assert_eq!(kept(2, Rank::Latest), ["steady", "jumps"]);
+        // Zero, or a limit that is not exceeded, keeps everything; a line with no values is last.
+        assert_eq!(kept(0, Rank::Highest).len(), 4);
+        assert_eq!(kept(4, Rank::Highest).len(), 4);
+        assert_eq!(kept(3, Rank::Total), ["steady", "jumps", "fades"]);
+        // Lines that rank the same keep the earlier ones.
+        let tied = vec![line("a", &[Some(1.0)]), line("b", &[Some(1.0)]), line("c", &[Some(1.0)])];
+        assert_eq!(limit_lines(tied, 2, Rank::Highest).into_iter().map(|line| line.group).collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_series_with_a_limit_draws_and_lists_only_its_best_entries_but_knows_all_that_are_in_the_data() {
+        let data = sales();
+        let mut series = series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None);
+        series.entry_limit = 1;
+        series.summary = crate::state::ChartSummaryV1::Sum;
+        let line_type = crate::state::ChartTypeV1::Line;
+        assert_eq!(entry_keys(&series, line_type, &data), ["South"], "South has the highest value");
+        assert_eq!(entry_keys_in_data(&series, line_type, &data), ["North", "South"]);
+        let chart = chart_with(vec![series.clone()]);
+        let drawn: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        assert_eq!(drawn, ["South"]);
+        // A filter that takes a value out leaves it in the data, as far as the editor is concerned.
+        series.entry_limit = 0;
+        series.filters = vec![crate::state::ChartFilterV1 {
+            column: QueryColumnSourceV1::Field { source_id: None, name: "Region".to_string() },
+            mode: crate::state::FilterModeV1::Only,
+            values: vec!["North".to_string()],
+            rules: None,
+        }];
+        assert_eq!(entry_keys(&series, line_type, &data), ["North"]);
+        assert_eq!(entry_keys_in_data(&series, line_type, &data), ["North", "South"]);
     }
 
     #[test]
