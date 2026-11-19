@@ -1051,7 +1051,7 @@ mod tests {
         chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
         let mut grouped = series("s1", &["Region"]);
         // An entry with saved settings for a value that is not in today's data is still listed.
-        grouped.entries.insert("East".to_string(), crate::state::ChartEntryV1 { color: Some("#112233".to_string()), style: Default::default() });
+        grouped.entries.insert("East".to_string(), crate::state::ChartEntryV1 { color: Some("#112233".to_string()), ..Default::default() });
         chart.series = vec![grouped, series("s2", &[])];
         let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
         let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1", "chart/series:s2"].iter().map(|id| id.to_string()).collect();

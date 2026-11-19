@@ -537,8 +537,12 @@ fn line_input_with_entries<'a>(
                 None => style,
             };
             entry_of_line.push((series.id.clone(), line.group.clone()));
+            let name = match entry.map(|entry| entry.name.trim()).filter(|name| !name.is_empty()) {
+                Some(name) => name.to_string(),
+                None => line_name(series, &line.group, several),
+            };
             series_out.push(ChartSeries {
-                name: line_name(series, &line.group, several),
+                name,
                 values,
                 color: Some(color),
                 style: crate::chart_style::apply_series(&style),
@@ -844,7 +848,7 @@ mod tests {
         chart.series[0].style.insert("series.smooth".to_string(), serde_json::json!(false));
         chart.series[0].entries.insert(
             "South".to_string(),
-            ChartEntryV1 { color: Some("#112233".to_string()), style: [("series.smooth".to_string(), serde_json::json!(true))].into() },
+            ChartEntryV1 { color: Some("#112233".to_string()), style: [("series.smooth".to_string(), serde_json::json!(true))].into(), ..Default::default() },
         );
         let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
         let south = lines.iter().find(|line| line.name == "South").unwrap();
@@ -856,12 +860,27 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_can_be_given_a_label_for_the_legend() {
+        use crate::state::ChartEntryV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        chart.series[0].entries.insert("South".to_string(), ChartEntryV1 { name: "  Southern region ".to_string(), ..Default::default() });
+        chart.series[0].entries.insert("North".to_string(), ChartEntryV1 { name: "   ".to_string(), ..Default::default() });
+        let names: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        assert_eq!(names, ["North", "Southern region"], "a blank label changes nothing, and the label is trimmed");
+        // A series without a group is labelled by its own name.
+        let mut plain = chart_with(vec![series_of_query("b", QUERY_A, "Month", "Sales", &[], None)]);
+        plain.series[0].name = "Takings".to_string();
+        assert_eq!(line_input(&plain, &|_| Some(&data)).unwrap().series[0].name, "Takings");
+    }
+
+    #[test]
     fn an_entry_for_a_value_that_is_not_there_changes_nothing_and_keeps_its_colour_free() {
         use crate::state::ChartEntryV1;
         let data = sales();
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
         let reserved = crate::state::SERIES_PALETTE[0].to_string();
-        chart.series[0].entries.insert("Location 1".to_string(), ChartEntryV1 { color: Some(reserved.clone()), style: Default::default() });
+        chart.series[0].entries.insert("Location 1".to_string(), ChartEntryV1 { color: Some(reserved.clone()), ..Default::default() });
         let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
         assert_eq!(lines.len(), 2, "no line for a value that has no rows");
         assert!(lines.iter().all(|line| line.color.as_deref() != Some(reserved.as_str())), "the colour of the missing entry is not given away");

@@ -471,6 +471,9 @@ impl ChartFilterV1 {
 /// series draws: a line for each group value, or a single one when the series has no group.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChartEntryV1 {
+    /// What the legend calls the entry instead of its group values. Empty uses them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) name: String,
     /// The colour of the entry, as `#rrggbb`. Without one it takes the next colour no entry uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) color: Option<String>,
@@ -482,7 +485,7 @@ pub(crate) struct ChartEntryV1 {
 impl ChartEntryV1 {
     /// Whether the entry says nothing, so it need not be kept.
     pub(crate) fn is_empty(&self) -> bool {
-        self.color.is_none() && self.style.is_empty()
+        self.name.is_empty() && self.color.is_none() && self.style.is_empty()
     }
 }
 

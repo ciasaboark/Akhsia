@@ -473,6 +473,16 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
     crate::ui::workspace::page_layout::editor::panel_rows::card_row(&row)
 }
 
+/// Builds a group with one text row, for what the legend calls a series or an entry. `changed` is
+/// told the text as it is typed, so it should redraw without rebuilding the panel.
+fn label_group(title: &str, row_title: &str, description: &str, text: &str, changed: impl Fn(String) + 'static) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title(title).description(description).build();
+    let row = adw::EntryRow::builder().title(row_title).text(text).build();
+    row.connect_changed(move |row| changed(row.text().to_string()));
+    group.add(&row);
+    group
+}
+
 /// Builds the scrolling column that a series' or an entry's panel is made in, with its title.
 fn line_panel_shell(title: &str) -> (gtk::Box, gtk::Box) {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -495,6 +505,21 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
     let shown = crate::chart_style::series_style_over(&chart.series_style, &series.style);
     let (panel, root) = line_panel_shell(&crate::chart_data::series_title(series));
     let grouped = !series.columns(crate::state::ROLE_SPLIT_BY).is_empty();
+    let name_context = context.clone();
+    let series_id = series.id.clone();
+    root.append(&label_group(
+        "Name",
+        "Name (optional)",
+        if grouped { "Starts the label of each entry when the chart has several series" } else { "What the legend calls the series" },
+        &series.name,
+        move |text| {
+            name_context.edit_style(|chart| {
+                if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id) {
+                    series.name = text;
+                }
+            });
+        },
+    ));
     if !grouped {
         let color_group = adw::PreferencesGroup::builder().title("Colour").build();
         color_group.add(&entry_color_row(chart, series, "", context));
@@ -551,6 +576,12 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
     let own = series.entries.get(key).map(|entry| entry.style.clone()).unwrap_or_default();
     let shown = crate::chart_style::series_style_over(&inherited, &own);
     let (panel, root) = line_panel_shell(&crate::chart_data::entry_title(series, key));
+    let current = series.entries.get(key).map(|entry| entry.name.clone()).unwrap_or_default();
+    let label_context = context.clone();
+    let (series_id, entry_key) = (series.id.clone(), key.to_string());
+    root.append(&label_group("Legend", "Label (optional)", "What the legend calls the entry instead of its group values", &current, move |text| {
+        label_context.edit_entry(&series_id, &entry_key, |entry| entry.name = text);
+    }));
     let color_group = adw::PreferencesGroup::builder().title("Colour").build();
     color_group.add(&entry_color_row(chart, series, key, context));
     root.append(&color_group);
@@ -748,7 +779,7 @@ mod fixture {
             chart.series[0].set_columns(crate::state::ROLE_SPLIT_BY, vec![field]);
             chart.series[0].entries.insert(
                 "North".to_string(),
-                crate::state::ChartEntryV1 { color: Some("#e45756".to_string()), style: Default::default() },
+                crate::state::ChartEntryV1 { color: Some("#e45756".to_string()), ..Default::default() },
             );
             let panel = if which == "entry" { entry_panel(&chart, &chart.series[0], "North", &context) } else { series_panel(&chart, &chart.series[0], &context) };
             let window = gtk::Window::builder().default_width(380).default_height(900).child(&panel).build();
