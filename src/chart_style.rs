@@ -1,0 +1,499 @@
+//! The style options of a chart: what each part of it (the title, the legend, an axis, the grid and
+//! the data labels) lets the user change, and how a chosen value reaches the chart library.
+//!
+//! One table describes every option: its name, the control it is shown with, the part of the chart
+//! it belongs to, and the option of `charts-rs` it sets. The panels of the parts are built from this
+//! table, and [`apply`] turns the values a chart has saved into the options the library is given, so
+//! an option is added in one place. A test compares the table with the library's own option tables
+//! (`chart_schema.json`, made by `tools/chart-schema`), so an option the library drops or changes
+//! is found when the library is upgraded.
+//!
+//! A chart saves only the values that differ from the default, by option id. Options with no value
+//! leave the library's own look.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Number, Value};
+
+use crate::state::ChartComponentV1;
+
+/// The control an option is shown with, and the values it takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StyleKind {
+    /// A switch.
+    Toggle { default: bool },
+    /// Free text; empty means none.
+    Text,
+    /// One of a list, as (value, label).
+    Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
+    /// A number in a range; with no digits it is a whole number.
+    Number { min: f64, max: f64, step: f64, digits: u32, default: f64 },
+    /// A number that may be left empty, which leaves it to the library.
+    OptionalNumber { digits: u32 },
+    /// A colour; none leaves it to the theme.
+    Color,
+}
+
+/// How an option reaches the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Maps {
+    /// The value is the library's value for this chart option.
+    Chart(&'static str),
+    /// The value is the library's value for the first value axis.
+    YAxis(&'static str),
+    /// A switch for bold, written as the library's font weight.
+    Weight(&'static str),
+    /// A number of degrees, written in radians.
+    Degrees(&'static str),
+    /// A switch for showing an axis, written as the library's `hidden` the other way round.
+    NotHidden(&'static str),
+    /// Whether the grid is drawn, which the library does by the colour of its lines.
+    GridVisible,
+    /// Whether the data labels are drawn; the chart sets it on each of its lines.
+    DataLabels,
+    /// Text around the labels of an axis. It is put together with its pair by the chart, not here.
+    AxisText,
+}
+
+/// One option a part of a chart offers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StyleOption {
+    /// The id the value is saved under.
+    pub(crate) id: &'static str,
+    /// The part of the chart it belongs to.
+    pub(crate) component: ChartComponentV1,
+    /// The heading of the group of settings it is in.
+    pub(crate) group: &'static str,
+    /// The name shown to the user.
+    pub(crate) label: &'static str,
+    /// A few words about what it does.
+    pub(crate) hint: &'static str,
+    /// The control and its values.
+    pub(crate) kind: StyleKind,
+    /// The library option it sets.
+    pub(crate) maps: Maps,
+}
+
+pub(crate) const ID_X_PREFIX: &str = "x_axis.prefix";
+pub(crate) const ID_X_SUFFIX: &str = "x_axis.suffix";
+pub(crate) const ID_Y_PREFIX: &str = "y_axis.prefix";
+pub(crate) const ID_Y_SUFFIX: &str = "y_axis.suffix";
+pub(crate) const ID_DATA_LABELS: &str = "data_labels.show";
+
+const ALIGNMENTS: &[(&str, &str)] = &[("left", "Left"), ("center", "Centre"), ("right", "Right")];
+
+use ChartComponentV1 as C;
+use Maps as M;
+use StyleKind as K;
+
+const fn opt(
+    id: &'static str,
+    component: ChartComponentV1,
+    group: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    kind: StyleKind,
+    maps: Maps,
+) -> StyleOption {
+    StyleOption { id, component, group, label, hint, kind, maps }
+}
+
+/// Every option, in the order they are shown.
+pub(crate) static OPTIONS: &[StyleOption] = &[
+    // --- Title and subtitle ---
+    opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
+    opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
+    opt("title.bold", C::Title, "Title", "Bold", "", K::Toggle { default: true }, M::Weight("title_font_weight")),
+    opt("title.color", C::Title, "Title", "Colour", "", K::Color, M::Chart("title_font_color")),
+    opt("title.align", C::Title, "Title", "Alignment", "", K::Choice { choices: ALIGNMENTS, default: "center" }, M::Chart("title_align")),
+    opt("subtitle.text", C::Title, "Subtitle", "Text", "Shown under the title; leave empty for none", K::Text, M::Chart("sub_title_text")),
+    opt("subtitle.size", C::Title, "Subtitle", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("sub_title_font_size")),
+    opt("subtitle.color", C::Title, "Subtitle", "Colour", "", K::Color, M::Chart("sub_title_font_color")),
+    opt("subtitle.align", C::Title, "Subtitle", "Alignment", "", K::Choice { choices: ALIGNMENTS, default: "center" }, M::Chart("sub_title_align")),
+    // --- Legend ---
+    opt("legend.show", C::Legend, "Legend", "Show the legend", "", K::Toggle { default: true }, M::Chart("legend_show")),
+    opt(
+        "legend.position",
+        C::Legend,
+        "Legend",
+        "Position",
+        "",
+        K::Choice { choices: &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")], default: "top" },
+        M::Chart("legend_position"),
+    ),
+    opt("legend.align", C::Legend, "Legend", "Alignment", "", K::Choice { choices: ALIGNMENTS, default: "center" }, M::Chart("legend_align")),
+    opt(
+        "legend.marker",
+        C::Legend,
+        "Legend",
+        "Marker",
+        "The shape drawn beside each name",
+        K::Choice {
+            choices: &[("normal", "Line with a dot"), ("rect", "Rectangle"), ("round_rect", "Rounded rectangle"), ("circle", "Circle")],
+            default: "normal",
+        },
+        M::Chart("legend_category"),
+    ),
+    opt("legend.size", C::Legend, "Text", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("legend_font_size")),
+    opt("legend.color", C::Legend, "Text", "Colour", "", K::Color, M::Chart("legend_font_color")),
+    // --- X axis ---
+    opt(ID_X_PREFIX, C::XAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::AxisText),
+    opt(ID_X_SUFFIX, C::XAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::AxisText),
+    opt("x_axis.size", C::XAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("x_axis_font_size")),
+    opt("x_axis.color", C::XAxis, "Labels", "Colour", "", K::Color, M::Chart("x_axis_font_color")),
+    opt(
+        "x_axis.rotate",
+        C::XAxis,
+        "Labels",
+        "Rotation",
+        "Degrees; tilt the labels when they are long",
+        K::Number { min: 0.0, max: 90.0, step: 5.0, digits: 0, default: 0.0 },
+        M::Degrees("x_axis_name_rotate"),
+    ),
+    opt(
+        "x_axis.overflow",
+        C::XAxis,
+        "Labels",
+        "When they do not fit",
+        "",
+        K::Choice { choices: &[("thin", "Leave some out"), ("rotate", "Rotate them"), ("ellipsis", "Cut them short")], default: "thin" },
+        M::Chart("x_axis_label_overflow"),
+    ),
+    opt("x_axis.show", C::XAxis, "Axis", "Show the axis", "", K::Toggle { default: true }, M::NotHidden("x_axis_hidden")),
+    opt("x_axis.title", C::XAxis, "Axis", "Title", "Written under the labels", K::Text, M::Chart("x_axis_title")),
+    opt("x_axis.line_color", C::XAxis, "Axis", "Line colour", "", K::Color, M::Chart("x_axis_stroke_color")),
+    opt("x_axis.line_width", C::XAxis, "Axis", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::Chart("x_axis_stroke_width")),
+    opt("x_axis.gap", C::XAxis, "Axis", "Leave a gap at the ends", "Points sit in the middle of their category", K::Toggle { default: true }, M::Chart("x_boundary_gap")),
+    // --- Y axis ---
+    opt(ID_Y_PREFIX, C::YAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::AxisText),
+    opt(ID_Y_SUFFIX, C::YAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::AxisText),
+    opt("y_axis.size", C::YAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::YAxis("axis_font_size")),
+    opt("y_axis.color", C::YAxis, "Labels", "Colour", "", K::Color, M::YAxis("axis_font_color")),
+    opt("y_axis.show", C::YAxis, "Axis", "Show the axis", "", K::Toggle { default: true }, M::NotHidden("y_axis_hidden")),
+    opt("y_axis.title", C::YAxis, "Axis", "Title", "", K::Text, M::YAxis("axis_title")),
+    opt("y_axis.min", C::YAxis, "Axis", "Smallest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_min")),
+    opt("y_axis.max", C::YAxis, "Axis", "Largest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_max")),
+    opt(
+        "y_axis.scale",
+        C::YAxis,
+        "Axis",
+        "Scale",
+        "",
+        K::Choice { choices: &[("linear", "Linear"), ("log", "Logarithmic")], default: "linear" },
+        M::YAxis("axis_scale"),
+    ),
+    opt("y_axis.inverse", C::YAxis, "Axis", "Upside down", "The largest values at the bottom", K::Toggle { default: false }, M::YAxis("axis_inverse")),
+    opt("y_axis.line_color", C::YAxis, "Axis", "Line colour", "", K::Color, M::YAxis("axis_stroke_color")),
+    opt("y_axis.line_width", C::YAxis, "Axis", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::YAxis("axis_stroke_width")),
+    // --- Grid ---
+    opt("grid.show", C::Grid, "Grid", "Show the grid", "", K::Toggle { default: true }, M::GridVisible),
+    opt("grid.color", C::Grid, "Grid", "Colour", "", K::Color, M::Chart("grid_stroke_color")),
+    opt("grid.width", C::Grid, "Grid", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::Chart("grid_stroke_width")),
+    opt(
+        "grid.dash",
+        C::Grid,
+        "Grid",
+        "Line style",
+        "",
+        K::Choice { choices: &[("", "Solid"), ("4,2", "Dashed"), ("1,2", "Dotted")], default: "" },
+        M::Chart("grid_stroke_dash_array"),
+    ),
+    // --- Data labels ---
+    opt(ID_DATA_LABELS, C::DataLabels, "Data labels", "Show the value of each point", "", K::Toggle { default: false }, M::DataLabels),
+    opt("data_labels.size", C::DataLabels, "Text", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("series_label_font_size")),
+    opt("data_labels.color", C::DataLabels, "Text", "Colour", "", K::Color, M::Chart("series_label_font_color")),
+    opt("data_labels.bold", C::DataLabels, "Text", "Bold", "", K::Toggle { default: false }, M::Weight("series_label_font_weight")),
+    opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")),
+];
+
+/// Returns the options of a part of the chart, in the order they are shown.
+pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'static StyleOption> {
+    OPTIONS.iter().filter(move |option| option.component == component)
+}
+
+/// Finds an option by its id.
+pub(crate) fn option(id: &str) -> Option<&'static StyleOption> {
+    OPTIONS.iter().find(|option| option.id == id)
+}
+
+/// Returns the saved value of an option, or `None` when it is the default.
+pub(crate) fn is_default(option: &StyleOption, value: &Value) -> bool {
+    match (option.kind, value) {
+        (K::Toggle { default }, Value::Bool(value)) => *value == default,
+        (K::Choice { default, .. }, Value::String(value)) => value == default,
+        (K::Number { default, .. }, Value::Number(value)) => value.as_f64().is_some_and(|value| (value - default).abs() < 1e-9),
+        (K::Text, Value::String(value)) => value.is_empty(),
+        (K::Color, Value::String(value)) => value.is_empty(),
+        _ => false,
+    }
+}
+
+/// Writes a number the way the library wants it: a whole number with no digits.
+fn number(value: f64, digits: u32) -> Value {
+    if digits == 0 { Value::from(value.round() as i64) } else { Number::from_f64(value).map_or(Value::Null, Value::Number) }
+}
+
+/// Saves a value of an option in a chart's style, or takes it out when there is none or it is the
+/// default, so only what differs from the default is kept.
+pub(crate) fn set(style: &mut BTreeMap<String, Value>, id: &str, value: Option<Value>) {
+    match (option(id), value) {
+        (Some(option), Some(value)) if !is_default(option, &value) => {
+            style.insert(id.to_string(), value);
+        }
+        _ => {
+            style.remove(id);
+        }
+    }
+}
+
+/// What a chart's saved style gives the library.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LibraryStyle {
+    /// Options of the chart, by the library's name.
+    pub(crate) chart: Map<String, Value>,
+    /// Options of the first value axis, by the library's name.
+    pub(crate) y_axis: Map<String, Value>,
+    /// Whether each point shows its value.
+    pub(crate) data_labels: bool,
+}
+
+/// Turns the values a chart saved into the options the library is given. A value of the wrong kind,
+/// or for an option that is not known, is left out.
+pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
+    let mut out = LibraryStyle::default();
+    for (id, value) in style {
+        let Some(option) = option(id) else { continue };
+        match (option.maps, option.kind, value) {
+            (M::AxisText, _, _) => {}
+            (M::Chart(key), kind, value) => {
+                if let Some(value) = library_value(kind, value) {
+                    out.chart.insert(key.to_string(), value);
+                }
+            }
+            (M::YAxis(key), kind, value) => {
+                if let Some(value) = library_value(kind, value) {
+                    out.y_axis.insert(key.to_string(), value);
+                }
+            }
+            (M::Weight(key), K::Toggle { .. }, Value::Bool(bold)) => {
+                out.chart.insert(key.to_string(), Value::from(if *bold { "bold" } else { "normal" }));
+            }
+            (M::Degrees(key), K::Number { .. }, Value::Number(degrees)) => {
+                if let Some(degrees) = degrees.as_f64() {
+                    out.chart.insert(key.to_string(), number(degrees.to_radians(), 4));
+                }
+            }
+            (M::NotHidden(key), K::Toggle { .. }, Value::Bool(shown)) => {
+                out.chart.insert(key.to_string(), Value::Bool(!shown));
+            }
+            (M::GridVisible, K::Toggle { .. }, Value::Bool(false)) => {
+                // The library draws the grid with the colour it is given, so an invisible one is none.
+                out.chart.insert("grid_stroke_color".to_string(), Value::from("transparent"));
+            }
+            (M::DataLabels, K::Toggle { .. }, Value::Bool(show)) => out.data_labels = *show,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Returns the library's form of a value for an option of a kind, or `None` when the value does not
+/// fit the kind or says nothing.
+fn library_value(kind: StyleKind, value: &Value) -> Option<Value> {
+    match (kind, value) {
+        (K::Toggle { .. }, Value::Bool(value)) => Some(Value::Bool(*value)),
+        (K::Text, Value::String(text)) | (K::Color, Value::String(text)) => (!text.is_empty()).then(|| Value::from(text.as_str())),
+        (K::Choice { choices, .. }, Value::String(value)) => {
+            // The solid line has an empty value, which the library takes as no dashes: it is left out.
+            (!value.is_empty() && choices.iter().any(|(known, _)| known == value)).then(|| Value::from(value.as_str()))
+        }
+        (K::Number { min, max, digits, .. }, Value::Number(value)) => value.as_f64().map(|value| number(value.clamp(min, max), digits)),
+        (K::OptionalNumber { digits }, Value::Number(value)) => value.as_f64().map(|value| number(value, digits)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn style(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs.iter().map(|(id, value)| (id.to_string(), value.clone())).collect()
+    }
+
+    #[test]
+    fn every_option_has_a_unique_id_and_the_parts_with_settings_are_the_ones_listed() {
+        let mut ids: Vec<&str> = OPTIONS.iter().map(|option| option.id).collect();
+        ids.sort_unstable();
+        let count = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "an id is used twice");
+        for component in [C::Title, C::Legend, C::XAxis, C::YAxis, C::Grid, C::DataLabels] {
+            assert!(options_of(component).count() > 0, "{component:?} has no options");
+        }
+        assert_eq!(options_of(C::XAxis).filter(|option| option.group == "Labels").count(), 6);
+    }
+
+    #[test]
+    fn nothing_saved_gives_the_library_nothing() {
+        assert_eq!(apply(&BTreeMap::new()), LibraryStyle::default());
+    }
+
+    #[test]
+    fn values_become_the_librarys_options() {
+        let out = apply(&style(&[
+            ("title.text", json!("Visits")),
+            ("title.size", json!(22)),
+            ("title.bold", json!(false)),
+            ("title.align", json!("left")),
+            ("legend.show", json!(false)),
+            ("legend.position", json!("bottom")),
+            ("x_axis.rotate", json!(45)),
+            ("x_axis.show", json!(false)),
+            ("grid.show", json!(false)),
+            ("grid.dash", json!("4,2")),
+            ("y_axis.min", json!(0)),
+            ("y_axis.title", json!("Units")),
+            ("y_axis.inverse", json!(true)),
+            (ID_DATA_LABELS, json!(true)),
+        ]));
+        assert_eq!(out.chart["title_text"], "Visits");
+        assert_eq!(out.chart["title_font_size"], 22);
+        assert_eq!(out.chart["title_font_weight"], "normal", "bold off is the normal weight");
+        assert_eq!(out.chart["title_align"], "left");
+        assert_eq!(out.chart["legend_show"], false);
+        assert_eq!(out.chart["legend_position"], "bottom");
+        assert!((out.chart["x_axis_name_rotate"].as_f64().unwrap() - std::f64::consts::FRAC_PI_4).abs() < 1e-3, "degrees are radians");
+        assert_eq!(out.chart["x_axis_hidden"], true, "not shown is hidden");
+        assert_eq!(out.chart["grid_stroke_color"], "transparent");
+        assert_eq!(out.chart["grid_stroke_dash_array"], "4,2");
+        assert_eq!(out.y_axis["axis_min"].as_f64(), Some(0.0));
+        assert_eq!(out.y_axis["axis_title"], "Units");
+        assert_eq!(out.y_axis["axis_inverse"], true);
+        assert!(out.data_labels);
+    }
+
+    #[test]
+    fn values_of_the_wrong_kind_or_for_unknown_options_are_ignored() {
+        let out = apply(&style(&[
+            ("title.size", json!("big")),
+            ("legend.position", json!("sideways")),
+            ("nonsense", json!(1)),
+            ("grid.show", json!(true)),
+            ("grid.dash", json!("")),
+            ("title.text", json!("")),
+        ]));
+        assert_eq!(out, LibraryStyle::default());
+    }
+
+    #[test]
+    fn setting_a_value_saves_it_and_the_default_or_none_takes_it_out() {
+        let mut saved = BTreeMap::new();
+        set(&mut saved, "title.size", Some(json!(24)));
+        assert_eq!(saved["title.size"], 24);
+        set(&mut saved, "title.size", Some(json!(18)));
+        assert!(saved.is_empty(), "the default is not saved");
+        set(&mut saved, "y_axis.min", Some(json!(5.0)));
+        assert_eq!(saved.len(), 1);
+        set(&mut saved, "y_axis.min", None);
+        assert!(saved.is_empty());
+        set(&mut saved, "nonsense", Some(json!(1)));
+        assert!(saved.is_empty(), "an option that is not known is not saved");
+    }
+
+    #[test]
+    fn the_library_draws_a_chart_with_every_option_set_to_a_value_that_is_not_the_default() {
+        let mut saved = BTreeMap::new();
+        for option in OPTIONS {
+            let value = match option.kind {
+                K::Toggle { default } => json!(!default),
+                K::Text => json!("Text"),
+                K::Choice { choices, default } => json!(choices.iter().find(|(value, _)| *value != default).map(|(value, _)| *value).unwrap()),
+                K::Number { min, max, default, .. } => json!(if (default - max).abs() > 1e-9 { max } else { min }),
+                K::OptionalNumber { .. } => json!(if option.id.ends_with(".min") { 0 } else { 500 }),
+                K::Color => json!("#336699"),
+            };
+            set(&mut saved, option.id, Some(value));
+        }
+        assert!(saved.len() >= OPTIONS.len() - 4, "{} of {} saved", saved.len(), OPTIONS.len());
+        let mut input = crate::chart_render::sample_line_chart();
+        input.style = apply(&saved);
+        // The axis texts are not in the table's mapping; they have their own fields.
+        input.x_prefix = "<".to_string();
+        crate::chart_render::render_line_chart_png(&input, 480.0, 300.0, 1.0).expect("the library accepts every option");
+    }
+
+    #[test]
+    fn turning_the_grid_off_and_the_title_on_changes_what_is_drawn() {
+        let draw = |pairs: &[(&str, Value)]| {
+            let mut input = crate::chart_render::sample_line_chart();
+            input.style = apply(&style(pairs));
+            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+        };
+        let plain = draw(&[]);
+        assert_ne!(plain, draw(&[("grid.show", json!(false))]), "the grid lines are gone");
+        assert_ne!(plain, draw(&[("title.text", json!("Visits"))]), "there is a title");
+        assert_ne!(plain, draw(&[("legend.show", json!(false))]), "there is no legend");
+        assert_eq!(plain, draw(&[("legend.show", json!(true))]), "the default changes nothing");
+    }
+
+    #[test]
+    fn a_number_is_kept_within_its_range() {
+        assert_eq!(apply(&style(&[("title.size", json!(500))])).chart["title_font_size"], 72);
+        assert_eq!(apply(&style(&[("title.size", json!(1))])).chart["title_font_size"], 6);
+    }
+
+    #[test]
+    fn the_default_of_an_option_is_not_worth_saving() {
+        let size = option("title.size").unwrap();
+        assert!(is_default(size, &json!(18)) && !is_default(size, &json!(20)));
+        assert!(is_default(option("legend.show").unwrap(), &json!(true)));
+        assert!(is_default(option("title.text").unwrap(), &json!("")));
+    }
+
+    /// The tables of the library, read from its own source: see `tools/chart-schema`.
+    fn schema() -> Value {
+        serde_json::from_str(include_str!("chart_schema.json")).expect("the schema is JSON")
+    }
+
+    fn library_entry<'a>(schema: &'a Value, table: &str, key: &str) -> Option<&'a Value> {
+        schema[table].as_array()?.iter().find(|entry| entry["name"] == key)
+    }
+
+    #[test]
+    fn every_option_is_one_the_library_has_and_of_a_kind_it_accepts() {
+        let schema = schema();
+        for option in OPTIONS {
+            let (table, key) = match option.maps {
+                M::Chart(key) | M::Weight(key) | M::Degrees(key) | M::NotHidden(key) => ("base", key),
+                M::YAxis(key) => ("y_axis", key),
+                M::GridVisible => ("base", "grid_stroke_color"),
+                M::DataLabels => ("series", "label_show"),
+                M::AxisText => continue,
+            };
+            let entry = library_entry(&schema, table, key).unwrap_or_else(|| panic!("{}: the library has no {key} in {table}", option.id));
+            let kind = entry["type"].as_str().unwrap();
+            let fits = match (option.maps, option.kind) {
+                (M::Weight(_), _) => kind == "string",
+                (M::Degrees(_), _) => kind == "number",
+                (M::NotHidden(_), _) | (M::GridVisible, _) | (M::DataLabels, _) if kind == "bool" || kind == "color" => true,
+                (_, K::Toggle { .. }) => kind == "bool",
+                (_, K::Text) => kind == "string",
+                (_, K::Color) => kind == "color",
+                (_, K::Choice { .. }) => kind == "enum" || kind == "string" || kind == "scale",
+                (_, K::Number { digits, .. }) | (_, K::OptionalNumber { digits }) => {
+                    if digits == 0 { kind == "integer" || kind == "number" } else { kind == "number" }
+                }
+                _ => false,
+            };
+            assert!(fits, "{}: {key} is a {kind} in the library, which does not fit {:?}", option.id, option.kind);
+            if let (K::Choice { choices, .. }, "enum") = (option.kind, kind) {
+                let known: Vec<&str> = entry["values"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+                for (value, _) in choices.iter().filter(|(value, _)| !value.is_empty()) {
+                    assert!(known.contains(value), "{}: {value} is not one of the library's {known:?}", option.id);
+                }
+            }
+        }
+    }
+}

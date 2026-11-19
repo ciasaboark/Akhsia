@@ -41,6 +41,8 @@ pub(crate) struct LineChartInput {
     /// Text put before and after each label along the y axis.
     pub(crate) y_prefix: String,
     pub(crate) y_suffix: String,
+    /// The look the user chose, as the library's options.
+    pub(crate) style: crate::chart_style::LibraryStyle,
 }
 
 /// Makes the label pattern the library reads from the text around a label. The library replaces
@@ -85,7 +87,13 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
     let series: Vec<Value> = input
         .series
         .iter()
-        .map(|series| json!({ "name": series.name, "data": series.values }))
+        .map(|series| {
+            let mut line = json!({ "name": series.name, "data": series.values });
+            if input.style.data_labels {
+                line["label_show"] = json!(true);
+            }
+            line
+        })
         .collect();
     let mut options = json!({
         "width": width_points,
@@ -99,11 +107,19 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
     if !input.title.is_empty() {
         options["title_text"] = json!(input.title);
     }
+    // What the user chose comes after what the data gives, so it wins.
+    for (key, value) in &input.style.chart {
+        options[key] = value.clone();
+    }
     if !input.x_prefix.is_empty() || !input.x_suffix.is_empty() {
         options["x_axis_formatter"] = json!(label_pattern(&input.x_prefix, &input.x_suffix));
     }
+    let mut y_axis = input.style.y_axis.clone();
     if !input.y_prefix.is_empty() || !input.y_suffix.is_empty() {
-        options["y_axis_configs"] = json!([{ "axis_formatter": label_pattern(&input.y_prefix, &input.y_suffix) }]);
+        y_axis.insert("axis_formatter".to_string(), json!(label_pattern(&input.y_prefix, &input.y_suffix)));
+    }
+    if !y_axis.is_empty() {
+        options["y_axis_configs"] = json!([Value::Object(y_axis)]);
     }
     options
 }

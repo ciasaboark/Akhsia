@@ -1,0 +1,118 @@
+//! The settings of one part of a chart, built from the table of style options.
+//!
+//! Each option becomes the control its kind calls for: a switch, a list, a number, a text, or a
+//! colour. The options of a part are grouped under the headings the table gives them. Every change
+//! is reported with the option's id and its new value, or `None` when the option was cleared.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use relm4::gtk;
+use serde_json::Value;
+
+use crate::chart_style::{StyleKind, StyleOption, options_of};
+use crate::state::ChartComponentV1;
+use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
+use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
+
+/// Receives a change: the id of the option and its new value, or `None` when it was cleared.
+pub(crate) type OnStyleChange = Rc<dyn Fn(&'static str, Option<Value>)>;
+
+/// Builds the groups of controls for the options of a part, showing the values `style` has and the
+/// defaults for the rest.
+pub(crate) fn build_groups(
+    component: ChartComponentV1,
+    style: &std::collections::BTreeMap<String, Value>,
+    on_change: OnStyleChange,
+) -> Vec<adw::PreferencesGroup> {
+    let mut groups: Vec<(&'static str, adw::PreferencesGroup)> = Vec::new();
+    for option in options_of(component) {
+        let position = match groups.iter().position(|(title, _)| *title == option.group) {
+            Some(position) => position,
+            None => {
+                groups.push((option.group, adw::PreferencesGroup::builder().title(option.group).build()));
+                groups.len() - 1
+            }
+        };
+        let group = &groups[position].1;
+        let current = style.get(option.id);
+        match option_row(option, current, on_change.clone()) {
+            OptionRow::Row(row) => group.add(&row),
+            OptionRow::Widget(widget) => group.add(&card_row(&widget)),
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// What an option is shown with.
+enum OptionRow {
+    /// A libadwaita row.
+    Row(gtk::Widget),
+    /// Something that is not a row, such as the colour control, which is put in a card.
+    Widget(gtk::Widget),
+}
+
+fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: OnStyleChange) -> OptionRow {
+    let id = option.id;
+    match option.kind {
+        StyleKind::Toggle { default } => {
+            let row = adw::SwitchRow::builder().title(option.label).subtitle(option.hint).build();
+            row.set_active(current.and_then(Value::as_bool).unwrap_or(default));
+            row.connect_active_notify(move |row| on_change(id, Some(Value::Bool(row.is_active()))));
+            OptionRow::Row(row.upcast())
+        }
+        StyleKind::Text => {
+            let row = adw::EntryRow::builder().title(option.label).build();
+            row.set_text(current.and_then(Value::as_str).unwrap_or_default());
+            row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
+            row.connect_changed(move |row| on_change(id, Some(Value::from(row.text().to_string()))));
+            OptionRow::Row(row.upcast())
+        }
+        StyleKind::Choice { choices, default } => {
+            let value = current.and_then(Value::as_str).unwrap_or(default);
+            let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
+            let row = choice_row(option.label, &labels, choices.iter().position(|(known, _)| *known == value).unwrap_or(0) as u32);
+            row.set_subtitle(option.hint);
+            row.connect_selected_notify(move |row| {
+                if let Some((value, _)) = choices.get(row.selected() as usize) {
+                    on_change(id, Some(Value::from(*value)));
+                }
+            });
+            OptionRow::Row(row.upcast())
+        }
+        StyleKind::Number { min, max, step, digits, default } => {
+            let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
+            let row = spin_row(option.label, value, min, max, step, digits);
+            row.set_subtitle(option.hint);
+            row.connect_value_notify(move |row| {
+                let value = row.value();
+                let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
+                on_change(id, Some(number));
+            });
+            OptionRow::Row(row.upcast())
+        }
+        StyleKind::OptionalNumber { .. } => {
+            let row = adw::EntryRow::builder().title(option.label).build();
+            row.set_text(&current.and_then(Value::as_f64).map(|value| format!("{value}")).unwrap_or_default());
+            row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
+            row.connect_changed(move |row| {
+                let text = row.text();
+                if text.trim().is_empty() {
+                    row.remove_css_class("error");
+                    on_change(id, None);
+                } else if let Some(number) = text.trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
+                    row.remove_css_class("error");
+                    on_change(id, serde_json::Number::from_f64(number).map(Value::Number));
+                } else {
+                    row.add_css_class("error");
+                }
+            });
+            OptionRow::Row(row.upcast())
+        }
+        StyleKind::Color => {
+            let row = AkhColorSettingRow::configured(option.label, false, true, current.and_then(Value::as_str));
+            row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
+            OptionRow::Widget(row.upcast())
+        }
+    }
+}

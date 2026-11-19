@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 use crate::ui::workspace::page_layout::editor::EditorMode;
-use super::chart_series_dialog;
+use super::{chart_series_dialog, chart_style_panel};
 
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
@@ -382,20 +382,23 @@ fn swatch(color: &str) -> gtk::DrawingArea {
     area
 }
 
-/// Builds the panel of one component of the chart, such as an axis. The axes have the text that goes
-/// before and after their labels; the other components have no settings yet.
+/// Builds the panel of one part of the chart, such as an axis: the settings the table of style
+/// options gives it.
 fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: &SeriesContext) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.set_vexpand(true);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
     let root = card_column();
+    scroller.set_child(Some(&root));
     root.append(&panel_title(component.label()));
-    panel.append(&root);
-    let options = match component {
-        ChartComponentV1::XAxis => Some((crate::state::STYLE_X_PREFIX, crate::state::STYLE_X_SUFFIX)),
-        ChartComponentV1::YAxis => Some((crate::state::STYLE_Y_PREFIX, crate::state::STYLE_Y_SUFFIX)),
-        _ => None,
+    let on_change: chart_style_panel::OnStyleChange = {
+        let context = context.clone();
+        Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
     };
-    let Some((prefix, suffix)) = options else {
+    let groups = chart_style_panel::build_groups(component, &chart.style, on_change);
+    if groups.is_empty() {
         let status = adw::StatusPage::builder()
             .icon_name("preferences-system-symbolic")
             .title("No settings yet")
@@ -405,22 +408,11 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
         status.add_css_class("compact");
         panel.append(&status);
         return panel;
-    };
-    let group = adw::PreferencesGroup::builder()
-        .title("Labels")
-        .description("Text put before and after each label along the axis, such as a currency symbol or a unit.")
-        .build();
-    for (title, option) in [("Prefix", prefix), ("Suffix", suffix)] {
-        let row = adw::EntryRow::builder().title(title).build();
-        row.set_text(&chart.style_text(option));
-        let context = context.clone();
-        row.connect_changed(move |row| {
-            let text = row.text().to_string();
-            context.edit_style(|chart| chart.set_style_text(option, &text));
-        });
-        group.add(&row);
     }
-    root.append(&group);
+    for group in groups {
+        root.append(&group);
+    }
+    panel.append(&scroller);
     panel
 }
 

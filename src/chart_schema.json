@@ -1,0 +1,1064 @@
+{
+  "bar": [
+    {
+      "name": "radius",
+      "type": "number"
+    },
+    {
+      "name": "series_label_position",
+      "type": "enum",
+      "values": [
+        "top",
+        "inside"
+      ]
+    }
+  ],
+  "base": [
+    {
+      "name": "theme",
+      "type": "string"
+    },
+    {
+      "min_exclusive": 0,
+      "name": "width",
+      "type": "number"
+    },
+    {
+      "min_exclusive": 0,
+      "name": "height",
+      "type": "number"
+    },
+    {
+      "name": "x",
+      "type": "number"
+    },
+    {
+      "name": "y",
+      "type": "number"
+    },
+    {
+      "name": "margin",
+      "type": "margin"
+    },
+    {
+      "name": "font_family",
+      "type": "string"
+    },
+    {
+      "name": "title_text",
+      "type": "string"
+    },
+    {
+      "name": "title_font_size",
+      "type": "number"
+    },
+    {
+      "name": "title_font_color",
+      "type": "color"
+    },
+    {
+      "name": "title_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "title_margin",
+      "type": "margin"
+    },
+    {
+      "name": "title_align",
+      "type": "enum",
+      "values": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    {
+      "name": "title_height",
+      "type": "number"
+    },
+    {
+      "name": "sub_title_text",
+      "type": "string"
+    },
+    {
+      "name": "sub_title_font_size",
+      "type": "number"
+    },
+    {
+      "name": "sub_title_font_color",
+      "type": "color"
+    },
+    {
+      "name": "sub_title_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "sub_title_margin",
+      "type": "margin"
+    },
+    {
+      "name": "sub_title_align",
+      "type": "enum",
+      "values": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    {
+      "name": "sub_title_height",
+      "type": "number"
+    },
+    {
+      "name": "legend_font_size",
+      "type": "number"
+    },
+    {
+      "name": "legend_font_color",
+      "type": "color"
+    },
+    {
+      "name": "legend_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "legend_align",
+      "type": "enum",
+      "values": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    {
+      "name": "legend_margin",
+      "type": "margin"
+    },
+    {
+      "name": "legend_category",
+      "type": "enum",
+      "values": [
+        "normal",
+        "rect",
+        "round_rect",
+        "circle"
+      ]
+    },
+    {
+      "name": "legend_show",
+      "type": "bool"
+    },
+    {
+      "name": "empty_text",
+      "type": "string"
+    },
+    {
+      "name": "compact",
+      "type": "bool"
+    },
+    {
+      "name": "legend_position",
+      "type": "enum",
+      "values": [
+        "top",
+        "bottom",
+        "left",
+        "right"
+      ]
+    },
+    {
+      "name": "x_axis_data",
+      "type": "string_array"
+    },
+    {
+      "name": "x_axis_height",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_stroke_color",
+      "type": "color"
+    },
+    {
+      "name": "x_axis_stroke_width",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_font_size",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_font_color",
+      "type": "color"
+    },
+    {
+      "name": "x_axis_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "x_axis_name_gap",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_name_rotate",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_margin",
+      "type": "margin"
+    },
+    {
+      "name": "x_boundary_gap",
+      "type": "bool"
+    },
+    {
+      "name": "x_axis_label_overflow",
+      "type": "enum",
+      "values": [
+        "thin",
+        "rotate",
+        "ellipsis"
+      ]
+    },
+    {
+      "name": "x_axis_hidden",
+      "type": "bool"
+    },
+    {
+      "name": "y_axis_hidden",
+      "type": "bool"
+    },
+    {
+      "fields": [
+        {
+          "name": "axis_font_size",
+          "type": "number"
+        },
+        {
+          "name": "axis_font_color",
+          "type": "color"
+        },
+        {
+          "name": "axis_font_weight",
+          "type": "string"
+        },
+        {
+          "name": "axis_stroke_color",
+          "type": "color"
+        },
+        {
+          "name": "axis_stroke_width",
+          "type": "number"
+        },
+        {
+          "name": "axis_width",
+          "type": "number"
+        },
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "axis_split_number",
+          "type": "integer"
+        },
+        {
+          "name": "axis_name_gap",
+          "type": "number"
+        },
+        {
+          "name": "axis_formatter",
+          "type": "string"
+        },
+        {
+          "name": "axis_margin",
+          "type": "margin"
+        },
+        {
+          "name": "axis_min",
+          "type": "number"
+        },
+        {
+          "name": "axis_max",
+          "type": "number"
+        },
+        {
+          "name": "axis_scale",
+          "type": "scale"
+        },
+        {
+          "name": "axis_title",
+          "type": "string"
+        },
+        {
+          "name": "axis_inverse",
+          "type": "bool"
+        }
+      ],
+      "name": "y_axis_configs",
+      "type": "array_of"
+    },
+    {
+      "name": "grid_stroke_color",
+      "type": "color"
+    },
+    {
+      "name": "grid_stroke_width",
+      "type": "number"
+    },
+    {
+      "name": "grid_stroke_dash_array",
+      "type": "string"
+    },
+    {
+      "name": "grid_left",
+      "type": "number"
+    },
+    {
+      "name": "grid_right",
+      "type": "number"
+    },
+    {
+      "name": "series_stroke_width",
+      "type": "number"
+    },
+    {
+      "name": "series_label_font_color",
+      "type": "color"
+    },
+    {
+      "name": "series_label_font_size",
+      "type": "number"
+    },
+    {
+      "name": "series_label_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "series_label_formatter",
+      "type": "string"
+    },
+    {
+      "name": "series_label_hide_overlap",
+      "type": "bool"
+    },
+    {
+      "name": "stack_percent",
+      "type": "bool"
+    },
+    {
+      "name": "x_axis_type",
+      "type": "enum",
+      "values": [
+        "category",
+        "value",
+        "time"
+      ]
+    },
+    {
+      "name": "x_axis_values",
+      "type": "x_values"
+    },
+    {
+      "name": "x_axis_min",
+      "type": "x_value"
+    },
+    {
+      "name": "x_axis_max",
+      "type": "x_value"
+    },
+    {
+      "name": "x_axis_formatter",
+      "type": "string"
+    },
+    {
+      "name": "x_axis_time_offset",
+      "type": "number"
+    },
+    {
+      "name": "x_axis_title",
+      "type": "string"
+    },
+    {
+      "name": "series_colors",
+      "type": "color_array"
+    },
+    {
+      "fields": [
+        {
+          "name": "type",
+          "type": "enum",
+          "values": [
+            "circle",
+            "rect",
+            "square",
+            "triangle",
+            "diamond",
+            "none"
+          ]
+        },
+        {
+          "name": "size",
+          "type": "number"
+        },
+        {
+          "name": "radius",
+          "type": "number"
+        },
+        {
+          "name": "color",
+          "type": "color"
+        }
+      ],
+      "name": "series_symbol",
+      "type": "object"
+    },
+    {
+      "name": "series_smooth",
+      "type": "bool"
+    },
+    {
+      "name": "series_fill",
+      "type": "bool"
+    },
+    {
+      "name": "series_fill_opacity",
+      "type": "number"
+    },
+    {
+      "fields": [
+        {
+          "min": 0,
+          "name": "duration",
+          "type": "integer"
+        },
+        {
+          "name": "easing",
+          "type": "string"
+        },
+        {
+          "min": 0,
+          "name": "delay",
+          "type": "integer"
+        }
+      ],
+      "name": "animation",
+      "type": "object"
+    },
+    {
+      "name": "tooltip_show",
+      "type": "bool"
+    },
+    {
+      "name": "tooltip_font_size",
+      "type": "number"
+    },
+    {
+      "name": "tooltip_font_color",
+      "type": "color"
+    },
+    {
+      "name": "tooltip_font_weight",
+      "type": "string"
+    },
+    {
+      "fields": [
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "left",
+          "type": "number"
+        },
+        {
+          "name": "top",
+          "type": "number"
+        },
+        {
+          "name": "right",
+          "type": "number"
+        },
+        {
+          "name": "bottom",
+          "type": "number"
+        },
+        {
+          "name": "font_size",
+          "type": "number"
+        },
+        {
+          "name": "font_color",
+          "type": "color"
+        },
+        {
+          "name": "font_weight",
+          "type": "string"
+        },
+        {
+          "name": "rotate",
+          "type": "number"
+        },
+        {
+          "name": "reserve",
+          "type": "bool"
+        }
+      ],
+      "name": "texts",
+      "type": "array_of"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "data",
+          "type": "number_array"
+        },
+        {
+          "max": 1000000,
+          "min": 0,
+          "name": "index",
+          "type": "integer"
+        },
+        {
+          "max": 1000000,
+          "min": 0,
+          "name": "y_axis_index",
+          "type": "integer"
+        },
+        {
+          "name": "label_show",
+          "type": "bool"
+        },
+        {
+          "name": "category",
+          "type": "enum",
+          "values": [
+            "line",
+            "bar"
+          ]
+        },
+        {
+          "max": 1000000,
+          "min": 0,
+          "name": "start_index",
+          "type": "integer"
+        },
+        {
+          "fields": [
+            {
+              "name": "category",
+              "type": "enum",
+              "values": [
+                "average",
+                "min",
+                "max",
+                "value"
+              ]
+            },
+            {
+              "name": "value",
+              "type": "number"
+            },
+            {
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "name": "stroke_width",
+              "type": "number"
+            },
+            {
+              "name": "stroke_dash_array",
+              "type": "string"
+            }
+          ],
+          "name": "mark_lines",
+          "type": "array_of"
+        },
+        {
+          "fields": [
+            {
+              "name": "category",
+              "type": "enum",
+              "values": [
+                "min",
+                "max",
+                "index"
+              ]
+            },
+            {
+              "max": 1000000,
+              "min": 0,
+              "name": "index",
+              "type": "integer"
+            }
+          ],
+          "name": "mark_points",
+          "type": "array_of"
+        },
+        {
+          "fields": [
+            {
+              "name": "from",
+              "type": "mark_value"
+            },
+            {
+              "name": "to",
+              "type": "mark_value"
+            },
+            {
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "name": "opacity",
+              "type": "number"
+            }
+          ],
+          "name": "mark_areas",
+          "type": "array_of"
+        },
+        {
+          "name": "colors",
+          "type": "color_array"
+        },
+        {
+          "name": "stroke_dash_array",
+          "type": "string"
+        },
+        {
+          "name": "stack",
+          "type": "string"
+        },
+        {
+          "name": "smooth",
+          "type": "bool"
+        },
+        {
+          "name": "fill",
+          "type": "bool"
+        },
+        {
+          "fields": [
+            {
+              "name": "type",
+              "type": "enum",
+              "values": [
+                "circle",
+                "rect",
+                "square",
+                "triangle",
+                "diamond",
+                "none"
+              ]
+            },
+            {
+              "name": "size",
+              "type": "number"
+            },
+            {
+              "name": "radius",
+              "type": "number"
+            },
+            {
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "name": "symbol",
+          "type": "object"
+        },
+        {
+          "name": "x_values",
+          "type": "x_values"
+        },
+        {
+          "fields": [
+            {
+              "name": "lower",
+              "type": "number_array"
+            },
+            {
+              "name": "upper",
+              "type": "number_array"
+            }
+          ],
+          "name": "band",
+          "type": "object"
+        },
+        {
+          "name": "step",
+          "type": "enum",
+          "values": [
+            "start",
+            "middle",
+            "end"
+          ]
+        },
+        {
+          "fields": [
+            {
+              "name": "lower",
+              "type": "number_array"
+            },
+            {
+              "name": "upper",
+              "type": "number_array"
+            },
+            {
+              "name": "stroke_width",
+              "type": "number"
+            }
+          ],
+          "name": "error_bar",
+          "type": "object"
+        },
+        {
+          "max": 1000000,
+          "min": 0,
+          "name": "ring",
+          "type": "integer"
+        }
+      ],
+      "name": "series_list",
+      "type": "array_of"
+    }
+  ],
+  "horizontal_bar": [
+    {
+      "name": "series_label_position",
+      "type": "enum",
+      "values": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "inside"
+      ]
+    }
+  ],
+  "pie": [
+    {
+      "name": "radius",
+      "type": "number"
+    },
+    {
+      "name": "inner_radius",
+      "type": "number"
+    },
+    {
+      "name": "rose_type",
+      "type": "bool"
+    },
+    {
+      "name": "border_radius",
+      "type": "number"
+    },
+    {
+      "name": "start_angle",
+      "type": "number"
+    },
+    {
+      "name": "end_angle",
+      "type": "number"
+    },
+    {
+      "name": "series_label_position",
+      "type": "enum",
+      "values": [
+        "inside",
+        "outside"
+      ]
+    },
+    {
+      "name": "min_show_label_angle",
+      "type": "number"
+    },
+    {
+      "name": "ring_gap",
+      "type": "number"
+    }
+  ],
+  "series": [
+    {
+      "name": "name",
+      "type": "string"
+    },
+    {
+      "name": "data",
+      "type": "number_array"
+    },
+    {
+      "max": 1000000,
+      "min": 0,
+      "name": "index",
+      "type": "integer"
+    },
+    {
+      "max": 1000000,
+      "min": 0,
+      "name": "y_axis_index",
+      "type": "integer"
+    },
+    {
+      "name": "label_show",
+      "type": "bool"
+    },
+    {
+      "name": "category",
+      "type": "enum",
+      "values": [
+        "line",
+        "bar"
+      ]
+    },
+    {
+      "max": 1000000,
+      "min": 0,
+      "name": "start_index",
+      "type": "integer"
+    },
+    {
+      "fields": [
+        {
+          "name": "category",
+          "type": "enum",
+          "values": [
+            "average",
+            "min",
+            "max",
+            "value"
+          ]
+        },
+        {
+          "name": "value",
+          "type": "number"
+        },
+        {
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "name": "stroke_width",
+          "type": "number"
+        },
+        {
+          "name": "stroke_dash_array",
+          "type": "string"
+        }
+      ],
+      "name": "mark_lines",
+      "type": "array_of"
+    },
+    {
+      "fields": [
+        {
+          "name": "category",
+          "type": "enum",
+          "values": [
+            "min",
+            "max",
+            "index"
+          ]
+        },
+        {
+          "max": 1000000,
+          "min": 0,
+          "name": "index",
+          "type": "integer"
+        }
+      ],
+      "name": "mark_points",
+      "type": "array_of"
+    },
+    {
+      "fields": [
+        {
+          "name": "from",
+          "type": "mark_value"
+        },
+        {
+          "name": "to",
+          "type": "mark_value"
+        },
+        {
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "name": "opacity",
+          "type": "number"
+        }
+      ],
+      "name": "mark_areas",
+      "type": "array_of"
+    },
+    {
+      "name": "colors",
+      "type": "color_array"
+    },
+    {
+      "name": "stroke_dash_array",
+      "type": "string"
+    },
+    {
+      "name": "stack",
+      "type": "string"
+    },
+    {
+      "name": "smooth",
+      "type": "bool"
+    },
+    {
+      "name": "fill",
+      "type": "bool"
+    },
+    {
+      "fields": [
+        {
+          "name": "type",
+          "type": "enum",
+          "values": [
+            "circle",
+            "rect",
+            "square",
+            "triangle",
+            "diamond",
+            "none"
+          ]
+        },
+        {
+          "name": "size",
+          "type": "number"
+        },
+        {
+          "name": "radius",
+          "type": "number"
+        },
+        {
+          "name": "color",
+          "type": "color"
+        }
+      ],
+      "name": "symbol",
+      "type": "object"
+    },
+    {
+      "name": "x_values",
+      "type": "x_values"
+    },
+    {
+      "fields": [
+        {
+          "name": "lower",
+          "type": "number_array"
+        },
+        {
+          "name": "upper",
+          "type": "number_array"
+        }
+      ],
+      "name": "band",
+      "type": "object"
+    },
+    {
+      "name": "step",
+      "type": "enum",
+      "values": [
+        "start",
+        "middle",
+        "end"
+      ]
+    },
+    {
+      "fields": [
+        {
+          "name": "lower",
+          "type": "number_array"
+        },
+        {
+          "name": "upper",
+          "type": "number_array"
+        },
+        {
+          "name": "stroke_width",
+          "type": "number"
+        }
+      ],
+      "name": "error_bar",
+      "type": "object"
+    },
+    {
+      "max": 1000000,
+      "min": 0,
+      "name": "ring",
+      "type": "integer"
+    }
+  ],
+  "y_axis": [
+    {
+      "name": "axis_font_size",
+      "type": "number"
+    },
+    {
+      "name": "axis_font_color",
+      "type": "color"
+    },
+    {
+      "name": "axis_font_weight",
+      "type": "string"
+    },
+    {
+      "name": "axis_stroke_color",
+      "type": "color"
+    },
+    {
+      "name": "axis_stroke_width",
+      "type": "number"
+    },
+    {
+      "name": "axis_width",
+      "type": "number"
+    },
+    {
+      "max": 1000,
+      "min": 0,
+      "name": "axis_split_number",
+      "type": "integer"
+    },
+    {
+      "name": "axis_name_gap",
+      "type": "number"
+    },
+    {
+      "name": "axis_formatter",
+      "type": "string"
+    },
+    {
+      "name": "axis_margin",
+      "type": "margin"
+    },
+    {
+      "name": "axis_min",
+      "type": "number"
+    },
+    {
+      "name": "axis_max",
+      "type": "number"
+    },
+    {
+      "name": "axis_scale",
+      "type": "scale"
+    },
+    {
+      "name": "axis_title",
+      "type": "string"
+    },
+    {
+      "name": "axis_inverse",
+      "type": "bool"
+    }
+  ]
+}

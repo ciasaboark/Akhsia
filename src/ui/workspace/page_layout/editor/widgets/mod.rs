@@ -2,6 +2,7 @@
 
 pub(crate) mod chart;
 pub(crate) mod chart_series_dialog;
+pub(crate) mod chart_style_panel;
 pub(crate) mod current_date;
 pub(crate) mod image;
 pub(crate) mod image_broken_link_dialog;

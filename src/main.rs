@@ -7,6 +7,7 @@ mod application_services;
 mod build_info;
 mod chart_data;
 mod chart_render;
+mod chart_style;
 mod connection_storage;
 mod export;
 mod fonts;

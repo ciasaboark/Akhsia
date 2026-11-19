@@ -471,6 +471,7 @@ pub(crate) fn line_input<'a>(
         x_suffix: chart.style_text(crate::state::STYLE_X_SUFFIX),
         y_prefix: chart.style_text(crate::state::STYLE_Y_PREFIX),
         y_suffix: chart.style_text(crate::state::STYLE_Y_SUFFIX),
+        style: crate::chart_style::apply(&chart.style),
     })
 }
 
