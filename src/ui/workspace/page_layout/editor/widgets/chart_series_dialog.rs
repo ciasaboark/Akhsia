@@ -95,6 +95,9 @@ pub(crate) struct Draft {
     pub(crate) summary: ChartSummaryV1,
     /// A name that replaces the one the series gets from its data; empty uses that one.
     pub(crate) name: String,
+    /// How the values of a role's column are shown, by role id. A role with none follows the
+    /// application's format for its column's type.
+    pub(crate) formats: std::collections::BTreeMap<String, crate::formatting::ColumnDataFormatV1>,
 }
 
 impl Draft {
@@ -146,6 +149,7 @@ impl Draft {
         if position < columns.len() {
             columns.remove(position);
             self.set_columns(role, columns);
+            self.formats.remove(role);
         }
     }
 }
@@ -173,6 +177,8 @@ pub(crate) fn put_column(
         draft.set_columns(role.id, columns);
     } else {
         draft.set_columns(role.id, vec![column]);
+        // The format was for the column that was there; the new one has its own type.
+        draft.formats.remove(role.id);
     }
     Ok(())
 }
@@ -240,7 +246,7 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
                 .collect()
         })
         .unwrap_or_default();
-    Draft { query, columns, filters, summary: series.summary, name: series.name.clone() }
+    Draft { query, columns, filters, summary: series.summary, name: series.name.clone(), formats: series.formats.clone() }
 }
 
 /// Returns the filters of a draft in their saved form, found again in the chosen result.
@@ -267,6 +273,8 @@ pub(crate) fn series_of(queries: &[AvailableQuery], draft: &Draft, base: &ChartS
     }
     series.summary = draft.summary;
     series.filters = saved_filters(result, draft).into_iter().filter(|filter| !filter.is_open()).collect();
+    // Only the formats of roles that still have a column are kept.
+    series.formats = draft.formats.iter().filter(|(role, _)| !draft.columns_of(role).is_empty()).map(|(role, format)| (role.clone(), format.clone())).collect();
     series.name = draft.name.trim().to_string();
     Some(series)
 }
@@ -378,8 +386,8 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
 
 /// Returns the preview text for a draft: what the series draws, line by line.
 pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
-    let labels = if chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
-    let (Some(result), Some(categories), Some(values)) = (chosen_result(queries, draft), draft.column(labels), draft.column(ROLE_VALUES)) else {
+    let labels_role = if chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
+    let (Some(result), Some(categories), Some(values)) = (chosen_result(queries, draft), draft.column(labels_role), draft.column(ROLE_VALUES)) else {
         return (String::from("Nothing to draw yet"), vec![], vec![]);
     };
     let groups = draft.columns_of(ROLE_SPLIT_BY);
@@ -387,6 +395,7 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
     let filters = resolve_filters(result, &saved);
     let (headline, warnings) = check_text(check_series(result, categories, values, groups, &filters, draft.summary), draft.summary);
     let lines = expand_series(result, categories, values, groups, &filters, draft.summary);
+    let labels = crate::chart_data::column_formatter(result, categories, draft.formats.get(labels_role));
     let shown: Vec<String> = lines
         .iter()
         .take(10)
@@ -396,7 +405,7 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
                 .points
                 .iter()
                 .take(6)
-                .map(|point| format!("{} {}", point.category, point.value.map_or_else(|| String::from("–"), number_text)))
+                .map(|point| format!("{} {}", labels.text(Some(&point.category)), point.value.map_or_else(|| String::from("–"), number_text)))
                 .collect();
             let more = if line.points.len() > 6 { format!(", … ({} points)", line.points.len()) } else { String::new() };
             format!("{name}:  {}{more}", points.join(", "))
@@ -490,7 +499,7 @@ pub(crate) fn show(
     let draft = if editing {
         draft_of(chart_type, &queries, &base)
     } else {
-        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new() }
+        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new(), formats: Default::default() }
     };
 
     let header = gtk::HeaderBar::new();
@@ -673,6 +682,7 @@ impl SeriesDialog {
             let result = index.and_then(|index| self.queries.get(index)).and_then(|query| query.result.as_deref());
             draft.columns = start_columns(self.chart_type, result);
             draft.filters.clear();
+            draft.formats.clear();
         }
         self.update_query_status();
         self.rebuild_fields();
@@ -928,6 +938,10 @@ impl SeriesDialog {
             }
             if bucket.role.id == ROLE_VALUES {
                 bucket.body.append(&self.summary_choice());
+            }
+            // The labels along the axis can be shown in a format, such as a date for a timestamp.
+            if (bucket.role.id == ROLE_CATEGORIES || bucket.role.id == ROLE_LABELS) && !columns.is_empty() {
+                bucket.body.append(&self.format_controls(bucket.role.id, columns[0], result));
             }
         }
     }
@@ -1278,6 +1292,41 @@ impl SeriesDialog {
         button
     }
 
+    /// The Format section of a box: the data type and format its field is shown in. The type starts
+    /// as the one the column declares (a column that declares none is detected), and the format
+    /// starts as the application's.
+    fn format_controls(self: &Rc<Self>, role: &'static str, column: usize, result: Option<&QueryResult>) -> gtk::Expander {
+        let declared = result.and_then(|result| result.columns.get(column)).map_or(DataKind::Unknown, |column| column.kind);
+        let initial = self
+            .draft
+            .borrow()
+            .formats
+            .get(role)
+            .cloned()
+            .unwrap_or_else(|| crate::ui::workspace::page_layout::editor::column_format_controls::format_for_kind(declared));
+        let dialog = self.clone();
+        let controls = crate::ui::workspace::page_layout::editor::column_format_controls::column_format_controls(
+            &initial,
+            Rc::new(move |format| {
+                {
+                    let mut draft = dialog.draft.borrow_mut();
+                    if format.is_autodetect() {
+                        draft.formats.remove(role);
+                    } else {
+                        draft.formats.insert(role.to_string(), format);
+                    }
+                }
+                dialog.after_change();
+            }),
+        );
+        let expander = gtk::Expander::new(Some("Format"));
+        expander.set_margin_top(6);
+        expander.set_child(Some(&controls));
+        // An explicit format keeps the section open so it is plain that one is set.
+        expander.set_expanded(self.draft.borrow().formats.contains_key(role));
+        expander
+    }
+
     /// The choice of how rows that share a category are combined, under the y axis.
     fn summary_choice(self: &Rc<Self>) -> gtk::Box {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1492,7 +1541,7 @@ mod tests {
     }
 
     fn fresh() -> Draft {
-        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new() }
+        Draft { query: None, columns: start_columns(ChartTypeV1::Line, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, name: String::new(), formats: Default::default() }
     }
 
     fn started(queries: &[AvailableQuery]) -> Draft {
@@ -1771,6 +1820,40 @@ mod tests {
             assert!(!drawn.is_empty() && drawn.iter().all(|value| *value == 203.0 || *value == 300.0), "{groups:?}: {drawn:?}");
             assert!(input.series.iter().all(|line| !line.name.contains("label_length")), "{groups:?}: {:?}", input.series.iter().map(|line| &line.name).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn a_format_is_kept_with_the_series_and_dropped_when_its_column_is_replaced() {
+        use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode};
+        let queries = vec![printer_settings()];
+        let result = queries[0].result.as_deref().unwrap();
+        let column_of = |name: &str| result.columns.iter().position(|column| column.name == name).unwrap();
+        let mut draft = fresh();
+        draft.query = Some(0);
+        draft.columns = start_columns(ChartTypeV1::Line, Some(result));
+        draft.set_columns(ROLE_CATEGORIES, vec![column_of("ts")]);
+        draft.set_columns(ROLE_VALUES, vec![column_of("value")]);
+        let epoch = ColumnDataFormatV1::Number {
+            format: Some(NumberFormat {
+                mode: NumberMode::EpochMilliseconds,
+                timezone: "UTC".to_string(),
+                pattern: "YYYY-MM-DD".to_string(),
+                ..NumberFormat::default()
+            }),
+        };
+        draft.formats.insert(ROLE_CATEGORIES.to_string(), epoch.clone());
+        // The preview writes the labels the way the chart will.
+        let (_, _, lines) = preview_lines(ChartTypeV1::Line, &queries, &draft);
+        assert!(lines[0].starts_with("Line:  2025-12-08 203"), "{lines:?}");
+        // The series keeps the format, and editing it starts from there.
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        let series = series_of(&queries, &draft, &base).unwrap();
+        assert_eq!(series.formats.get(ROLE_CATEGORIES), Some(&epoch));
+        assert_eq!(draft_of(ChartTypeV1::Line, &queries, &series).formats.get(ROLE_CATEGORIES), Some(&epoch));
+        // Another field on the axis has its own type, so the format that was for ts is dropped.
+        put_column(&mut draft, &role(ROLE_CATEGORIES), result, column_of("printer_id")).unwrap();
+        assert!(draft.formats.is_empty());
+        assert!(series_of(&queries, &draft, &base).unwrap().formats.is_empty());
     }
 
     #[test]

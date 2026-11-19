@@ -342,6 +342,18 @@ fn series_title_values(series: &crate::state::ChartSeriesV1) -> String {
     }
 }
 
+/// Returns what writes the values of one column of a result as text: the format the series chose
+/// for it, or, when it chose none, the way the application shows a column of that type.
+pub(crate) fn column_formatter(
+    result: &QueryResult,
+    column: usize,
+    format: Option<&crate::formatting::ColumnDataFormatV1>,
+) -> crate::formatting::ColumnFormatter {
+    let kind = result.columns.get(column).map_or(DataKind::Unknown, |column| column.kind);
+    let samples = result.rows.iter().take(200).filter_map(|row| row.values.get(column).and_then(|cell| cell.text.as_deref()));
+    crate::formatting::ColumnFormatter::resolve(&crate::formatting::app_formats(), format, kind, samples)
+}
+
 /// Builds what a line chart draws from its series, reading each series' query through `result_of`
 /// (which finds a query's result by the key a series saves it under).
 ///
@@ -358,6 +370,9 @@ pub(crate) fn line_input<'a>(
     let chart_type = chart.chart_type?;
     // The lines of every series that can be drawn, with the series they belong to.
     let mut drawn: Vec<(&crate::state::ChartSeriesV1, Vec<ChartLine>)> = Vec::new();
+    // How the categories are written: the first series that can be drawn decides, since the axis is
+    // shared by all of them.
+    let mut label_formatter: Option<crate::formatting::ColumnFormatter> = None;
     for series in &chart.series {
         if !series.is_complete(chart_type) {
             continue;
@@ -374,6 +389,9 @@ pub(crate) fn line_input<'a>(
         let filters = resolve_filters(result, &series.filters);
         let lines = expand_series(result, categories, values, &groups, &filters, series.summary);
         if !lines.is_empty() {
+            if label_formatter.is_none() {
+                label_formatter = Some(column_formatter(result, categories, series.formats.get(ROLE_CATEGORIES)));
+            }
             drawn.push((series, lines));
         }
     }
@@ -438,7 +456,14 @@ pub(crate) fn line_input<'a>(
             series_out.push(ChartSeries { name: line_name(series, &line.group, several), values, color: Some(color) });
         }
     }
-    Some(LineChartInput { categories: slots.into_iter().map(|(category, _)| category).collect(), series: series_out, title: String::new() })
+    let categories = slots
+        .into_iter()
+        .map(|(category, _)| match &label_formatter {
+            Some(formatter) => formatter.text(Some(&category)).into_owned(),
+            None => category,
+        })
+        .collect();
+    Some(LineChartInput { categories, series: series_out, title: String::new() })
 }
 
 #[cfg(test)]
@@ -774,5 +799,33 @@ mod tests {
         assert_eq!(distinct_values(&data, 1, 10).0, ["9", "10", "(blank)"]);
         let (limited, more) = distinct_values(&data, 0, 2);
         assert_eq!((limited.len(), more), (2, true));
+    }
+
+    #[test]
+    fn the_categories_are_written_in_the_format_the_series_chose() {
+        use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode};
+        let data = result(
+            vec![column("ts", DataKind::Number), column("Sales", DataKind::Number)],
+            &[&[Some("1765152000000"), Some("1")], &[Some("1765238400000"), Some("2")]],
+        );
+        let mut series = series_of_query("a", QUERY_A, "ts", "Sales", &[], Some("#4c78a8"));
+        // As the application shows them: the numbers as they are.
+        let plain = line_input(&chart_with(vec![series.clone()]), &|_| Some(&data)).unwrap();
+        assert_eq!(plain.categories, ["1765152000000", "1765238400000"]);
+        // As dates, with the epoch format and a pattern.
+        series.formats.insert(
+            ROLE_CATEGORIES.to_string(),
+            ColumnDataFormatV1::Number {
+                format: Some(NumberFormat {
+                    mode: NumberMode::EpochMilliseconds,
+                    timezone: "UTC".to_string(),
+                    pattern: "MMM D".to_string(),
+                    ..NumberFormat::default()
+                }),
+            },
+        );
+        let dated = line_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
+        assert_eq!(dated.categories, ["Dec 8", "Dec 9"]);
+        assert_eq!(dated.series[0].values, [Some(1.0), Some(2.0)], "only the labels change");
     }
 }

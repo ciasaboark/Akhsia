@@ -216,7 +216,7 @@ mod tests {
     fn exports_use_the_application_formats_unless_raw_values_are_requested() {
         use crate::formatting::{FormatSettings, NumberFormat, NumberMode};
         let formats = FormatSettings {
-            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into() },
+            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into(), ..NumberFormat::default() },
             ..FormatSettings::default()
         };
 

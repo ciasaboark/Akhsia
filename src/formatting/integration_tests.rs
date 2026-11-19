@@ -33,7 +33,7 @@ fn fixture() -> QueryResult {
 /// Application formats that change the look of every kind of value, and blank out nulls.
 fn app_formats() -> FormatSettings {
     FormatSettings {
-        numbers: NumberFormat { mode: NumberMode::Number, template: "#,##0.00".into(), currency: "USD".into() },
+        numbers: NumberFormat { mode: NumberMode::Number, template: "#,##0.00".into(), currency: "USD".into(), ..NumberFormat::default() },
         dates: TemporalFormat::Preset { pattern: "MMM D, YYYY".into() },
         date_times: TemporalFormat::Custom { pattern: "YYYY-MM-DD HH:mm Z".into() },
         durations: DurationFormat { mode: DurationMode::Preset, template: "hh:mm:ss".into(), ..DurationFormat::default() },
@@ -121,7 +121,7 @@ fn table_layout_pages_copy_and_export_show_the_same_text_for_the_same_settings()
 fn a_local_override_changes_only_its_own_column_and_only_in_page_layout() {
     let (result, settings) = (fixture(), app_formats());
     let euro = ColumnDataFormatV1::Number {
-        format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into() }),
+        format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into(), ..NumberFormat::default() }),
     };
     let table = table_layout_grid(&result, &settings);
     let page = page_grid(&result, &settings, &[(2, euro)]);

@@ -9,6 +9,7 @@ use relm4::gtk::prelude::*;
 pub(crate) mod align;
 pub(crate) mod canvas;
 pub(crate) mod color_section;
+pub(crate) mod column_format_controls;
 pub(crate) mod column_drag;
 pub(crate) mod context_menu;
 pub(crate) mod geometry_controls;

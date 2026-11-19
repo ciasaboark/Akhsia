@@ -340,6 +340,10 @@ pub(crate) struct ChartSeriesV1 {
     /// Filters that choose which rows of the query are drawn. A row has to pass all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) filters: Vec<ChartFilterV1>,
+    /// How the values of a role's column are shown, by role id: its data type and format. A role
+    /// with none shows its column as the application formats that column's type.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) formats: BTreeMap<String, crate::formatting::ColumnDataFormatV1>,
     /// The colour of the series, as `#rrggbb`. A new series is given the next colour of an approved
     /// list, and the user changes it in the series' own panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -3025,7 +3025,7 @@ mod tests {
             // Default (inherit) and a local format must stay different things in the file.
             ColumnDataFormatV1::Number { format: None },
             ColumnDataFormatV1::Number {
-                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into() }),
+                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into(), ..NumberFormat::default() }),
             },
             ColumnDataFormatV1::DateTime { format: Some(TemporalFormat::Custom { pattern: "YYYY-MM-DD Z".into() }) },
             ColumnDataFormatV1::Boolean { format: Some(BooleanFormat::YesNo) },
@@ -3043,7 +3043,7 @@ mod tests {
         use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat};
         let path = temp_akh("unknown-column-formats");
         let known_number = ColumnDataFormatV1::Number {
-            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into() }),
+            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into(), ..NumberFormat::default() }),
         };
         save_report(
             &path,
