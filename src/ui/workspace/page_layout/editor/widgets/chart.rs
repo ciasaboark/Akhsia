@@ -45,8 +45,21 @@ pub(crate) fn build_chart_inspector(
     component: Option<ChartComponentV1>,
     canvas: gtk::DrawingArea,
 ) {
+    let mode = state.borrow().mode;
+    let can_add = mode == EditorMode::Report;
+    let context = SeriesContext {
+        mode,
+        objects: objects.clone(),
+        history: history.clone(),
+        history_changed: history_changed.clone(),
+        objects_changed: objects_changed.clone(),
+        object_id: object_id.clone(),
+        canvas: canvas.clone(),
+        host: host.clone(),
+        can_add,
+    };
     if let Some(component) = component {
-        host.append(&component_panel(component));
+        host.append(&component_panel(component, &chart, &context));
         return;
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -68,19 +81,6 @@ pub(crate) fn build_chart_inspector(
         object_id.clone(),
         canvas.clone(),
     ));
-    let mode = state.borrow().mode;
-    let can_add = mode == EditorMode::Report;
-    let context = SeriesContext {
-        mode,
-        objects: objects.clone(),
-        history: history.clone(),
-        history_changed: history_changed.clone(),
-        objects_changed: objects_changed.clone(),
-        object_id: object_id.clone(),
-        canvas: canvas.clone(),
-        host: host.clone(),
-        can_add,
-    };
     if let Some(series) = series_group(&chart, &context) {
         root.append(&series);
     }
@@ -209,6 +209,13 @@ impl SeriesContext {
                 None => chart.series.push(series),
             });
         });
+    }
+
+    /// Changes the chart's own settings, such as a text on an axis, and redraws. The panel is left
+    /// as it is, so a text can be typed without the field being rebuilt under the cursor.
+    fn edit_style(&self, update: impl FnOnce(&mut ChartObjectV1)) {
+        update_chart_object(&self.objects, &self.history, &self.history_changed, &self.objects_changed, &self.object_id, update);
+        self.canvas.queue_draw();
     }
 
     /// Removes a series.
@@ -375,22 +382,45 @@ fn swatch(color: &str) -> gtk::DrawingArea {
     area
 }
 
-/// Builds the panel of one component of the chart, such as its legend. Components have no settings
-/// yet.
-fn component_panel(component: ChartComponentV1) -> gtk::Box {
+/// Builds the panel of one component of the chart, such as an axis. The axes have the text that goes
+/// before and after their labels; the other components have no settings yet.
+fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: &SeriesContext) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.set_vexpand(true);
     let root = card_column();
     root.append(&panel_title(component.label()));
     panel.append(&root);
-    let status = adw::StatusPage::builder()
-        .icon_name("preferences-system-symbolic")
-        .title("No settings yet")
-        .description("This part of the chart has no settings yet.")
-        .vexpand(true)
+    let options = match component {
+        ChartComponentV1::XAxis => Some((crate::state::STYLE_X_PREFIX, crate::state::STYLE_X_SUFFIX)),
+        ChartComponentV1::YAxis => Some((crate::state::STYLE_Y_PREFIX, crate::state::STYLE_Y_SUFFIX)),
+        _ => None,
+    };
+    let Some((prefix, suffix)) = options else {
+        let status = adw::StatusPage::builder()
+            .icon_name("preferences-system-symbolic")
+            .title("No settings yet")
+            .description("This part of the chart has no settings yet.")
+            .vexpand(true)
+            .build();
+        status.add_css_class("compact");
+        panel.append(&status);
+        return panel;
+    };
+    let group = adw::PreferencesGroup::builder()
+        .title("Labels")
+        .description("Text put before and after each label along the axis, such as a currency symbol or a unit.")
         .build();
-    status.add_css_class("compact");
-    panel.append(&status);
+    for (title, option) in [("Prefix", prefix), ("Suffix", suffix)] {
+        let row = adw::EntryRow::builder().title(title).build();
+        row.set_text(&chart.style_text(option));
+        let context = context.clone();
+        row.connect_changed(move |row| {
+            let text = row.text().to_string();
+            context.edit_style(|chart| chart.set_style_text(option, &text));
+        });
+        group.add(&row);
+    }
+    root.append(&group);
     panel
 }
 

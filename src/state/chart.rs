@@ -284,6 +284,15 @@ pub(crate) enum FilterModeV1 {
     Except,
 }
 
+/// The style option holding the text put before the labels along the x axis.
+pub(crate) const STYLE_X_PREFIX: &str = "x_axis.prefix";
+/// The style option holding the text put after the labels along the x axis.
+pub(crate) const STYLE_X_SUFFIX: &str = "x_axis.suffix";
+/// The style option holding the text put before the labels along the y axis.
+pub(crate) const STYLE_Y_PREFIX: &str = "y_axis.prefix";
+/// The style option holding the text put after the labels along the y axis.
+pub(crate) const STYLE_Y_SUFFIX: &str = "y_axis.suffix";
+
 /// What a blank (null) value is called in a filter's list.
 pub(crate) const BLANK_VALUE: &str = "(blank)";
 
@@ -425,6 +434,20 @@ pub(crate) struct ChartObjectV1 {
 }
 
 impl ChartObjectV1 {
+    /// Returns a text style option, or an empty text when it is not set.
+    pub(crate) fn style_text(&self, option: &str) -> String {
+        self.style.get(option).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    /// Sets a text style option. Empty text clears it, so only what differs from the default is saved.
+    pub(crate) fn set_style_text(&mut self, option: &str, text: &str) {
+        if text.is_empty() {
+            self.style.remove(option);
+        } else {
+            self.style.insert(option.to_string(), Value::String(text.to_string()));
+        }
+    }
+
     /// Whether the chart has nothing bound to a query, which is how a template's chart is.
     pub(crate) fn is_unbound(&self) -> bool {
         self.series.is_empty()
@@ -653,6 +676,18 @@ mod tests {
         let written = serde_json::to_value(&one).unwrap();
         assert_eq!(written["filters"][0]["mode"], "except");
         assert_eq!(serde_json::from_value::<ChartSeriesV1>(written).unwrap(), one);
+    }
+
+    #[test]
+    fn a_text_style_is_saved_only_while_it_is_set() {
+        let mut chart = ChartObjectV1::default();
+        assert_eq!(chart.style_text(STYLE_Y_PREFIX), "");
+        chart.set_style_text(STYLE_Y_PREFIX, "$");
+        chart.set_style_text(STYLE_Y_SUFFIX, " k");
+        assert_eq!((chart.style_text(STYLE_Y_PREFIX).as_str(), chart.style_text(STYLE_Y_SUFFIX).as_str()), ("$", " k"));
+        assert_eq!(serde_json::to_value(&chart).unwrap()["style"]["y_axis.prefix"], "$");
+        chart.set_style_text(STYLE_Y_PREFIX, "");
+        assert!(chart.style.get(STYLE_Y_PREFIX).is_none() && chart.style.contains_key(STYLE_Y_SUFFIX));
     }
 
     #[test]

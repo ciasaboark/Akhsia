@@ -27,7 +27,7 @@ pub(crate) struct ChartSeries {
 }
 
 /// Everything a line chart is drawn from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LineChartInput {
     /// The labels along the x axis.
     pub(crate) categories: Vec<String>,
@@ -35,6 +35,19 @@ pub(crate) struct LineChartInput {
     pub(crate) series: Vec<ChartSeries>,
     /// The title; empty draws none.
     pub(crate) title: String,
+    /// Text put before and after each label along the x axis.
+    pub(crate) x_prefix: String,
+    pub(crate) x_suffix: String,
+    /// Text put before and after each label along the y axis.
+    pub(crate) y_prefix: String,
+    pub(crate) y_suffix: String,
+}
+
+/// Makes the label pattern the library reads from the text around a label. The library replaces
+/// `{c}` with the label, and anything else with itself, so braces in the text are left out.
+fn label_pattern(prefix: &str, suffix: &str) -> String {
+    let plain = |text: &str| text.replace(['{', '}'], "");
+    format!("{}{{c}}{}", plain(prefix), plain(suffix))
 }
 
 /// A chart that could not be drawn.
@@ -61,7 +74,7 @@ pub(crate) fn sample_line_chart() -> LineChartInput {
             ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None },
             ChartSeries { name: "Series 2".to_string(), values: [220.0, 182.0, 191.0, 234.0, 190.0, 260.0].map(Some).to_vec(), color: None },
         ],
-        title: String::new(),
+        ..Default::default()
     }
 }
 
@@ -85,6 +98,12 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
     }
     if !input.title.is_empty() {
         options["title_text"] = json!(input.title);
+    }
+    if !input.x_prefix.is_empty() || !input.x_suffix.is_empty() {
+        options["x_axis_formatter"] = json!(label_pattern(&input.x_prefix, &input.x_suffix));
+    }
+    if !input.y_prefix.is_empty() || !input.y_suffix.is_empty() {
+        options["y_axis_configs"] = json!([{ "axis_formatter": label_pattern(&input.y_prefix, &input.y_suffix) }]);
     }
     options
 }
@@ -130,6 +149,7 @@ mod tests {
                 ChartSeries { name: "Search".to_string(), values: vec![Some(220.0), Some(182.0), Some(191.0), Some(234.0), Some(290.0)], color: None },
             ],
             title: "Visits".to_string(),
+            ..Default::default()
         }
     }
 
@@ -149,8 +169,22 @@ mod tests {
     }
 
     #[test]
+    fn the_text_around_the_labels_reaches_the_library_without_braces() {
+        let mut input = sample();
+        input.y_prefix = "$".to_string();
+        input.y_suffix = " {k}".to_string();
+        input.x_suffix = "!".to_string();
+        let options = line_chart_options(&input, 360.0, 216.0);
+        assert_eq!(options["y_axis_configs"][0]["axis_formatter"], "${c} k");
+        assert_eq!(options["x_axis_formatter"], "{c}!");
+        assert!(line_chart_options(&sample(), 360.0, 216.0).get("y_axis_configs").is_none(), "nothing is sent when there is no text");
+        // The library accepts them and draws.
+        assert!(render_line_chart_png(&input, 360.0, 216.0, 1.0).is_ok());
+    }
+
+    #[test]
     fn a_chart_with_no_data_still_draws() {
-        let empty = LineChartInput { categories: Vec::new(), series: Vec::new(), title: String::new() };
+        let empty = LineChartInput::default();
         assert!(render_line_chart_png(&empty, 200.0, 120.0, 1.0).is_ok());
     }
 

@@ -146,7 +146,7 @@ fn result_signature(result: &QueryResult) -> String {
 /// Reads what a chart draws from its series' queries, or `None` when there is nothing to draw. The
 /// data is kept, so it is read again only when the series or the results change.
 fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Option<Rc<Prepared>> {
-    let mut key = format!("{:?}|{:?}", chart.chart_type, chart.series);
+    let mut key = format!("{:?}|{:?}|{:?}", chart.chart_type, chart.series, chart.style);
     for series in &chart.series {
         match results(&series.query_key()) {
             Some(result) => key.push_str(&result_signature(result)),

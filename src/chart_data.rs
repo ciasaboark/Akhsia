@@ -463,7 +463,15 @@ pub(crate) fn line_input<'a>(
             None => category,
         })
         .collect();
-    Some(LineChartInput { categories, series: series_out, title: String::new() })
+    Some(LineChartInput {
+        categories,
+        series: series_out,
+        title: String::new(),
+        x_prefix: chart.style_text(crate::state::STYLE_X_PREFIX),
+        x_suffix: chart.style_text(crate::state::STYLE_X_SUFFIX),
+        y_prefix: chart.style_text(crate::state::STYLE_Y_PREFIX),
+        y_suffix: chart.style_text(crate::state::STYLE_Y_SUFFIX),
+    })
 }
 
 #[cfg(test)]
@@ -799,6 +807,17 @@ mod tests {
         assert_eq!(distinct_values(&data, 1, 10).0, ["9", "10", "(blank)"]);
         let (limited, more) = distinct_values(&data, 0, 2);
         assert_eq!((limited.len(), more), (2, true));
+    }
+
+    #[test]
+    fn the_axis_text_of_the_chart_goes_with_the_lines() {
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"))]);
+        chart.set_style_text(crate::state::STYLE_Y_PREFIX, "$");
+        chart.set_style_text(crate::state::STYLE_X_SUFFIX, " (month)");
+        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        assert_eq!((input.y_prefix.as_str(), input.y_suffix.as_str()), ("$", ""));
+        assert_eq!(input.x_suffix, " (month)");
     }
 
     #[test]
