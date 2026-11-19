@@ -95,6 +95,75 @@ fn groups_for(
     groups.into_iter().map(|(_, group)| group).collect()
 }
 
+thread_local! {
+    /// Which sections the user opened or closed, by heading, so a section stays as it was left when
+    /// the panel is built again for another part of the chart.
+    static SECTION_STATE: std::cell::RefCell<std::collections::HashMap<String, bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Turns groups of settings into sections that open and close. A section is a heading with an
+/// arrow, which shows the group beneath it when open and nothing but the heading when closed, so a
+/// panel with many sections is a short list of names. The first section starts open and the others
+/// closed, until the user decides otherwise.
+pub(crate) fn collapsible(groups: Vec<adw::PreferencesGroup>) -> Vec<gtk::Widget> {
+    groups.into_iter().enumerate().map(|(position, group)| collapsible_group(group, position == 0)).collect()
+}
+
+/// Builds one section from a group, taking its title as the heading.
+pub(crate) fn collapsible_group(group: adw::PreferencesGroup, default_open: bool) -> gtk::Widget {
+    let title = group.title().to_string();
+    group.set_title("");
+    let open = SECTION_STATE.with(|state| state.borrow().get(&title).copied()).unwrap_or(default_open);
+
+    let label = gtk::Label::new(Some(&title));
+    label.add_css_class("heading");
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    let arrow = gtk::Image::from_icon_name(if open { "pan-down-symbolic" } else { "pan-end-symbolic" });
+    // A plain row, not a button, so the heading lines up with the others; it is still reachable and
+    // works from the keyboard.
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    header.append(&label);
+    header.append(&arrow);
+    header.set_focusable(true);
+    header.set_cursor_from_name(Some("pointer"));
+    header.set_margin_top(6);
+    header.set_margin_bottom(6);
+    header.set_tooltip_text(Some(if open { "Close this section" } else { "Open this section" }));
+
+    let revealer = gtk::Revealer::builder().child(&group).reveal_child(open).transition_type(gtk::RevealerTransitionType::SlideDown).build();
+    let toggle = {
+        let (revealer, arrow, header) = (revealer.downgrade(), arrow.downgrade(), header.downgrade());
+        Rc::new(move || {
+            let (Some(revealer), Some(arrow), Some(header)) = (revealer.upgrade(), arrow.upgrade(), header.upgrade()) else { return };
+            let open = !revealer.reveals_child();
+            revealer.set_reveal_child(open);
+            arrow.set_icon_name(Some(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+            header.set_tooltip_text(Some(if open { "Close this section" } else { "Open this section" }));
+            SECTION_STATE.with(|state| state.borrow_mut().insert(title.clone(), open));
+        })
+    };
+    let click = gtk::GestureClick::new();
+    let on_click = toggle.clone();
+    click.connect_released(move |_, _, _, _| on_click());
+    header.add_controller(click);
+    let keys = gtk::EventControllerKey::new();
+    let on_key = toggle.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::space) {
+            on_key();
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    header.add_controller(keys);
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    section.append(&header);
+    section.append(&revealer);
+    section.upcast()
+}
+
 /// What an option is shown with.
 enum OptionRow {
     /// A libadwaita row.
@@ -166,5 +235,42 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: 
             row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
             OptionRow::Widget(row.upcast())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[relm4::gtk::test]
+    fn a_section_shows_its_group_only_when_open_and_remembers_how_it_was_left() {
+        adw::init().unwrap();
+        let revealer_of = |section: &gtk::Widget| section.clone().downcast::<gtk::Box>().unwrap().last_child().unwrap().downcast::<gtk::Revealer>().unwrap();
+        // Clicks the heading the way a user does, by telling its click controller the button was released.
+        let click = |section: &gtk::Widget| {
+            let header = section.clone().downcast::<gtk::Box>().unwrap().first_child().unwrap();
+            let controllers = header.observe_controllers();
+            for index in 0..controllers.n_items() {
+                if let Ok(gesture) = controllers.item(index).unwrap().downcast::<gtk::GestureClick>() {
+                    gesture.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+                }
+            }
+        };
+        let sections = collapsible(vec![
+            adw::PreferencesGroup::builder().title("Test section one").build(),
+            adw::PreferencesGroup::builder().title("Test section two").build(),
+        ]);
+        assert!(revealer_of(&sections[0]).reveals_child(), "the first starts open");
+        assert!(!revealer_of(&sections[1]).reveals_child(), "the others start closed");
+        click(&sections[1]);
+        assert!(revealer_of(&sections[1]).reveals_child());
+        click(&sections[0]);
+        assert!(!revealer_of(&sections[0]).reveals_child());
+        // Built again, they are as they were left.
+        let again = collapsible(vec![
+            adw::PreferencesGroup::builder().title("Test section one").build(),
+            adw::PreferencesGroup::builder().title("Test section two").build(),
+        ]);
+        assert!(!revealer_of(&again[0]).reveals_child() && revealer_of(&again[1]).reveals_child());
     }
 }

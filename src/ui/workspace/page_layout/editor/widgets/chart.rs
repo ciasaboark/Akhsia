@@ -586,7 +586,7 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
             })
         })
     };
-    for group in chart_style_panel::build_series_groups(&shown, on_change, &look) {
+    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
         root.append(&group);
     }
     panel
@@ -633,7 +633,7 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
             })
         })
     };
-    for group in chart_style_panel::build_series_groups(&shown, on_change, &look) {
+    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
         root.append(&group);
     }
     panel
@@ -679,6 +679,7 @@ fn group_panel(
             chart_style_panel::build_series_groups(&chart.series_style, on_change, &chart_style_panel::Look::of(chart))
         }
     };
+    let groups = chart_style_panel::collapsible(groups);
     if groups.is_empty() {
         let status = adw::StatusPage::builder()
             .icon_name("preferences-system-symbolic")
@@ -712,7 +713,7 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
         let context = context.clone();
         Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
     };
-    let groups = chart_style_panel::build_groups(component, &chart.style, on_change, &chart_style_panel::Look::of(chart));
+    let groups = chart_style_panel::collapsible(chart_style_panel::build_groups(component, &chart.style, on_change, &chart_style_panel::Look::of(chart)));
     if groups.is_empty() {
         let status = adw::StatusPage::builder()
             .icon_name("preferences-system-symbolic")
