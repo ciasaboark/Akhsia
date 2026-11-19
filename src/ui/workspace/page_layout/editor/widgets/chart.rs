@@ -84,6 +84,9 @@ pub(crate) fn build_chart_inspector(
     if let Some(series) = series_group(&chart, &context) {
         root.append(&series);
     }
+    for group in appearance_groups(&chart, &context) {
+        root.append(&group);
+    }
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();
@@ -154,6 +157,43 @@ fn chart_type_group(
     let group = adw::PreferencesGroup::new();
     group.add(&row);
     group
+}
+
+/// Builds the groups for how the chart looks as a whole: its theme and padding, the colour behind
+/// it, and a border around its frame.
+fn appearance_groups(chart: &ChartObjectV1, context: &SeriesContext) -> Vec<adw::PreferencesGroup> {
+    let on_change: chart_style_panel::OnStyleChange = {
+        let context = context.clone();
+        Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
+    };
+    let mut groups = chart_style_panel::build_chart_groups(&chart.style, on_change);
+
+    let background = adw::PreferencesGroup::builder().title("Background").build();
+    let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
+        "Background colour",
+        true,
+        true,
+        chart.background_color.as_deref(),
+    );
+    {
+        let context = context.clone();
+        color.connect_hex_changed(move |hex| context.edit_style(|chart| chart.background_color = hex.clone()));
+    }
+    background.add(&crate::ui::workspace::page_layout::editor::panel_rows::card_row(&color));
+    groups.push(background);
+
+    let context = context.clone();
+    groups.push(crate::ui::workspace::page_layout::editor::panel_rows::border_group(chart.border.as_ref(), move |edit| {
+        context.edit_style(|chart| {
+            chart.border = edit.map(|(color, width)| {
+                let mut border = chart.border.take().unwrap_or_default();
+                border.color = color;
+                border.width = crate::state::LengthV1::points(width);
+                border
+            });
+        });
+    }));
+    groups
 }
 
 /// What the series controls need to change the chart.

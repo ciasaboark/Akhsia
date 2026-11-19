@@ -43,6 +43,9 @@ pub(crate) struct LineChartInput {
     pub(crate) y_suffix: String,
     /// The look the user chose, as the library's options.
     pub(crate) style: crate::chart_style::LibraryStyle,
+    /// The colour behind the chart, which the library draws and the markers are filled with; none
+    /// leaves the theme's own.
+    pub(crate) background: Option<String>,
 }
 
 /// Makes the label pattern the library reads from the text around a label. The library replaces
@@ -143,8 +146,11 @@ pub(crate) fn render_line_chart_png(
         return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
     }
     let options = line_chart_options(input, width_points, height_points);
-    let chart = LineChart::from_json(&options.to_string())
+    let mut chart = LineChart::from_json(&options.to_string())
         .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
+        chart.base.background_color = color;
+    }
     let svg = chart
         .svg()
         .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;

@@ -705,6 +705,7 @@ mod tests {
             chart_type: Some(ChartTypeV1::Line),
             series: vec![series],
             style: std::collections::BTreeMap::from([("series.smooth".to_string(), serde_json::json!(true))]),
+            ..Default::default()
         };
         layout.objects = vec![object("chart", "set-a", PageObjectKindV1::Chart(chart))];
         let (file, summary) = build(&layout, &ReportAttachmentsV1::default(), &TemplateExportOptions::default());

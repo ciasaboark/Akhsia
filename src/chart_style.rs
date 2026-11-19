@@ -45,6 +45,8 @@ pub(crate) enum Maps {
     Weight(&'static str),
     /// A number of degrees, written in radians.
     Degrees(&'static str),
+    /// One number for all four sides of a margin.
+    Margin(&'static str),
     /// A switch for showing an axis, written as the library's `hidden` the other way round.
     NotHidden(&'static str),
     /// Whether the grid is drawn, which the library does by the colour of its lines.
@@ -60,8 +62,8 @@ pub(crate) enum Maps {
 pub(crate) struct StyleOption {
     /// The id the value is saved under.
     pub(crate) id: &'static str,
-    /// The part of the chart it belongs to.
-    pub(crate) component: ChartComponentV1,
+    /// The part of the chart it belongs to; none is the chart as a whole.
+    pub(crate) component: Option<ChartComponentV1>,
     /// The heading of the group of settings it is in.
     pub(crate) group: &'static str,
     /// The name shown to the user.
@@ -86,6 +88,7 @@ use ChartComponentV1 as C;
 use Maps as M;
 use StyleKind as K;
 
+/// An option of one part of the chart.
 const fn opt(
     id: &'static str,
     component: ChartComponentV1,
@@ -95,11 +98,40 @@ const fn opt(
     kind: StyleKind,
     maps: Maps,
 ) -> StyleOption {
-    StyleOption { id, component, group, label, hint, kind, maps }
+    StyleOption { id, component: Some(component), group, label, hint, kind, maps }
 }
+
+/// An option of the chart as a whole.
+const fn chart_opt(
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    kind: StyleKind,
+    maps: Maps,
+) -> StyleOption {
+    StyleOption { id, component: None, group, label, hint, kind, maps }
+}
+
+/// The looks the library offers as themes.
+const THEMES: &[(&str, &str)] = &[
+    ("light", "Light"),
+    ("dark", "Dark"),
+    ("ant", "Ant"),
+    ("vintage", "Vintage"),
+    ("shine", "Shine"),
+    ("walden", "Walden"),
+    ("westeros", "Westeros"),
+    ("chalk", "Chalk"),
+    ("grafana", "Grafana"),
+    ("shadcn", "Shadcn"),
+];
 
 /// Every option, in the order they are shown.
 pub(crate) static OPTIONS: &[StyleOption] = &[
+    // --- The chart as a whole ---
+    chart_opt("chart.theme", "Look", "Theme", "The colours of the text, lines and background", K::Choice { choices: THEMES, default: "light" }, M::Chart("theme")),
+    chart_opt("chart.padding", "Look", "Padding", "Space around the chart inside its frame", K::Number { min: 0.0, max: 60.0, step: 1.0, digits: 0, default: 5.0 }, M::Margin("margin")),
     // --- Title and subtitle ---
     opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
     opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
@@ -208,7 +240,12 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
 
 /// Returns the options of a part of the chart, in the order they are shown.
 pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'static StyleOption> {
-    OPTIONS.iter().filter(move |option| option.component == component)
+    OPTIONS.iter().filter(move |option| option.component == Some(component))
+}
+
+/// Returns the options of the chart as a whole, in the order they are shown.
+pub(crate) fn chart_options() -> impl Iterator<Item = &'static StyleOption> {
+    OPTIONS.iter().filter(|option| option.component.is_none())
 }
 
 /// Finds an option by its id.
@@ -278,6 +315,11 @@ pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
             (M::Weight(key), K::Toggle { .. }, Value::Bool(bold)) => {
                 out.chart.insert(key.to_string(), Value::from(if *bold { "bold" } else { "normal" }));
             }
+            (M::Margin(key), K::Number { min, max, .. }, Value::Number(size)) => {
+                if let Some(size) = size.as_f64() {
+                    out.chart.insert(key.to_string(), number(size.clamp(min, max), 0));
+                }
+            }
             (M::Degrees(key), K::Number { .. }, Value::Number(degrees)) => {
                 if let Some(degrees) = degrees.as_f64() {
                     out.chart.insert(key.to_string(), number(degrees.to_radians(), 4));
@@ -333,6 +375,7 @@ mod tests {
             assert!(options_of(component).count() > 0, "{component:?} has no options");
         }
         assert_eq!(options_of(C::XAxis).filter(|option| option.group == "Labels").count(), 6);
+        assert!(chart_options().count() >= 2, "the chart as a whole has a theme and padding");
     }
 
     #[test]
@@ -468,6 +511,33 @@ mod tests {
     }
 
     #[test]
+    fn the_theme_and_padding_reach_the_library_and_change_the_picture() {
+        let out = apply(&style(&[("chart.theme", json!("dark")), ("chart.padding", json!(20))]));
+        assert_eq!(out.chart["theme"], "dark");
+        assert_eq!(out.chart["margin"], 20, "one number is all four sides");
+        let draw = |pairs: &[(&str, Value)]| {
+            let mut input = crate::chart_render::sample_line_chart();
+            input.style = apply(&style(pairs));
+            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+        };
+        assert_ne!(draw(&[]), draw(&[("chart.theme", json!("dark"))]));
+        assert_ne!(draw(&[]), draw(&[("chart.padding", json!(40))]));
+    }
+
+    #[test]
+    fn a_background_colour_is_drawn_behind_the_chart() {
+        let png = |background: Option<&str>| {
+            let mut input = crate::chart_render::sample_line_chart();
+            input.background = background.map(String::from);
+            crate::chart_render::render_line_chart_png(&input, 200.0, 120.0, 1.0).unwrap()
+        };
+        let pixel = |png: &[u8]| *image::load_from_memory(png).unwrap().to_rgba8().get_pixel(2, 2);
+        assert_eq!(pixel(&png(Some("#336699"))).0, [0x33, 0x66, 0x99, 0xff]);
+        assert_eq!(pixel(&png(None)).0[..3], [255, 255, 255], "the light theme is white");
+        assert!(pixel(&png(Some("#33669940"))).0[3] < 255, "the colour may be see-through");
+    }
+
+    #[test]
     fn a_number_is_kept_within_its_range() {
         assert_eq!(apply(&style(&[("title.size", json!(500))])).chart["title_font_size"], 72);
         assert_eq!(apply(&style(&[("title.size", json!(1))])).chart["title_font_size"], 6);
@@ -495,7 +565,7 @@ mod tests {
         let schema = schema();
         for option in OPTIONS {
             let (table, key) = match option.maps {
-                M::Chart(key) | M::Weight(key) | M::Degrees(key) | M::NotHidden(key) => ("base", key),
+                M::Chart(key) | M::Weight(key) | M::Degrees(key) | M::NotHidden(key) | M::Margin(key) => ("base", key),
                 M::YAxis(key) => ("y_axis", key),
                 M::GridVisible => ("base", "grid_stroke_color"),
                 M::DataLabels => ("series", "label_show"),
@@ -505,6 +575,7 @@ mod tests {
             let kind = entry["type"].as_str().unwrap();
             let fits = match (option.maps, option.kind) {
                 (M::Weight(_), _) => kind == "string",
+                (M::Margin(_), _) => kind == "margin",
                 (M::Degrees(_), _) => kind == "number",
                 (M::NotHidden(_), _) | (M::GridVisible, _) | (M::DataLabels, _) if kind == "bool" || kind == "color" => true,
                 (_, K::Toggle { .. }) => kind == "bool",

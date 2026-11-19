@@ -10,7 +10,7 @@ use adw::prelude::*;
 use relm4::gtk;
 use serde_json::Value;
 
-use crate::chart_style::{StyleKind, StyleOption, options_of};
+use crate::chart_style::{StyleKind, StyleOption, chart_options, options_of};
 use crate::state::ChartComponentV1;
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
@@ -25,8 +25,21 @@ pub(crate) fn build_groups(
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
 ) -> Vec<adw::PreferencesGroup> {
+    groups_for(options_of(component), style, on_change)
+}
+
+/// Builds the groups of controls for the options of the chart as a whole.
+pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange) -> Vec<adw::PreferencesGroup> {
+    groups_for(chart_options(), style, on_change)
+}
+
+fn groups_for(
+    options: impl Iterator<Item = &'static StyleOption>,
+    style: &std::collections::BTreeMap<String, Value>,
+    on_change: OnStyleChange,
+) -> Vec<adw::PreferencesGroup> {
     let mut groups: Vec<(&'static str, adw::PreferencesGroup)> = Vec::new();
-    for option in options_of(component) {
+    for option in options {
         let position = match groups.iter().position(|(title, _)| *title == option.group) {
             Some(position) => position,
             None => {

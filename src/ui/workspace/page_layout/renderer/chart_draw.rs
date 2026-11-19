@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
+use relm4::gtk;
 use relm4::gtk::cairo;
 use relm4::gtk::{gio, glib};
 
@@ -146,7 +147,7 @@ fn result_signature(result: &QueryResult) -> String {
 /// Reads what a chart draws from its series' queries, or `None` when there is nothing to draw. The
 /// data is kept, so it is read again only when the series or the results change.
 fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Option<Rc<Prepared>> {
-    let mut key = format!("{:?}|{:?}|{:?}", chart.chart_type, chart.series, chart.style);
+    let mut key = format!("{:?}|{:?}|{:?}|{:?}", chart.chart_type, chart.series, chart.style, chart.background_color);
     for series in &chart.series {
         match results(&series.query_key()) {
             Some(result) => key.push_str(&result_signature(result)),
@@ -291,6 +292,40 @@ fn paint_surface(cr: &cairo::Context, surface: &cairo::ImageSurface, x: f64, y: 
 /// Draws a chart in its frame. Does nothing when the chart cannot be drawn, such as for a frame
 /// without size.
 pub(crate) fn draw_chart<'a>(
+    cr: &cairo::Context,
+    bounds: &RectV1,
+    chart: &ChartObjectV1,
+    quality: ChartDrawQuality,
+    results: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) {
+    draw_chart_content(cr, bounds, chart, quality, results);
+    // The border is not part of the image, so changing it costs a stroke, not a new chart.
+    if let Some(border) = &chart.border {
+        stroke_border(cr, bounds, border);
+    }
+}
+
+/// Strokes a line just inside the frame.
+fn stroke_border(cr: &cairo::Context, bounds: &RectV1, border: &crate::state::StrokeV1) {
+    let (x, y) = (length_to_points(bounds.x), length_to_points(bounds.y));
+    let (width, height) = (length_to_points(bounds.width), length_to_points(bounds.height));
+    let line = length_to_points(border.width);
+    let Ok(color) = gtk::gdk::RGBA::parse(&border.color) else {
+        return;
+    };
+    if line <= 0.0 || width <= line || height <= line {
+        return;
+    }
+    let _ = cr.save();
+    cr.set_source_rgba(f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()), f64::from(color.alpha()));
+    cr.set_line_width(line);
+    cr.rectangle(x + line / 2.0, y + line / 2.0, width - line, height - line);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
+/// Draws what is inside a chart's frame: the chart, or a placeholder.
+fn draw_chart_content<'a>(
     cr: &cairo::Context,
     bounds: &RectV1,
     chart: &ChartObjectV1,
@@ -562,6 +597,36 @@ mod tests {
         }
         assert!(painted_pixels(&mut surface) > 0);
         assert_eq!((kept_images(), waiting()), (0, false));
+    }
+
+    #[test]
+    fn a_border_is_drawn_just_inside_the_frame_and_is_not_part_of_the_image() {
+        let mut chart = drawable_chart();
+        chart.border = Some(crate::state::StrokeV1 {
+            color: "#ff0000".to_string(),
+            width: crate::state::LengthV1::points(4.0),
+            ..Default::default()
+        });
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 300).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            // A chart that is not set up shows its placeholder, and still has its border.
+            draw_test(&cr, &frame(200.0, 100.0), &ChartObjectV1 { border: chart.border.clone(), ..Default::default() }, ChartDrawQuality::Exact);
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        let at = |x: usize, y: usize| [data[y * stride + x * 4 + 2], data[y * stride + x * 4 + 1], data[y * stride + x * 4]];
+        assert_eq!(at(100, 11), [255, 0, 0], "the top edge of the frame (10 to 14 across) is red");
+        assert_ne!(at(100, 40), [255, 0, 0], "inside the frame it is not");
+        drop(data);
+        // The border is not in the cache key: the same chart with and without one is one image.
+        clear_state();
+        let data = sample_result();
+        let lookup = |key: &str| (key == QUERY).then_some(&data);
+        let without = prepare(&drawable_chart(), &lookup).unwrap();
+        let with = prepare(&chart, &lookup).unwrap();
+        assert_eq!(without.fingerprint, with.fingerprint);
     }
 
     #[test]
