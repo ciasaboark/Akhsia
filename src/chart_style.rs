@@ -53,7 +53,8 @@ pub(crate) enum Maps {
     GridVisible,
     /// Whether the data labels are drawn; the chart sets it on each of its lines.
     DataLabels,
-    /// Text around the labels of an axis. It is put together with its pair by the chart, not here.
+    /// Something the chart does itself, not the library: the text around the labels of an axis,
+    /// which is put together with its pair, and the order of the categories.
     AxisText,
     /// The value is the library's value for this option of a line.
     Series(&'static str),
@@ -86,6 +87,7 @@ pub(crate) struct StyleOption {
 
 pub(crate) const ID_X_PREFIX: &str = "x_axis.prefix";
 pub(crate) const ID_X_SUFFIX: &str = "x_axis.suffix";
+pub(crate) const ID_X_SORT: &str = "x_axis.sort";
 pub(crate) const ID_Y_PREFIX: &str = "y_axis.prefix";
 pub(crate) const ID_Y_SUFFIX: &str = "y_axis.suffix";
 pub(crate) const ID_DATA_LABELS: &str = "data_labels.show";
@@ -179,6 +181,15 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     // --- X axis ---
     opt(ID_X_PREFIX, C::XAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::AxisText),
     opt(ID_X_SUFFIX, C::XAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::AxisText),
+    opt(
+        ID_X_SORT,
+        C::XAxis,
+        "Labels",
+        "Order",
+        "Numbers and dates go by value; text goes by its letters and digits as written",
+        K::Choice { choices: &[("", "As in the data"), ("asc", "Ascending"), ("desc", "Descending")], default: "" },
+        M::AxisText,
+    ),
     opt("x_axis.size", C::XAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("x_axis_font_size")),
     opt("x_axis.color", C::XAxis, "Labels", "Colour", "", K::Color, M::Chart("x_axis_font_color")),
     opt(
@@ -562,7 +573,7 @@ mod tests {
         for component in [C::Title, C::Legend, C::XAxis, C::YAxis, C::Grid, C::DataLabels] {
             assert!(options_of(component).count() > 0, "{component:?} has no options");
         }
-        assert_eq!(options_of(C::XAxis).filter(|option| option.group == "Labels").count(), 6);
+        assert_eq!(options_of(C::XAxis).filter(|option| option.group == "Labels").count(), 7);
         assert!(chart_options().count() >= 2, "the chart as a whole has a theme and padding");
     }
 

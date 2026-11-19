@@ -50,9 +50,9 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
         .collect()
 }
 
-/// Returns the column each role starts with for a result: the first column that is not a number
-/// (or the first column) for the categories, and the first number that is not already taken for
-/// the values. Roles that are optional start empty.
+/// Returns the column each role starts with for a result: the first date or time column for the
+/// categories, or, without one, the first column that is not a number (or the first column), and
+/// the first number that is not already taken for the values. Roles that are optional start empty.
 pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> Vec<(&'static str, usize)> {
     let mut chosen: Vec<(&'static str, usize)> = Vec::new();
     let label_role = chart_type
@@ -61,7 +61,11 @@ pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> 
         .find(|role| role.id == ROLE_CATEGORIES || role.id == ROLE_LABELS)
         .map(|role| role.id);
     let is_number = |index: usize| result.columns[index].kind == DataKind::Number;
-    let categories = (0..result.columns.len()).find(|index| !is_number(*index)).or_else(|| (!result.columns.is_empty()).then_some(0));
+    let is_moment = |index: usize| matches!(result.columns[index].kind, DataKind::Date | DataKind::Time | DataKind::DateTime);
+    let categories = (0..result.columns.len())
+        .find(|index| is_moment(*index))
+        .or_else(|| (0..result.columns.len()).find(|index| !is_number(*index)))
+        .or_else(|| (!result.columns.is_empty()).then_some(0));
     if let (Some(role), Some(index)) = (label_role, categories) {
         chosen.push((role, index));
     }
@@ -73,6 +77,29 @@ pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> 
         chosen.push((ROLE_VALUES, index));
     }
     chosen
+}
+
+/// Compares two categories of a column of a kind, to put them in order. Numbers go by value, dates
+/// and times by when they are, and anything else by its text as written, without regard to case
+/// and without reading a number or a date into it. What cannot be read as its kind comes last.
+pub(crate) fn compare_categories(kind: DataKind, a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn by_key<K: PartialOrd>(a: Option<K>, b: Option<K>) -> Ordering {
+        match (a, b) {
+            (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+    let moment = |text: &str| {
+        crate::formatting::parse_temporal(text).map(|parts| (parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second, parts.millis))
+    };
+    match kind {
+        DataKind::Number => by_key(a.trim().parse::<f64>().ok(), b.trim().parse::<f64>().ok()),
+        DataKind::Date | DataKind::Time | DataKind::DateTime => by_key(moment(a), moment(b)),
+        _ => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
+    }
 }
 
 /// One point of a line.
@@ -442,6 +469,8 @@ fn line_input_with_entries<'a>(
     // How the categories are written: the first series that can be drawn decides, since the axis is
     // shared by all of them.
     let mut label_formatter: Option<crate::formatting::ColumnFormatter> = None;
+    // What kind the categories are, which decides how they are put in order.
+    let mut category_kind = DataKind::Unknown;
     for series in &chart.series {
         if series.hidden || !series.is_complete(chart_type) {
             continue;
@@ -459,6 +488,7 @@ fn line_input_with_entries<'a>(
         let lines = expand_series(result, categories, values, &groups, &filters, series.summary);
         if !lines.is_empty() {
             if label_formatter.is_none() {
+                category_kind = result.columns.get(categories).map_or(DataKind::Unknown, |column| column.kind);
                 label_formatter = Some(column_formatter(result, categories, series.formats.get(ROLE_CATEGORIES)));
             }
             drawn.push((series, lines));
@@ -485,6 +515,20 @@ fn line_input_with_entries<'a>(
                 }
             }
         }
+    }
+
+    // The order of the categories, when the user chose one. A category that repeats within a line
+    // keeps its repeats in the order they came.
+    match chart.style.get(crate::chart_style::ID_X_SORT).and_then(serde_json::Value::as_str) {
+        Some(direction @ ("asc" | "desc")) => {
+            let descending = direction == "desc";
+            slots.sort_by(|(a, repeat_a), (b, repeat_b)| {
+                let order = compare_categories(category_kind, a, b);
+                (if descending { order.reverse() } else { order }).then(repeat_a.cmp(repeat_b))
+            });
+            slot_of = slots.iter().enumerate().map(|(position, slot)| (slot.clone(), position)).collect();
+        }
+        _ => {}
     }
 
     // Colours: an entry's own colour is its colour. A series' own colour, from before entries had
@@ -857,6 +901,67 @@ mod tests {
         assert_ne!(north.color.as_deref(), Some("#112233"), "an entry without a colour takes a free one");
         assert_eq!(south.style.get("smooth"), Some(&serde_json::json!(true)), "the entry's own style wins over the series'");
         assert_ne!(north.style.get("smooth"), Some(&serde_json::json!(true)), "the series' wins over the chart's");
+    }
+
+    #[test]
+    fn a_new_series_starts_with_the_first_date_for_its_categories_and_the_first_number_for_its_values() {
+        let data = result(
+            vec![column("Region", DataKind::Text), column("Day", DataKind::Date), column("Units", DataKind::Number), column("Sales", DataKind::Number)],
+            &[],
+        );
+        let chosen = default_columns(&data, crate::state::ChartTypeV1::Line);
+        assert_eq!(chosen, [(ROLE_CATEGORIES, 1), (ROLE_VALUES, 2)]);
+        // With no date or time column, the first column that is not a number is used.
+        let plain = result(vec![column("Units", DataKind::Number), column("Region", DataKind::Text), column("Sales", DataKind::Number)], &[]);
+        assert_eq!(default_columns(&plain, crate::state::ChartTypeV1::Line), [(ROLE_CATEGORIES, 1), (ROLE_VALUES, 0)]);
+        // A time of day counts as a moment as well.
+        let times = result(vec![column("Region", DataKind::Text), column("At", DataKind::DateTime), column("Sales", DataKind::Number)], &[]);
+        assert_eq!(default_columns(&times, crate::state::ChartTypeV1::Line)[0], (ROLE_CATEGORIES, 1));
+    }
+
+    #[test]
+    fn categories_are_compared_by_value_for_numbers_and_moments_and_as_written_for_text() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        // Numbers go by value, so 9 comes before 10, and what is not a number comes last.
+        assert_eq!(compare_categories(DataKind::Number, "9", "10"), Less);
+        assert_eq!(compare_categories(DataKind::Number, "x", "10"), Greater);
+        assert_eq!(compare_categories(DataKind::Number, "x", "y"), Equal);
+        // Text goes by its characters: "10" is before "9", and case does not matter.
+        assert_eq!(compare_categories(DataKind::Text, "10", "9"), Less);
+        assert_eq!(compare_categories(DataKind::Text, "apple", "Banana"), Less);
+        assert_eq!(compare_categories(DataKind::Unknown, "b", "A"), Greater);
+        // Dates and times go by when they are.
+        assert_eq!(compare_categories(DataKind::Date, "2024-02-10", "2024-10-02"), Less);
+        assert_eq!(compare_categories(DataKind::DateTime, "2024-03-05 14:30:00", "2024-03-05 09:00:00"), Greater);
+        assert_eq!(compare_categories(DataKind::Time, "09:15", "14:30"), Less);
+        assert_eq!(compare_categories(DataKind::Date, "not a date", "2024-01-01"), Greater);
+    }
+
+    #[test]
+    fn the_x_axis_can_be_put_in_order_and_each_line_follows_it() {
+        let data = result(
+            vec![column("Day", DataKind::Number), column("Region", DataKind::Text), column("Sales", DataKind::Number)],
+            &[&[Some("10"), Some("North"), Some("1")], &[Some("9"), Some("North"), Some("2")], &[Some("100"), Some("North"), Some("3")]],
+        );
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Day", "Sales", &[], None)]);
+        let draw = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap();
+        let as_is = draw(&chart);
+        assert_eq!(as_is.categories, ["10", "9", "100"]);
+        assert_eq!(as_is.series[0].values, [Some(1.0), Some(2.0), Some(3.0)]);
+        chart.style.insert(crate::chart_style::ID_X_SORT.to_string(), serde_json::json!("asc"));
+        let up = draw(&chart);
+        assert_eq!(up.categories, ["9", "10", "100"]);
+        assert_eq!(up.series[0].values, [Some(2.0), Some(1.0), Some(3.0)], "the values move with their categories");
+        chart.style.insert(crate::chart_style::ID_X_SORT.to_string(), serde_json::json!("desc"));
+        assert_eq!(draw(&chart).categories, ["100", "10", "9"]);
+        // A text column goes by its text, so 10 comes before 9.
+        let text = result(
+            vec![column("Day", DataKind::Text), column("Sales", DataKind::Number)],
+            &[&[Some("9"), Some("1")], &[Some("10"), Some("2")]],
+        );
+        chart.style.insert(crate::chart_style::ID_X_SORT.to_string(), serde_json::json!("asc"));
+        let chart = { let mut c = chart; c.series = vec![series_of_query("a", QUERY_A, "Day", "Sales", &[], None)]; c };
+        assert_eq!(line_input(&chart, &|_| Some(&text)).unwrap().categories, ["10", "9"]);
     }
 
     #[test]
