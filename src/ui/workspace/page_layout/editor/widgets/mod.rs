@@ -6,6 +6,7 @@ pub(crate) mod chart_filter_rules_dialog;
 pub(crate) mod chart_series_dialog;
 pub(crate) mod chart_segments;
 pub(crate) mod chart_style_panel;
+pub(crate) mod row_info;
 pub(crate) mod style_indicator;
 pub(crate) mod current_date;
 pub(crate) mod image;

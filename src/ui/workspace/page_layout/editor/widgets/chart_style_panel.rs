@@ -11,6 +11,7 @@ use relm4::gtk;
 use serde_json::Value;
 
 use crate::chart_style::{AxisLevel, Origin, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
+use super::row_info::RowInfo;
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
@@ -423,8 +424,18 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
         StyleKind::Number { min, max, step, digits, default } => {
             let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
             let row = spin_row(option.label, value, min, max, step, digits);
-            row.set_subtitle(option.hint);
-            decorate(row.upcast_ref(), &chrome);
+            match &chrome {
+                // The hint and where the value comes from go in a block under the row, which is as wide as the row.
+                Some(chrome) => {
+                    row.set_subtitle("");
+                    row.add_prefix(chrome.indicator.widget());
+                    chrome.indicator.watch(&row);
+                    if let Some(info) = RowInfo::attach(&row, option.hint, chrome.status.as_deref()) {
+                        chrome.bind(move |status| info.set_status(status));
+                    }
+                }
+                None => row.set_subtitle(option.hint),
+            }
             row.connect_value_notify(move |row| {
                 let value = row.value();
                 let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };

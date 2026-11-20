@@ -19,7 +19,7 @@ const DOT_SIZE: i32 = 8;
 const UNDO_SIZE: i32 = 16;
 
 /// Adds the styles of the marker to the display, once.
-fn install_css() {
+pub(crate) fn install_css() {
     thread_local! {
         static INSTALLED: Cell<bool> = const { Cell::new(false) };
     }
@@ -46,6 +46,13 @@ fn install_css() {
         }
         row.akh-status-row label.subtitle {
             opacity: 1;
+        }
+        /* libadwaita pads and spaces the contents of a row through a selector that no longer matches once the
+           contents are in a box of ours, so the same is given here. */
+        .akh-info-header {
+            padding: 0 12px;
+            border-spacing: 12px;
+            min-height: 38px;
         }
         ",
     );
