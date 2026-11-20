@@ -511,7 +511,6 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("gauge.background", C::Gauge, "Dial", "Unfilled arc colour", "", K::Color, M::Specific("background_arc_color")).for_types(&GAUGE_TYPES),
     opt("gauge.radius", C::Gauge, "Dial", "Outer radius", "Points; empty is as large as fits", K::OptionalNumber { digits: 0 }, M::Specific("radius")).for_types(&GAUGE_TYPES),
     opt("gauge.pointer", C::Gauge, "Dial", "Show the pointer", "", K::Toggle { default: true }, M::Specific("show_pointer")).for_types(&GAUGE_TYPES),
-    opt("gauge.pointer_color", C::Gauge, "Dial", "Pointer colour", "", K::Color, M::Specific("pointer_color")).for_types(&GAUGE_TYPES),
     opt("gauge.rings", C::Gauge, "Dial", "A ring for each value", "Several values are rings, one inside the other, instead of pointers on one dial", K::Toggle { default: false }, M::Specific("multi_ring"))
         .for_types(&GAUGE_TYPES),
     opt("gauge.value_text", C::Gauge, "Dial", "Value text", "{c} is the number, as in {c} km/h", K::Text, M::Specific("value_formatter")).for_types(&GAUGE_TYPES),
@@ -625,7 +624,6 @@ pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> 
         "bars.decrease" => charts_rs::Color::from((238, 102, 102)),
         // What the library gives a gauge: a light grey arc, and the theme's colours for the pointer and segments.
         "gauge.background" => charts_rs::Color::from((230, 230, 230)),
-        "gauge.pointer_color" => theme.series.colors.first().copied().unwrap_or_default(),
         // The library fills the markers with the chart's background.
         "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
         _ => return None,
@@ -1253,7 +1251,7 @@ mod tests {
         use ChartTypeV1::{Gauge, Line};
         let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
         let gauge = ids(options_for(C::Gauge, Gauge).collect());
-        assert_eq!(gauge.len(), 14, "{gauge:?}");
+        assert_eq!(gauge.len(), 13, "{gauge:?}");
         assert!(options_for(C::Gauge, Line).next().is_none());
         // Of the labels, a dial has the text, which its value and the ends of its scale are written in.
         let labels = ids(options_for(C::DataLabels, Gauge).collect());
