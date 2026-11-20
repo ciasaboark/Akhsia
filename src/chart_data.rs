@@ -39,6 +39,14 @@ pub(crate) fn kind_fits(column: RoleColumnV1, kind: DataKind) -> bool {
     }
 }
 
+/// Returns the ways rows can be combined into one value for a column of a kind. Any column can be
+/// counted, but only numbers can be added up, averaged or compared, and rows that are left as they
+/// are need numbers to draw. A column whose kind is not known yet is let through, since its values
+/// decide.
+pub(crate) fn summaries_for(kind: DataKind) -> &'static [ChartSummaryV1] {
+    if matches!(kind, DataKind::Number | DataKind::Unknown) { &ChartSummaryV1::ALL } else { &[ChartSummaryV1::Count] }
+}
+
 /// Returns the positions of the columns a role can use.
 pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Vec<usize> {
     result
@@ -104,7 +112,9 @@ pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> 
     let taken = categories;
     let values = (0..result.columns.len())
         .find(|index| Some(*index) != taken && result.columns[*index].kind == DataKind::Number)
-        .or_else(|| (0..result.columns.len()).find(|index| Some(*index) != taken && kind_fits(RoleColumnV1::Numeric, result.columns[*index].kind)));
+        .or_else(|| (0..result.columns.len()).find(|index| Some(*index) != taken && kind_fits(RoleColumnV1::Numeric, result.columns[*index].kind)))
+        // With no number to draw, any other column can still be counted.
+        .or_else(|| (0..result.columns.len()).find(|index| Some(*index) != taken));
     if let Some(index) = values {
         chosen.push((ROLE_VALUES, index));
     }
@@ -496,6 +506,14 @@ pub(crate) fn series_problem<'a>(
     }
     if let Some(problem) = series.columns(crate::state::ROLE_SPLIT_BY).iter().find_map(|source| missing(source)) {
         return Some(problem);
+    }
+    // Rows can only be counted when the values are not numbers.
+    if let Some(source) = series.column(ROLE_VALUES)
+        && let Some(index) = column_index(result, source)
+        && !summaries_for(result.columns[index].kind).contains(&series.summary)
+    {
+        let name = &result.columns[index].name;
+        return Some(format!("The column {name} is not a number, so its rows can only be counted: choose Count to combine them"));
     }
     if entry_keys(series, chart_type, result).is_empty() {
         return Some(if series.filters.is_empty() { "Its query returned no rows".to_string() } else { "No rows pass its filters".to_string() });
@@ -1288,6 +1306,32 @@ mod tests {
         chart.style.insert(crate::chart_style::right_id(crate::chart_style::ID_Y_SUFFIX), serde_json::json!(" %"));
         let input = draw(&chart);
         assert_eq!((input.y2_suffix.as_str(), input.y_suffix.as_str()), (" %", ""));
+    }
+
+    #[test]
+    fn a_column_that_is_not_a_number_can_be_counted_and_nothing_else() {
+        let data = sales();
+        // Counting works on any column; adding up needs numbers, and the editor is told so.
+        assert_eq!(summaries_for(DataKind::Text), [ChartSummaryV1::Count]);
+        assert_eq!(summaries_for(DataKind::Date), [ChartSummaryV1::Count]);
+        assert_eq!(summaries_for(DataKind::Number), ChartSummaryV1::ALL);
+        assert_eq!(summaries_for(DataKind::Unknown), ChartSummaryV1::ALL, "a column of unknown kind is let through");
+        let mut series = series_of_query("a", QUERY_A, "Month", "Region", &[], None);
+        series.summary = ChartSummaryV1::Count;
+        let chart = chart_with(vec![series.clone()]);
+        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
+        assert_eq!(input.series[0].values, [Some(2.0), Some(2.0), Some(1.0)], "the rows of each month, counted");
+        let line_type = crate::state::ChartTypeV1::Line;
+        assert_eq!(series_problem(&series, line_type, &|_| Some(&data)), None);
+        series.summary = ChartSummaryV1::Sum;
+        assert_eq!(
+            series_problem(&series, line_type, &|_| Some(&data)).unwrap(),
+            "The column Region is not a number, so its rows can only be counted: choose Count to combine them"
+        );
+        // A number column keeps all the ways, and with no number column the values start on another one.
+        let words = result(vec![column("Day", DataKind::Date), column("Name", DataKind::Text), column("Site", DataKind::Text)], &[]);
+        assert_eq!(default_columns(&words, crate::state::ChartTypeV1::Line), [(ROLE_CATEGORIES, 0), (ROLE_VALUES, 1)]);
     }
 
     #[test]

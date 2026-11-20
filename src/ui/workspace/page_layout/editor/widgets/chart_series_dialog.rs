@@ -247,6 +247,23 @@ pub(crate) fn start_columns(chart_type: ChartTypeV1, result: Option<&QueryResult
         .collect()
 }
 
+/// Returns the kind of the column chosen for the values of a draft, when there is one.
+pub(crate) fn values_kind(queries: &[AvailableQuery], draft: &Draft) -> Option<DataKind> {
+    let result = chosen_result(queries, draft)?;
+    let column = draft.column(ROLE_VALUES)?;
+    result.columns.get(column).map(|column| column.kind)
+}
+
+/// Keeps a draft's way of combining rows to what its values column allows: a column that is not a
+/// number can only be counted, so it is counted.
+pub(crate) fn fit_summary(queries: &[AvailableQuery], draft: &mut Draft) {
+    if let Some(kind) = values_kind(queries, draft)
+        && !crate::chart_data::summaries_for(kind).contains(&draft.summary)
+    {
+        draft.summary = ChartSummaryV1::Count;
+    }
+}
+
 /// Builds the draft for a series that is being edited. A query or column that is no longer there
 /// is left unchosen.
 pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], series: &ChartSeriesV1) -> Draft {
@@ -274,7 +291,9 @@ pub(crate) fn draft_of(chart_type: ChartTypeV1, queries: &[AvailableQuery], seri
                 .collect()
         })
         .unwrap_or_default();
-    Draft { query, columns, filters, summary: series.summary, y_axis: series.y_axis, name: series.name.clone(), formats: series.formats.clone() }
+    let mut draft = Draft { query, columns, filters, summary: series.summary, y_axis: series.y_axis, name: series.name.clone(), formats: series.formats.clone() };
+    fit_summary(queries, &mut draft);
+    draft
 }
 
 /// Returns the filters of a draft in their saved form, found again in the chosen result.
@@ -391,7 +410,7 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
         headline = format!("{} lines, {headline}", check.lines);
     }
     let mut warnings = Vec::new();
-    if check.skipped > 0 {
+    if check.skipped > 0 && summary != ChartSummaryV1::Count {
         warnings.push(format!(
             "{} {} not {} and will be left out.",
             check.skipped,
@@ -751,6 +770,7 @@ impl SeriesDialog {
             draft.columns = start_columns(self.chart_type, result);
             draft.filters.clear();
             draft.formats.clear();
+            fit_summary(&self.queries, &mut draft);
         }
         self.update_query_status();
         self.rebuild_fields();
@@ -1524,16 +1544,25 @@ impl SeriesDialog {
         label.set_xalign(0.0);
         label.set_hexpand(true);
         row.append(&label);
-        let choices: Vec<&str> = ChartSummaryV1::ALL.iter().map(|summary| summary.label()).collect();
+        // A column that is not a number can only be counted; the list says so by offering only that.
+        let kind = values_kind(&self.queries, &self.draft.borrow());
+        let allowed: Vec<ChartSummaryV1> = kind.map_or(&ChartSummaryV1::ALL[..], crate::chart_data::summaries_for).to_vec();
+        let choices: Vec<&str> = allowed.iter().map(|summary| summary.label()).collect();
         let drop_down = gtk::DropDown::from_strings(&choices);
-        drop_down.set_selected(ChartSummaryV1::ALL.iter().position(|summary| *summary == self.draft.borrow().summary).unwrap_or(0) as u32);
-        drop_down.set_tooltip_text(Some("How rows that share a category become one point"));
+        drop_down.set_selected(allowed.iter().position(|summary| *summary == self.draft.borrow().summary).unwrap_or(0) as u32);
+        let restricted = allowed.len() < ChartSummaryV1::ALL.len();
+        drop_down.set_sensitive(!restricted);
+        drop_down.set_tooltip_text(Some(if restricted {
+            "This column is not a number, so its rows can only be counted"
+        } else {
+            "How rows that share a category become one point"
+        }));
         let dialog = self.clone();
         drop_down.connect_selected_notify(move |drop_down| {
             if dialog.syncing.get() {
                 return;
             }
-            if let Some(summary) = ChartSummaryV1::ALL.get(drop_down.selected() as usize) {
+            if let Some(summary) = allowed.get(drop_down.selected() as usize) {
                 dialog.draft.borrow_mut().summary = *summary;
                 dialog.after_change();
             }
@@ -1544,6 +1573,7 @@ impl SeriesDialog {
 
     /// Takes in a change to the columns chosen.
     fn changed_columns(self: &Rc<Self>) {
+        fit_summary(&self.queries, &mut self.draft.borrow_mut());
         self.rebuild_buckets();
         self.update_name_hint();
         self.after_change();
@@ -1802,6 +1832,32 @@ mod tests {
     }
 
     #[test]
+    fn a_values_column_that_is_not_a_number_is_counted() {
+        let queries = queries();
+        let mut draft = started(&queries);
+        draft.summary = ChartSummaryV1::Sum;
+        assert_eq!(values_kind(&queries, &draft), Some(DataKind::Number));
+        fit_summary(&queries, &mut draft);
+        assert_eq!(draft.summary, ChartSummaryV1::Sum, "a number can be added up");
+        // Choosing a text column for the values can only count its rows.
+        let region = queries[0].result.as_deref().unwrap().columns.iter().position(|column| column.name == "Region").unwrap();
+        draft.set_columns(ROLE_VALUES, vec![region]);
+        assert_eq!(values_kind(&queries, &draft), Some(DataKind::Text));
+        fit_summary(&queries, &mut draft);
+        assert_eq!(draft.summary, ChartSummaryV1::Count);
+        assert!(data_is_complete(ChartTypeV1::Line, &queries, &draft), "the column is allowed, and counted");
+        // The preview counts, and does not warn that the values are not numbers.
+        let (_, warnings, lines) = preview_lines(ChartTypeV1::Line, &queries, &draft);
+        assert!(warnings.iter().all(|warning| !warning.contains("not a number")), "{warnings:?}");
+        assert!(lines[0].contains("Jan 2"), "{lines:?}");
+        // A series saved with another way to combine them opens as counted.
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        let mut saved = series_of(&queries, &draft, &base).unwrap();
+        saved.summary = ChartSummaryV1::Average;
+        assert_eq!(draft_of(ChartTypeV1::Line, &queries, &saved).summary, ChartSummaryV1::Count);
+    }
+
+    #[test]
     fn a_new_series_starts_with_the_defaults_of_its_query_and_no_groups() {
         let queries = queries();
         let columns = start_columns(ChartTypeV1::Line, queries[0].result.as_deref());
@@ -1821,13 +1877,16 @@ mod tests {
     }
 
     #[test]
-    fn the_y_axis_refuses_a_field_that_is_not_a_number() {
+    fn the_y_axis_takes_a_field_that_is_not_a_number_to_be_counted_but_not_one_that_is_not_there() {
         let queries = queries();
         let result = queries[0].result.as_deref().unwrap();
         let mut draft = started(&queries);
-        assert_eq!(put_column(&mut draft, &role(ROLE_VALUES), result, 1), Err("That field is not a number."));
-        assert_eq!(draft.columns_of(ROLE_VALUES), [2], "nothing changed");
-        assert!(put_column(&mut draft, &role(ROLE_VALUES), result, 99).is_err());
+        // Text can be counted, so it is allowed; what can be done with it is what changes.
+        assert_eq!(put_column(&mut draft, &role(ROLE_VALUES), result, 1), Ok(()));
+        assert_eq!(draft.columns_of(ROLE_VALUES), [1]);
+        assert_eq!(values_kind(&queries, &draft), Some(DataKind::Text));
+        assert_eq!(put_column(&mut draft, &role(ROLE_VALUES), result, 99), Err("That field is not in the result."));
+        assert_eq!(draft.columns_of(ROLE_VALUES), [1], "nothing changed");
     }
 
     #[test]
@@ -2186,7 +2245,16 @@ mod tests {
                 ColumnDataFormatV1::Number { format: Some(NumberFormat { mode: NumberMode::EpochMilliseconds, timezone: "UTC".to_string(), pattern: "YYYY-MM-DD".to_string(), ..NumberFormat::default() }) },
             );
         }
-        show(None, ChartTypeV1::Line, queries, base.clone(), std::env::var("AKHSIA_SHOW_FILTER").is_ok() || std::env::var("AKHSIA_SHOW_FORMAT").is_ok(), |_| {});
+        // With AKHSIA_SHOW_TEXTVALUES, a series that counts the rows of a text column.
+        if std::env::var("AKHSIA_SHOW_TEXTVALUES").is_ok() {
+            let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+            base.query_id = queries[0].uuid.to_string();
+            base.roles.insert("categories".to_string(), vec![field("Month")]);
+            base.roles.insert("values".to_string(), vec![field("Region")]);
+            base.summary = ChartSummaryV1::Sum;
+        }
+        let open = std::env::var("AKHSIA_SHOW_FILTER").is_ok() || std::env::var("AKHSIA_SHOW_FORMAT").is_ok() || std::env::var("AKHSIA_SHOW_TEXTVALUES").is_ok();
+        show(None, ChartTypeV1::Line, queries, base.clone(), open, |_| {});
         let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
         let context = gtk::glib::MainContext::default();
         while std::time::Instant::now() < end {

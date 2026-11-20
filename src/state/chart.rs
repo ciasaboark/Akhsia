@@ -147,13 +147,13 @@ pub(crate) const ROLE_LABELS: &str = "labels";
 /// The roles of a chart with one value for each label, such as the slices of a pie.
 const LABEL_VALUE_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_LABELS, label: "Labels", column: RoleColumnV1::Any, required: true, hint: "The name of each slice", multiple: false },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
 ];
 
 /// The roles of a chart that is one series over categories, with nothing to split.
 const SINGLE_CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis", multiple: false },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
 ];
 
 /// The components of a chart drawn on axes, with a legend for its several series.
@@ -182,7 +182,7 @@ const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
 /// The roles of the cartesian charts: lines and bars over categories.
 const CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_CATEGORIES, label: "X axis", column: RoleColumnV1::Any, required: true, hint: "The labels along the bottom", multiple: false },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Y axis", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to draw", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Y axis", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
     ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one line for each different value", multiple: true },
 ];
 
@@ -1001,7 +1001,7 @@ mod tests {
         let roles = ChartTypeV1::Line.roles();
         assert_eq!(roles.iter().map(|role| role.id).collect::<Vec<_>>(), ["categories", "values", "split_by"]);
         assert_eq!(roles.iter().map(|role| role.label).collect::<Vec<_>>(), ["X axis", "Y axis", "Group by"]);
-        assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| role.required && role.column == RoleColumnV1::Numeric));
+        assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| role.required && role.column == RoleColumnV1::Any));
         assert!(ChartTypeV1::Line.role(ROLE_SPLIT_BY).is_some_and(|role| !role.required));
         assert!(ChartTypeV1::Line.role("nonsense").is_none());
     }
