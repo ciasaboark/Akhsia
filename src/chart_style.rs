@@ -965,6 +965,10 @@ pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'
 pub(crate) fn reset_components(style: &mut BTreeMap<String, Value>, components: &[ChartComponentV1]) -> bool {
     let before = style.len();
     style.retain(|id, _| {
+        // What the axes have together belongs to all the axes: it goes when they all do.
+        if id.starts_with(AXES_PREFIX) {
+            return !(components.contains(&C::XAxis) && components.contains(&C::YAxis));
+        }
         let component = if id.starts_with(RIGHT_PREFIX) {
             Some(C::YAxisRight)
         } else if id.starts_with(X_VALUE_PREFIX) {

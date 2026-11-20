@@ -139,6 +139,8 @@ mod imp {
         #[template_child]
         pub subtitle_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub indicator_slot: TemplateChild<gtk::Box>,
+        #[template_child]
         pub clear_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub swatch_button: TemplateChild<gtk::Button>,
@@ -153,6 +155,8 @@ mod imp {
         pub allow_alpha: Cell<bool>,
         pub clearable: Cell<bool>,
         pub cleared: Cell<bool>,
+        /// Whether the row keeps its reset button out, because something else resets it.
+        pub reset_hidden: Cell<bool>,
         pub title_classes: RefCell<Vec<String>>,
         pub subtitle_classes: RefCell<Vec<String>>,
         pub listeners: RefCell<Vec<Rc<dyn Fn(Option<gdk::RGBA>)>>>,
@@ -258,6 +262,16 @@ impl AkhColorSettingRow {
         let color = hex.map(str::trim).filter(|value| !value.is_empty()).map(rgba_from_hex);
         let color = color.map(|color| if self.imp().allow_alpha.get() { color } else { opaque(&color) });
         *self.imp().default_color.borrow_mut() = color;
+        self.refresh();
+    }
+
+    /// Puts a marker for a value the user changed in front of the title, and takes away the row's own
+    /// reset button, since the marker resets the value.
+    pub fn set_indicator(&self, indicator: &impl IsA<gtk::Widget>) {
+        let imp = self.imp();
+        imp.indicator_slot.append(indicator);
+        imp.indicator_slot.set_visible(true);
+        imp.reset_hidden.set(true);
         self.refresh();
     }
 
@@ -421,7 +435,8 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         let cleared = imp.cleared.get();
         let has_default = imp.default_color.borrow().is_some();
-        imp.clear_button.set_visible(imp.clearable.get() || has_default);
+        // The button is there only when there is a color of its own to take away.
+        imp.clear_button.set_visible((imp.clearable.get() || has_default) && !cleared && !imp.reset_hidden.get());
         imp.clear_button.set_sensitive(!cleared);
         let (verb, icon) = if has_default { ("Reset", "edit-undo-symbolic") } else { ("Clear", "edit-clear-all-symbolic") };
         imp.clear_button.set_icon_name(icon);
@@ -466,7 +481,7 @@ mod tests {
         assert!(!row.imp().clear_button.is_visible(), "nothing to clear to");
         row.set_default_hex(Some("#ABCDEF"));
         let button = &row.imp().clear_button;
-        assert!(button.is_visible(), "a default can be reset to");
+        assert!(button.is_visible(), "a default can be reset to, and there is a color to reset");
         assert_eq!(button.tooltip_text().as_deref(), Some("Reset Grid"));
         assert_eq!(button.icon_name().as_deref(), Some("edit-undo-symbolic"));
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -477,7 +492,7 @@ mod tests {
         button.emit_clicked();
         assert_eq!(*seen.borrow(), vec![None], "reset reports no color of its own");
         assert_eq!(row.hex(), None);
-        assert!(!button.is_sensitive(), "already the default");
+        assert!(!button.is_visible(), "nothing left to reset once it is the default");
         assert_eq!(row.imp().swatch_button.tooltip_text().as_deref(), Some("Default"));
         row.set_default_hex(None);
         assert_eq!(button.tooltip_text().as_deref(), Some("Clear Grid"));
@@ -503,10 +518,11 @@ mod tests {
         assert!(imp.subtitle_label.is_visible());
         assert!(!imp.clear_button.is_visible());
         row.set_clearable(true);
-        assert!(imp.clear_button.is_visible());
-        assert!(!imp.clear_button.is_sensitive(), "nothing to clear yet");
+        assert!(!imp.clear_button.is_visible(), "nothing to clear yet");
         row.set_hex(Some("#ffffff"));
-        assert!(imp.clear_button.is_sensitive());
+        assert!(imp.clear_button.is_visible() && imp.clear_button.is_sensitive());
+        row.set_indicator(&gtk::Button::new());
+        assert!(!imp.clear_button.is_visible(), "a marker beside the title resets it instead");
     }
 
     #[gtk::test]

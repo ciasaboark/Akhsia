@@ -10,7 +10,8 @@ use adw::prelude::*;
 use relm4::gtk;
 use serde_json::Value;
 
-use crate::chart_style::{StyleKind, StyleOption, shared_axis_options};
+use crate::chart_style::{AxisLevel, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
+use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
@@ -53,6 +54,19 @@ impl Look {
 /// Receives a change: the id of the option and its new value, or `None` when it was cleared.
 pub(crate) type OnStyleChange = Rc<dyn Fn(&'static str, Option<Value>)>;
 
+/// What a panel of the axes, or of one axis, needs to tell the user where each value comes from, and to
+/// take a value of its own away.
+#[derive(Clone)]
+pub(crate) struct AxisStack {
+    /// The part of the chart the panel is for.
+    pub(crate) level: AxisLevel,
+    /// The parts under this one that may set a value themselves, named as in the list of parts.
+    pub(crate) children: Vec<&'static str>,
+    /// Takes the value this part has of its own away, for the option with this id, and builds the panel
+    /// again so that it shows what the part goes back to.
+    pub(crate) on_reset: Rc<dyn Fn(&'static str)>,
+}
+
 /// Builds the groups of controls for the options of a part, showing the values `style` has and the
 /// defaults for the rest.
 pub(crate) fn build_groups(
@@ -61,17 +75,17 @@ pub(crate) fn build_groups(
     on_change: OnStyleChange,
     look: &Look,
 ) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::options_for(component, look.chart_type), style, on_change, look)
+    groups_for(crate::chart_style::options_for(component, look.chart_type), style, on_change, look, None)
 }
 
 /// Builds the groups of controls for the options of the chart as a whole.
 pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::chart_options_for(look.chart_type), style, on_change, look)
+    groups_for(crate::chart_style::chart_options_for(look.chart_type), style, on_change, look, None)
 }
 
 /// Builds the groups of controls for how a series draws its lines.
 pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::series_options_for(look.chart_type).into_iter(), style, on_change, look)
+    groups_for(crate::chart_style::series_options_for(look.chart_type).into_iter(), style, on_change, look, None)
 }
 
 /// Builds the groups of controls for what every series is drawn with: its options, and the ones the
@@ -92,26 +106,32 @@ pub(crate) fn build_all_series_groups(
         }
     }
     let own = crate::chart_style::series_options_for(look.chart_type);
-    groups_for(wide.into_iter().chain(own), &shown, on_change, look)
+    groups_for(wide.into_iter().chain(own), &shown, on_change, look, None)
 }
 
-/// Builds the groups of controls for the right value axis. They are those of the left, and a change
-/// is reported with the id of the left axis' setting, which the caller saves under the right axis' own.
-pub(crate) fn build_right_axis_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::right_axis_options(), &crate::chart_style::right_values(style), on_change, look)
-}
-
-/// Builds the groups of controls for the scale along the bottom of a scatter chart. They are those of
-/// the value axis up the side, and a change is reported with the id of that axis' setting.
-pub(crate) fn build_x_value_axis_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::right_axis_options(), &crate::chart_style::x_value_values(style), on_change, look)
+/// Builds the groups of controls for one axis, with what it takes from the axes together. A change is
+/// reported with the id of the option the axis' own table has: the left value axis' for the right axis and
+/// for the scale along the bottom of a scatter chart. `style` is the whole style of the chart.
+pub(crate) fn build_axis_groups(
+    component: ChartComponentV1,
+    style: &std::collections::BTreeMap<String, Value>,
+    on_change: OnStyleChange,
+    look: &Look,
+    stack: &AxisStack,
+) -> Vec<adw::PreferencesGroup> {
+    use crate::chart_style::{right_axis_options, options_for};
+    let options: Vec<&'static StyleOption> = match stack.level {
+        AxisLevel::YRight | AxisLevel::XValue => right_axis_options().collect(),
+        _ => options_for(component, look.chart_type).collect(),
+    };
+    groups_for(options.into_iter(), style, on_change, look, Some(stack))
 }
 
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
-pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
+pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, stack: &AxisStack) -> Vec<adw::PreferencesGroup> {
     let options: Vec<&'static StyleOption> = shared_axis_options().into_iter().map(|(x, _)| x).collect();
-    groups_for(options.into_iter(), style, on_change, look)
+    groups_for(options.into_iter(), style, on_change, look, Some(stack))
 }
 
 fn groups_for(
@@ -119,6 +139,7 @@ fn groups_for(
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
     look: &Look,
+    stack: Option<&AxisStack>,
 ) -> Vec<adw::PreferencesGroup> {
     let mut groups: Vec<(&'static str, adw::PreferencesGroup)> = Vec::new();
     for option in options {
@@ -130,8 +151,14 @@ fn groups_for(
             }
         };
         let group = &groups[position].1;
-        let current = style.get(option.id);
-        match option_row(option, current, style, on_change.clone(), look) {
+        // A panel that is part of a stack shows the value the part is drawn with, which may come from above.
+        let resolution = stack.map(|stack| resolve_axis(style, stack.level, option.id, &stack.children));
+        let current = match &resolution {
+            Some(resolution) => resolution.value.as_ref(),
+            None => style.get(option.id),
+        };
+        let chrome = stack.zip(resolution.as_ref()).map(|(stack, resolution)| Chrome::new(option, resolution, style, stack));
+        match option_row(option, current, style, on_change.clone(), look, chrome) {
             OptionRow::Row(row) => group.add(&row),
             OptionRow::Widget(widget) => group.add(&card_row(&widget)),
         }
@@ -216,20 +243,109 @@ enum OptionRow {
     Widget(gtk::Widget),
 }
 
-fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> OptionRow {
+/// The marker beside the title of a setting in a part of the chart that has a base, and the line that
+/// says where the value comes from.
+#[derive(Clone)]
+struct Chrome {
+    indicator: StyleIndicator,
+    /// The line to show while the part has a value of its own.
+    status_when_own: Option<String>,
+    /// The line to show to begin with.
+    status: Option<String>,
+    /// Writes a line where the kind of row shows it.
+    show: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Option<&str>)>>>>,
+}
+
+impl Chrome {
+    fn new(option: &'static StyleOption, resolution: &Resolution, style: &std::collections::BTreeMap<String, Value>, stack: &AxisStack) -> Self {
+        // What the setting goes back to when the value of the part is taken away.
+        let mut without = style.clone();
+        without.remove(&crate::chart_style::axis_key(stack.level, option.id));
+        let back = match resolve_axis(&without, stack.level, option.id, &[]).origin {
+            crate::chart_style::Origin::From(base) => format!("Reset to the value set by {base}"),
+            _ => "Reset to the theme default".to_string(),
+        };
+        let (reset, id) = (stack.on_reset.clone(), option.id);
+        let indicator = StyleIndicator::new(resolution.is_own(), &back, move || reset(id));
+        let own = Resolution { value: None, origin: crate::chart_style::Origin::Own, overridable_by: resolution.overridable_by.clone() };
+        Self { indicator, status_when_own: own.status(), status: resolution.status(), show: Rc::default() }
+    }
+
+    /// Chooses how a line is shown by the row this belongs to.
+    fn bind(&self, show: impl Fn(Option<&str>) + 'static) {
+        *self.show.borrow_mut() = Some(Rc::new(show));
+    }
+
+    /// Called when the user has set a value: the marker appears and the line changes.
+    fn mark_own(&self) {
+        self.indicator.set_own(true);
+        let show = self.show.borrow().clone();
+        if let Some(show) = show {
+            show(self.status_when_own.as_deref());
+        }
+    }
+}
+
+/// The hint of a setting with the line that says where its value comes from under it.
+fn with_status(hint: &str, status: Option<&str>) -> String {
+    match (hint.is_empty(), status) {
+        (_, None) => hint.to_string(),
+        (true, Some(status)) => status.to_string(),
+        (false, Some(status)) => format!("{hint}\n{status}"),
+    }
+}
+
+fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, chrome: Option<Chrome>) -> OptionRow {
     let id = option.id;
+    // A row of the kind that has a sub-title shows the marker in front of the title and the line under it.
+    let decorate = |row: &adw::ActionRow, chrome: &Option<Chrome>| {
+        let Some(chrome) = chrome else { return };
+        row.add_prefix(chrome.indicator.widget());
+        chrome.indicator.watch(row);
+        let (weak, hint) = (row.downgrade(), option.hint);
+        chrome.bind(move |status| {
+            if let Some(row) = weak.upgrade() {
+                row.set_subtitle(&with_status(hint, status));
+            }
+        });
+        row.set_subtitle(&with_status(hint, chrome.status.as_deref()));
+    };
+    let touched = |chrome: &Option<Chrome>| {
+        if let Some(chrome) = chrome {
+            chrome.mark_own();
+        }
+    };
     match option.kind {
         StyleKind::Toggle { default } => {
             let row = adw::SwitchRow::builder().title(option.label).subtitle(option.hint).build();
             row.set_active(current.and_then(Value::as_bool).unwrap_or(default));
-            row.connect_active_notify(move |row| on_change(id, Some(Value::Bool(row.is_active()))));
+            decorate(row.upcast_ref(), &chrome);
+            row.connect_active_notify(move |row| {
+                on_change(id, Some(Value::Bool(row.is_active())));
+                touched(&chrome);
+            });
             OptionRow::Row(row.upcast())
         }
         StyleKind::Text => {
             let row = adw::EntryRow::builder().title(option.label).build();
             row.set_text(current.and_then(Value::as_str).unwrap_or_default());
             row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
-            row.connect_changed(move |row| on_change(id, Some(Value::from(row.text().to_string()))));
+            if let Some(chrome) = &chrome {
+                row.add_prefix(chrome.indicator.widget());
+                chrome.indicator.watch(&row);
+                let (weak, hint) = (row.downgrade(), option.hint);
+                chrome.bind(move |status| {
+                    if let Some(row) = weak.upgrade() {
+                        let text = with_status(hint, status);
+                        row.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+                    }
+                });
+                row.set_tooltip_text(Some(&with_status(option.hint, chrome.status.as_deref())).filter(|text| !text.is_empty()).map(String::as_str));
+            }
+            row.connect_changed(move |row| {
+                on_change(id, Some(Value::from(row.text().to_string())));
+                touched(&chrome);
+            });
             OptionRow::Row(row.upcast())
         }
         StyleKind::Choice { choices, default } => {
@@ -237,9 +353,11 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
             let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
             let row = choice_row(option.label, &labels, choices.iter().position(|(known, _)| *known == value).unwrap_or(0) as u32);
             row.set_subtitle(option.hint);
+            decorate(row.upcast_ref(), &chrome);
             row.connect_selected_notify(move |row| {
                 if let Some((value, _)) = choices.get(row.selected() as usize) {
                     on_change(id, Some(Value::from(*value)));
+                    touched(&chrome);
                 }
             });
             OptionRow::Row(row.upcast())
@@ -248,10 +366,12 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
             let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
             let row = spin_row(option.label, value, min, max, step, digits);
             row.set_subtitle(option.hint);
+            decorate(row.upcast_ref(), &chrome);
             row.connect_value_notify(move |row| {
                 let value = row.value();
                 let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
                 on_change(id, Some(number));
+                touched(&chrome);
             });
             OptionRow::Row(row.upcast())
         }
@@ -259,6 +379,17 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
             let row = adw::EntryRow::builder().title(option.label).build();
             row.set_text(&current.and_then(Value::as_f64).map(|value| format!("{value}")).unwrap_or_default());
             row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
+            if let Some(chrome) = &chrome {
+                row.add_prefix(chrome.indicator.widget());
+                chrome.indicator.watch(&row);
+                let (weak, hint) = (row.downgrade(), option.hint);
+                chrome.bind(move |status| {
+                    if let Some(row) = weak.upgrade() {
+                        let text = with_status(hint, status);
+                        row.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+                    }
+                });
+            }
             row.connect_changed(move |row| {
                 let text = row.text();
                 if text.trim().is_empty() {
@@ -267,6 +398,7 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
                 } else if let Some(number) = text.trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
                     row.remove_css_class("error");
                     on_change(id, serde_json::Number::from_f64(number).map(Value::Number));
+                    touched(&chrome);
                 } else {
                     row.add_css_class("error");
                 }
@@ -276,7 +408,21 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
         StyleKind::Color => {
             let row = AkhColorSettingRow::configured(option.label, true, true, current.and_then(Value::as_str));
             row.set_default_hex(look.default_color(option.id).as_deref());
-            row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
+            if let Some(chrome) = &chrome {
+                row.set_indicator(chrome.indicator.widget());
+                chrome.indicator.watch(&row);
+                let weak = row.downgrade();
+                chrome.bind(move |status| {
+                    if let Some(row) = weak.upgrade() {
+                        row.set_subtitle(status.unwrap_or_default());
+                    }
+                });
+                row.set_subtitle(chrome.status.as_deref().unwrap_or_default());
+            }
+            row.connect_hex_changed(move |hex| {
+                on_change(id, hex.map(Value::from));
+                touched(&chrome);
+            });
             OptionRow::Widget(row.upcast())
         }
         StyleKind::Segments => OptionRow::Widget(super::chart_segments::segments_editor(id, current, style, on_change, look)),
@@ -317,5 +463,96 @@ mod tests {
             adw::PreferencesGroup::builder().title("Test section two").build(),
         ]);
         assert!(!revealer_of(&again[0]).reveals_child() && revealer_of(&again[1]).reveals_child());
+    }
+
+    fn buttons_in(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {
+        if let Ok(button) = widget.clone().downcast::<gtk::Button>() {
+            found.push(button);
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            buttons_in(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    #[relm4::gtk::test]
+    fn a_value_set_at_this_level_has_a_marker_that_takes_it_away() {
+        adw::init().unwrap();
+        let chart = crate::state::ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        let look = Look::of(&chart);
+        let style: std::collections::BTreeMap<String, Value> = [("axes.line_color".to_string(), serde_json::json!("#d62728"))].into();
+        let reset_ids: Rc<std::cell::RefCell<Vec<&'static str>>> = Rc::default();
+        let sink = reset_ids.clone();
+        let stack = AxisStack { level: AxisLevel::Axes, children: vec!["X Axis"], on_reset: Rc::new(move |id| sink.borrow_mut().push(id)) };
+        let groups = build_axes_groups(&style, Rc::new(|_, _| {}), &look, &stack);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for group in &groups {
+            holder.append(group);
+        }
+        let mut buttons = Vec::new();
+        buttons_in(holder.upcast_ref(), &mut buttons);
+        let markers: Vec<&gtk::Button> = buttons.iter().filter(|button| button.has_css_class("akh-style-indicator")).collect();
+        assert!(markers.len() >= 3, "every setting has a marker");
+        let shown: Vec<&&gtk::Button> = markers.iter().filter(|button| button.opacity() > 0.0).collect();
+        assert_eq!(shown.len(), 1, "only the one that has a value is visible");
+        assert_eq!(shown[0].tooltip_text().as_deref(), Some("Reset to the theme default"));
+        shown[0].emit_clicked();
+        assert_eq!(*reset_ids.borrow(), ["x_axis.line_color"]);
+        // An axis with the axes as its base says where it goes back to.
+        let x = AxisStack { level: AxisLevel::X, children: Vec::new(), on_reset: Rc::new(|_| {}) };
+        let mut own = style.clone();
+        own.insert("x_axis.line_color".to_string(), serde_json::json!("#1f77b4"));
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for group in build_axis_groups(ChartComponentV1::XAxis, &own, Rc::new(|_, _| {}), &look, &x) {
+            panel.append(&group);
+        }
+        let mut buttons = Vec::new();
+        buttons_in(panel.upcast_ref(), &mut buttons);
+        assert!(buttons.iter().any(|button| button.tooltip_text().as_deref() == Some("Reset to the value set by Axes")));
+    }
+
+    /// Shows the panel of the axes together and that of the X axis side by side, and saves a picture of the
+    /// screen when `AKHSIA_AXES_SHOT` names a file.
+    #[relm4::gtk::test]
+    fn shows_the_axes_panels_for_inspection() {
+        let Ok(path) = std::env::var("AKHSIA_AXES_SHOT") else { return };
+        adw::init().unwrap();
+        let chart = crate::state::ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        let look = Look::of(&chart);
+        let style: std::collections::BTreeMap<String, Value> = [
+            ("axes.line_color".to_string(), serde_json::json!("#d62728")),
+            ("axes.size".to_string(), serde_json::json!(16)),
+            ("x_axis.line_color".to_string(), serde_json::json!("#1f77b4")),
+        ]
+        .into();
+        let reset: Rc<dyn Fn(&'static str)> = Rc::new(|_| {});
+        let column = |groups: Vec<adw::PreferencesGroup>| {
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            content.set_margin_top(12);
+            content.set_margin_bottom(12);
+            content.set_margin_start(12);
+            content.set_margin_end(12);
+            for group in groups {
+                content.append(&group);
+            }
+            let scroller = gtk::ScrolledWindow::builder().child(&content).hexpand(true).vexpand(true).build();
+            scroller
+        };
+        let axes = AxisStack { level: AxisLevel::Axes, children: vec!["X Axis", "Y Axis"], on_reset: reset.clone() };
+        let x = AxisStack { level: AxisLevel::X, children: Vec::new(), on_reset: reset.clone() };
+        let y = AxisStack { level: AxisLevel::Y, children: Vec::new(), on_reset: reset };
+        let noop: OnStyleChange = Rc::new(|_, _| {});
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        row.append(&column(build_axes_groups(&style, noop.clone(), &look, &axes)));
+        row.append(&column(build_axis_groups(ChartComponentV1::XAxis, &style, noop.clone(), &look, &x)));
+        row.append(&column(build_axis_groups(ChartComponentV1::YAxis, &style, noop, &look, &y)));
+        let window = gtk::Window::builder().default_width(1200).default_height(900).child(&row).build();
+        window.present();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        while std::time::Instant::now() < until {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        let _ = std::process::Command::new("import").args(["-window", "root", &path]).status();
     }
 }

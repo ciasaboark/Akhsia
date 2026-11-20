@@ -5,6 +5,12 @@ template $AkhColorSettingRow : Box {
     spacing: 12;
     styles ["akh-setting-row"]
 
+    // Where a marker for a value the user changed is put, when the row has one.
+    Box indicator_slot {
+        valign: center;
+        visible: false;
+    }
+
     Box {
         orientation: vertical;
         spacing: 2;

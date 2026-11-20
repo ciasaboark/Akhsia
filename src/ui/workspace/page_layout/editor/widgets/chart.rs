@@ -839,20 +839,21 @@ fn group_panel(
     root.append(&panel_title(group.label_for(chart.chart_type.unwrap_or(ChartTypeV1::Line))));
     let groups = match group {
         ChartGroupV1::Axes => {
+            use crate::chart_style::{AxisLevel, axis_key, set_explicit};
+            // What the axes have together is saved on its own, and each axis takes it unless it has a value of its own.
             let on_change: chart_style_panel::OnStyleChange = {
                 let context = context.clone();
-                Rc::new(move |id, value| {
-                    context.edit_style(|chart| {
-                        crate::chart_style::set(&mut chart.style, id, value.clone());
-                        if let Some(twin) = crate::chart_style::y_axis_twin(id) {
-                            crate::chart_style::set(&mut chart.style, twin, value.clone());
-                            crate::chart_style::set_right(&mut chart.style, twin, value.clone());
-                            crate::chart_style::set_x_value(&mut chart.style, twin, value);
-                        }
-                    })
-                })
+                Rc::new(move |id, value| context.edit_style(|chart| set_explicit(&mut chart.style, &axis_key(AxisLevel::Axes, id), value)))
             };
-            chart_style_panel::build_axes_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart))
+            let stack = chart_style_panel::AxisStack {
+                level: AxisLevel::Axes,
+                children: axes_children(chart),
+                on_reset: {
+                    let context = context.clone();
+                    Rc::new(move |id| context.change(|chart| set_explicit(&mut chart.style, &axis_key(AxisLevel::Axes, id), None)))
+                },
+            };
+            chart_style_panel::build_axes_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart), &stack)
         }
         ChartGroupV1::Series => {
             // What every series is drawn with unless it says otherwise.
@@ -894,6 +895,19 @@ fn group_panel(
     panel
 }
 
+/// Returns the names of the parts under the axes together, as the list of parts shows them.
+fn axes_children(chart: &ChartObjectV1) -> Vec<&'static str> {
+    let Some(chart_type) = chart.chart_type else { return Vec::new() };
+    let mut names = Vec::new();
+    for component in chart_type.components().iter().filter(|component| matches!(component, ChartComponentV1::XAxis | ChartComponentV1::XValueAxis | ChartComponentV1::YAxis)) {
+        names.push(component_title(*component, chart));
+        if *component == ChartComponentV1::YAxis && chart.uses_both_y_axes() {
+            names.push(ChartComponentV1::YAxisRight.label());
+        }
+    }
+    names
+}
+
 /// Returns what a part of the chart is called in its panel and in the tree: the Y axis says which
 /// side it is when the chart has two.
 pub(crate) fn component_title(component: ChartComponentV1, chart: &ChartObjectV1) -> &'static str {
@@ -917,28 +931,38 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
     let root = card_column();
     scroller.set_child(Some(&root));
     root.append(&panel_title(component_title(component, chart)));
+    // An axis has the settings of the axes together as its base. Its own are saved under ids that say which
+    // axis they are for, and are kept exactly as chosen.
+    let axis_level = match component {
+        ChartComponentV1::XAxis => Some(crate::chart_style::AxisLevel::X),
+        ChartComponentV1::YAxis => Some(crate::chart_style::AxisLevel::Y),
+        ChartComponentV1::YAxisRight => Some(crate::chart_style::AxisLevel::YRight),
+        ChartComponentV1::XValueAxis => Some(crate::chart_style::AxisLevel::XValue),
+        _ => None,
+    };
     let on_change: chart_style_panel::OnStyleChange = {
         let context = context.clone();
         Rc::new(move |id, value| {
-            context.edit_style(|chart| {
-                // The right axis has the settings of the left, saved under ids of its own.
-                if component == ChartComponentV1::YAxisRight {
-                    crate::chart_style::set_right(&mut chart.style, id, value);
-                } else if component == ChartComponentV1::XValueAxis {
-                    crate::chart_style::set_x_value(&mut chart.style, id, value);
-                } else {
-                    crate::chart_style::set(&mut chart.style, id, value);
-                }
+            context.edit_style(|chart| match axis_level {
+                Some(level) => crate::chart_style::set_explicit(&mut chart.style, &crate::chart_style::axis_key(level, id), value),
+                None => crate::chart_style::set(&mut chart.style, id, value),
             })
         })
     };
     let look = chart_style_panel::Look::of(chart);
-    let groups = if component == ChartComponentV1::YAxisRight {
-        chart_style_panel::build_right_axis_groups(&chart.style, on_change, &look)
-    } else if component == ChartComponentV1::XValueAxis {
-        chart_style_panel::build_x_value_axis_groups(&chart.style, on_change, &look)
-    } else {
-        chart_style_panel::build_groups(component, &chart.style, on_change, &look)
+    let groups = match axis_level {
+        Some(level) => {
+            let stack = chart_style_panel::AxisStack {
+                level,
+                children: Vec::new(),
+                on_reset: {
+                    let context = context.clone();
+                    Rc::new(move |id| context.change(|chart| crate::chart_style::set_explicit(&mut chart.style, &crate::chart_style::axis_key(level, id), None)))
+                },
+            };
+            chart_style_panel::build_axis_groups(component, &chart.style, on_change, &look, &stack)
+        }
+        None => chart_style_panel::build_groups(component, &chart.style, on_change, &look),
     };
     let groups = chart_style_panel::collapsible(groups);
     if groups.is_empty() {
