@@ -806,6 +806,49 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_offers_only_the_settings_its_type_has() {
+        use ChartTypeV1::{Line, Pie};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        // The labels of a line chart are its data labels; those of a pie are the labels of its slices.
+        let line = ids(options_for(C::DataLabels, Line).collect());
+        let pie = ids(options_for(C::DataLabels, Pie).collect());
+        assert!(line.contains(&ID_DATA_LABELS) && line.contains(&"data_labels.overlap") && !line.iter().any(|id| id.starts_with("pie.")));
+        assert!(!pie.contains(&ID_DATA_LABELS) && !pie.contains(&"data_labels.overlap"));
+        assert!(pie.contains(&"pie.labels.text") && pie.contains(&"pie.labels.show") && pie.contains(&"data_labels.size"), "the text of the labels is shared");
+        // A pie has no line settings, and a line chart has no width for its slices.
+        assert!(series_options_for(Pie).is_empty() && !series_options_for(Line).is_empty());
+        assert!(series_wide_options_for(Pie).is_empty() && series_wide_options_for(Line).len() == 1);
+        assert!(chart_options_for(Pie).all(|option| option.id != ID_SERIES_WIDTH));
+        assert_eq!(options_of(C::Pie).count(), 6);
+        // Whatever a type has is something the library has: the tests of the schema cover every option, so
+        // here it is enough that each has a family or applies to both.
+        assert!(OPTIONS.iter().all(|option| option.family.is_some() || option.component != Some(C::DataLabels) || !option.id.starts_with("pie.")));
+    }
+
+    #[test]
+    fn a_pie_is_asked_for_its_labels_and_shape_and_its_labels_can_be_hidden() {
+        let mut saved = BTreeMap::new();
+        set(&mut saved, "pie.hole", Some(json!(60.0)));
+        set(&mut saved, "pie.rose", Some(json!(true)));
+        set(&mut saved, "pie.labels.position", Some(json!("inside")));
+        set(&mut saved, "pie.labels.text", Some(json!("{a}")));
+        set(&mut saved, "pie.end", Some(json!(90.0)));
+        let library = apply(&saved);
+        assert_eq!(library.pie.get("inner_radius"), Some(&json!(60)));
+        assert_eq!(library.pie.get("rose_type"), Some(&json!(true)));
+        assert_eq!(library.pie.get("series_label_position"), Some(&json!("inside")));
+        assert_eq!(library.pie.get("end_angle"), Some(&json!(90)));
+        assert_eq!(library.chart.get("series_label_formatter"), Some(&json!("{a}")));
+        // Turning the labels off asks for none on any slice, whatever the thin-slice setting says.
+        set(&mut saved, "pie.labels.min_angle", Some(json!(10.0)));
+        set(&mut saved, "pie.labels.show", Some(json!(false)));
+        assert_eq!(apply(&saved).pie.get("min_show_label_angle"), Some(&json!(361)));
+        // Defaults are not saved.
+        set(&mut saved, "pie.hole", Some(json!(0.0)));
+        assert!(!saved.contains_key("pie.hole"));
+    }
+
+    #[test]
     fn the_line_width_is_the_charts_and_reaches_the_library_unless_it_is_the_default() {
         let mut style = BTreeMap::new();
         set(&mut style, ID_SERIES_WIDTH, Some(Value::from(5.0)));

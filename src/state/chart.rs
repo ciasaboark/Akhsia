@@ -950,7 +950,7 @@ mod tests {
         use ChartComponentV1::*;
         let components = |chart_type: ChartTypeV1| chart_type.components().to_vec();
         assert_eq!(components(ChartTypeV1::Line), [Title, Legend, XAxis, YAxis, Grid, DataLabels]);
-        assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, DataLabels], "a pie has no axes");
+        assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, Pie, DataLabels], "a pie has no axes, and has its circle");
         assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Grid, DataLabels], "one series needs no legend");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
         let described = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall];

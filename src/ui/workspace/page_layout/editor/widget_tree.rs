@@ -1217,7 +1217,7 @@ mod tests {
             ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Grid", "Data Labels", "Series"],
             "opening the axes lists them under it"
         );
-        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Data Labels", "Series"]);
+        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Series"]);
         assert_eq!(
             component_labels(chart_widget(Some(Waterfall)), &["chart"]),
             ["Title", "Axes", "Grid", "Data Labels", "Series"]
