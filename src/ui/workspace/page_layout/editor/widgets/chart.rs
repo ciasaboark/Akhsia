@@ -287,7 +287,7 @@ impl SeriesContext {
 fn series_group(chart: &ChartObjectV1, context: &SeriesContext) -> Option<adw::PreferencesGroup> {
     let chart_type = chart.chart_type?;
     let queries = context.queries();
-    let group = adw::PreferencesGroup::builder().title("Series").build();
+    let group = adw::PreferencesGroup::builder().title(chart_type.series_group_label()).build();
     let add_tooltip = if context.can_add { None } else { Some("A template has no queries to chart") };
     match chart_type.series_limit() {
         SeriesLimitV1::Many => {
@@ -507,7 +507,8 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
         }
         context.drawn_colors(&without).get(&(series.id.clone(), key.to_string())).cloned()
     };
-    let row = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured("Line colour", false, true, own.as_deref());
+    let title = if chart.chart_type.is_some_and(|chart_type| chart_type.family() == crate::state::ChartFamilyV1::Round) { "Slice colour" } else { "Line colour" };
+    let row = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(title, false, true, own.as_deref());
     row.set_default_hex(automatic.as_deref());
     let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
     row.connect_hex_changed(move |hex| context.edit_entry(&series_id, &key, |entry| entry.color = hex));
@@ -568,12 +569,21 @@ fn line_panel_shell(title: &str) -> (gtk::Box, gtk::Box) {
     (panel, root)
 }
 
-/// Builds the group that says how many of a grouped series' entries are drawn, and which ones.
+/// Builds the group that says how many of a series' entries are drawn, and which ones, and for a
+/// chart of rounded slices in what order. What it says follows the type of the chart: lines are ranked
+/// by the values they reach, and slices go by their size.
 fn entries_group(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesContext) -> adw::PreferencesGroup {
-    use crate::state::ChartRankV1;
-    let group = adw::PreferencesGroup::builder().title("Entries").description("Draw only the best entries; the others are left out as if they were not in the data").build();
-    let count = crate::ui::workspace::page_layout::editor::panel_rows::spin_row("Show only the top", series.entry_limit as f64, 0.0, 500.0, 1.0, 0);
-    count.set_subtitle("0 shows every entry");
+    use crate::state::{ChartFamilyV1, ChartRankV1, ChartSliceOrderV1};
+    use crate::ui::workspace::page_layout::editor::panel_rows::{choice_row, spin_row};
+    let round = chart.chart_type.is_some_and(|chart_type| chart_type.family() == ChartFamilyV1::Round);
+    let (title, description, limit_title, limit_hint) = if round {
+        ("Slices", "Draw only the biggest slices; the others are left out as if they were not in the data", "Show only the biggest", "0 shows every slice")
+    } else {
+        ("Entries", "Draw only the best entries; the others are left out as if they were not in the data", "Show only the top", "0 shows every entry")
+    };
+    let group = adw::PreferencesGroup::builder().title(title).description(description).build();
+    let count = spin_row(limit_title, series.entry_limit as f64, 0.0, 500.0, 1.0, 0);
+    count.set_subtitle(limit_hint);
     let (count_context, count_id) = (context.clone(), series.id.clone());
     count.connect_value_notify(move |row| {
         let limit = row.value() as usize;
@@ -583,24 +593,40 @@ fn entries_group(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &Series
             }
         });
     });
-    let labels: Vec<&str> = ChartRankV1::ALL.iter().map(|rank| rank.label()).collect();
-    let selected = ChartRankV1::ALL.iter().position(|rank| *rank == series.rank_by).unwrap_or(0) as u32;
-    let rank = crate::ui::workspace::page_layout::editor::panel_rows::choice_row("Rank by", &labels, selected);
-    rank.set_sensitive(series.entry_limit > 0);
-    let (rank_context, rank_id) = (context.clone(), series.id.clone());
-    rank.connect_selected_notify(move |row| {
-        let chosen = ChartRankV1::ALL.get(row.selected() as usize).copied().unwrap_or_default();
-        rank_context.change(|chart| {
-            if let Some(series) = chart.series.iter_mut().find(|series| series.id == rank_id) {
-                series.rank_by = chosen;
-            }
-        });
-    });
     group.add(&count);
-    group.add(&rank);
+    if round {
+        let labels: Vec<&str> = ChartSliceOrderV1::ALL.iter().map(|order| order.label()).collect();
+        let selected = ChartSliceOrderV1::ALL.iter().position(|order| *order == series.slice_order).unwrap_or(0) as u32;
+        let order = choice_row("Order", &labels, selected);
+        let (order_context, order_id) = (context.clone(), series.id.clone());
+        order.connect_selected_notify(move |row| {
+            let chosen = ChartSliceOrderV1::ALL.get(row.selected() as usize).copied().unwrap_or_default();
+            order_context.change(|chart| {
+                if let Some(series) = chart.series.iter_mut().find(|series| series.id == order_id) {
+                    series.slice_order = chosen;
+                }
+            });
+        });
+        group.add(&order);
+    } else {
+        let labels: Vec<&str> = ChartRankV1::ALL.iter().map(|rank| rank.label()).collect();
+        let selected = ChartRankV1::ALL.iter().position(|rank| *rank == series.rank_by).unwrap_or(0) as u32;
+        let rank = choice_row("Rank by", &labels, selected);
+        rank.set_sensitive(series.entry_limit > 0);
+        let (rank_context, rank_id) = (context.clone(), series.id.clone());
+        rank.connect_selected_notify(move |row| {
+            let chosen = ChartRankV1::ALL.get(row.selected() as usize).copied().unwrap_or_default();
+            rank_context.change(|chart| {
+                if let Some(series) = chart.series.iter_mut().find(|series| series.id == rank_id) {
+                    series.rank_by = chosen;
+                }
+            });
+        });
+        group.add(&rank);
+    }
     let all = adw::ActionRow::builder()
-        .title("Show all entries")
-        .subtitle("See every entry, and delete the saved settings of ones whose value has gone from the data")
+        .title(if round { "Show all slices" } else { "Show all entries" })
+        .subtitle("See every one, and delete the saved settings of ones whose value has gone from the data")
         .activatable(true)
         .build();
     all.set_subtitle_lines(3);
@@ -618,7 +644,8 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
     let look = chart_style_panel::Look::of(chart);
     let shown = crate::chart_style::series_style_over(&chart.series_style, &series.style);
     let (panel, root) = line_panel_shell(&crate::chart_data::series_title(series));
-    let grouped = !series.columns(crate::state::ROLE_SPLIT_BY).is_empty();
+    let chart_type = chart.chart_type.unwrap_or(ChartTypeV1::Line);
+    let grouped = series.has_entry_rows(chart_type);
     let (shown_context, shown_id) = (context.clone(), series.id.clone());
     root.append(&visibility_group(!series.hidden, "the series", move |shown| {
         shown_context.change(|chart| {
@@ -632,7 +659,11 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
     root.append(&label_group(
         "Name",
         "Name (optional)",
-        if grouped { "Starts the label of each entry when the chart has several series" } else { "What the legend calls the series" },
+        match (chart_type.family(), grouped) {
+            (crate::state::ChartFamilyV1::Round, _) => "What the ring is called in the list",
+            (_, true) => "Starts the label of each entry when the chart has several series",
+            (_, false) => "What the legend calls the series",
+        },
         &series.name,
         move |text| {
             name_context.edit_style(|chart| {
@@ -757,7 +788,7 @@ fn group_panel(
     scroller.set_vexpand(true);
     let root = card_column();
     scroller.set_child(Some(&root));
-    root.append(&panel_title(group.label()));
+    root.append(&panel_title(group.label_for(chart.chart_type.unwrap_or(ChartTypeV1::Line))));
     let groups = match group {
         ChartGroupV1::Axes => {
             let on_change: chart_style_panel::OnStyleChange = {
@@ -936,7 +967,9 @@ mod fixture {
         };
         let count: usize = std::env::var("AKHSIA_SHOW_COUNT").ok().and_then(|value| value.parse().ok()).unwrap_or(6);
         adw::init().unwrap();
-        let mut chart = ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        // AKHSIA_SHOW_CHART=pie shows the panels of a pie chart.
+        let chart_type = if std::env::var("AKHSIA_SHOW_CHART").as_deref() == Ok("pie") { ChartTypeV1::Pie } else { ChartTypeV1::Line };
+        let mut chart = ChartObjectV1 { chart_type: Some(chart_type), ..Default::default() };
         for index in 0..count {
             chart.series.push(ChartSeriesV1 {
                 id: format!("s{index}"),
@@ -972,6 +1005,20 @@ mod fixture {
                     vec![item("North", true, "Colour"), item("South", true, ""), item("Location 1", false, "Colour, label"), item("Location 2", false, "Hidden")],
                     Rc::new(|_| {}),
                 );
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                let main = gtk::glib::MainContext::default();
+                while std::time::Instant::now() < end {
+                    main.iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return;
+            }
+            if let Some(id) = which.strip_prefix("component-")
+                && let Some(component) = ChartComponentV1::from_id(id)
+            {
+                let panel = component_panel(component, &chart, &context);
+                let window = gtk::Window::builder().default_width(380).default_height(800).child(&panel).build();
+                window.present();
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
                 let main = gtk::glib::MainContext::default();
                 while std::time::Instant::now() < end {

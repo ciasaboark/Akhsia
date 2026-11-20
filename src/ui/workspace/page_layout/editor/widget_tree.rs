@@ -446,10 +446,11 @@ impl ChartGroupV1 {
         }
     }
 
-    pub(crate) fn label(self) -> &'static str {
+    /// What the group is called for a chart of one type.
+    pub(crate) fn label_for(self, chart_type: crate::state::ChartTypeV1) -> &'static str {
         match self {
             Self::Axes => "Axes",
-            Self::Series => "Series",
+            Self::Series => chart_type.series_group_label(),
         }
     }
 }
@@ -517,7 +518,7 @@ fn chart_component_nodes(
             struck: false,
         }
     };
-    let group = |group: ChartGroupV1, children: Vec<SelectableNodeV1>| parent(chart_group_row_id(group), group.label().to_string(), 1, children);
+    let group = |group: ChartGroupV1, children: Vec<SelectableNodeV1>| parent(chart_group_row_id(group), group.label_for(chart_type).to_string(), 1, children);
     let mut rows = Vec::new();
     let mut axes_done = false;
     for component in chart_type.components() {
@@ -549,7 +550,7 @@ fn chart_component_nodes(
                 node.struck = hidden;
                 node
             };
-            if series.columns(crate::state::ROLE_SPLIT_BY).is_empty() {
+            if !series.has_entry_rows(chart_type) || keys.is_empty() {
                 return struck(leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2), series.hidden);
             }
             let more = keys.len().saturating_sub(MAX_LISTED_ENTRIES);
@@ -1217,7 +1218,7 @@ mod tests {
             ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Grid", "Data Labels", "Series"],
             "opening the axes lists them under it"
         );
-        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Series"]);
+        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Rings"], "a pie's series are its rings");
         assert_eq!(
             component_labels(chart_widget(Some(Waterfall)), &["chart"]),
             ["Title", "Axes", "Grid", "Data Labels", "Series"]

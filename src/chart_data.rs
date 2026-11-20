@@ -51,6 +51,7 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 }
 
 mod pie;
+pub(crate) use pie::slices_of;
 
 /// Hands out the colours of a chart's entries that have none of their own: the first colours of the
 /// palette that nothing uses, in order, and, once they are all used, those that come up in turn.

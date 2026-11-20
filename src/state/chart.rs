@@ -192,7 +192,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line]
+        &[Self::Line, Self::Pie]
     }
 
     /// The name shown to the user.
@@ -230,6 +230,14 @@ impl ChartTypeV1 {
         match self {
             Self::Line | Self::Bar | Self::HorizontalBar | Self::Waterfall => ChartFamilyV1::Axis,
             Self::Pie => ChartFamilyV1::Round,
+        }
+    }
+
+    /// What the group of series in the tree is called: a pie's series are its rings.
+    pub(crate) fn series_group_label(self) -> &'static str {
+        match self.family() {
+            ChartFamilyV1::Axis => "Series",
+            ChartFamilyV1::Round => "Rings",
         }
     }
 
@@ -788,6 +796,17 @@ impl ChartSeriesV1 {
     }
 }
 
+impl ChartSeriesV1 {
+    /// Whether the series is made of several entries listed under it: the lines of a group, or the
+    /// slices of a ring. A line chart's series without a group is one entry and has none to list.
+    pub(crate) fn has_entry_rows(&self, chart_type: ChartTypeV1) -> bool {
+        match chart_type.family() {
+            ChartFamilyV1::Axis => !self.columns(chart_type.entry_role()).is_empty(),
+            ChartFamilyV1::Round => true,
+        }
+    }
+}
+
 /// The colours a new series is given, in turn, so a chart starts out with colours that go well
 /// together and print clearly. The user changes a series' colour in its own panel.
 pub(crate) const SERIES_PALETTE: [&str; 8] =
@@ -850,6 +869,21 @@ impl ChartObjectV1 {
     /// changes to one that takes a single series; roles the new type does not use stay on the
     /// series, so changing back loses nothing.
     pub(crate) fn set_chart_type(&mut self, chart_type: Option<ChartTypeV1>) {
+        // Between an axis chart and a round one the column that says where each point is changes its
+        // role, from the categories to the labels or back; the series keep it.
+        if let (Some(from), Some(to)) = (self.chart_type, chart_type)
+            && from.family() != to.family()
+        {
+            let (old, new) = (from.category_role(), to.category_role());
+            for series in &mut self.series {
+                if let Some(columns) = series.roles.remove(old) {
+                    series.roles.entry(new.to_string()).or_insert(columns);
+                }
+                if series.summary == ChartSummaryV1::AsIs {
+                    series.summary = to.default_summary();
+                }
+            }
+        }
         self.chart_type = chart_type;
         if chart_type.map(ChartTypeV1::series_limit) == Some(SeriesLimitV1::One) {
             self.series.truncate(1);
@@ -914,8 +948,35 @@ mod tests {
     }
 
     #[test]
-    fn only_the_line_chart_is_offered_for_now() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line]);
+    fn only_the_line_and_pie_charts_are_offered_for_now() {
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Pie]);
+    }
+
+    #[test]
+    fn changing_between_a_line_and_a_pie_carries_the_column_for_the_categories_or_labels() {
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        let mut line = series("a");
+        line.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        line.set_column(ROLE_VALUES, Some(field("Sales")));
+        line.set_columns(ROLE_SPLIT_BY, vec![field("Region")]);
+        chart.series = vec![line];
+        chart.set_chart_type(Some(ChartTypeV1::Pie));
+        let ring = &chart.series[0];
+        assert_eq!(ring.column(ROLE_LABELS), Some(&field("Month")), "the categories are the labels now");
+        assert!(ring.column(ROLE_CATEGORIES).is_none() && ring.column(ROLE_VALUES).is_some());
+        assert_eq!(ring.summary, ChartSummaryV1::Sum, "a pie has a slice for each label, so rows are added up");
+        assert!(ring.is_complete(ChartTypeV1::Pie));
+        // Back again, and a column chosen for the labels is not lost to a categories column that was set.
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        assert_eq!(chart.series[0].column(ROLE_CATEGORIES), Some(&field("Month")));
+        assert!(chart.series[0].has_entry_rows(ChartTypeV1::Line), "the group column was kept");
+        // A pie's series are rings of slices, and a line's make rows only when grouped.
+        assert!(chart.series[0].has_entry_rows(ChartTypeV1::Pie));
+        let plain = series("b");
+        assert!(!plain.has_entry_rows(ChartTypeV1::Line) && plain.has_entry_rows(ChartTypeV1::Pie));
+        assert_eq!((ChartTypeV1::Line.series_group_label(), ChartTypeV1::Pie.series_group_label()), ("Series", "Rings"));
     }
 
     #[test]

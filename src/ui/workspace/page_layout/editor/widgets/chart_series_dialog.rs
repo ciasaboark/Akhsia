@@ -319,7 +319,7 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
         Some(crate::state::QueryColumnSourceV1::Field { name, .. }) => Some(name.as_str()),
         _ => None,
     };
-    let labels = if chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
+    let labels = chart_type.category_role();
     let mut text = query.to_string();
     if let (Some(labels), Some(values)) = (name_of(labels), name_of(ROLE_VALUES)) {
         text.push_str(&format!(" · {labels} → {values}"));
@@ -331,16 +331,16 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
         text.push_str(" · filtered");
     }
     let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
+    // What the series makes: a line for each value of its group, or a slice for each label.
     if let Some(result) = result
-        && !series.columns(ROLE_SPLIT_BY).is_empty()
+        && series.has_entry_rows(chart_type)
     {
-        let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
-        if let (Some(categories), Some(values)) = (lookup(labels), lookup(ROLE_VALUES)) {
-            let groups: Vec<usize> = series.columns(ROLE_SPLIT_BY).iter().filter_map(|source| column_index(result, source)).collect();
-            let filters = resolve_filters(result, &series.filters);
-            let lines = expand_series(result, categories, values, &groups, &filters, series.summary).len();
-            text.push_str(&format!(" · {lines} {}", if lines == 1 { "line" } else { "lines" }));
-        }
+        let entries = crate::chart_data::entry_keys(series, chart_type, result).len();
+        let (one, many) = match chart_type.family() {
+            crate::state::ChartFamilyV1::Axis => ("line", "lines"),
+            crate::state::ChartFamilyV1::Round => ("slice", "slices"),
+        };
+        text.push_str(&format!(" · {entries} {}", if entries == 1 { one } else { many }));
     }
     text
 }
@@ -415,7 +415,10 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
 
 /// Returns the preview text for a draft: what the series draws, line by line.
 pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
-    let labels_role = if chart_type == ChartTypeV1::Pie { ROLE_LABELS } else { ROLE_CATEGORIES };
+    let labels_role = chart_type.category_role();
+    if chart_type.family() == crate::state::ChartFamilyV1::Round {
+        return preview_slices(chart_type, queries, draft);
+    }
     let (Some(result), Some(categories), Some(values)) = (chosen_result(queries, draft), draft.column(labels_role), draft.column(ROLE_VALUES)) else {
         return (String::from("Nothing to draw yet"), vec![], vec![]);
     };
@@ -443,6 +446,38 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
     let mut shown = shown;
     if lines.len() > 10 {
         shown.push(format!("… and {} more lines", lines.len() - 10));
+    }
+    (headline, warnings, shown)
+}
+
+/// Returns the preview text for a draft of a ring: the slices it would draw, biggest first or in the
+/// order it asks for, with each one's share of the ring.
+fn preview_slices(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
+    let Some(series) = series_of(queries, draft, &ChartSeriesV1::default()) else {
+        return (String::from("Nothing to draw yet"), vec![], vec![]);
+    };
+    let Some(result) = chosen_result(queries, draft) else {
+        return (String::from("Nothing to draw yet"), vec![], vec![]);
+    };
+    let slices = crate::chart_data::slices_of(&series, result);
+    let total: f64 = slices.iter().map(|slice| slice.value).sum();
+    let labels = draft.column(chart_type.category_role()).map(|column| crate::chart_data::column_formatter(result, column, draft.formats.get(chart_type.category_role())));
+    let shown: Vec<String> = slices
+        .iter()
+        .take(12)
+        .map(|slice| {
+            let name = labels.as_ref().map_or_else(|| slice.key.clone(), |labels| labels.text(Some(&slice.key)).into_owned());
+            format!("{name}:  {}  ({:.1}%)", number_text(slice.value), slice.value / total * 100.0)
+        })
+        .chain((slices.len() > 12).then(|| format!("… and {} more slices", slices.len() - 12)))
+        .collect();
+    let headline = format!("{} {}, {} in all", slices.len(), if slices.len() == 1 { "slice" } else { "slices" }, number_text(total));
+    let mut warnings = Vec::new();
+    if slices.len() > 12 {
+        warnings.push(format!("This makes {} slices, which may be hard to read. Show only the biggest ones, if that is what you want.", slices.len()));
+    }
+    if slices.is_empty() {
+        warnings.push(String::from("Nothing would be drawn: a slice needs a value above nothing. Check the query, the filters and the values column."));
     }
     (headline, warnings, shown)
 }
@@ -531,7 +566,7 @@ pub(crate) fn show(
     let draft = if editing {
         draft_of(chart_type, &queries, &base)
     } else {
-        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: ChartSummaryV1::AsIs, y_axis: Default::default(), name: String::new(), formats: Default::default() }
+        Draft { query: None, columns: start_columns(chart_type, None), filters: Vec::new(), summary: chart_type.default_summary(), y_axis: Default::default(), name: String::new(), formats: Default::default() }
     };
 
     let header = gtk::HeaderBar::new();
@@ -971,7 +1006,9 @@ impl SeriesDialog {
             }
             if bucket.role.id == ROLE_VALUES {
                 bucket.body.append(&self.summary_choice());
-                bucket.body.append(&self.side_choice());
+                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis {
+                    bucket.body.append(&self.side_choice());
+                }
             }
             // The labels along the axis can be shown in a format, such as a date for a timestamp.
             if (bucket.role.id == ROLE_CATEGORIES || bucket.role.id == ROLE_LABELS) && !columns.is_empty() {
@@ -1738,6 +1775,30 @@ mod tests {
         assert_eq!(old.y_axis, ChartYAxisV1::Left);
         assert!(!serde_json::to_string(&old).unwrap().contains("y_axis"));
         assert!(serde_json::to_string(&series).unwrap().contains(r#""y_axis":"right""#));
+    }
+
+    #[test]
+    fn a_pie_ring_is_described_and_previewed_as_slices_with_their_shares() {
+        let queries = queries();
+        let result = queries[0].result.as_deref();
+        let mut draft = fresh();
+        draft.summary = ChartTypeV1::Pie.default_summary();
+        assert_eq!(draft.summary, ChartSummaryV1::Sum, "a new ring adds up rows with the same label");
+        draft.query = Some(0);
+        draft.columns = start_columns(ChartTypeV1::Pie, result);
+        assert_eq!(draft.columns, [(ROLE_LABELS, vec![0]), (ROLE_VALUES, vec![2])], "the roles of a pie are its labels and values");
+        let (headline, warnings, slices) = preview_lines(ChartTypeV1::Pie, &queries, &draft);
+        assert_eq!(headline, "2 slices, 42 in all");
+        assert_eq!(slices, ["Jan:  30  (71.4%)", "Feb:  12  (28.6%)"]);
+        assert!(warnings.is_empty());
+        // The description of the ring in the list says how many slices it makes.
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        let ring = series_of(&queries, &draft, &base).unwrap();
+        assert!(describe_series(ChartTypeV1::Pie, &queries, &ring).ends_with("2 slices"), "{}", describe_series(ChartTypeV1::Pie, &queries, &ring));
+        // Nothing would be drawn from a column of no numbers.
+        draft.set_columns(ROLE_VALUES, vec![1]);
+        let (_, warnings, slices) = preview_lines(ChartTypeV1::Pie, &queries, &draft);
+        assert!(slices.is_empty() && warnings.iter().any(|warning| warning.contains("Nothing would be drawn")));
     }
 
     #[test]
