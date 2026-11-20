@@ -105,6 +105,12 @@ pub(crate) fn build_chart_inspector(
     for group in appearance_groups(&chart, &context) {
         root.append(&group);
     }
+    root.append(&reset_style_button(
+        &chart,
+        &context,
+        "Takes every setting off the whole chart: the look, the title and axis text, and the colours and lines of every series. What is drawn stays",
+        |chart| chart.reset_all_style(),
+    ));
 
     let geometry_object_id = object_id.clone();
     let geometry_objects = objects.clone();

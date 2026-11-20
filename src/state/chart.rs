@@ -919,6 +919,16 @@ impl ChartObjectV1 {
         self.series.iter_mut().for_each(ChartSeriesV1::reset_style);
     }
 
+    /// Takes all the styling off the chart: every setting of every part, the background and the border,
+    /// and the colours and line settings of every series and entry. What is drawn stays: the type, the
+    /// series with their columns, filters and limits, their names, labels and what is hidden.
+    pub(crate) fn reset_all_style(&mut self) {
+        self.style.clear();
+        self.background_color = None;
+        self.border = None;
+        self.reset_all_series_style();
+    }
+
     /// Returns a series id that no series of the chart has.
     pub(crate) fn next_series_id(&self) -> String {
         (1..)
@@ -1146,6 +1156,35 @@ mod tests {
         assert!(!chart.style.contains_key(crate::chart_style::ID_SERIES_WIDTH) && chart.style.contains_key("title.size"), "the line width goes and the rest of the chart's style stays");
         assert!(chart.series_style.is_empty() && chart.series.iter().all(|series| series.style.is_empty() && series.color.is_none()));
         assert!(chart.series[1].entries.values().all(|entry| entry.color.is_none() && entry.style.is_empty()));
+    }
+
+    #[test]
+    fn resetting_the_whole_chart_takes_off_all_style_and_keeps_what_is_drawn() {
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        chart.style.insert("grid.width".to_string(), Value::from(3.0));
+        chart.style.insert("series.line_width".to_string(), Value::from(6.0));
+        chart.series_style.insert("series.smooth".to_string(), Value::Bool(true));
+        chart.background_color = Some("#101010".to_string());
+        chart.border = Some(crate::state::StrokeV1 { color: "#ff0000".to_string(), width: crate::state::LengthV1::points(2.0), ..Default::default() });
+        let mut line = series("a");
+        line.name = "Sales".to_string();
+        line.entry_limit = 3;
+        line.hidden = true;
+        line.color = Some("#445566".to_string());
+        line.style.insert("series.fill".to_string(), Value::Bool(true));
+        line.entries.insert("North".to_string(), ChartEntryV1 { name: "Nord".to_string(), color: Some("#112233".to_string()), ..Default::default() });
+        chart.series = vec![line];
+        chart.reset_all_style();
+        assert!(chart.style.is_empty() && chart.series_style.is_empty() && chart.background_color.is_none() && chart.border.is_none());
+        let kept = &chart.series[0];
+        assert!(kept.style.is_empty() && kept.color.is_none() && kept.entries["North"].color.is_none());
+        assert_eq!((kept.name.as_str(), kept.entry_limit, kept.hidden, kept.entries["North"].name.as_str()), ("Sales", 3, true, "Nord"));
+        assert_eq!(chart.chart_type, Some(ChartTypeV1::Line));
+        // A chart with nothing set has nothing to reset.
+        let mut again = chart.clone();
+        again.reset_all_style();
+        assert_eq!(again, chart);
     }
 
     #[test]
