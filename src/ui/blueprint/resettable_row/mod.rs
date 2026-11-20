@@ -1,0 +1,485 @@
+//! A settings row whose value can be taken away, and a number row built on it.
+//!
+//! The row is laid out like this:
+//!
+//! ```text
+//! <marker> <title>                          |
+//! <subtitle>                                |  [control]
+//! <warning>
+//! ```
+//!
+//! The marker is a dot while the setting has a value of its own, and an undo button while the row is hovered or
+//! has focus. It is in front of the title, and takes no room while there is nothing to undo. The control is as
+//! large as it needs and is at the far right, centred across the title and the subtitle; the subtitle gets what
+//! is left. The warning is under everything, as wide as the row, and slides in and out. Without a subtitle the
+//! control is on the title line. A control that has no size of its own, such as a text field, can be put under the
+//! subtitle instead, as wide as the row.
+//!
+//! The title is bold, the subtitle is small, and the warning is smaller. The subtitle is cut off with an ellipsis
+//! and shows its whole text as a tooltip, unless it is set to wrap; the warning wraps unless it is set to be cut
+//! off. Each part is a label that the caller can style.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use relm4::gtk::{self, glib, pango, prelude::*, subclass::prelude::*};
+
+use crate::ui::workspace::page_layout::editor::widgets::style_indicator::StyleIndicator;
+
+/// How long the marker and the warning take to slide, in milliseconds.
+const SLIDE_MS: u32 = 150;
+
+/// Adds the styles of the row's parts to the display, once.
+fn install_css() {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    if INSTALLED.with(|installed| installed.replace(true)) {
+        return;
+    }
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(
+        "
+        label.akh-resettable-title { font-weight: 700; }
+        label.akh-resettable-subtitle { font-size: 0.9em; }
+        label.akh-resettable-warning { font-size: 0.8em; }
+        spinbutton.akh-resettable-spin {
+            background: none;
+            border: none;
+            box-shadow: none;
+            padding: 0;
+            min-height: 0;
+        }
+        spinbutton.akh-resettable-spin > text {
+            min-width: 2.5em;
+            padding: 0 6px;
+            background: none;
+            box-shadow: none;
+        }
+        spinbutton.akh-resettable-spin > button {
+            min-width: 30px;
+            min-height: 30px;
+            padding: 0;
+            border-radius: 9999px;
+            background: alpha(currentColor, 0.1);
+            border: none;
+            box-shadow: none;
+        }
+        spinbutton.akh-resettable-spin > button {
+            margin-left: 6px;
+        }
+        spinbutton.akh-resettable-spin > button:hover {
+            background: alpha(currentColor, 0.18);
+        }
+        ",
+    );
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/// Where the control of a row is put.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ControlPlacement {
+    /// At the far right, centred across the title and the subtitle.
+    #[default]
+    Beside,
+    /// Under the subtitle, as wide as the row.
+    Below,
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct AkhResettableRow {
+        pub grid: gtk::Grid,
+        pub marker_slot: gtk::Revealer,
+        pub title: gtk::Label,
+        pub subtitle: gtk::Label,
+        pub warning: gtk::Label,
+        pub warning_slot: gtk::Revealer,
+        pub control: RefCell<Option<gtk::Widget>>,
+        pub placement: Cell<ControlPlacement>,
+        pub indicator: RefCell<Option<StyleIndicator>>,
+        pub reserve_marker_space: Cell<bool>,
+        pub owned: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AkhResettableRow {
+        const NAME: &'static str = "AkhResettableRow";
+        type Type = super::AkhResettableRow;
+        type ParentType = gtk::Box;
+    }
+
+    impl ObjectImpl for AkhResettableRow {
+        fn constructed(&self) {
+            self.parent_constructed();
+            install_css();
+            let row = self.obj();
+            row.set_orientation(gtk::Orientation::Vertical);
+            self.grid.set_column_spacing(4);
+            self.grid.set_row_spacing(2);
+            self.grid.set_hexpand(true);
+
+            self.marker_slot.set_transition_type(gtk::RevealerTransitionType::SlideRight);
+            self.marker_slot.set_transition_duration(SLIDE_MS);
+            self.marker_slot.set_valign(gtk::Align::Start);
+            self.marker_slot.set_visible(false);
+
+            self.title.add_css_class("akh-resettable-title");
+            self.title.set_xalign(0.0);
+            self.title.set_hexpand(true);
+            self.title.set_wrap(true);
+            self.title.set_wrap_mode(pango::WrapMode::WordChar);
+
+            self.subtitle.add_css_class("akh-resettable-subtitle");
+            self.subtitle.set_xalign(0.0);
+            self.subtitle.set_hexpand(true);
+            self.subtitle.set_visible(false);
+            self.subtitle.set_ellipsize(pango::EllipsizeMode::End);
+
+            self.warning.add_css_class("akh-resettable-warning");
+            self.warning.set_xalign(0.0);
+            self.warning.set_wrap(true);
+            self.warning.set_wrap_mode(pango::WrapMode::WordChar);
+            self.warning_slot.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+            self.warning_slot.set_transition_duration(SLIDE_MS);
+            self.warning_slot.set_child(Some(&self.warning));
+
+            row.append(&self.grid);
+            row.layout();
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for AkhResettableRow {}
+    impl BoxImpl for AkhResettableRow {}
+}
+
+glib::wrapper! {
+    /// A row with a title, a subtitle, a warning, a control, and a marker that undoes a value.
+    pub struct AkhResettableRow(ObjectSubclass<imp::AkhResettableRow>)
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
+}
+
+impl AkhResettableRow {
+    /// A row with a title and nothing else.
+    pub fn new(title: &str) -> Self {
+        let row: Self = glib::Object::new();
+        row.set_title(title);
+        row
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.imp().title.set_label(title);
+        self.update_property(&[gtk::accessible::Property::Label(title)]);
+    }
+
+    /// Sets the line under the title. It is left out while the text is empty after trimming.
+    pub fn set_subtitle(&self, subtitle: &str) {
+        let imp = self.imp();
+        let text = subtitle.trim();
+        imp.subtitle.set_label(text);
+        imp.subtitle.set_visible(!text.is_empty());
+        self.refresh_tooltips();
+        self.layout();
+    }
+
+    /// Whether the subtitle wraps. It is cut off with an ellipsis otherwise, and its whole text is the tooltip.
+    pub fn set_subtitle_wrap(&self, wrap: bool) {
+        let label = &self.imp().subtitle;
+        label.set_wrap(wrap);
+        label.set_wrap_mode(pango::WrapMode::WordChar);
+        label.set_ellipsize(if wrap { pango::EllipsizeMode::None } else { pango::EllipsizeMode::End });
+        self.refresh_tooltips();
+    }
+
+    /// Sets the warning under the row, or takes it away, with a slide.
+    pub fn set_warning(&self, warning: Option<&str>) {
+        let imp = self.imp();
+        let text = warning.map(str::trim).filter(|text| !text.is_empty());
+        if let Some(text) = text {
+            imp.warning.set_label(text);
+        }
+        imp.warning_slot.set_reveal_child(text.is_some());
+        self.refresh_tooltips();
+    }
+
+    /// Whether the warning wraps. It is cut off with an ellipsis otherwise, and its whole text is the tooltip.
+    pub fn set_warning_wrap(&self, wrap: bool) {
+        let label = &self.imp().warning;
+        label.set_wrap(wrap);
+        label.set_wrap_mode(pango::WrapMode::WordChar);
+        label.set_ellipsize(if wrap { pango::EllipsizeMode::None } else { pango::EllipsizeMode::End });
+        self.refresh_tooltips();
+    }
+
+    /// Puts the control in the row, in place of the one before.
+    pub fn set_control(&self, control: &impl IsA<gtk::Widget>) {
+        let imp = self.imp();
+        if let Some(old) = imp.control.borrow_mut().take() {
+            imp.grid.remove(&old);
+        }
+        *imp.control.borrow_mut() = Some(control.clone().upcast());
+        self.layout();
+    }
+
+    /// Where the control goes. It is beside the title and subtitle by default.
+    pub fn set_control_placement(&self, placement: ControlPlacement) {
+        self.imp().placement.set(placement);
+        self.layout();
+    }
+
+    /// Whether the marker keeps its room while there is nothing to undo, so that the title does not move when a
+    /// value is set. By default it takes no room until then.
+    pub fn set_marker_reserves_space(&self, reserve: bool) {
+        self.imp().reserve_marker_space.set(reserve);
+        self.refresh_marker();
+    }
+
+    /// Puts a marker in front of the title. `set_owned` tells it whether there is a value to undo.
+    pub fn set_indicator(&self, indicator: &StyleIndicator) {
+        let imp = self.imp();
+        imp.marker_slot.set_child(Some(indicator.widget()));
+        indicator.watch(self);
+        *imp.indicator.borrow_mut() = Some(indicator.clone());
+        imp.marker_slot.set_visible(true);
+        self.refresh_marker();
+    }
+
+    /// Tells the row whether the setting has a value of its own: the marker shows, and slides in if it was not.
+    pub fn set_owned(&self, owned: bool) {
+        let imp = self.imp();
+        imp.owned.set(owned);
+        if let Some(indicator) = imp.indicator.borrow().as_ref() {
+            indicator.set_own(owned);
+        }
+        self.refresh_marker();
+    }
+
+    /// The labels of the parts, for styling them: font, colour, size, or anything a style class does.
+    pub fn title_label(&self) -> gtk::Label {
+        self.imp().title.clone()
+    }
+
+    pub fn subtitle_label(&self) -> gtk::Label {
+        self.imp().subtitle.clone()
+    }
+
+    pub fn warning_label(&self) -> gtk::Label {
+        self.imp().warning.clone()
+    }
+
+    /// Whether the warning is shown, for tests.
+    pub fn warning_is_shown(&self) -> bool {
+        self.imp().warning_slot.reveals_child()
+    }
+
+    /// Whether the marker is shown, for tests.
+    pub fn marker_is_shown(&self) -> bool {
+        self.imp().marker_slot.reveals_child()
+    }
+
+    fn refresh_marker(&self) {
+        let imp = self.imp();
+        imp.marker_slot.set_reveal_child(imp.owned.get() || imp.reserve_marker_space.get());
+    }
+
+    /// A part that is cut off shows its whole text when the pointer rests on it.
+    fn refresh_tooltips(&self) {
+        let imp = self.imp();
+        for label in [&imp.subtitle, &imp.warning] {
+            let cut = !label.wraps() && label.ellipsize() != pango::EllipsizeMode::None;
+            let text = label.label();
+            label.set_tooltip_text((cut && !text.is_empty()).then_some(text.as_str()));
+        }
+    }
+
+    /// Puts the parts in their places: the control moves when there is no subtitle, or when it goes below.
+    fn layout(&self) {
+        let imp = self.imp();
+        let grid = &imp.grid;
+        for part in [imp.marker_slot.upcast_ref::<gtk::Widget>(), imp.title.upcast_ref(), imp.subtitle.upcast_ref(), imp.warning_slot.upcast_ref()] {
+            if part.parent().is_some() {
+                grid.remove(part);
+            }
+        }
+        if let Some(control) = imp.control.borrow().as_ref() {
+            if control.parent().is_some() {
+                grid.remove(control);
+            }
+        }
+        let has_subtitle = imp.subtitle.is_visible();
+        grid.attach(&imp.marker_slot, 0, 0, 1, 1);
+        grid.attach(&imp.title, 1, 0, 1, 1);
+        if has_subtitle {
+            grid.attach(&imp.subtitle, 0, 1, 2, 1);
+        }
+        let below = imp.placement.get() == ControlPlacement::Below;
+        let warning_row = if below { 3 } else { 2 };
+        if let Some(control) = imp.control.borrow().as_ref() {
+            if below {
+                control.set_hexpand(true);
+                control.set_halign(gtk::Align::Fill);
+                grid.attach(control, 0, 2, 3, 1);
+            } else {
+                control.set_hexpand(false);
+                control.set_halign(gtk::Align::End);
+                control.set_valign(gtk::Align::Center);
+                grid.attach(control, 2, 0, 1, if has_subtitle { 2 } else { 1 });
+            }
+        }
+        grid.attach(&imp.warning_slot, 0, warning_row, 3, 1);
+    }
+}
+
+/// A row with a number: a spin button as the control. Built on [`AkhResettableRow`], which it dereferences to.
+#[derive(Clone)]
+pub struct ResettableSpinRow {
+    row: AkhResettableRow,
+    spin: gtk::SpinButton,
+    silent: Rc<Cell<bool>>,
+}
+
+impl std::ops::Deref for ResettableSpinRow {
+    type Target = AkhResettableRow;
+
+    fn deref(&self) -> &AkhResettableRow {
+        &self.row
+    }
+}
+
+impl ResettableSpinRow {
+    /// A row for a number from `min` to `max`, with `digits` places after the point.
+    pub fn new(title: &str, value: f64, min: f64, max: f64, step: f64, digits: u32) -> Self {
+        let row = AkhResettableRow::new(title);
+        let spin = gtk::SpinButton::with_range(min, max, step);
+        spin.set_digits(digits);
+        spin.set_value(value);
+        spin.set_valign(gtk::Align::Center);
+        spin.add_css_class("akh-resettable-spin");
+        spin.update_property(&[gtk::accessible::Property::Label(title)]);
+        row.set_control(&spin);
+        Self { row, spin, silent: Rc::new(Cell::new(false)) }
+    }
+
+    /// The number in the control.
+    pub fn value(&self) -> f64 {
+        self.spin.value()
+    }
+
+    /// Shows a number without reporting it as a change.
+    pub fn set_value(&self, value: f64) {
+        self.silent.set(true);
+        self.spin.set_value(value);
+        self.silent.set(false);
+    }
+
+    /// Runs `listener` with the number each time the user changes it.
+    pub fn connect_value_changed(&self, listener: impl Fn(f64) + 'static) {
+        let silent = self.silent.clone();
+        self.spin.connect_value_changed(move |spin| {
+            if !silent.get() {
+                listener(spin.value());
+            }
+        });
+    }
+
+    /// The spin button, for focus and key handling.
+    pub fn spin_button(&self) -> gtk::SpinButton {
+        self.spin.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn the_subtitle_and_warning_are_left_out_while_empty_and_the_control_moves_to_the_title_line() {
+        let row = AkhResettableRow::new("Padding");
+        let control = gtk::Button::with_label("Control");
+        row.set_control(&control);
+        assert!(!row.subtitle_label().is_visible());
+        // The control is beside the title alone: row 0, one row high.
+        let at = |grid: &gtk::Grid, widget: &gtk::Widget| (grid.query_child(widget).0, grid.query_child(widget).1, grid.query_child(widget).3);
+        let grid = &row.imp().grid;
+        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 1));
+        row.set_subtitle("Space around the chart");
+        assert!(row.subtitle_label().is_visible());
+        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 2), "centred across the title and the subtitle");
+        row.set_subtitle("  ");
+        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 1));
+        assert!(!row.warning_is_shown());
+        row.set_warning(Some("Theme default"));
+        assert!(row.warning_is_shown());
+        assert_eq!(row.warning_label().label(), "Theme default");
+        row.set_warning(None);
+        assert!(!row.warning_is_shown());
+    }
+
+    #[gtk::test]
+    fn a_text_field_can_go_under_the_subtitle_as_wide_as_the_row() {
+        let row = AkhResettableRow::new("Title");
+        row.set_subtitle("Leave empty for no title");
+        let field = gtk::Entry::new();
+        row.set_control(&field);
+        row.set_control_placement(ControlPlacement::Below);
+        let grid = &row.imp().grid;
+        let (column, line, width, _) = grid.query_child(&field);
+        assert_eq!((column, line, width), (0, 2, 3));
+        assert!(field.hexpands());
+    }
+
+    #[gtk::test]
+    fn a_cut_off_part_has_its_whole_text_as_a_tooltip_and_a_wrapped_one_has_none() {
+        let row = AkhResettableRow::new("Rotation");
+        row.set_subtitle("Degrees; tilt the labels when they are long");
+        let subtitle = row.subtitle_label();
+        assert_eq!(subtitle.tooltip_text().as_deref(), Some("Degrees; tilt the labels when they are long"), "cut off by default");
+        row.set_subtitle_wrap(true);
+        assert_eq!(subtitle.tooltip_text(), None);
+        row.set_warning(Some("Set by Axes"));
+        assert_eq!(row.warning_label().tooltip_text(), None, "the warning wraps by default");
+        row.set_warning_wrap(false);
+        assert_eq!(row.warning_label().tooltip_text().as_deref(), Some("Set by Axes"));
+    }
+
+    #[gtk::test]
+    fn the_marker_takes_no_room_until_there_is_a_value_unless_it_is_made_to() {
+        let row = AkhResettableRow::new("Size");
+        let undone = Rc::new(Cell::new(0));
+        let sink = undone.clone();
+        let indicator = StyleIndicator::new(false, "Reset", move || sink.set(sink.get() + 1));
+        row.set_indicator(&indicator);
+        assert!(!row.marker_is_shown());
+        row.set_owned(true);
+        assert!(row.marker_is_shown());
+        indicator.widget().emit_clicked();
+        assert_eq!(undone.get(), 1);
+        row.set_owned(false);
+        assert!(!row.marker_is_shown());
+        row.set_marker_reserves_space(true);
+        assert!(row.marker_is_shown(), "keeps its room");
+    }
+
+    #[gtk::test]
+    fn the_spin_row_reports_what_the_user_does_and_nothing_for_what_code_does() {
+        let row = ResettableSpinRow::new("Padding", 5.0, 0.0, 100.0, 1.0, 0);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        row.connect_value_changed(move |value| sink.borrow_mut().push(value));
+        row.set_value(9.0);
+        assert!(seen.borrow().is_empty());
+        assert_eq!(row.value(), 9.0);
+        row.spin_button().set_value(12.0);
+        assert_eq!(*seen.borrow(), vec![12.0]);
+    }
+}

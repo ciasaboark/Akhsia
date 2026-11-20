@@ -15,6 +15,7 @@ use super::row_info::RowInfo;
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
+use crate::ui::blueprint::resettable_row::ResettableSpinRow;
 use crate::ui::blueprint::text_setting_row::AkhTextSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 
@@ -289,6 +290,10 @@ struct Chrome {
     status_when_unset: Option<String>,
     /// Writes a line where the kind of row shows it.
     show: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Option<&str>)>>>>,
+    /// Whether the part has a value of its own to begin with.
+    own: bool,
+    /// Tells a row that has its own marker whether there is a value to undo.
+    owned: Rc<std::cell::RefCell<Option<Rc<dyn Fn(bool)>>>>,
 }
 
 impl Chrome {
@@ -304,7 +309,12 @@ impl Chrome {
             Origin::From(base) => format!("Set by {base}"),
             _ => "Theme default".to_string(),
         };
-        Self { indicator, status_when_own: own.status(), status: resolution.status(), status_when_unset: Some(unset), show: Rc::default() }
+        Self { indicator, status_when_own: own.status(), status: resolution.status(), status_when_unset: Some(unset), show: Rc::default(), own: resolution.is_own(), owned: Rc::default() }
+    }
+
+    /// Chooses how a row that has a marker of its own is told whether there is a value to undo.
+    fn bind_owned(&self, owned: impl Fn(bool) + 'static) {
+        *self.owned.borrow_mut() = Some(Rc::new(owned));
     }
 
     /// Chooses how a line is shown by the row this belongs to.
@@ -315,6 +325,10 @@ impl Chrome {
     /// Called when the user has emptied a field so that the part has no value of its own: the marker goes.
     fn mark_unset(&self) {
         self.indicator.set_own(false);
+        let owned = self.owned.borrow().clone();
+        if let Some(owned) = owned {
+            owned(false);
+        }
         let show = self.show.borrow().clone();
         if let Some(show) = show {
             show(self.status_when_unset.as_deref());
@@ -324,6 +338,10 @@ impl Chrome {
     /// Called when the user has set a value: the marker appears and the line changes.
     fn mark_own(&self) {
         self.indicator.set_own(true);
+        let owned = self.owned.borrow().clone();
+        if let Some(owned) = owned {
+            owned(true);
+        }
         let show = self.show.borrow().clone();
         if let Some(show) = show {
             show(self.status_when_own.as_deref());
@@ -419,14 +437,40 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
         }
         StyleKind::Number { min, max, step, digits, default } => {
             let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
+            // A number in a panel with a stack is a row of our own, with the marker in front of the title and the
+            // warning under everything.
+            if let Some(chrome) = &chrome {
+                let row = ResettableSpinRow::new(option.label, value, min, max, step, digits);
+                row.set_subtitle(option.hint);
+                row.set_warning(chrome.status.as_deref());
+                row.set_indicator(&chrome.indicator);
+                row.set_owned(chrome.own);
+                let weak = row.downgrade();
+                chrome.bind(move |status| {
+                    if let Some(row) = weak.upgrade() {
+                        row.set_warning(status);
+                    }
+                });
+                let weak = row.downgrade();
+                chrome.bind_owned(move |owned| {
+                    if let Some(row) = weak.upgrade() {
+                        row.set_owned(owned);
+                    }
+                });
+                let chrome = Some(chrome.clone());
+                row.connect_value_changed(move |value| {
+                    let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
+                    on_change(id, Some(number));
+                    touched(&chrome);
+                });
+                return OptionRow::Widget((*row).clone().upcast());
+            }
             let row = spin_row(option.label, value, min, max, step, digits);
             row.set_subtitle(option.hint);
-            decorate(row.upcast_ref(), &chrome);
             row.connect_value_notify(move |row| {
                 let value = row.value();
                 let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
                 on_change(id, Some(number));
-                touched(&chrome);
             });
             OptionRow::Row(row.upcast())
         }
