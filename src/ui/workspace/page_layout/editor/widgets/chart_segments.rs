@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::chart_style_panel::{Look, OnStyleChange};
 use crate::chart_style::{Segment, read_segments, theme_series_color, write_segments};
-use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
+use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, new_color_button, rgba_from_hex};
 
 /// The scale of the dial, which decides where a new segment starts.
 #[derive(Clone, Copy)]
@@ -62,7 +62,7 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
     let hint = gtk::Label::new(Some(if count == 1 {
         "The whole scale is one colour. Add a threshold to divide it into segments."
     } else {
-        "Each segment runs from where it starts to where the next one starts."
+        "Each segment runs from where it starts to where the next one starts, and the last to the top of the scale."
     }));
     hint.set_wrap(true);
     hint.set_xalign(0.0);
@@ -81,81 +81,86 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
 
     for index in 0..count {
         let segment = segments.borrow()[index].clone();
-        let mut starts_at = None;
-        if let Some(start) = segment.start {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let label = gtk::Label::new(Some("Starts at"));
-            label.add_css_class("dim-label");
-            let entry = gtk::Entry::new();
-            entry.set_hexpand(true);
-            entry.set_text(&format!("{start}"));
-            entry.set_input_purpose(gtk::InputPurpose::Number);
-            let delete = gtk::Button::from_icon_name("user-trash-symbolic");
-            delete.add_css_class("flat");
-            delete.set_tooltip_text(Some("Remove this threshold"));
-            line.append(&label);
-            line.append(&entry);
-            line.append(&delete);
-            starts_at = Some(line);
-
-            entry.connect_changed({
-                let (segments, on_change) = (segments.clone(), on_change.clone());
-                move |entry| match entry.text().trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
-                    Some(number) => {
-                        entry.remove_css_class("error");
-                        if let Some(segment) = segments.borrow_mut().get_mut(index) {
-                            segment.start = Some(number);
-                        }
-                        save(id, &segments.borrow(), &on_change);
-                    }
-                    None => entry.add_css_class("error"),
-                }
-            });
-            // Once the number is settled the segments are put in order, which may move this one.
-            let settle = {
-                let (segments, refill) = (segments.clone(), refill.clone());
-                Rc::new(move || {
-                    let mut list = segments.borrow_mut();
-                    let sorted = read_segments(&write_segments(&list));
-                    if sorted != *list {
-                        *list = sorted;
-                        drop(list);
-                        refill();
-                    }
-                })
-            };
-            entry.connect_activate({
-                let settle = settle.clone();
-                move |_| settle()
-            });
-            let focus = gtk::EventControllerFocus::new();
-            focus.connect_leave(move |_| settle());
-            entry.add_controller(focus);
-            delete.connect_clicked({
-                let (segments, on_change, refill) = (segments.clone(), on_change.clone(), refill.clone());
-                move |_| {
-                    segments.borrow_mut().remove(index);
-                    save(id, &segments.borrow(), &on_change);
-                    refill();
-                }
-            });
-        }
-        let title = format!("Segment {}", index + 1);
-        let row = AkhColorSettingRow::configured(&title, true, true, segment.color.as_deref());
-        row.set_default_hex(Some(&theme_series_color(look_theme(&look), index)));
-        row.connect_hex_changed({
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let swatch = new_color_button(true);
+        swatch.set_valign(gtk::Align::Center);
+        swatch.set_tooltip_text(Some("The colour of this segment"));
+        swatch.set_rgba(&rgba_from_hex(&segment.color.clone().unwrap_or_else(|| theme_series_color(look.theme(), index))));
+        swatch.connect_rgba_notify({
             let (segments, on_change) = (segments.clone(), on_change.clone());
-            move |hex| {
+            move |button| {
                 if let Some(segment) = segments.borrow_mut().get_mut(index) {
-                    segment.color = hex.map(|hex| hex.to_string());
+                    segment.color = Some(hex_alpha_from_rgba(&button.rgba()));
                 }
                 save(id, &segments.borrow(), &on_change);
             }
         });
-        container.append(&row);
-        if let Some(line) = starts_at {
-            container.append(&line);
-        }
+        let label = gtk::Label::new(Some("Starts at:"));
+        label.add_css_class("dim-label");
+        let entry = gtk::Entry::new();
+        entry.set_hexpand(true);
+        entry.set_input_purpose(gtk::InputPurpose::Number);
+        let delete = gtk::Button::from_icon_name("user-trash-symbolic");
+        delete.add_css_class("flat");
+        line.append(&swatch);
+        line.append(&label);
+        line.append(&entry);
+        line.append(&delete);
+        container.append(&line);
+
+        let Some(start) = segment.start else {
+            // The first segment starts at the foot of the scale, which is a setting of the dial, so it is
+            // shown and not edited. Its bin is there, unseen, to keep the lines the same.
+            entry.set_text(&format!("{}", scale.low));
+            entry.set_sensitive(false);
+            entry.set_tooltip_text(Some("The smallest value of the scale"));
+            delete.set_sensitive(false);
+            delete.set_opacity(0.0);
+            continue;
+        };
+        entry.set_text(&format!("{start}"));
+        delete.set_tooltip_text(Some("Remove this threshold"));
+        entry.connect_changed({
+            let (segments, on_change) = (segments.clone(), on_change.clone());
+            move |entry| match entry.text().trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
+                Some(number) => {
+                    entry.remove_css_class("error");
+                    if let Some(segment) = segments.borrow_mut().get_mut(index) {
+                        segment.start = Some(number);
+                    }
+                    save(id, &segments.borrow(), &on_change);
+                }
+                None => entry.add_css_class("error"),
+            }
+        });
+        // Once the number is settled the segments are put in order, which may move this one.
+        let settle = {
+            let (segments, refill) = (segments.clone(), refill.clone());
+            Rc::new(move || {
+                let mut list = segments.borrow_mut();
+                let sorted = read_segments(&write_segments(&list));
+                if sorted != *list {
+                    *list = sorted;
+                    drop(list);
+                    refill();
+                }
+            })
+        };
+        entry.connect_activate({
+            let settle = settle.clone();
+            move |_| settle()
+        });
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| settle());
+        entry.add_controller(focus);
+        delete.connect_clicked({
+            let (segments, on_change, refill) = (segments.clone(), on_change.clone(), refill.clone());
+            move |_| {
+                segments.borrow_mut().remove(index);
+                save(id, &segments.borrow(), &on_change);
+                refill();
+            }
+        });
     }
 
     let add = gtk::Button::new();
@@ -185,10 +190,6 @@ fn new_start(last: Option<f64>, scale: Scale) -> f64 {
     let from = last.unwrap_or(scale.low).max(scale.low);
     let half = if scale.high > from { (from + scale.high) / 2.0 } else { from + 1.0 };
     (half * 1000.0).round() / 1000.0
-}
-
-fn look_theme(look: &Look) -> &str {
-    look.theme()
 }
 
 #[cfg(test)]
@@ -221,7 +222,7 @@ mod tests {
     }
 
     fn colour_rows_in(widget: &gtk::Widget) -> usize {
-        let mut count = usize::from(widget.is::<AkhColorSettingRow>());
+        let mut count = usize::from(widget.is::<gtk::ColorDialogButton>());
         let mut child = widget.first_child();
         while let Some(current) = child {
             count += colour_rows_in(&current);
