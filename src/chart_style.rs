@@ -128,8 +128,14 @@ pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
 /// How the bars of a bar chart stand together: side by side, stacked, or stacked as shares. The chart
 /// does it, by giving its series a stack, so the library is not asked for it as an option.
 pub(crate) const ID_STACKING: &str = "bars.stack";
+/// How the lines between the bars of a waterfall are drawn: dashed, solid or not at all.
+pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
 /// The types of chart that have bars.
 const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
+/// The types of chart that draw their values as bars or lines on axes with a legend: all but the waterfall.
+const SERIES_CHART_TYPES: [ChartTypeV1; 3] = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
+/// The types of chart that are a waterfall.
+const WATERFALL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Waterfall];
 /// The types of chart that are a circle.
 const PIE_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Pie];
 
@@ -248,7 +254,8 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "Numbers and dates go by value; text goes by its letters and digits as written",
         K::Choice { choices: &[("", "As in the data"), ("asc", "Ascending"), ("desc", "Descending")], default: "" },
         M::Handled,
-    ),
+    )
+    .for_types(&SERIES_CHART_TYPES),
     opt("x_axis.size", C::XAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("x_axis_font_size")),
     opt("x_axis.color", C::XAxis, "Labels", "Colour", "", K::Color, M::Chart("x_axis_font_color")),
     opt(
@@ -309,11 +316,11 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Chart("grid_stroke_dash_array"),
     ),
     // --- Data labels ---
-    opt(ID_DATA_LABELS, C::DataLabels, "Data labels", "Show the value of each point", "", K::Toggle { default: false }, M::DataLabels).only(ChartFamilyV1::Axis),
+    opt(ID_DATA_LABELS, C::DataLabels, "Data labels", "Show the value of each point", "", K::Toggle { default: false }, M::DataLabels).for_types(&SERIES_CHART_TYPES),
     opt("data_labels.size", C::DataLabels, "Text", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("series_label_font_size")),
     opt("data_labels.color", C::DataLabels, "Text", "Colour", "", K::Color, M::Chart("series_label_font_color")),
     opt("data_labels.bold", C::DataLabels, "Text", "Bold", "", K::Toggle { default: false }, M::Weight("series_label_font_weight")),
-    opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")).only(ChartFamilyV1::Axis),
+    opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")).for_types(&SERIES_CHART_TYPES),
     // --- The circle of a pie ---
     opt("pie.hole", C::Pie, "Shape", "Hole in the middle", "Its width in points; 0 is a whole pie", K::Number { min: 0.0, max: 300.0, step: 5.0, digits: 0, default: 0.0 }, M::Specific("inner_radius")).for_types(&PIE_TYPES),
     opt("pie.radius", C::Pie, "Shape", "Outer radius", "Points; empty is as large as fits, and a pie is never larger than that", K::OptionalNumber { digits: 0 }, M::Specific("radius")).for_types(&PIE_TYPES),
@@ -355,6 +362,23 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Specific("series_label_position"),
     )
     .for_types(&[ChartTypeV1::HorizontalBar]),
+    // --- The bars of a waterfall ---
+    opt("bars.waterfall.labels", C::DataLabels, "Data labels", "Show the value of each bar", "", K::Toggle { default: true }, M::Specific("label_show")).for_types(&WATERFALL_TYPES),
+    opt(
+        ID_CONNECTORS,
+        C::Bars,
+        "Bars",
+        "Lines between the bars",
+        "",
+        K::Choice { choices: &[("dashed", "Dashed"), ("solid", "Solid"), ("none", "None")], default: "dashed" },
+        M::Handled,
+    )
+    .for_types(&WATERFALL_TYPES),
+    opt("bars.waterfall.width", C::Bars, "Bars", "Width", "As a share of the room each bar has", K::Number { min: 10.0, max: 100.0, step: 5.0, digits: 0, default: 60.0 }, M::Handled)
+        .for_types(&WATERFALL_TYPES),
+    opt("bars.increase", C::Bars, "Colours", "Increase", "", K::Color, M::Specific("increase_color")).for_types(&WATERFALL_TYPES),
+    opt("bars.decrease", C::Bars, "Colours", "Decrease", "", K::Color, M::Specific("decrease_color")).for_types(&WATERFALL_TYPES),
+    opt("bars.total", C::Bars, "Colours", "Total", "", K::Color, M::Specific("total_color")).for_types(&WATERFALL_TYPES),
     // --- The labels of a pie ---
     opt("pie.labels.show", C::DataLabels, "Labels", "Show the labels", "", K::Toggle { default: true }, M::PieLabels).for_types(&[ChartTypeV1::Pie]),
     opt(
@@ -458,6 +482,10 @@ pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> 
         "y_axis.line_color" => theme.y_axis.stroke_color,
         "grid.color" => theme.grid.stroke_color,
         "data_labels.color" => theme.series.label.font.color,
+        // What the library gives a waterfall's bars: the first two colours of the theme, and a warm red.
+        "bars.increase" => theme.series.colors.first().copied().unwrap_or_default(),
+        "bars.total" => theme.series.colors.get(1).copied().unwrap_or_default(),
+        "bars.decrease" => charts_rs::Color::from((238, 102, 102)),
         // The library fills the markers with the chart's background.
         "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
         _ => return None,
@@ -802,6 +830,23 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             _ => {}
         }
     }
+    // How the bars of a waterfall are joined, and how wide they are: the library has a switch, a dash
+    // pattern and a share where there are choices and a percentage here.
+    if chart_type == ChartTypeV1::Waterfall {
+        match style.get(ID_CONNECTORS).and_then(Value::as_str) {
+            Some("none") => {
+                out.specific.insert("connector_line_show".to_string(), Value::Bool(false));
+            }
+            // An empty pattern is a solid line; with none the library draws dashes.
+            Some("solid") => {
+                out.specific.insert("connector_line_dash_array".to_string(), Value::from(""));
+            }
+            _ => {}
+        }
+        if let Some(percent) = style.get("bars.waterfall.width").and_then(Value::as_f64) {
+            out.specific.insert("bar_width_ratio".to_string(), number(percent.clamp(10.0, 100.0) / 100.0, 2));
+        }
+    }
     out
 }
 
@@ -941,6 +986,32 @@ mod tests {
         assert!(apply_series(Line, &line).contains_key("smooth"));
         assert!(!apply_series(Bar, &line).contains_key("smooth") && apply_series(Bar, &line).contains_key("mark_points"));
         assert!(apply_series(HorizontalBar, &line).is_empty());
+    }
+
+    #[test]
+    fn a_waterfall_has_its_own_bars_and_leaves_off_what_belongs_to_a_legend_and_several_series() {
+        use ChartTypeV1::{Bar, Line, Waterfall};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Bars, Waterfall).collect()), ["bars.connectors", "bars.waterfall.width", "bars.increase", "bars.decrease", "bars.total"]);
+        let labels = ids(options_for(C::DataLabels, Waterfall).collect());
+        assert!(labels.contains(&"bars.waterfall.labels") && !labels.contains(&ID_DATA_LABELS) && !labels.contains(&"data_labels.overlap"));
+        assert!(!ids(options_for(C::DataLabels, Bar).collect()).contains(&"bars.waterfall.labels"));
+        // The order of the categories is for charts that may be sorted; a waterfall goes by its steps.
+        assert!(options_for(C::XAxis, Line).any(|option| option.id == ID_X_SORT) && options_for(C::XAxis, Waterfall).all(|option| option.id != ID_X_SORT));
+        assert!(series_options_for(Waterfall).is_empty() && series_wide_options_for(Waterfall).is_empty());
+        assert!(options_for(C::Bars, Waterfall).all(|option| option.id != ID_STACKING));
+        // What the user chose reaches the library: the lines between the bars, and the width as a share.
+        let ask = |pairs: &[(&str, Value)]| apply(Waterfall, &style(pairs)).specific;
+        assert_eq!(ask(&[(ID_CONNECTORS, json!("none"))]).get("connector_line_show"), Some(&json!(false)));
+        assert_eq!(ask(&[(ID_CONNECTORS, json!("solid"))]).get("connector_line_dash_array"), Some(&json!("")), "an empty pattern is solid");
+        assert!(ask(&[(ID_CONNECTORS, json!("dashed"))]).is_empty() && ask(&[]).is_empty(), "the library's own look is its default");
+        assert_eq!(ask(&[("bars.waterfall.width", json!(40.0))]).get("bar_width_ratio"), Some(&json!(0.4)));
+        assert_eq!(ask(&[("bars.increase", json!("#00aa00"))]).get("increase_color"), Some(&json!("#00aa00")));
+        assert!(apply(Bar, &style(&[(ID_CONNECTORS, json!("none"))])).specific.is_empty(), "other charts have no connectors");
+        // The colours a waterfall has when none is chosen are the library's.
+        assert_eq!(default_color("bars.decrease", "light", None).as_deref(), Some("#EE6666"));
+        assert_eq!(default_color("bars.increase", "light", None), default_color("bars.increase", "light", None));
+        assert_ne!(default_color("bars.increase", "light", None), default_color("bars.total", "light", None));
     }
 
     #[test]
@@ -1096,8 +1167,14 @@ mod tests {
             if let Some((_, (companion, value))) = companions.iter().find(|(owner, _)| *owner == id) {
                 set(&mut saved, companion, Some(value.clone()));
             }
-            let mut input = crate::chart_render::sample_axis_chart();
-            input.style = apply(ChartTypeV1::Line, &saved);
+            // A waterfall has colours of its own, which only a waterfall shows.
+            let waterfall = option(id).is_some_and(|option| option.types == [ChartTypeV1::Waterfall]);
+            let (chart_type, mut input) = if waterfall {
+                (ChartTypeV1::Waterfall, crate::chart_render::sample_waterfall_chart())
+            } else {
+                (ChartTypeV1::Line, crate::chart_render::sample_axis_chart())
+            };
+            input.style = apply(chart_type, &saved);
             crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
         };
         let mut unchanged = Vec::new();
@@ -1297,6 +1374,7 @@ mod tests {
                         ChartTypeV1::Pie => "pie",
                         ChartTypeV1::Bar => "bar",
                         ChartTypeV1::HorizontalBar => "horizontal_bar",
+                        ChartTypeV1::Waterfall => "waterfall",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }

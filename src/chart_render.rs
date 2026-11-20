@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, HorizontalBarChart, LineChart, PieChart, svg_to_png_with_size};
+use charts_rs::{BarChart, HorizontalBarChart, LineChart, PieChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -40,6 +40,8 @@ pub(crate) enum AxisKind {
     Bar,
     /// Horizontal bars.
     HorizontalBar,
+    /// Bars that each start where the one before ended; its steps are the first series' values.
+    Waterfall,
 }
 
 /// How the bars of a bar chart stand together.
@@ -60,6 +62,8 @@ pub(crate) struct AxisChartInput {
     pub(crate) kind: AxisKind,
     /// How bars stand together; a line chart has none.
     pub(crate) stacking: Stacking,
+    /// For a waterfall, which of its steps are totals, one for each category.
+    pub(crate) totals: Vec<bool>,
     /// The labels along the x axis.
     pub(crate) categories: Vec<String>,
     /// The lines.
@@ -197,6 +201,24 @@ impl std::fmt::Display for ChartRenderError {
 
 impl std::error::Error for ChartRenderError {}
 
+/// Returns a waterfall to look at in tests: a start, a rise, a fall and a total.
+#[cfg(test)]
+pub(crate) fn sample_waterfall_chart() -> AxisChartInput {
+    AxisChartInput {
+        kind: AxisKind::Waterfall,
+        categories: ["Start", "Sales", "Costs", "Refunds", "Profit"].map(String::from).to_vec(),
+        series: vec![ChartSeries {
+            name: "Profit".to_string(),
+            values: [100.0, 60.0, -45.0, -15.0, 0.0].map(Some).to_vec(),
+            color: None,
+            style: Default::default(),
+            y_axis_index: 0,
+        }],
+        totals: vec![false, false, false, false, true],
+        ..Default::default()
+    }
+}
+
 /// Returns the data a chart shows before it has columns of its own, so a new chart is something to
 /// look at, and so a template (which has no query) has a chart to place.
 pub(crate) fn sample_axis_chart() -> AxisChartInput {
@@ -249,6 +271,19 @@ fn axis_chart_options(input: &AxisChartInput, width_points: f64, height_points: 
     }
     if input.stacking == Stacking::Shares {
         options["stack_percent"] = json!(true);
+    }
+    if input.kind == AxisKind::Waterfall {
+        // A waterfall is drawn from its steps: a value, and whether the bar is a total.
+        let values = input.series.first().map(|series| series.values.as_slice()).unwrap_or_default();
+        let steps: Vec<Value> = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| json!([value.unwrap_or(0.0), input.totals.get(index).copied().unwrap_or(false)]))
+            .collect();
+        options["data"] = json!(steps);
+        if let Some(object) = options.as_object_mut() {
+            object.remove("series_list");
+        }
     }
     // What the user chose comes after what the data gives, so it wins.
     for (key, value) in input.style.chart.iter().chain(input.style.specific.iter()) {
@@ -314,6 +349,13 @@ pub(crate) fn render_axis_chart_png(
         }
         AxisKind::HorizontalBar => {
             let mut chart = HorizontalBarChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+        AxisKind::Waterfall => {
+            let mut chart = WaterfallChart::from_json(&options).map_err(rejected)?;
             if let Some(color) = background {
                 chart.base.background_color = color;
             }
@@ -526,6 +568,41 @@ mod tests {
         assert_eq!(axis_chart_options(&input, 360.0, 216.0)["stack_percent"], true);
         input.stacking = Stacking::SideBySide;
         assert!(axis_chart_options(&input, 360.0, 216.0)["series_list"][0].get("stack").is_none());
+    }
+
+    #[test]
+    fn a_waterfall_is_drawn_from_its_steps_and_its_connectors_colours_and_width_change_the_picture() {
+        let draw = |input: &AxisChartInput| render_axis_chart_png(input, 360.0, 216.0, 1.0).expect("the library accepts it");
+        let plain = sample_waterfall_chart();
+        let options = axis_chart_options(&plain, 360.0, 216.0);
+        assert_eq!(options["data"], json!([[100.0, false], [60.0, false], [-45.0, false], [-15.0, false], [0.0, true]]));
+        assert!(options.get("series_list").is_none(), "a waterfall has steps, not series");
+        assert_eq!(options["x_axis_data"][4], "Profit");
+        let base = draw(&plain);
+        let with = |key: &str, value: Value| {
+            let mut input = plain.clone();
+            input.style.specific.insert(key.to_string(), value);
+            draw(&input)
+        };
+        assert_ne!(base, with("connector_line_show", json!(false)), "the lines between the bars are gone");
+        assert_ne!(base, with("connector_line_dash_array", json!("")), "solid lines");
+        assert_ne!(base, with("bar_width_ratio", json!(0.3)), "thin bars");
+        for key in ["increase_color", "decrease_color", "total_color"] {
+            assert_ne!(base, with(key, json!("#cc00cc")), "{key} is a colour of the bars");
+        }
+        assert_ne!(base, with("label_show", json!(false)), "no values on the bars");
+        // A total shows the running sum of the steps before it, which is 100 here.
+        let mut explicit = plain.clone();
+        explicit.series[0].values[4] = Some(100.0);
+        assert!(draw(&explicit) == base, "the same sum written out is the same chart");
+    }
+
+    #[test]
+    fn writes_a_sample_waterfall_for_inspection() {
+        if let Ok(path) = std::env::var("AKHSIA_WATERFALL_PNG") {
+            let png = render_axis_chart_png(&sample_waterfall_chart(), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
+            std::fs::write(path, png).unwrap();
+        }
     }
 
     #[test]

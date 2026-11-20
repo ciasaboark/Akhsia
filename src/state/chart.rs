@@ -145,6 +145,9 @@ pub(crate) const ROLE_VALUES: &str = "values";
 /// The role whose distinct values each make a series out of the values.
 pub(crate) const ROLE_SPLIT_BY: &str = "split_by";
 
+/// The role holding which steps of a waterfall are totals.
+pub(crate) const ROLE_TOTAL: &str = "total";
+
 /// The role holding the labels of slices.
 pub(crate) const ROLE_LABELS: &str = "labels";
 
@@ -157,7 +160,8 @@ const LABEL_VALUE_ROLES: &[ChartRoleV1] = &[
 /// The roles of a chart that is one series over categories, with nothing to split.
 const SINGLE_CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels along the x axis", multiple: false },
-    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "The change at each step; anything else can only be counted", multiple: false },
+    ChartRoleV1 { id: ROLE_TOTAL, label: "Total", column: RoleColumnV1::Any, required: false, hint: "A yes or no column: yes makes the bar a total, which shows the running sum", multiple: false },
 ];
 
 /// The components of a chart drawn on axes, with a legend for its several series.
@@ -190,6 +194,7 @@ const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
     ChartComponentV1::Title,
     ChartComponentV1::XAxis,
     ChartComponentV1::YAxis,
+    ChartComponentV1::Bars,
     ChartComponentV1::Grid,
     ChartComponentV1::DataLabels,
 ];
@@ -221,7 +226,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie]
+        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall]
     }
 
     /// The name shown to the user.
@@ -934,8 +939,8 @@ impl ChartObjectV1 {
     /// Whether some of the series that are shown use the right axis and some the left, so the chart
     /// has two value axes. With all on one side there is one axis, whichever side that is.
     pub(crate) fn uses_both_y_axes(&self) -> bool {
-        // A horizontal bar chart has one value axis, along the bottom.
-        if self.chart_type == Some(ChartTypeV1::HorizontalBar) {
+        // A horizontal bar chart has one value axis, along the bottom, and a waterfall has one too.
+        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall)) {
             return false;
         }
         let shown = || self.series.iter().filter(|series| !series.hidden);
@@ -1003,8 +1008,8 @@ mod tests {
     }
 
     #[test]
-    fn every_chart_type_but_the_waterfall_is_offered() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie]);
+    fn every_chart_type_is_offered() {
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall]);
     }
 
     #[test]
@@ -1067,7 +1072,7 @@ mod tests {
         let components = |chart_type: ChartTypeV1| chart_type.components().to_vec();
         assert_eq!(components(ChartTypeV1::Line), [Title, Legend, XAxis, YAxis, Grid, DataLabels]);
         assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, Pie, DataLabels], "a pie has no axes, and has its circle");
-        assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Grid, DataLabels], "one series needs no legend");
+        assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Bars, Grid, DataLabels], "one series needs no legend");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
         let described = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall];
         for chart_type in &described {

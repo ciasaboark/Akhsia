@@ -693,6 +693,7 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
         "Name (optional)",
         match (chart_type.family(), grouped) {
             (crate::state::ChartFamilyV1::Round, _) => "What the ring is called in the list",
+            _ if chart_type == ChartTypeV1::Waterfall => "What the series is called in the list",
             (_, true) => "Starts the label of each entry when the chart has several series",
             (_, false) => "What the legend calls the series",
         },
@@ -705,7 +706,10 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
             });
         },
     ));
-    if !grouped {
+    if chart_type == ChartTypeV1::Waterfall {
+        // The bars of a waterfall are coloured by whether they rise, fall or total, which is set for the
+        // chart in its Bars part, so a series has no colour of its own.
+    } else if !grouped {
         let color_group = adw::PreferencesGroup::builder().title("Colour").build();
         color_group.add(&entry_color_row(chart, series, "", context));
         root.append(&color_group);
@@ -1072,6 +1076,7 @@ mod fixture {
             Ok("pie") => ChartTypeV1::Pie,
             Ok("bar") => ChartTypeV1::Bar,
             Ok("hbar") => ChartTypeV1::HorizontalBar,
+            Ok("waterfall") => ChartTypeV1::Waterfall,
             _ => ChartTypeV1::Line,
         };
         let mut chart = ChartObjectV1 { chart_type: Some(chart_type), ..Default::default() };

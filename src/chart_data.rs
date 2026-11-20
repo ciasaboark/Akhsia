@@ -59,6 +59,7 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 }
 
 mod pie;
+mod waterfall;
 pub(crate) use pie::slices_of;
 
 /// Returns which of the legend entries repeat another with the same text and colour, so that only the
@@ -87,7 +88,8 @@ fn axis_kind(chart_type: crate::state::ChartTypeV1) -> crate::chart_render::Axis
     use crate::chart_render::AxisKind;
     match chart_type {
         crate::state::ChartTypeV1::HorizontalBar => AxisKind::HorizontalBar,
-        crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::Waterfall => AxisKind::Bar,
+        crate::state::ChartTypeV1::Bar => AxisKind::Bar,
+        crate::state::ChartTypeV1::Waterfall => AxisKind::Waterfall,
         _ => AxisKind::Line,
     }
 }
@@ -697,6 +699,10 @@ fn chart_input_with_entries<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
 ) -> Option<(crate::chart_render::ChartInput, Vec<(String, String)>)> {
+    match chart.chart_type? {
+        crate::state::ChartTypeV1::Waterfall => return waterfall::waterfall_input_with_entries(chart, result_of),
+        _ => {}
+    }
     match chart.chart_type?.family() {
         crate::state::ChartFamilyV1::Axis => {
             axis_input_with_entries(chart, result_of).map(|(input, entries)| (crate::chart_render::ChartInput::Axis(input), entries))
@@ -747,7 +753,7 @@ fn axis_input_with_entries<'a>(
     let several = drawn.len() > 1;
     // Two value axes only when lines of both sides are drawn; on one side there is one axis, and the
     // library is not asked for an empty one.
-    let two_y_axes = chart_type != crate::state::ChartTypeV1::HorizontalBar
+    let two_y_axes = !matches!(chart_type, crate::state::ChartTypeV1::HorizontalBar | crate::state::ChartTypeV1::Waterfall)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Right);
 
@@ -864,6 +870,7 @@ fn axis_input_with_entries<'a>(
     Some((AxisChartInput {
         kind: axis_kind(chart_type),
         stacking: stacking_of(chart),
+        totals: Vec::new(),
         categories,
         series: series_out,
         title: String::new(),

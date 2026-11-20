@@ -1221,7 +1221,7 @@ mod tests {
         assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Rings"], "a pie's series are its rings");
         assert_eq!(
             component_labels(chart_widget(Some(Waterfall)), &["chart"]),
-            ["Title", "Axes", "Grid", "Data Labels", "Series"]
+            ["Title", "Axes", "Bars", "Grid", "Data Labels", "Series"]
         );
         let nodes = build_widget_tree_nodes(
             &[chart_widget(Some(Bar))],

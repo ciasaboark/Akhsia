@@ -997,6 +997,40 @@
       "type": "integer"
     }
   ],
+  "waterfall": [
+    {
+      "name": "label_show",
+      "type": "bool"
+    },
+    {
+      "name": "connector_line_show",
+      "type": "bool"
+    },
+    {
+      "name": "connector_line_dash_array",
+      "type": "string"
+    },
+    {
+      "name": "bar_width_ratio",
+      "type": "number"
+    },
+    {
+      "name": "increase_color",
+      "type": "color"
+    },
+    {
+      "name": "decrease_color",
+      "type": "color"
+    },
+    {
+      "name": "total_color",
+      "type": "color"
+    },
+    {
+      "name": "data",
+      "type": "array"
+    }
+  ],
   "y_axis": [
     {
       "name": "axis_font_size",

@@ -1026,7 +1026,7 @@ impl SeriesDialog {
             }
             if bucket.role.id == ROLE_VALUES {
                 bucket.body.append(&self.summary_choice());
-                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis && self.chart_type != ChartTypeV1::HorizontalBar {
+                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis && !matches!(self.chart_type, ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall) {
                     bucket.body.append(&self.side_choice());
                 }
             }

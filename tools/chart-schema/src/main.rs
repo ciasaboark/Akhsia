@@ -43,6 +43,7 @@ fn main() {
         "bar": fields(schema::BAR_FIELDS),
         "horizontal_bar": fields(schema::HORIZONTAL_BAR_FIELDS),
         "pie": fields(schema::PIE_FIELDS),
+        "waterfall": fields(schema::WATERFALL_FIELDS),
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
