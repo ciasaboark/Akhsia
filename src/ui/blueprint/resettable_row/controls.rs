@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, gdk, pango, prelude::*};
 
-use super::{AkhResettableRow, CONTROL_HEIGHT, ControlPlacement};
+use super::{AkhResettableRow, CONTROL_HEIGHT, ControlPlacement, grow_with_text};
 use crate::ui::blueprint::color_setting_row::draw_swatch;
 use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, hex_from_rgba, rgba_from_hex};
 
@@ -35,15 +35,13 @@ impl ResettableSwitchRow {
         switch.set_valign(gtk::Align::Center);
         switch.update_property(&[gtk::accessible::Property::Label(title)]);
         row.set_control(&switch);
-        // The switch takes its own clicks, so only a click on the rest of the row gets here.
-        let click = gtk::GestureClick::new();
+        // A click on the rest of the row turns the switch; the switch takes its own clicks.
         let weak = switch.downgrade();
-        click.connect_released(move |_, _, _, _| {
+        row.set_on_activate(move || {
             if let Some(switch) = weak.upgrade() {
                 switch.set_active(!switch.is_active());
             }
         });
-        row.add_controller(click);
         Self { row, switch, silent: Rc::new(Cell::new(false)) }
     }
 
@@ -107,13 +105,11 @@ impl ResettableDropDownRow {
         drop_down.set_size_request((widest + 16 + 24).min(Self::MOST_OF_THE_ROW), CONTROL_HEIGHT);
         row.set_control(&drop_down);
         let weak = drop_down.downgrade();
-        let click = gtk::GestureClick::new();
-        click.connect_released(move |_, _, _, _| {
+        row.set_on_activate(move || {
             if let Some(drop_down) = weak.upgrade() {
                 let _ = drop_down.activate_action("dropdown.popup", None);
             }
         });
-        row.add_controller(click);
         Self { row, drop_down, silent: Rc::new(Cell::new(false)) }
     }
 
@@ -192,6 +188,8 @@ impl ResettableColorRow {
         });
         let weak = this.clone();
         this.button.connect_clicked(move |_| weak.choose());
+        let weak = this.clone();
+        this.row.set_on_activate(move || weak.choose());
         this
     }
 
@@ -275,9 +273,9 @@ impl ResettableTextRow {
         entry.add_css_class("akh-resettable-entry");
         entry.update_property(&[gtk::accessible::Property::Label(title)]);
         if compact {
-            entry.set_width_chars(8);
-            entry.set_max_width_chars(8);
+            // A short number is at least 100 pixels wide and grows with what is typed in it.
             entry.set_size_request(100, CONTROL_HEIGHT);
+            grow_with_text(&entry, 6);
             entry.set_valign(gtk::Align::Center);
         } else {
             entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some("document-edit-symbolic"));
@@ -285,6 +283,12 @@ impl ResettableTextRow {
             row.set_control_placement(ControlPlacement::Below);
         }
         row.set_control(&entry);
+        let weak = entry.downgrade();
+        row.set_on_activate(move || {
+            if let Some(entry) = weak.upgrade() {
+                entry.grab_focus();
+            }
+        });
         Self { row, entry, silent: Rc::new(Cell::new(false)) }
     }
 
@@ -359,6 +363,11 @@ mod tests {
         row.switch().set_active(true);
         assert_eq!(*seen.borrow(), vec![true]);
         assert_eq!(row.control_placement(), ControlPlacement::TitleLine);
+        // Clicking the row, not the switch, turns it: it was on, so off, and then on again.
+        row.activate_control();
+        assert_eq!((row.is_active(), seen.borrow().last().copied()), (false, Some(false)));
+        row.activate_control();
+        assert!(row.is_active());
     }
 
     #[gtk::test]

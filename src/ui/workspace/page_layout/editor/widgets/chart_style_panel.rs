@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::chart_style::{AxisLevel, Origin, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
-use crate::ui::blueprint::resettable_row::{AkhResettableRow, ResettableColorRow, ResettableDropDownRow, ResettableSpinRow, ResettableSwitchRow, ResettableTextRow};
+use crate::ui::blueprint::resettable_row::{AkhResettableRow, resettable_card_row, ResettableColorRow, ResettableDropDownRow, ResettableSpinRow, ResettableSwitchRow, ResettableTextRow};
 use crate::ui::workspace::page_layout::editor::panel_rows::card_row;
 
 /// What the colours of a chart are when it sets none: they come from its theme and background.
@@ -191,7 +191,11 @@ fn groups_for(
         let chrome = stack.zip(resolved.as_ref()).map(|(stack, (resolution, back))| Chrome::new(option, resolution, back, stack));
         match option_row(option, current, style, on_change.clone(), look, chrome) {
             OptionRow::Row(row) => group.add(&row),
-            OptionRow::Widget(widget) => group.add(&card_row(&widget)),
+            OptionRow::Widget(widget) => match widget.downcast_ref::<AkhResettableRow>() {
+                // Our own rows light up under the pointer and do something when they are clicked.
+                Some(row) => group.add(&resettable_card_row(row)),
+                None => group.add(&card_row(&widget)),
+            },
         }
     }
     groups.into_iter().map(|(_, group)| group).collect()

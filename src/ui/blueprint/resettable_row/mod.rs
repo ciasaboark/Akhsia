@@ -79,12 +79,19 @@ fn install_css() {
             padding: 0;
             min-height: 0;
         }
+        /* The same wash libadwaita gives a row that can be activated: a share of the text colour of the theme. */
+        row.akh-resettable-line:hover {
+            background-color: color-mix(in srgb, currentColor 4%, transparent);
+        }
+        row.akh-resettable-line:active {
+            background-color: color-mix(in srgb, currentColor 8%, transparent);
+        }
         row.akh-row-focused {
             outline: 2px solid alpha(@accent_bg_color, 0.8);
             outline-offset: -2px;
         }
         spinbutton.akh-resettable-spin > text {
-            min-width: 2.5em;
+            min-width: 2em;
             padding: 0 6px;
             background: none;
             box-shadow: none;
@@ -145,6 +152,9 @@ mod imp {
         pub indicator: RefCell<Option<StyleIndicator>>,
         pub reserve_marker_space: Cell<bool>,
         pub owned: Cell<bool>,
+        /// What a click on the row, anywhere but on a control, does: the control gets focus, the switch turns,
+        /// the list opens.
+        pub on_activate: RefCell<Option<Rc<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -304,6 +314,19 @@ impl AkhResettableRow {
         self.layout();
     }
 
+    /// Sets what activating the row does: a click anywhere on it that no control took.
+    pub fn set_on_activate(&self, activate: impl Fn() + 'static) {
+        *self.imp().on_activate.borrow_mut() = Some(Rc::new(activate));
+    }
+
+    /// Does what clicking on the row does.
+    pub fn activate_control(&self) {
+        let activate = self.imp().on_activate.borrow().clone();
+        if let Some(activate) = activate {
+            activate();
+        }
+    }
+
     /// Where the control is put now.
     pub fn control_placement(&self) -> ControlPlacement {
         self.imp().placement.get()
@@ -393,6 +416,9 @@ impl AkhResettableRow {
         }
         let control = imp.control.borrow().clone();
         let mut line = 0;
+        // On the title line the control may grow to the left as far as it needs, and keeps this much room between
+        // itself and the title. Beside the title and subtitle the space is what libadwaita leaves.
+        grid.set_column_spacing(if imp.placement.get() == ControlPlacement::TitleLine { 12 } else { 6 });
         match imp.placement.get() {
             ControlPlacement::TitleLine => {
                 grid.attach(&imp.left, 0, 0, 1, 1);
@@ -432,6 +458,57 @@ impl AkhResettableRow {
     }
 }
 
+/// Puts a resettable row in a card row of the list, as wide as the card, that lights up under the pointer, as
+/// libadwaita's rows do, and does what the row does when it is clicked anywhere.
+pub fn resettable_card_row(child: &AkhResettableRow) -> adw::PreferencesRow {
+    install_css();
+    let line = adw::PreferencesRow::new();
+    line.set_activatable(false);
+    line.add_css_class("akh-resettable-line");
+    child.set_margin_top(8);
+    child.set_margin_bottom(8);
+    child.set_margin_start(12);
+    child.set_margin_end(12);
+    line.set_child(Some(child));
+    // The press shows as the row being pushed in, and the release does what the row does. A control that
+    // takes the click for itself keeps it, so only a click on the rest of the row gets here.
+    let click = gtk::GestureClick::new();
+    let weak = line.downgrade();
+    click.connect_pressed(move |_, _, _, _| {
+        if let Some(line) = weak.upgrade() {
+            line.set_state_flags(gtk::StateFlags::ACTIVE, false);
+        }
+    });
+    let (weak, row) = (line.downgrade(), child.downgrade());
+    click.connect_released(move |_, _, _, _| {
+        if let Some(line) = weak.upgrade() {
+            line.unset_state_flags(gtk::StateFlags::ACTIVE);
+        }
+        if let Some(row) = row.upgrade() {
+            row.activate_control();
+        }
+    });
+    let weak = line.downgrade();
+    click.connect_cancel(move |_, _| {
+        if let Some(line) = weak.upgrade() {
+            line.unset_state_flags(gtk::StateFlags::ACTIVE);
+        }
+    });
+    line.add_controller(click);
+    line
+}
+
+/// Makes a field grow with what is typed in it, from `least` characters wide, so that a long number is not cut
+/// off. The row gives the field the room it asks for, up to the width of the row.
+fn grow_with_text<E: IsA<gtk::Editable>>(editable: &E, least: i32) {
+    let fit = move |editable: &E| {
+        let characters = i32::try_from(editable.text().chars().count()).unwrap_or(i32::MAX);
+        editable.set_width_chars(least.max(characters.saturating_add(1)));
+    };
+    fit(editable);
+    editable.connect_changed(fit);
+}
+
 /// A row with a number: a spin button as the control. Built on [`AkhResettableRow`], which it dereferences to.
 #[derive(Clone)]
 pub struct ResettableSpinRow {
@@ -458,6 +535,14 @@ impl ResettableSpinRow {
         spin.set_valign(gtk::Align::Center);
         spin.add_css_class("akh-resettable-spin");
         spin.set_size_request(-1, CONTROL_HEIGHT);
+        // The field grows with the number typed in it.
+        grow_with_text(&spin, 3);
+        let weak = spin.downgrade();
+        row.set_on_activate(move || {
+            if let Some(spin) = weak.upgrade() {
+                spin.grab_focus();
+            }
+        });
         spin.update_property(&[gtk::accessible::Property::Label(title)]);
         row.set_control(&spin);
         Self { row, spin, silent: Rc::new(Cell::new(false)) }
@@ -620,5 +705,35 @@ mod tests {
         gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
         pump();
         assert!(!line.has_css_class("akh-row-focused"));
+    }
+
+    #[gtk::test]
+    fn clicking_a_card_row_does_what_the_row_does_and_pushes_it_in_while_pressed() {
+        let row = AkhResettableRow::new("Show");
+        let count = Rc::new(Cell::new(0));
+        let sink = count.clone();
+        row.set_on_activate(move || sink.set(sink.get() + 1));
+        let line = resettable_card_row(&row);
+        assert!(line.has_css_class("akh-resettable-line"));
+        let gesture = {
+            let controllers = line.observe_controllers();
+            (0..controllers.n_items()).find_map(|index| controllers.item(index).and_then(|item| item.downcast::<gtk::GestureClick>().ok())).expect("the row takes clicks")
+        };
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        assert!(line.state_flags().contains(gtk::StateFlags::ACTIVE), "shown pushed in while pressed");
+        gesture.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        assert!(!line.state_flags().contains(gtk::StateFlags::ACTIVE));
+        assert_eq!(count.get(), 1);
+    }
+
+    #[gtk::test]
+    fn a_number_field_grows_with_what_is_typed_in_it() {
+        let row = ResettableSpinRow::new("Padding", 5.0, 0.0, 1_000_000_000.0, 1.0, 0);
+        let spin = row.spin_button();
+        let small = spin.measure(gtk::Orientation::Horizontal, -1).1;
+        spin.set_value(999_999_999.0);
+        let large = spin.measure(gtk::Orientation::Horizontal, -1).1;
+        assert!(large > small, "a long number shows whole: {small} then {large}");
+        assert_eq!(row.imp().grid.column_spacing(), 12, "room between the title and the control");
     }
 }
