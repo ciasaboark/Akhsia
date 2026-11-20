@@ -3,17 +3,21 @@
 //! The row is laid out like this:
 //!
 //! ```text
-//! <marker> <title>                          |
-//! <subtitle>                                |  [control]
+//! <marker> <title>                       [control]
+//! <subtitle>                             [       ]
 //! <warning>
 //! ```
 //!
 //! The marker is a dot while the setting has a value of its own, and an undo button while the row is hovered or
-//! has focus. It is in front of the title, and takes no room while there is nothing to undo. The control is as
-//! large as it needs and is at the far right, centred across the title and the subtitle; the subtitle gets what
-//! is left. The warning is under everything, as wide as the row, and slides in and out. Without a subtitle the
-//! control is on the title line. A control that has no size of its own, such as a text field, can be put under the
-//! subtitle instead, as wide as the row.
+//! has focus. It is in front of the title, and takes no room while there is nothing to undo. The title and the
+//! subtitle are in a container on the left, which gets the room the control leaves. The control is in a container
+//! on the right, as large as it needs, at the top, with the same space between the two as libadwaita leaves
+//! between the title and the control of its rows. The warning is under both, as wide as the row, and slides in
+//! and out. A control that has no size of its own, such as a text field, can be put under the subtitle instead,
+//! as wide as the row.
+//!
+//! While the control has focus the whole row is outlined, as libadwaita's rows are, and the control draws no
+//! outline of its own.
 //!
 //! The title is bold, the subtitle is small, and the warning is smaller. The subtitle is cut off with an ellipsis
 //! and shows its whole text as a tooltip, unless it is set to wrap; the warning wraps unless it is set to be cut
@@ -44,12 +48,19 @@ fn install_css() {
         label.akh-resettable-title { font-weight: 700; }
         label.akh-resettable-subtitle { font-size: 0.9em; }
         label.akh-resettable-warning { font-size: 0.8em; }
-        spinbutton.akh-resettable-spin {
+        spinbutton.akh-resettable-spin,
+        spinbutton.akh-resettable-spin:focus-within,
+        spinbutton.akh-resettable-spin > text:focus-within {
             background: none;
             border: none;
             box-shadow: none;
+            outline: none;
             padding: 0;
             min-height: 0;
+        }
+        row.akh-row-focused {
+            outline: 2px solid alpha(@accent_bg_color, 0.8);
+            outline-offset: -2px;
         }
         spinbutton.akh-resettable-spin > text {
             min-width: 2.5em;
@@ -93,6 +104,9 @@ mod imp {
     #[derive(Default)]
     pub struct AkhResettableRow {
         pub grid: gtk::Grid,
+        /// The title line and the subtitle, which are on the left.
+        pub left: gtk::Box,
+        pub title_line: gtk::Box,
         pub marker_slot: gtk::Revealer,
         pub title: gtk::Label,
         pub subtitle: gtk::Label,
@@ -118,9 +132,20 @@ mod imp {
             install_css();
             let row = self.obj();
             row.set_orientation(gtk::Orientation::Vertical);
-            self.grid.set_column_spacing(4);
+            // libadwaita leaves 6 pixels between the title and the control of its rows.
+            self.grid.set_column_spacing(6);
             self.grid.set_row_spacing(2);
             self.grid.set_hexpand(true);
+            self.left.set_orientation(gtk::Orientation::Vertical);
+            self.left.set_spacing(2);
+            self.left.set_hexpand(true);
+            self.left.set_valign(gtk::Align::Start);
+            self.title_line.set_orientation(gtk::Orientation::Horizontal);
+            self.title_line.set_spacing(4);
+            self.title_line.append(&self.marker_slot);
+            self.title_line.append(&self.title);
+            self.left.append(&self.title_line);
+            self.left.append(&self.subtitle);
 
             self.marker_slot.set_transition_type(gtk::RevealerTransitionType::SlideRight);
             self.marker_slot.set_transition_duration(SLIDE_MS);
@@ -129,6 +154,7 @@ mod imp {
 
             self.title.add_css_class("akh-resettable-title");
             self.title.set_xalign(0.0);
+            self.title.set_valign(gtk::Align::Center);
             self.title.set_hexpand(true);
             self.title.set_wrap(true);
             self.title.set_wrap_mode(pango::WrapMode::WordChar);
@@ -228,6 +254,20 @@ impl AkhResettableRow {
             imp.grid.remove(&old);
         }
         *imp.control.borrow_mut() = Some(control.clone().upcast());
+        // While the control has focus the whole row is outlined, not only the control.
+        let focus = gtk::EventControllerFocus::new();
+        let weak = self.downgrade();
+        focus.connect_contains_focus_notify(move |controller| {
+            let Some(row) = weak.upgrade() else { return };
+            if let Some(line) = row.ancestor(gtk::ListBoxRow::static_type()).or_else(|| Some(row.clone().upcast())) {
+                if controller.contains_focus() {
+                    line.add_css_class("akh-row-focused");
+                } else {
+                    line.remove_css_class("akh-row-focused");
+                }
+            }
+        });
+        control.add_controller(focus);
         self.layout();
     }
 
@@ -302,11 +342,12 @@ impl AkhResettableRow {
         }
     }
 
-    /// Puts the parts in their places: the control moves when there is no subtitle, or when it goes below.
+    /// Puts the parts in their places: the left container and the control side by side, with the warning under
+    /// both; or, when the control goes below, the control under the left container.
     fn layout(&self) {
         let imp = self.imp();
         let grid = &imp.grid;
-        for part in [imp.marker_slot.upcast_ref::<gtk::Widget>(), imp.title.upcast_ref(), imp.subtitle.upcast_ref(), imp.warning_slot.upcast_ref()] {
+        for part in [imp.left.upcast_ref::<gtk::Widget>(), imp.warning_slot.upcast_ref()] {
             if part.parent().is_some() {
                 grid.remove(part);
             }
@@ -316,27 +357,28 @@ impl AkhResettableRow {
                 grid.remove(control);
             }
         }
-        let has_subtitle = imp.subtitle.is_visible();
-        grid.attach(&imp.marker_slot, 0, 0, 1, 1);
-        grid.attach(&imp.title, 1, 0, 1, 1);
-        if has_subtitle {
-            grid.attach(&imp.subtitle, 0, 1, 2, 1);
-        }
         let below = imp.placement.get() == ControlPlacement::Below;
-        let warning_row = if below { 3 } else { 2 };
-        if let Some(control) = imp.control.borrow().as_ref() {
-            if below {
+        let mut line = 0;
+        if below {
+            grid.attach(&imp.left, 0, 0, 2, 1);
+            line = 1;
+            if let Some(control) = imp.control.borrow().as_ref() {
                 control.set_hexpand(true);
                 control.set_halign(gtk::Align::Fill);
-                grid.attach(control, 0, 2, 3, 1);
-            } else {
+                grid.attach(control, 0, 1, 2, 1);
+                line = 2;
+            }
+        } else {
+            grid.attach(&imp.left, 0, 0, 1, 1);
+            if let Some(control) = imp.control.borrow().as_ref() {
                 control.set_hexpand(false);
                 control.set_halign(gtk::Align::End);
-                control.set_valign(gtk::Align::Center);
-                grid.attach(control, 2, 0, 1, if has_subtitle { 2 } else { 1 });
+                control.set_valign(gtk::Align::Start);
+                grid.attach(control, 1, 0, 1, 1);
             }
+            line = 1;
         }
-        grid.attach(&imp.warning_slot, 0, warning_row, 3, 1);
+        grid.attach(&imp.warning_slot, 0, line, 2, 1);
     }
 }
 
@@ -403,24 +445,27 @@ mod tests {
     use super::*;
 
     #[gtk::test]
-    fn the_subtitle_and_warning_are_left_out_while_empty_and_the_control_moves_to_the_title_line() {
+    fn the_subtitle_stays_in_the_left_container_and_the_control_is_alone_at_the_top_right() {
         let row = AkhResettableRow::new("Padding");
         let control = gtk::Button::with_label("Control");
         row.set_control(&control);
-        assert!(!row.subtitle_label().is_visible());
-        // The control is beside the title alone: row 0, one row high.
-        let at = |grid: &gtk::Grid, widget: &gtk::Widget| (grid.query_child(widget).0, grid.query_child(widget).1, grid.query_child(widget).3);
         let grid = &row.imp().grid;
-        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 1));
+        let left = row.imp().left.clone();
+        assert!(!row.subtitle_label().is_visible());
         row.set_subtitle("Space around the chart");
         assert!(row.subtitle_label().is_visible());
-        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 2), "centred across the title and the subtitle");
-        row.set_subtitle("  ");
-        assert_eq!(at(grid, control.upcast_ref()), (2, 0, 1));
+        assert_eq!(row.subtitle_label().parent().as_ref(), Some(left.upcast_ref::<gtk::Widget>()), "under the title, on the left");
+        let (column, line, width, height) = grid.query_child(&control);
+        assert_eq!((column, line, width, height), (1, 0, 1, 1), "in a container of its own on the right");
+        assert_eq!(control.valign(), gtk::Align::Start, "at the top, not centred");
+        assert_eq!(control.halign(), gtk::Align::End);
+        assert_eq!(grid.query_child(&left).0, 0);
         assert!(!row.warning_is_shown());
         row.set_warning(Some("Theme default"));
         assert!(row.warning_is_shown());
         assert_eq!(row.warning_label().label(), "Theme default");
+        let (_, warning_line, warning_width, _) = grid.query_child(&row.imp().warning_slot);
+        assert_eq!((warning_line, warning_width), (1, 2), "under both, as wide as the row");
         row.set_warning(None);
         assert!(!row.warning_is_shown());
     }
@@ -434,8 +479,10 @@ mod tests {
         row.set_control_placement(ControlPlacement::Below);
         let grid = &row.imp().grid;
         let (column, line, width, _) = grid.query_child(&field);
-        assert_eq!((column, line, width), (0, 2, 3));
+        assert_eq!((column, line, width), (0, 1, 2));
         assert!(field.hexpands());
+        let (_, warning_line, _, _) = grid.query_child(&row.imp().warning_slot);
+        assert_eq!(warning_line, 2);
     }
 
     #[gtk::test]
@@ -481,5 +528,29 @@ mod tests {
         assert_eq!(row.value(), 9.0);
         row.spin_button().set_value(12.0);
         assert_eq!(*seen.borrow(), vec![12.0]);
+    }
+
+    #[gtk::test]
+    fn while_the_control_has_focus_the_whole_row_is_outlined_and_not_only_the_control() {
+        let row = ResettableSpinRow::new("Padding", 5.0, 0.0, 100.0, 1.0, 0);
+        let line = gtk::ListBoxRow::new();
+        line.set_child(Some(&*row));
+        let list = gtk::ListBox::new();
+        list.append(&line);
+        let window = gtk::Window::builder().child(&list).build();
+        window.present();
+        let pump = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+            }
+        };
+        pump();
+        row.spin_button().grab_focus();
+        pump();
+        assert!(line.has_css_class("akh-row-focused"), "the line the row is in is outlined");
+        gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        pump();
+        assert!(!line.has_css_class("akh-row-focused"));
     }
 }
