@@ -209,6 +209,8 @@ mod imp {
 
             self.subtitle.add_css_class("akh-resettable-subtitle");
             self.subtitle.set_xalign(0.0);
+            // Room between the title line, which may hold a control, and the subtitle under it.
+            self.subtitle.set_margin_top(4);
             self.subtitle.set_hexpand(true);
             self.subtitle.set_visible(false);
             self.subtitle.set_ellipsize(pango::EllipsizeMode::End);
