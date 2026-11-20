@@ -10,8 +10,8 @@ use adw::prelude::*;
 use relm4::gtk;
 use serde_json::Value;
 
-use crate::chart_style::{StyleKind, StyleOption, chart_options, options_of, series_options, shared_axis_options};
-use crate::state::ChartComponentV1;
+use crate::chart_style::{StyleKind, StyleOption, shared_axis_options};
+use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 
@@ -20,12 +20,18 @@ use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row
 pub(crate) struct Look {
     theme: String,
     background: Option<String>,
+    /// The type of the chart, which decides what each part of it offers.
+    chart_type: ChartTypeV1,
 }
 
 impl Look {
     /// Returns the look of a chart.
     pub(crate) fn of(chart: &crate::state::ChartObjectV1) -> Self {
-        Self { theme: crate::chart_style::theme_of(&chart.style).to_string(), background: chart.background_color.clone() }
+        Self {
+            theme: crate::chart_style::theme_of(&chart.style).to_string(),
+            background: chart.background_color.clone(),
+            chart_type: chart.chart_type.unwrap_or(ChartTypeV1::Line),
+        }
     }
 
     /// Returns the colour an option has when the chart has not set it.
@@ -50,17 +56,17 @@ pub(crate) fn build_groups(
     on_change: OnStyleChange,
     look: &Look,
 ) -> Vec<adw::PreferencesGroup> {
-    groups_for(options_of(component), style, on_change, look)
+    groups_for(crate::chart_style::options_for(component, look.chart_type), style, on_change, look)
 }
 
 /// Builds the groups of controls for the options of the chart as a whole.
 pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(chart_options(), style, on_change, look)
+    groups_for(crate::chart_style::chart_options_for(look.chart_type), style, on_change, look)
 }
 
 /// Builds the groups of controls for how a series draws its lines.
 pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(series_options(), style, on_change, look)
+    groups_for(crate::chart_style::series_options_for(look.chart_type).into_iter(), style, on_change, look)
 }
 
 /// Builds the groups of controls for what every series is drawn with: its options, and the ones the
@@ -74,12 +80,14 @@ pub(crate) fn build_all_series_groups(
     look: &Look,
 ) -> Vec<adw::PreferencesGroup> {
     let mut shown = series_style.clone();
-    for option in crate::chart_style::series_wide_options() {
+    let wide = crate::chart_style::series_wide_options_for(look.chart_type);
+    for option in &wide {
         if let Some(value) = chart_style.get(option.id) {
             shown.insert(option.id.to_string(), value.clone());
         }
     }
-    groups_for(crate::chart_style::series_wide_options().chain(series_options()), &shown, on_change, look)
+    let own = crate::chart_style::series_options_for(look.chart_type);
+    groups_for(wide.into_iter().chain(own), &shown, on_change, look)
 }
 
 /// Builds the groups of controls for the right value axis. They are those of the left, and a change

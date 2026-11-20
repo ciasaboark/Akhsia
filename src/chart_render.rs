@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{LineChart, svg_to_png_with_size};
+use charts_rs::{LineChart, PieChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -56,6 +56,97 @@ pub(crate) struct LineChartInput {
     /// The colour behind the chart, which the library draws and the markers are filled with; none
     /// leaves the theme's own.
     pub(crate) background: Option<String>,
+}
+
+/// One slice of a pie.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PieSlice {
+    /// Name shown in the legend and on the slice.
+    pub(crate) name: String,
+    /// How much of the whole the slice is; never negative.
+    pub(crate) value: f64,
+    /// The colour of the slice as `#rrggbb`; `None` takes the chart's own palette.
+    pub(crate) color: Option<String>,
+    /// The ring the slice is in: 0 is the innermost. Slices of one ring share a circle.
+    pub(crate) ring: usize,
+}
+
+/// Everything a pie chart is drawn from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PieChartInput {
+    /// The slices of all rings.
+    pub(crate) slices: Vec<PieSlice>,
+    /// The title; empty draws none.
+    pub(crate) title: String,
+    /// The look the user chose, as the library's options.
+    pub(crate) style: crate::chart_style::LibraryStyle,
+    /// The colour behind the chart; none leaves the theme's own.
+    pub(crate) background: Option<String>,
+}
+
+/// What a chart is drawn from, whatever its type.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ChartInput {
+    Line(LineChartInput),
+    Pie(PieChartInput),
+}
+
+/// Returns the options that `charts-rs` reads for a pie chart, as JSON.
+fn pie_chart_options(input: &PieChartInput, width_points: f64, height_points: f64) -> Value {
+    let series: Vec<Value> = input
+        .slices
+        .iter()
+        .map(|slice| json!({ "name": slice.name, "data": [slice.value], "ring": slice.ring }))
+        .collect();
+    let mut options = json!({
+        "width": width_points,
+        "height": height_points,
+        "series_list": series,
+        // A pie is shown with its legend like any other chart, unless the user turns it off.
+        "legend_show": true,
+    });
+    if input.slices.iter().any(|slice| slice.color.is_some()) {
+        options["series_colors"] = json!(input.slices.iter().map(|slice| slice.color.clone()).collect::<Vec<_>>());
+    }
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    for (key, value) in &input.style.chart {
+        options[key] = value.clone();
+    }
+    // What the pie is asked for when nothing is set, then what the user chose.
+    for (key, value) in crate::chart_style::pie_defaults().iter().chain(input.style.pie.iter().filter(|(key, _)| key.as_str() != "radius")) {
+        options[key] = value.clone();
+    }
+    options
+}
+
+/// Draws a pie chart for a frame of the given size in points, as PNG bytes.
+fn render_pie_chart_png(input: &PieChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    let options = pie_chart_options(input, width_points, height_points);
+    let mut chart = PieChart::from_json(&options.to_string())
+        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
+        chart.base.background_color = color;
+    }
+    let svg = chart
+        .svg()
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+}
+
+/// Draws a chart of any type for a frame of the given size in points, as PNG bytes of
+/// `pixels_per_point` pixels for each point.
+pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    if !(width_points > 0.0 && height_points > 0.0) {
+        return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
+    }
+    match input {
+        ChartInput::Line(line) => render_line_chart_png(line, width_points, height_points, pixels_per_point),
+        ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
+    }
 }
 
 /// Makes the label pattern the library reads from the text around a label. The library replaces
@@ -248,6 +339,61 @@ mod tests {
         assert!(line_chart_options(&sample(), 360.0, 216.0).get("y_axis_configs").is_none(), "nothing is sent when there is no text");
         // The library accepts them and draws.
         assert!(render_line_chart_png(&input, 360.0, 216.0, 1.0).is_ok());
+    }
+
+    fn pie_sample() -> PieChartInput {
+        let slice = |name: &str, value: f64, ring: usize| PieSlice { name: name.to_string(), value, color: None, ring };
+        PieChartInput {
+            slices: vec![slice("North", 40.0, 0), slice("South", 25.0, 0), slice("East", 35.0, 0)],
+            title: "Sales".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pie_is_a_whole_flat_pie_unless_the_user_chose_otherwise() {
+        let input = pie_sample();
+        let options = pie_chart_options(&input, 360.0, 216.0);
+        // The library's own defaults are a donut that reaches out by its values.
+        assert_eq!(options["rose_type"], false);
+        assert_eq!(options["inner_radius"], 0);
+        assert_eq!(options["legend_show"], true);
+        assert_eq!(options["series_list"][1], json!({ "name": "South", "data": [25.0], "ring": 0 }));
+        // What the user chose wins, apart from the radius, which is always as large as fits.
+        let mut chosen = pie_sample();
+        chosen.style.pie.insert("inner_radius".to_string(), json!(60));
+        chosen.style.pie.insert("rose_type".to_string(), json!(true));
+        chosen.style.pie.insert("radius".to_string(), json!(10));
+        chosen.style.chart.insert("legend_show".to_string(), json!(false));
+        let options = pie_chart_options(&chosen, 360.0, 216.0);
+        assert_eq!((&options["inner_radius"], &options["rose_type"], &options["legend_show"]), (&json!(60), &json!(true), &json!(false)));
+        assert_eq!(options["radius"], 5000);
+    }
+
+    #[test]
+    fn a_pie_draws_with_rings_and_colours_and_a_frame_without_size_is_refused() {
+        let mut input = pie_sample();
+        input.slices.push(PieSlice { name: "Inner".to_string(), value: 10.0, color: Some("#2874a6".to_string()), ring: 1 });
+        for slice in &mut input.slices {
+            slice.color.get_or_insert_with(|| "#c0392b".to_string());
+        }
+        let png = render_chart_png(&ChartInput::Pie(input), 360.0, 216.0, 1.0).unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let first = *image.pixels().next().unwrap();
+        assert!(image.pixels().any(|pixel| *pixel != first), "a drawn pie has more than one colour");
+        assert!(render_chart_png(&ChartInput::Pie(pie_sample()), 0.0, 100.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn writes_a_sample_pie_for_inspection() {
+        if let Ok(path) = std::env::var("AKHSIA_PIE_PNG") {
+            let mut input = pie_sample();
+            for (slice, color) in input.slices.iter_mut().zip(["#4c78a8", "#f58518", "#54a24b"]) {
+                slice.color = Some(color.to_string());
+            }
+            let png = render_chart_png(&ChartInput::Pie(input), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
+            std::fs::write(path, png).unwrap();
+        }
     }
 
     #[test]

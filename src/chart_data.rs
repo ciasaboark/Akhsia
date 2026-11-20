@@ -50,6 +50,37 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
         .collect()
 }
 
+mod pie;
+
+/// Hands out the colours of a chart's entries that have none of their own: the first colours of the
+/// palette that nothing uses, in order, and, once they are all used, those that come up in turn.
+pub(crate) struct ColorPool {
+    taken: Vec<String>,
+    /// How far into the palette the colours that had to be reused have got.
+    reused: usize,
+}
+
+impl ColorPool {
+    /// Starts a pool that knows which colours are already used.
+    pub(crate) fn new(taken: impl IntoIterator<Item = String>) -> Self {
+        Self { taken: taken.into_iter().collect(), reused: 0 }
+    }
+
+    /// Returns the next colour that nothing uses, and marks it used.
+    pub(crate) fn spare(&mut self) -> String {
+        let palette = &crate::state::SERIES_PALETTE;
+        let color = match palette.iter().find(|color| !self.taken.iter().any(|used| used == **color)) {
+            Some(color) => color.to_string(),
+            None => {
+                self.reused += 1;
+                palette[self.reused % palette.len()].to_string()
+            }
+        };
+        self.taken.push(color.clone());
+        color
+    }
+}
+
 /// Returns the column each role starts with for a result: the first date or time column for the
 /// categories, or, without one, the first column that is not a number (or the first column), and
 /// the first number that is not already taken for the values. Roles that are optional start empty.
@@ -408,6 +439,9 @@ pub(crate) fn entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate
     if !series.is_complete(chart_type) {
         return Vec::new();
     }
+    if chart_type.family() == crate::state::ChartFamilyV1::Round {
+        return pie::slices_of(series, result).into_iter().map(|slice| slice.key).collect();
+    }
     let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
     let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
         return Vec::new();
@@ -424,6 +458,9 @@ pub(crate) fn entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate
 pub(crate) fn entry_keys_in_data(series: &crate::state::ChartSeriesV1, chart_type: crate::state::ChartTypeV1, result: &QueryResult) -> Vec<String> {
     if !series.is_complete(chart_type) {
         return Vec::new();
+    }
+    if chart_type.family() == crate::state::ChartFamilyV1::Round {
+        return pie::slices_in_data(series, result, &[]).0.into_iter().map(|slice| slice.key).collect();
     }
     let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
     let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
@@ -451,7 +488,7 @@ pub(crate) fn series_problem<'a>(
         QueryColumnSourceV1::Field { name, .. } if column_index(result, source).is_none() => Some(format!("The column {name} is not in the query's result")),
         _ => None,
     };
-    for role in [ROLE_CATEGORIES, ROLE_VALUES] {
+    for role in [chart_type.category_role(), ROLE_VALUES] {
         if let Some(problem) = series.column(role).and_then(missing) {
             return Some(problem);
         }
@@ -569,10 +606,35 @@ pub(crate) fn entry_colors<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
 ) -> std::collections::HashMap<(String, String), String> {
-    let Some((input, entries)) = line_input_with_entries(chart, result_of) else {
+    use crate::chart_render::ChartInput;
+    let Some((input, entries)) = chart_input_with_entries(chart, result_of) else {
         return std::collections::HashMap::new();
     };
-    entries.into_iter().zip(input.series).filter_map(|(entry, line)| line.color.map(|color| (entry, color))).collect()
+    let colors: Vec<Option<String>> = match input {
+        ChartInput::Line(line) => line.series.into_iter().map(|line| line.color).collect(),
+        ChartInput::Pie(pie) => pie.slices.into_iter().map(|slice| slice.color).collect(),
+    };
+    entries.into_iter().zip(colors).filter_map(|(entry, color)| color.map(|color| (entry, color))).collect()
+}
+
+/// Builds what a chart is drawn from, whatever its type, reading each series' query through
+/// `result_of`. `None` when there is nothing to draw.
+pub(crate) fn chart_input<'a>(chart: &crate::state::ChartObjectV1, result_of: &dyn Fn(&str) -> Option<&'a QueryResult>) -> Option<crate::chart_render::ChartInput> {
+    chart_input_with_entries(chart, result_of).map(|(input, _)| input)
+}
+
+/// Builds the input like [`chart_input`], with the series id and entry key of each line or slice, in
+/// order.
+fn chart_input_with_entries<'a>(
+    chart: &crate::state::ChartObjectV1,
+    result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
+) -> Option<(crate::chart_render::ChartInput, Vec<(String, String)>)> {
+    match chart.chart_type?.family() {
+        crate::state::ChartFamilyV1::Axis => {
+            line_input_with_entries(chart, result_of).map(|(input, entries)| (crate::chart_render::ChartInput::Line(input), entries))
+        }
+        crate::state::ChartFamilyV1::Round => pie::pie_input_with_entries(chart, result_of),
+    }
 }
 
 /// Builds the input like [`line_input`], with the series id and entry key of each line, in order.
@@ -660,25 +722,9 @@ fn line_input_with_entries<'a>(
     // theirs, goes to its first line when that has none. The other lines take the palette colours
     // that nothing uses, in order. The colours of entries that are not in today's data count as
     // used, so a value that returns finds its colour free.
-    let mut taken: Vec<String> = drawn
-        .iter()
-        .flat_map(|(series, _)| series.color.iter().cloned().chain(series.entries.values().filter_map(|entry| entry.color.clone())))
-        .collect();
-    let mut spare = {
-        let mut index = 0;
-        move |taken: &mut Vec<String>| {
-            let color = crate::state::SERIES_PALETTE
-                .iter()
-                .find(|color| !taken.iter().any(|used| used == **color))
-                .map(|color| color.to_string())
-                .unwrap_or_else(|| {
-                    index += 1;
-                    crate::state::SERIES_PALETTE[index % crate::state::SERIES_PALETTE.len()].to_string()
-                });
-            taken.push(color.clone());
-            color
-        }
-    };
+    let mut colors = ColorPool::new(
+        drawn.iter().flat_map(|(series, _)| series.color.iter().cloned().chain(series.entries.values().filter_map(|entry| entry.color.clone()))),
+    );
 
     let mut series_out = Vec::new();
     let mut entry_of_line = Vec::new();
@@ -697,7 +743,7 @@ fn line_input_with_entries<'a>(
             let color = match (entry.and_then(|entry| entry.color.as_ref()), position, &series.color) {
                 (Some(color), _, _) => color.clone(),
                 (None, 0, Some(color)) => color.clone(),
-                _ => spare(&mut taken),
+                _ => colors.spare(),
             };
             // The chart's default for series, then the series' own, then the entry's.
             let style = crate::chart_style::series_style_over(&chart.series_style, &series.style);

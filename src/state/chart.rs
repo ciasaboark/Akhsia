@@ -32,6 +32,15 @@ pub(crate) enum ChartTypeV1 {
     Waterfall,
 }
 
+/// The two ways a chart is laid out, which decide the settings it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChartFamilyV1 {
+    /// Drawn on a category axis and one or two value axes, with a grid.
+    Axis,
+    /// Drawn as a circle: slices, no axes.
+    Round,
+}
+
 /// A part of a chart the user can select and style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChartComponentV1 {
@@ -45,6 +54,8 @@ pub(crate) enum ChartComponentV1 {
     YAxis,
     /// The second axis along the values, on the right, when some series use it.
     YAxisRight,
+    /// The circle of a pie: its slices and their shape.
+    Pie,
     /// The grid lines behind the data.
     Grid,
     /// The labels written on the data.
@@ -60,6 +71,7 @@ impl ChartComponentV1 {
             Self::XAxis => "x_axis",
             Self::YAxis => "y_axis",
             Self::YAxisRight => "y_axis_right",
+            Self::Pie => "pie",
             Self::Grid => "grid",
             Self::DataLabels => "data_labels",
         }
@@ -67,7 +79,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Pie, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -80,6 +92,7 @@ impl ChartComponentV1 {
             Self::XAxis => "X Axis",
             Self::YAxis => "Y Axis",
             Self::YAxisRight => "Y Axis (Right)",
+            Self::Pie => "Pie",
             Self::Grid => "Grid",
             Self::DataLabels => "Data Labels",
         }
@@ -155,7 +168,7 @@ const AXIS_CHART_COMPONENTS: &[ChartComponentV1] = &[
 
 /// The components of a chart without axes.
 const ROUND_CHART_COMPONENTS: &[ChartComponentV1] =
-    &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::DataLabels];
+    &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Pie, ChartComponentV1::DataLabels];
 
 /// The components of a chart drawn on axes that is a single series, so has no legend to show.
 const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
@@ -211,6 +224,42 @@ impl ChartTypeV1 {
         }
     }
 
+    /// Whether the chart is drawn on axes, or round. Which settings a part of a chart has, and what
+    /// its panels offer, follow from this.
+    pub(crate) fn family(self) -> ChartFamilyV1 {
+        match self {
+            Self::Line | Self::Bar | Self::HorizontalBar | Self::Waterfall => ChartFamilyV1::Axis,
+            Self::Pie => ChartFamilyV1::Round,
+        }
+    }
+
+    /// The role that says where each point or slice is: the categories along the axis, or the names
+    /// of the slices.
+    pub(crate) fn category_role(self) -> &'static str {
+        match self.family() {
+            ChartFamilyV1::Axis => ROLE_CATEGORIES,
+            ChartFamilyV1::Round => ROLE_LABELS,
+        }
+    }
+
+    /// The role whose values make the entries of a series: one line for each value of the group
+    /// column, or one slice for each value of the labels column.
+    pub(crate) fn entry_role(self) -> &'static str {
+        match self.family() {
+            ChartFamilyV1::Axis => ROLE_SPLIT_BY,
+            ChartFamilyV1::Round => ROLE_LABELS,
+        }
+    }
+
+    /// How rows that share a category are combined when a series does not say. A pie has one slice
+    /// for each label, so rows with the same label have to become one.
+    pub(crate) fn default_summary(self) -> ChartSummaryV1 {
+        match self.family() {
+            ChartFamilyV1::Axis => ChartSummaryV1::AsIs,
+            ChartFamilyV1::Round => ChartSummaryV1::Sum,
+        }
+    }
+
     /// The roles a series of this chart has, in the order they are asked for.
     pub(crate) fn roles(self) -> &'static [ChartRoleV1] {
         match self {
@@ -232,6 +281,43 @@ impl ChartTypeV1 {
     /// Finds one of this type's roles by id.
     pub(crate) fn role(self, id: &str) -> Option<&'static ChartRoleV1> {
         self.roles().iter().find(|role| role.id == id)
+    }
+}
+
+/// The order the slices of a ring are in, going clockwise from the start angle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChartSliceOrderV1 {
+    /// The biggest first, which reads best.
+    #[default]
+    ValueDescending,
+    /// The smallest first.
+    ValueAscending,
+    /// By label, A to Z: numbers by value, dates by when they are, and text by its characters.
+    LabelAscending,
+    /// By label, Z to A.
+    LabelDescending,
+    /// As the labels first appear in the data.
+    AsInData,
+}
+
+impl ChartSliceOrderV1 {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every order, in the order they are offered.
+    pub(crate) const ALL: [Self; 5] = [Self::ValueDescending, Self::ValueAscending, Self::LabelAscending, Self::LabelDescending, Self::AsInData];
+
+    /// The name shown to the user.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ValueDescending => "Biggest first",
+            Self::ValueAscending => "Smallest first",
+            Self::LabelAscending => "Label, A to Z",
+            Self::LabelDescending => "Label, Z to A",
+            Self::AsInData => "As in the data",
+        }
     }
 }
 
@@ -631,6 +717,9 @@ pub(crate) struct ChartSeriesV1 {
     /// What the entries are ranked by when only some are drawn.
     #[serde(default, skip_serializing_if = "ChartRankV1::is_default")]
     pub(crate) rank_by: ChartRankV1,
+    /// The order of the slices of a ring, for a chart that has them.
+    #[serde(default, skip_serializing_if = "ChartSliceOrderV1::is_default")]
+    pub(crate) slice_order: ChartSliceOrderV1,
     /// Whether the series is left out of the chart. It keeps its settings, so showing it again
     /// brings it back as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

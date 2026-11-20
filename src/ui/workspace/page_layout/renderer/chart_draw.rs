@@ -20,7 +20,7 @@ use relm4::gtk;
 use relm4::gtk::cairo;
 use relm4::gtk::{gio, glib};
 
-use crate::chart_render::{LineChartInput, PRINT_PIXELS_PER_POINT, render_line_chart_png};
+use crate::chart_render::{ChartInput, PRINT_PIXELS_PER_POINT, render_chart_png};
 use crate::image_support::{DecodedImageV1, decoded_image_to_cairo_surface};
 use super::chart_placeholder::{ChartPlaceholder, draw_placeholder, draw_placeholder_with_detail};
 use crate::state::{ChartObjectV1, QueryResult, RectV1, length_to_points};
@@ -66,7 +66,7 @@ struct CacheKey {
 /// What a chart draws, made from its series' data, with what identifies it.
 struct Prepared {
     /// The lines and categories.
-    input: LineChartInput,
+    input: ChartInput,
     /// Identifies the data and look, so an image made from it can be found again.
     fingerprint: String,
 }
@@ -161,7 +161,7 @@ fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a Query
     if let Some(found) = PREPARED.with(|cache| cache.borrow().iter().find(|(known, _)| *known == key).map(|(_, prepared)| prepared.clone())) {
         return Some(found);
     }
-    let input = crate::chart_data::line_input(chart, results)?;
+    let input = crate::chart_data::chart_input(chart, results)?;
     let fingerprint = blake3::hash(format!("{:?}", input).as_bytes()).to_hex().to_string();
     let prepared = Rc::new(Prepared { input, fingerprint });
     PREPARED.with(|cache| {
@@ -204,7 +204,7 @@ fn chart_surface(prepared: &Prepared, width_points: f64, height_points: f64, den
     if let Some(surface) = cached(&key) {
         return Some(surface);
     }
-    let png = match render_line_chart_png(&prepared.input, width_points, height_points, density) {
+    let png = match render_chart_png(&prepared.input, width_points, height_points, density) {
         Ok(png) => png,
         Err(error) => {
             log::warn!("A chart could not be drawn: {error}");
@@ -266,7 +266,7 @@ fn settle_now() {
     let input = pending.prepared.input.clone();
     let (width, height, density) = (pending.width_points, pending.height_points, pending.density);
     glib::spawn_future_local(async move {
-        let made = gio::spawn_blocking(move || render_line_chart_png(&input, width, height, density)).await;
+        let made = gio::spawn_blocking(move || render_chart_png(&input, width, height, density)).await;
         match made {
             Ok(Ok(png)) => {
                 if keep_png(key, &png).is_some() {
@@ -603,9 +603,10 @@ mod tests {
         let data = sample_result();
         let chart = drawable_chart();
         let prepared = prepare(&chart, &|key| (key == QUERY).then_some(&data)).expect("the series has data");
-        assert_eq!(prepared.input.categories, ["Jan", "Feb", "Mar", "Apr"]);
-        assert_eq!(prepared.input.series.len(), 1);
-        assert_eq!(prepared.input.series[0].values, [Some(10.0), Some(14.0), Some(9.0), Some(17.0)]);
+        let ChartInput::Line(input) = &prepared.input else { panic!("a line chart prepares a line") };
+        assert_eq!(input.categories, ["Jan", "Feb", "Mar", "Apr"]);
+        assert_eq!(input.series.len(), 1);
+        assert_eq!(input.series[0].values, [Some(10.0), Some(14.0), Some(9.0), Some(17.0)]);
         assert!(prepare(&chart, &|_| None).is_none(), "a series whose query has no result draws nothing");
         // The same chart on the same data is prepared once.
         let again = prepare(&chart, &|key| (key == QUERY).then_some(&data)).unwrap();
