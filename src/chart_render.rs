@@ -115,7 +115,7 @@ fn pie_chart_options(input: &PieChartInput, width_points: f64, height_points: f6
         options[key] = value.clone();
     }
     // What the pie is asked for when nothing is set, then what the user chose.
-    for (key, value) in crate::chart_style::pie_defaults().iter().chain(input.style.pie.iter().filter(|(key, _)| key.as_str() != "radius")) {
+    for (key, value) in crate::chart_style::pie_defaults().iter().chain(input.style.pie.iter()) {
         options[key] = value.clone();
     }
     options
@@ -363,11 +363,12 @@ mod tests {
         let mut chosen = pie_sample();
         chosen.style.pie.insert("inner_radius".to_string(), json!(60));
         chosen.style.pie.insert("rose_type".to_string(), json!(true));
-        chosen.style.pie.insert("radius".to_string(), json!(10));
+        chosen.style.pie.insert("radius".to_string(), json!(80));
         chosen.style.chart.insert("legend_show".to_string(), json!(false));
         let options = pie_chart_options(&chosen, 360.0, 216.0);
         assert_eq!((&options["inner_radius"], &options["rose_type"], &options["legend_show"]), (&json!(60), &json!(true), &json!(false)));
-        assert_eq!(options["radius"], 5000);
+        assert_eq!(options["radius"], 80, "an outer radius that was set is asked for");
+        assert_eq!(pie_chart_options(&pie_sample(), 360.0, 216.0)["radius"], 5000, "with none, as large as fits");
     }
 
     #[test]
@@ -384,12 +385,55 @@ mod tests {
         assert!(render_chart_png(&ChartInput::Pie(pie_sample()), 0.0, 100.0, 1.0).is_err());
     }
 
+    /// How many pixels of an image are exactly one colour.
+    fn pixels_of(png: &[u8], rgb: [u8; 3]) -> usize {
+        image::load_from_memory(png).unwrap().to_rgba8().pixels().filter(|pixel| pixel.0[..3] == rgb).count()
+    }
+
+    #[test]
+    fn a_slice_or_a_line_with_no_text_is_still_drawn_and_only_its_legend_entry_is_left_out() {
+        // A pie: the slice is as big whether or not it has a name.
+        let mut named = pie_sample();
+        for (slice, color) in named.slices.iter_mut().zip(["#c0392b", "#2874a6", "#239b56"]) {
+            slice.color = Some(color.to_string());
+        }
+        let mut blank = named.clone();
+        blank.slices[1].name.clear();
+        let picture = |input: &PieChartInput| render_chart_png(&ChartInput::Pie(input.clone()), 360.0, 216.0, 1.0).unwrap();
+        let (with_name, without_name) = (pixels_of(&picture(&named), [0x28, 0x74, 0xa6]), pixels_of(&picture(&blank), [0x28, 0x74, 0xa6]));
+        assert!(with_name > 500, "the slice is drawn ({with_name} pixels)");
+        // The legend marker and the label are gone, which is a few hundred pixels at most; the slice is not.
+        assert!(without_name * 100 >= with_name * 85 && without_name > 500, "{with_name} pixels with its name, {without_name} without");
+        // A line: the same.
+        let mut lines = sample();
+        lines.series[1].color = Some("#2874a6".to_string());
+        let mut unnamed = lines.clone();
+        unnamed.series[1].name.clear();
+        let draw = |input: &LineChartInput| render_line_chart_png(input, 360.0, 216.0, 1.0).unwrap();
+        let (with_name, without_name) = (pixels_of(&draw(&lines), [0x28, 0x74, 0xa6]), pixels_of(&draw(&unnamed), [0x28, 0x74, 0xa6]));
+        assert!(with_name > 100 && without_name * 100 >= with_name * 70, "{with_name} pixels with its name, {without_name} without");
+        assert!(without_name < with_name, "the legend entry's marker is gone");
+    }
+
     #[test]
     fn writes_a_sample_pie_for_inspection() {
         if let Ok(path) = std::env::var("AKHSIA_PIE_PNG") {
             let mut input = pie_sample();
             for (slice, color) in input.slices.iter_mut().zip(["#4c78a8", "#f58518", "#54a24b"]) {
                 slice.color = Some(color.to_string());
+            }
+            // With AKHSIA_PIE_RINGS, two rings that share a colour for North, whose repeat has no text, so
+            // the legend lists it once, and a smaller outer radius.
+            if std::env::var("AKHSIA_PIE_RINGS").is_ok() {
+                let slice = |name: &str, value: f64, color: &str, ring: usize| PieSlice { name: name.to_string(), value, color: Some(color.to_string()), ring };
+                input.slices = vec![
+                    slice("", 40.0, "#4c78a8", 0),
+                    slice("South", 25.0, "#f58518", 0),
+                    slice("North", 30.0, "#4c78a8", 1),
+                    slice("South", 20.0, "#54a24b", 1),
+                ];
+                input.style.pie.insert("inner_radius".to_string(), json!(20));
+                input.style.pie.insert("radius".to_string(), json!(70));
             }
             let png = render_chart_png(&ChartInput::Pie(input), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
             std::fs::write(path, png).unwrap();

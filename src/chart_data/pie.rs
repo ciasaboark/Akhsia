@@ -123,6 +123,14 @@ pub(crate) fn pie_input_with_entries<'a>(
     if slices.is_empty() {
         return None;
     }
+    if super::legend_lists_entries_once(chart) {
+        // The outermost ring keeps its text, since that is the one whose labels are outside and read.
+        // The library leaves out the legend entry of a slice with no text; the slice is still drawn.
+        let entries: Vec<(String, Option<String>)> = slices.iter().map(|slice| (slice.name.clone(), slice.color.clone())).collect();
+        for index in super::repeated_legend_entries(&entries, true) {
+            slices[index].name.clear();
+        }
+    }
     let input = PieChartInput { slices, title: String::new(), style: crate::chart_style::apply(&chart.style), background: chart.background_color.clone() };
     Some((ChartInput::Pie(input), entry_of_slice))
 }
@@ -239,6 +247,29 @@ mod tests {
         assert!(pie_input_with_entries(&chart, &lookup).is_none());
         chart.series[0].hidden = true;
         assert!(pie_input_with_entries(&chart, &lookup).is_none());
+    }
+
+    #[test]
+    fn rings_with_a_slice_of_the_same_text_and_colour_list_it_once_and_keep_the_outermost() {
+        let data = result(&[["North", "10"], ["South", "30"]]);
+        let lookup = |key: &str| (key == QUERY || key == "11111111-1111-1111-1111-111111111111").then_some(&data);
+        let mut chart = pie(vec![ring("a"), ring("b")]);
+        chart.series[1].query_id = "11111111-1111-1111-1111-111111111111".to_string();
+        // Different colours by default: the user makes North the same in both rings.
+        for series in &mut chart.series {
+            series.entries.insert("North".to_string(), ChartEntryV1 { color: Some("#abcdef".to_string()), ..Default::default() });
+        }
+        let names = |chart: &ChartObjectV1| {
+            let ChartInput::Pie(input) = pie_input_with_entries(chart, &lookup).unwrap().0 else { panic!("a pie") };
+            input.slices.iter().map(|slice| (slice.name.clone(), slice.ring)).collect::<Vec<_>>()
+        };
+        let all = [("South", 0), ("North", 0), ("South", 1), ("North", 1)].map(|(name, ring)| (name.to_string(), ring));
+        // Off by default: every slice has its text, and every one is in the legend.
+        assert_eq!(names(&chart), all);
+        chart.style.insert(crate::chart_style::ID_LEGEND_UNIQUE.to_string(), serde_json::json!(true));
+        // South is a different colour in each ring, so both stay; North is the same, so the inner one is dropped
+        // from the legend by having no text, and all four slices are still there.
+        assert_eq!(names(&chart), [("South".to_string(), 0), (String::new(), 0), ("South".to_string(), 1), ("North".to_string(), 1)]);
     }
 
     #[test]

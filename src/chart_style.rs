@@ -54,7 +54,8 @@ pub(crate) enum Maps {
     /// Whether the data labels are drawn; the chart sets it on each of its lines.
     DataLabels,
     /// Something the chart does itself, not the library: the text around the labels of an axis,
-    /// which is put together with its pair, and the order of the categories.
+    /// which is put together with its pair, the order of the categories, and which entries the
+    /// legend lists.
     AxisText,
     /// The value is the library's value for this option of a line.
     Series(&'static str),
@@ -113,6 +114,9 @@ pub(crate) const ID_SERIES_WIDTH: &str = "series.line_width";
 pub(crate) const ID_Y_PREFIX: &str = "y_axis.prefix";
 pub(crate) const ID_Y_SUFFIX: &str = "y_axis.suffix";
 pub(crate) const ID_DATA_LABELS: &str = "data_labels.show";
+/// Whether entries of the legend with the same text and colour are listed once. The chart does it,
+/// by leaving the text off the repeats, so the library is not asked for anything.
+pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
 
 const ALIGNMENTS: &[(&str, &str)] = &[("left", "Left"), ("center", "Centre"), ("right", "Right")];
 
@@ -193,6 +197,15 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "",
         K::Choice { choices: &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")], default: "top" },
         M::Chart("legend_position"),
+    ),
+    opt(
+        ID_LEGEND_UNIQUE,
+        C::Legend,
+        "Legend",
+        "Show each entry once",
+        "Entries with the same text and colour are listed once; the others of them are left out of the legend only",
+        K::Toggle { default: false },
+        M::AxisText,
     ),
     opt("legend.align", C::Legend, "Legend", "Alignment", "", K::Choice { choices: ALIGNMENTS, default: "center" }, M::Chart("legend_align")),
     opt(
@@ -288,6 +301,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")).only(ChartFamilyV1::Axis),
     // --- The circle of a pie ---
     opt("pie.hole", C::Pie, "Shape", "Hole in the middle", "Its width in points; 0 is a whole pie", K::Number { min: 0.0, max: 300.0, step: 5.0, digits: 0, default: 0.0 }, M::Pie("inner_radius")),
+    opt("pie.radius", C::Pie, "Shape", "Outer radius", "Points; empty is as large as fits, and a pie is never larger than that", K::OptionalNumber { digits: 0 }, M::Pie("radius")),
     opt("pie.rose", C::Pie, "Shape", "Rose chart", "A slice reaches as far as its value, not as wide", K::Toggle { default: false }, M::Pie("rose_type")),
     opt("pie.corner", C::Pie, "Shape", "Rounded corners", "Points; how much the corners of the slices are rounded", K::Number { min: 0.0, max: 30.0, step: 1.0, digits: 0, default: 0.0 }, M::Pie("border_radius")),
     opt("pie.start", C::Pie, "Angles", "Start angle", "Degrees clockwise from the top", K::Number { min: -360.0, max: 360.0, step: 5.0, digits: 0, default: 0.0 }, M::Pie("start_angle")),
@@ -336,6 +350,9 @@ const PIE_LABEL_TEXTS: &[(&str, &str)] = &[
     ("{c}", "Value"),
     ("{a}: {c}", "Name and value"),
     ("{a}: {c} ({d})", "Name, value and share"),
+    // The library writes these with a separator between thousands and without decimals.
+    ("{t}", "Value, thousands separated, whole"),
+    ("{a}: {t}", "Name and value, thousands separated, whole"),
 ];
 
 /// Makes an option of a series: how its lines are drawn.
@@ -819,7 +836,13 @@ mod tests {
         assert!(series_options_for(Pie).is_empty() && !series_options_for(Line).is_empty());
         assert!(series_wide_options_for(Pie).is_empty() && series_wide_options_for(Line).len() == 1);
         assert!(chart_options_for(Pie).all(|option| option.id != ID_SERIES_WIDTH));
-        assert_eq!(options_of(C::Pie).count(), 6);
+        assert_eq!(options_of(C::Pie).count(), 7);
+        // Every chart can list the same legend entry once, and it is off until it is asked for.
+        for chart_type in [Line, Pie] {
+            let legend = options_for(C::Legend, chart_type).find(|option| option.id == ID_LEGEND_UNIQUE).expect("the legend offers it");
+            assert!(matches!(legend.kind, K::Toggle { default: false }));
+        }
+        assert!(options_for(C::Pie, Pie).any(|option| option.id == "pie.radius"), "a pie has an outer radius");
         // Whatever a type has is something the library has: the tests of the schema cover every option, so
         // here it is enough that each has a family or applies to both.
         assert!(OPTIONS.iter().all(|option| option.family.is_some() || option.component != Some(C::DataLabels) || !option.id.starts_with("pie.")));

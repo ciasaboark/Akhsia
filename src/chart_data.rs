@@ -61,6 +61,32 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 mod pie;
 pub(crate) use pie::slices_of;
 
+/// Returns which of the legend entries repeat another with the same text and colour, so that only the
+/// first of each (or the last, with `keep_last`) is listed. An entry without text is not listed anyway.
+pub(crate) fn repeated_legend_entries(entries: &[(String, Option<String>)], keep_last: bool) -> Vec<usize> {
+    let mut seen: Vec<&(String, Option<String>)> = Vec::new();
+    let mut repeated = Vec::new();
+    let order: Vec<usize> = if keep_last { (0..entries.len()).rev().collect() } else { (0..entries.len()).collect() };
+    for index in order {
+        let entry = &entries[index];
+        if entry.0.is_empty() {
+            continue;
+        }
+        if seen.contains(&entry) {
+            repeated.push(index);
+        } else {
+            seen.push(entry);
+        }
+    }
+    repeated.sort_unstable();
+    repeated
+}
+
+/// Whether the chart lists legend entries with the same text and colour once.
+pub(crate) fn legend_lists_entries_once(chart: &crate::state::ChartObjectV1) -> bool {
+    chart.style.get(crate::chart_style::ID_LEGEND_UNIQUE).and_then(serde_json::Value::as_bool).unwrap_or(false)
+}
+
 /// Hands out the colours of a chart's entries that have none of their own: the first colours of the
 /// palette that nothing uses, in order, and, once they are all used, those that come up in turn.
 pub(crate) struct ColorPool {
@@ -791,6 +817,13 @@ fn line_input_with_entries<'a>(
     if series_out.is_empty() {
         return None;
     }
+    if legend_lists_entries_once(chart) {
+        // The library leaves out the legend entry of a line with no text; the line is still drawn.
+        let entries: Vec<(String, Option<String>)> = series_out.iter().map(|line| (line.name.clone(), line.color.clone())).collect();
+        for index in repeated_legend_entries(&entries, false) {
+            series_out[index].name.clear();
+        }
+    }
     let categories = slots
         .into_iter()
         .map(|(category, _)| match &label_formatter {
@@ -1332,6 +1365,37 @@ mod tests {
         // A number column keeps all the ways, and with no number column the values start on another one.
         let words = result(vec![column("Day", DataKind::Date), column("Name", DataKind::Text), column("Site", DataKind::Text)], &[]);
         assert_eq!(default_columns(&words, crate::state::ChartTypeV1::Line), [(ROLE_CATEGORIES, 0), (ROLE_VALUES, 1)]);
+    }
+
+    #[test]
+    fn legend_entries_with_the_same_text_and_colour_are_listed_once_when_asked() {
+        let entry = |name: &str, color: &str| (name.to_string(), Some(color.to_string()));
+        let entries = vec![entry("North", "#111111"), entry("North", "#222222"), entry("North", "#111111"), entry("", "#111111"), entry("South", "#111111"), entry("South", "#111111")];
+        // The first of each is kept; the same text in another colour is another entry; no text is not an entry.
+        assert_eq!(repeated_legend_entries(&entries, false), [2, 5]);
+        // The last of each is kept, for a pie whose outermost ring is the one that is read.
+        assert_eq!(repeated_legend_entries(&entries, true), [0, 4]);
+        assert!(repeated_legend_entries(&[entry("a", "#111111"), entry("b", "#111111")], false).is_empty());
+    }
+
+    #[test]
+    fn two_lines_with_the_same_text_and_colour_have_one_legend_entry_only_when_asked_and_both_are_drawn() {
+        let data = sales();
+        let mut chart = chart_with(vec![
+            series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
+            series_of_query("b", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
+        ]);
+        let names = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect::<Vec<_>>();
+        assert_eq!(names(&chart), ["Sales", "Sales"], "off by default");
+        chart.style.insert(crate::chart_style::ID_LEGEND_UNIQUE.to_string(), serde_json::json!(true));
+        assert!(legend_lists_entries_once(&chart));
+        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        assert_eq!(input.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["Sales", ""]);
+        assert_eq!(input.series.len(), 2, "the line is still drawn, with its values");
+        assert!(input.series[1].values.iter().any(Option::is_some));
+        // The same text in another colour is another entry.
+        chart.series[1].color = Some("#f58518".to_string());
+        assert_eq!(names(&chart), ["Sales", "Sales"]);
     }
 
     #[test]
