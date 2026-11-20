@@ -1077,6 +1077,8 @@ mod fixture {
             Ok("bar") => ChartTypeV1::Bar,
             Ok("hbar") => ChartTypeV1::HorizontalBar,
             Ok("waterfall") => ChartTypeV1::Waterfall,
+            Ok("gauge") => ChartTypeV1::Gauge,
+            Ok("scatter") => ChartTypeV1::Scatter,
             _ => ChartTypeV1::Line,
         };
         let mut chart = ChartObjectV1 { chart_type: Some(chart_type), ..Default::default() };

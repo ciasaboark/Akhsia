@@ -44,6 +44,8 @@ fn main() {
         "horizontal_bar": fields(schema::HORIZONTAL_BAR_FIELDS),
         "pie": fields(schema::PIE_FIELDS),
         "waterfall": fields(schema::WATERFALL_FIELDS),
+        "gauge": fields(schema::GAUGE_FIELDS),
+        "scatter": fields(schema::SCATTER_FIELDS),
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }

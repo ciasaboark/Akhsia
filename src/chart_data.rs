@@ -58,8 +58,10 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
         .collect()
 }
 
+mod gauge;
 mod pie;
 mod waterfall;
+pub(crate) use gauge::value_of as dial_value;
 pub(crate) use pie::slices_of;
 
 /// Returns which of the legend entries repeat another with the same text and colour, so that only the
@@ -683,6 +685,7 @@ pub(crate) fn entry_colors<'a>(
     let colors: Vec<Option<String>> = match input {
         ChartInput::Axis(line) => line.series.into_iter().map(|line| line.color).collect(),
         ChartInput::Pie(pie) => pie.slices.into_iter().map(|slice| slice.color).collect(),
+        ChartInput::Gauge(gauge) => gauge.dials.into_iter().map(|dial| dial.color).collect(),
     };
     entries.into_iter().zip(colors).filter_map(|(entry, color)| color.map(|color| (entry, color))).collect()
 }
@@ -708,6 +711,7 @@ fn chart_input_with_entries<'a>(
             axis_input_with_entries(chart, result_of).map(|(input, entries)| (crate::chart_render::ChartInput::Axis(input), entries))
         }
         crate::state::ChartFamilyV1::Round => pie::pie_input_with_entries(chart, result_of),
+        crate::state::ChartFamilyV1::Dial => gauge::gauge_input_with_entries(chart, result_of),
     }
 }
 

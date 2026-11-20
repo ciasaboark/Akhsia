@@ -340,7 +340,13 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
     };
     let labels = chart_type.category_role();
     let mut text = query.to_string();
-    if let (Some(labels), Some(values)) = (name_of(labels), name_of(ROLE_VALUES)) {
+    if chart_type.family() == crate::state::ChartFamilyV1::Dial {
+        // A dial has one number, which is the values with the rows combined.
+        if let Some(values) = name_of(ROLE_VALUES) {
+            let how = if series.summary == ChartSummaryV1::AsIs { ChartSummaryV1::Sum } else { series.summary };
+            text.push_str(&format!(" · {values} ({})", how.label()));
+        }
+    } else if let (Some(labels), Some(values)) = (name_of(labels), name_of(ROLE_VALUES)) {
         text.push_str(&format!(" · {labels} → {values}"));
         if series.summary != ChartSummaryV1::AsIs {
             text.push_str(&format!(" ({})", series.summary.label()));
@@ -435,8 +441,10 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1, lines: &str)
 /// Returns the preview text for a draft: what the series draws, line by line.
 pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
     let labels_role = chart_type.category_role();
-    if chart_type.family() == crate::state::ChartFamilyV1::Round {
-        return preview_slices(chart_type, queries, draft);
+    match chart_type.family() {
+        crate::state::ChartFamilyV1::Round => return preview_slices(chart_type, queries, draft),
+        crate::state::ChartFamilyV1::Dial => return preview_dial(queries, draft),
+        crate::state::ChartFamilyV1::Axis => {}
     }
     let (Some(result), Some(categories), Some(values)) = (chosen_result(queries, draft), draft.column(labels_role), draft.column(ROLE_VALUES)) else {
         return (String::from("Nothing to draw yet"), vec![], vec![]);
@@ -467,6 +475,21 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
         shown.push(format!("… and {} more {}", lines.len() - 10, chart_type.entry_noun().1));
     }
     (headline, warnings, shown)
+}
+
+/// Returns the preview text for a draft of a gauge value: the number it puts on the dial.
+fn preview_dial(queries: &[AvailableQuery], draft: &Draft) -> (String, Vec<String>, Vec<String>) {
+    let (Some(series), Some(result), Some(_)) = (series_of(queries, draft, &ChartSeriesV1::default()), chosen_result(queries, draft), draft.column(ROLE_VALUES)) else {
+        return (String::from("Nothing to draw yet"), vec![], vec![]);
+    };
+    match crate::chart_data::dial_value(&series, result) {
+        Some(value) => (format!("{} on the dial", number_text(value)), vec![], vec![]),
+        None => (
+            String::from("Nothing to show on the dial"),
+            vec![String::from("There is no number to show. Check the query, the filters and the values column.")],
+            vec![],
+        ),
+    }
 }
 
 /// Returns the preview text for a draft of a ring: the slices it would draw, biggest first or in the
@@ -1855,6 +1878,27 @@ mod tests {
         let mut saved = series_of(&queries, &draft, &base).unwrap();
         saved.summary = ChartSummaryV1::Average;
         assert_eq!(draft_of(ChartTypeV1::Line, &queries, &saved).summary, ChartSummaryV1::Count);
+    }
+
+    #[test]
+    fn a_gauge_value_is_described_and_previewed_as_the_number_on_its_dial() {
+        let queries = queries();
+        let result = queries[0].result.as_deref();
+        let mut draft = fresh();
+        draft.summary = ChartTypeV1::Gauge.default_summary();
+        draft.query = Some(0);
+        draft.columns = start_columns(ChartTypeV1::Gauge, result);
+        assert_eq!(draft.columns, [(ROLE_VALUES, vec![2])], "a dial has only its value, and starts on the first number");
+        let (headline, warnings, lines) = preview_lines(ChartTypeV1::Gauge, &queries, &draft);
+        assert_eq!(headline, "42 on the dial", "10 + 20 + 12, and the value that is not a number is left out");
+        assert!(warnings.is_empty() && lines.is_empty());
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        let value = series_of(&queries, &draft, &base).unwrap();
+        assert!(describe_series(ChartTypeV1::Gauge, &queries, &value).ends_with("Sales (Sum)"), "{}", describe_series(ChartTypeV1::Gauge, &queries, &value));
+        draft.summary = ChartSummaryV1::Max;
+        assert_eq!(preview_lines(ChartTypeV1::Gauge, &queries, &draft).0, "20 on the dial");
+        draft.set_columns(ROLE_VALUES, vec![]);
+        assert_eq!(preview_lines(ChartTypeV1::Gauge, &queries, &draft).0, "Nothing to draw yet");
     }
 
     #[test]

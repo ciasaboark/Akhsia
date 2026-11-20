@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, HorizontalBarChart, LineChart, PieChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, GaugeChart, HorizontalBarChart, LineChart, PieChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -114,11 +114,68 @@ pub(crate) struct PieChartInput {
     pub(crate) background: Option<String>,
 }
 
+/// One number on a dial.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DialValue {
+    /// What the number is called.
+    pub(crate) name: String,
+    /// The number.
+    pub(crate) value: f64,
+    /// The colour of its pointer or ring as `#rrggbb`; `None` takes the chart's own palette.
+    pub(crate) color: Option<String>,
+}
+
+/// Everything a gauge is drawn from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GaugeChartInput {
+    /// The numbers on the dial.
+    pub(crate) dials: Vec<DialValue>,
+    /// The title; empty draws none.
+    pub(crate) title: String,
+    /// The look the user chose, as the library's options.
+    pub(crate) style: crate::chart_style::LibraryStyle,
+    /// The colour behind the chart; none leaves the theme's own.
+    pub(crate) background: Option<String>,
+}
+
 /// What a chart is drawn from, whatever its type.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChartInput {
     Axis(AxisChartInput),
     Pie(PieChartInput),
+    Gauge(GaugeChartInput),
+}
+
+/// Returns the options that `charts-rs` reads for a gauge, as JSON.
+fn gauge_chart_options(input: &GaugeChartInput, width_points: f64, height_points: f64) -> Value {
+    let series: Vec<Value> = input.dials.iter().map(|dial| json!({ "name": dial.name, "data": [dial.value] })).collect();
+    let mut options = json!({ "width": width_points, "height": height_points, "series_list": series });
+    if input.dials.iter().any(|dial| dial.color.is_some()) {
+        options["series_colors"] = json!(input.dials.iter().map(|dial| dial.color.clone()).collect::<Vec<_>>());
+    }
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    for (key, value) in input.style.chart.iter().chain(input.style.specific.iter()) {
+        options[key] = value.clone();
+    }
+    options
+}
+
+/// Draws a gauge for a frame of the given size in points, as PNG bytes.
+fn render_gauge_chart_png(input: &GaugeChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    let options = gauge_chart_options(input, width_points, height_points);
+    let mut chart = GaugeChart::from_json(&options.to_string())
+        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
+        chart.base.background_color = color;
+    }
+    let svg = chart
+        .svg()
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
 }
 
 /// Returns the options that `charts-rs` reads for a pie chart, as JSON.
@@ -176,6 +233,7 @@ pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_poi
     match input {
         ChartInput::Axis(line) => render_axis_chart_png(line, width_points, height_points, pixels_per_point),
         ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
+        ChartInput::Gauge(gauge) => render_gauge_chart_png(gauge, width_points, height_points, pixels_per_point),
     }
 }
 
@@ -217,6 +275,13 @@ pub(crate) fn sample_waterfall_chart() -> AxisChartInput {
         totals: vec![false, false, false, false, true],
         ..Default::default()
     }
+}
+
+/// Returns a gauge to look at in tests: two values on one dial.
+#[cfg(test)]
+pub(crate) fn sample_gauge_chart() -> GaugeChartInput {
+    let dial = |name: &str, value: f64| DialValue { name: name.to_string(), value, color: None };
+    GaugeChartInput { dials: vec![dial("Load", 72.0), dial("Memory", 41.0)], title: "Servers".to_string(), ..Default::default() }
 }
 
 /// Returns the data a chart shows before it has columns of its own, so a new chart is something to
@@ -509,6 +574,56 @@ mod tests {
         let (with_name, without_name) = (pixels_of(&draw(&lines), [0x28, 0x74, 0xa6]), pixels_of(&draw(&unnamed), [0x28, 0x74, 0xa6]));
         assert!(with_name > 100 && without_name * 100 >= with_name * 70, "{with_name} pixels with its name, {without_name} without");
         assert!(without_name < with_name, "the legend entry's marker is gone");
+    }
+
+    #[test]
+    fn a_gauge_is_drawn_from_its_values_and_its_dial_settings_change_the_picture() {
+        let draw = |input: &GaugeChartInput| render_chart_png(&ChartInput::Gauge(input.clone()), 360.0, 240.0, 1.0).expect("the library accepts it");
+        let plain = sample_gauge_chart();
+        let options = gauge_chart_options(&plain, 360.0, 240.0);
+        assert_eq!(options["series_list"], json!([{ "name": "Load", "data": [72.0] }, { "name": "Memory", "data": [41.0] }]));
+        assert_eq!(options["title_text"], "Servers");
+        let base = draw(&plain);
+        let with = |pairs: &[(&str, Value)]| {
+            let mut input = plain.clone();
+            for (key, value) in pairs {
+                input.style.specific.insert(key.to_string(), value.clone());
+            }
+            draw(&input)
+        };
+        for (key, value) in [
+            ("min", json!(-50)),
+            ("max", json!(200)),
+            ("start_angle", json!(180)),
+            ("sweep_angle", json!(180)),
+            ("arc_width", json!(30)),
+            ("show_pointer", json!(false)),
+            ("show_axis_label", json!(false)),
+            ("split_number", json!(10)),
+            ("value_formatter", json!("{c} MB")),
+            ("multi_ring", json!(true)),
+            ("thresholds", json!([30, 60])),
+        ] {
+            assert!(with(&[(key, value.clone())]) != base, "{key} = {value} changes the dial");
+        }
+        // With segments, the arc has a colour for each.
+        let segments = with(&[("thresholds", json!([30, 60]))]);
+        assert!(with(&[("thresholds", json!([30, 60])), ("colors", json!(["#00aa00", "#ffaa00", "#cc0000"]))]) != segments);
+    }
+
+    #[test]
+    fn writes_a_sample_gauge_for_inspection() {
+        if let Ok(path) = std::env::var("AKHSIA_GAUGE_PNG") {
+            let mut input = sample_gauge_chart();
+            if std::env::var("AKHSIA_GAUGE_SEGMENTS").is_ok() {
+                input.dials.truncate(1);
+                input.style.specific.insert("thresholds".to_string(), json!([40, 70]));
+                input.style.specific.insert("colors".to_string(), json!(["#54a24b", "#eeca3b", "#e45756"]));
+                input.style.specific.insert("value_formatter".to_string(), json!("{c} %"));
+            }
+            let png = render_chart_png(&ChartInput::Gauge(input), 360.0, 240.0, PRINT_PIXELS_PER_POINT).unwrap();
+            std::fs::write(path, png).unwrap();
+        }
     }
 
     #[test]

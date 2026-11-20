@@ -726,6 +726,70 @@
       "type": "array_of"
     }
   ],
+  "gauge": [
+    {
+      "name": "min",
+      "type": "number"
+    },
+    {
+      "name": "max",
+      "type": "number"
+    },
+    {
+      "name": "start_angle",
+      "type": "number"
+    },
+    {
+      "name": "sweep_angle",
+      "type": "number"
+    },
+    {
+      "name": "radius",
+      "type": "number"
+    },
+    {
+      "name": "arc_width",
+      "type": "number"
+    },
+    {
+      "name": "background_arc_color",
+      "type": "color"
+    },
+    {
+      "name": "show_pointer",
+      "type": "bool"
+    },
+    {
+      "name": "pointer_color",
+      "type": "color"
+    },
+    {
+      "name": "show_axis_label",
+      "type": "bool"
+    },
+    {
+      "max": 1000,
+      "min": 0,
+      "name": "split_number",
+      "type": "integer"
+    },
+    {
+      "name": "value_formatter",
+      "type": "string"
+    },
+    {
+      "name": "thresholds",
+      "type": "number_array"
+    },
+    {
+      "name": "colors",
+      "type": "color_array"
+    },
+    {
+      "name": "multi_ring",
+      "type": "bool"
+    }
+  ],
   "horizontal_bar": [
     {
       "name": "series_label_position",
@@ -779,6 +843,155 @@
     {
       "name": "ring_gap",
       "type": "number"
+    }
+  ],
+  "scatter": [
+    {
+      "name": "series_symbol_sizes",
+      "type": "number_array"
+    },
+    {
+      "name": "bubble",
+      "type": "bool"
+    },
+    {
+      "name": "bubble_min_size",
+      "type": "number"
+    },
+    {
+      "name": "bubble_max_size",
+      "type": "number"
+    },
+    {
+      "name": "series_symbols",
+      "type": "array"
+    },
+    {
+      "fields": [
+        {
+          "min_exclusive": 0,
+          "name": "size",
+          "type": "number"
+        },
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "bin_count",
+          "type": "integer"
+        },
+        {
+          "name": "bar_gap",
+          "type": "number"
+        }
+      ],
+      "name": "marginal",
+      "type": "object"
+    },
+    {
+      "fields": [
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "levels",
+          "type": "integer"
+        },
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "grid_size",
+          "type": "integer"
+        }
+      ],
+      "name": "contour",
+      "type": "object"
+    },
+    {
+      "fields": [
+        {
+          "name": "axis_font_size",
+          "type": "number"
+        },
+        {
+          "name": "axis_font_color",
+          "type": "color"
+        },
+        {
+          "name": "axis_font_weight",
+          "type": "string"
+        },
+        {
+          "name": "axis_stroke_color",
+          "type": "color"
+        },
+        {
+          "name": "axis_stroke_width",
+          "type": "number"
+        },
+        {
+          "name": "axis_width",
+          "type": "number"
+        },
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "axis_split_number",
+          "type": "integer"
+        },
+        {
+          "name": "axis_name_gap",
+          "type": "number"
+        },
+        {
+          "name": "axis_formatter",
+          "type": "string"
+        },
+        {
+          "name": "axis_margin",
+          "type": "margin"
+        },
+        {
+          "name": "axis_min",
+          "type": "number"
+        },
+        {
+          "name": "axis_max",
+          "type": "number"
+        },
+        {
+          "name": "axis_scale",
+          "type": "scale"
+        },
+        {
+          "name": "axis_title",
+          "type": "string"
+        },
+        {
+          "name": "axis_inverse",
+          "type": "bool"
+        }
+      ],
+      "name": "x_axis_config",
+      "type": "object"
+    },
+    {
+      "name": "regression",
+      "type": "enum",
+      "values": [
+        "linear",
+        "exponential",
+        "logarithmic",
+        "polynomial"
+      ]
+    },
+    {
+      "max": 1000,
+      "min": 0,
+      "name": "regression_order",
+      "type": "integer"
+    },
+    {
+      "name": "regression_label_show",
+      "type": "bool"
     }
   ],
   "series": [

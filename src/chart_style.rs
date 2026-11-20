@@ -130,12 +130,18 @@ pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
 pub(crate) const ID_STACKING: &str = "bars.stack";
 /// How the lines between the bars of a waterfall are drawn: dashed, solid or not at all.
 pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
+/// Where the segments of a gauge end, as numbers separated by commas.
+pub(crate) const ID_THRESHOLDS: &str = "gauge.thresholds";
+/// The colour options of the segments of a gauge, first to last.
+pub(crate) const SEGMENT_COLORS: [&str; 4] = ["gauge.segment1", "gauge.segment2", "gauge.segment3", "gauge.segment4"];
 /// The types of chart that have bars.
 const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that draw their values as bars or lines on axes with a legend: all but the waterfall.
 const SERIES_CHART_TYPES: [ChartTypeV1; 3] = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that are a waterfall.
 const WATERFALL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Waterfall];
+/// The types of chart that are a dial.
+const GAUGE_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Gauge];
 /// The types of chart that are a circle.
 const PIE_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Pie];
 
@@ -379,6 +385,38 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("bars.increase", C::Bars, "Colours", "Increase", "", K::Color, M::Specific("increase_color")).for_types(&WATERFALL_TYPES),
     opt("bars.decrease", C::Bars, "Colours", "Decrease", "", K::Color, M::Specific("decrease_color")).for_types(&WATERFALL_TYPES),
     opt("bars.total", C::Bars, "Colours", "Total", "", K::Color, M::Specific("total_color")).for_types(&WATERFALL_TYPES),
+    // --- The dial of a gauge ---
+    opt("gauge.min", C::Gauge, "Scale", "Smallest value", "Empty is 0", K::OptionalNumber { digits: 2 }, M::Specific("min")).for_types(&GAUGE_TYPES),
+    opt("gauge.max", C::Gauge, "Scale", "Largest value", "Empty is 100", K::OptionalNumber { digits: 2 }, M::Specific("max")).for_types(&GAUGE_TYPES),
+    opt("gauge.start", C::Gauge, "Scale", "Start angle", "Degrees clockwise from the top; 225 is the lower left", K::Number { min: -360.0, max: 360.0, step: 5.0, digits: 0, default: 225.0 }, M::Specific("start_angle"))
+        .for_types(&GAUGE_TYPES),
+    opt("gauge.sweep", C::Gauge, "Scale", "Sweep", "How far round the dial the scale goes, in degrees", K::Number { min: 10.0, max: 360.0, step: 5.0, digits: 0, default: 270.0 }, M::Specific("sweep_angle"))
+        .for_types(&GAUGE_TYPES),
+    opt("gauge.ticks", C::Gauge, "Scale", "Divisions", "How many parts the scale is divided into", K::Number { min: 1.0, max: 20.0, step: 1.0, digits: 0, default: 5.0 }, M::Specific("split_number"))
+        .for_types(&GAUGE_TYPES),
+    opt("gauge.axis_labels", C::Gauge, "Scale", "Show the ends of the scale", "", K::Toggle { default: true }, M::Specific("show_axis_label")).for_types(&GAUGE_TYPES),
+    opt("gauge.arc", C::Gauge, "Dial", "Arc width", "Points", K::Number { min: 2.0, max: 80.0, step: 1.0, digits: 0, default: 15.0 }, M::Specific("arc_width")).for_types(&GAUGE_TYPES),
+    opt("gauge.background", C::Gauge, "Dial", "Unfilled arc colour", "", K::Color, M::Specific("background_arc_color")).for_types(&GAUGE_TYPES),
+    opt("gauge.radius", C::Gauge, "Dial", "Outer radius", "Points; empty is as large as fits", K::OptionalNumber { digits: 0 }, M::Specific("radius")).for_types(&GAUGE_TYPES),
+    opt("gauge.pointer", C::Gauge, "Dial", "Show the pointer", "", K::Toggle { default: true }, M::Specific("show_pointer")).for_types(&GAUGE_TYPES),
+    opt("gauge.pointer_color", C::Gauge, "Dial", "Pointer colour", "", K::Color, M::Specific("pointer_color")).for_types(&GAUGE_TYPES),
+    opt("gauge.rings", C::Gauge, "Dial", "A ring for each value", "Several values are rings, one inside the other, instead of pointers on one dial", K::Toggle { default: false }, M::Specific("multi_ring"))
+        .for_types(&GAUGE_TYPES),
+    opt("gauge.value_text", C::Gauge, "Dial", "Value text", "{c} is the number, as in {c} km/h", K::Text, M::Specific("value_formatter")).for_types(&GAUGE_TYPES),
+    opt(
+        ID_THRESHOLDS,
+        C::Gauge,
+        "Segments",
+        "Segments end at",
+        "Up to three numbers, separated by commas, such as 40, 70. The arc then shows a colour for each segment",
+        K::Text,
+        M::Handled,
+    )
+    .for_types(&GAUGE_TYPES),
+    opt("gauge.segment1", C::Gauge, "Segments", "First segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
+    opt("gauge.segment2", C::Gauge, "Segments", "Second segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
+    opt("gauge.segment3", C::Gauge, "Segments", "Third segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
+    opt("gauge.segment4", C::Gauge, "Segments", "Fourth segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
     // --- The labels of a pie ---
     opt("pie.labels.show", C::DataLabels, "Labels", "Show the labels", "", K::Toggle { default: true }, M::PieLabels).for_types(&[ChartTypeV1::Pie]),
     opt(
@@ -486,6 +524,10 @@ pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> 
         "bars.increase" => theme.series.colors.first().copied().unwrap_or_default(),
         "bars.total" => theme.series.colors.get(1).copied().unwrap_or_default(),
         "bars.decrease" => charts_rs::Color::from((238, 102, 102)),
+        // What the library gives a gauge: a light grey arc, and the theme's colours for the pointer and segments.
+        "gauge.background" => charts_rs::Color::from((230, 230, 230)),
+        "gauge.pointer_color" => theme.series.colors.first().copied().unwrap_or_default(),
+        id if SEGMENT_COLORS.contains(&id) => theme.series.colors.get(SEGMENT_COLORS.iter().position(|known| *known == id)?).copied().unwrap_or_default(),
         // The library fills the markers with the chart's background.
         "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
         _ => return None,
@@ -830,6 +872,27 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             _ => {}
         }
     }
+    // Where the segments of a gauge end, and their colours: the library takes lists, and the user has
+    // a few numbers and a colour for each segment.
+    if chart_type == ChartTypeV1::Gauge
+        && let Some(text) = style.get(ID_THRESHOLDS).and_then(Value::as_str)
+    {
+        let mut ends: Vec<f64> = text.split([',', ';', ' ']).filter_map(|part| part.trim().parse::<f64>().ok()).filter(|end| end.is_finite()).take(3).collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        if !ends.is_empty() {
+            let theme = charts_rs::get_theme(theme_of(style));
+            let chosen = |index: usize| style.get(SEGMENT_COLORS[index]).and_then(Value::as_str).filter(|color| !color.is_empty());
+            out.specific.insert("thresholds".to_string(), Value::Array(ends.iter().map(|end| number(*end, 6)).collect()));
+            // Colours are only given when the user chose one; the others are the theme's, as the library has them.
+            if (0..=ends.len()).any(|index| chosen(index).is_some()) {
+                let colors: Vec<Value> = (0..=ends.len())
+                    .map(|index| Value::from(chosen(index).map_or_else(|| hex_of(theme.series.colors.get(index).copied().unwrap_or_default()), str::to_string)))
+                    .collect();
+                out.specific.insert("colors".to_string(), Value::Array(colors));
+            }
+        }
+    }
     // How the bars of a waterfall are joined, and how wide they are: the library has a switch, a dash
     // pattern and a share where there are choices and a percentage here.
     if chart_type == ChartTypeV1::Waterfall {
@@ -1015,6 +1078,38 @@ mod tests {
     }
 
     #[test]
+    fn a_gauge_has_a_scale_a_dial_and_segments_and_none_of_an_axis_chart() {
+        use ChartTypeV1::{Gauge, Line};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        let gauge = ids(options_for(C::Gauge, Gauge).collect());
+        assert_eq!(gauge.len(), 18, "{gauge:?}");
+        assert!(options_for(C::Gauge, Line).next().is_none());
+        // Of the labels, a dial has the text, which its value and the ends of its scale are written in.
+        let labels = ids(options_for(C::DataLabels, Gauge).collect());
+        assert_eq!(labels, ["data_labels.size", "data_labels.color", "data_labels.bold"]);
+        assert!(series_options_for(Gauge).is_empty() && series_wide_options_for(Gauge).is_empty());
+        // What is chosen reaches the library under its own names.
+        let ask = |pairs: &[(&str, Value)]| apply(Gauge, &style(pairs));
+        let library = ask(&[("gauge.min", json!(10.0)), ("gauge.max", json!(500.0)), ("gauge.sweep", json!(180.0)), ("gauge.value_text", json!("{c} km/h")), ("gauge.rings", json!(true))]).specific;
+        assert_eq!(library.get("min"), Some(&json!(10.0)));
+        assert_eq!(library.get("sweep_angle"), Some(&json!(180)));
+        assert_eq!(library.get("value_formatter"), Some(&json!("{c} km/h")));
+        assert_eq!(library.get("multi_ring"), Some(&json!(true)));
+        assert!(ask(&[]).specific.is_empty(), "the library's own dial is the default");
+        // The ends of the segments are numbers however they are written, at most three, in order; colours follow.
+        let segments = ask(&[(ID_THRESHOLDS, json!("70; 40 , x, 90, 120"))]).specific;
+        assert_eq!(segments.get("thresholds"), Some(&json!([40.0, 70.0, 90.0])));
+        assert!(segments.get("colors").is_none(), "with no colour chosen the library colours them");
+        let coloured = ask(&[(ID_THRESHOLDS, json!("40, 70")), ("gauge.segment2", json!("#112233"))]).specific;
+        let colors = coloured["colors"].as_array().unwrap();
+        assert_eq!(colors.len(), 3, "a colour for each segment");
+        assert_eq!(colors[1], json!("#112233"));
+        assert_eq!(colors[0], json!(default_color("gauge.segment1", "light", None).unwrap()), "the others are the theme's");
+        assert!(ask(&[(ID_THRESHOLDS, json!("nothing"))]).specific.is_empty());
+        assert!(apply(Line, &style(&[(ID_THRESHOLDS, json!("40"))])).specific.is_empty(), "other charts have none");
+    }
+
+    #[test]
     fn a_pie_is_asked_for_its_labels_and_shape_and_its_labels_can_be_hidden() {
         let mut saved = BTreeMap::new();
         set(&mut saved, "pie.hole", Some(json!(60.0)));
@@ -1160,6 +1255,11 @@ mod tests {
             ("x_axis.line_color", ("x_axis.line_width", json!(4.0))),
             ("y_axis.line_color", ("y_axis.line_width", json!(4.0))),
             ("data_labels.color", (ID_DATA_LABELS, json!(true))),
+            // The segments of a gauge show when it has some.
+            ("gauge.segment1", (ID_THRESHOLDS, json!("30, 60, 90"))),
+            ("gauge.segment2", (ID_THRESHOLDS, json!("30, 60, 90"))),
+            ("gauge.segment3", (ID_THRESHOLDS, json!("30, 60, 90"))),
+            ("gauge.segment4", (ID_THRESHOLDS, json!("30, 60, 90"))),
         ];
         let draw = |id: &str, color: &str| {
             let mut saved = BTreeMap::new();
@@ -1169,6 +1269,11 @@ mod tests {
             }
             // A waterfall has colours of its own, which only a waterfall shows.
             let waterfall = option(id).is_some_and(|option| option.types == [ChartTypeV1::Waterfall]);
+            if option(id).is_some_and(|option| option.types == [ChartTypeV1::Gauge]) {
+                let mut input = crate::chart_render::sample_gauge_chart();
+                input.style = apply(ChartTypeV1::Gauge, &saved);
+                return crate::chart_render::render_chart_png(&crate::chart_render::ChartInput::Gauge(input), 360.0, 240.0, 1.0).unwrap();
+            }
             let (chart_type, mut input) = if waterfall {
                 (ChartTypeV1::Waterfall, crate::chart_render::sample_waterfall_chart())
             } else {
@@ -1375,6 +1480,8 @@ mod tests {
                         ChartTypeV1::Bar => "bar",
                         ChartTypeV1::HorizontalBar => "horizontal_bar",
                         ChartTypeV1::Waterfall => "waterfall",
+                        ChartTypeV1::Gauge => "gauge",
+                        ChartTypeV1::Scatter => "scatter",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }

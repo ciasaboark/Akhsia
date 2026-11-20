@@ -30,6 +30,10 @@ pub(crate) enum ChartTypeV1 {
     Pie,
     /// Bars that each start where the previous one ended.
     Waterfall,
+    /// One number, or several, on a dial.
+    Gauge,
+    /// Points placed by two numbers, with an optional third for their size.
+    Scatter,
 }
 
 /// The two ways a chart is laid out, which decide the settings it has.
@@ -39,6 +43,8 @@ pub(crate) enum ChartFamilyV1 {
     Axis,
     /// Drawn as a circle: slices, no axes.
     Round,
+    /// Drawn as a dial: one number on a scale, no axes.
+    Dial,
 }
 
 /// A part of a chart the user can select and style.
@@ -58,6 +64,12 @@ pub(crate) enum ChartComponentV1 {
     Bars,
     /// The circle of a pie: its slices and their shape.
     Pie,
+    /// The dial of a gauge: its scale, arc, pointer and segments.
+    Gauge,
+    /// The points of a scatter chart: their size, the trend line through them and the plots beside them.
+    Scatter,
+    /// The axis along the bottom of a scatter chart, which is a scale of numbers like the one up the side.
+    XValueAxis,
     /// The grid lines behind the data.
     Grid,
     /// The labels written on the data.
@@ -75,6 +87,9 @@ impl ChartComponentV1 {
             Self::YAxisRight => "y_axis_right",
             Self::Bars => "bars",
             Self::Pie => "pie",
+            Self::Gauge => "gauge",
+            Self::Scatter => "scatter",
+            Self::XValueAxis => "x_value_axis",
             Self::Grid => "grid",
             Self::DataLabels => "data_labels",
         }
@@ -82,7 +97,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Pie, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Pie, Self::Gauge, Self::Scatter, Self::XValueAxis, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -97,6 +112,9 @@ impl ChartComponentV1 {
             Self::YAxisRight => "Y Axis (Right)",
             Self::Bars => "Bars",
             Self::Pie => "Pie",
+            Self::Gauge => "Gauge",
+            Self::Scatter => "Points",
+            Self::XValueAxis => "X Axis",
             Self::Grid => "Grid",
             Self::DataLabels => "Data Labels",
         }
@@ -148,6 +166,9 @@ pub(crate) const ROLE_SPLIT_BY: &str = "split_by";
 /// The role holding which steps of a waterfall are totals.
 pub(crate) const ROLE_TOTAL: &str = "total";
 
+/// The role holding how big each point of a scatter chart is, which makes it a bubble chart.
+pub(crate) const ROLE_SIZE: &str = "size";
+
 /// The role holding the labels of slices.
 pub(crate) const ROLE_LABELS: &str = "labels";
 
@@ -177,6 +198,32 @@ const AXIS_CHART_COMPONENTS: &[ChartComponentV1] = &[
 /// The components of a chart without axes.
 const ROUND_CHART_COMPONENTS: &[ChartComponentV1] =
     &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Pie, ChartComponentV1::DataLabels];
+
+/// The roles of a scatter chart: where each point is, and optionally how big it is and which set it is in.
+const SCATTER_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "X axis", column: RoleColumnV1::Numeric, required: true, hint: "The number that puts each point along the bottom", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Y axis", column: RoleColumnV1::Numeric, required: true, hint: "The number that puts each point up the side", multiple: false },
+    ChartRoleV1 { id: ROLE_SIZE, label: "Size", column: RoleColumnV1::Numeric, required: false, hint: "A number that sets how big each point is, which makes a bubble chart", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw a set of points, in a colour of its own, for each different value", multiple: true },
+];
+
+/// The components of a scatter chart: a scale of numbers on each axis, a legend for its sets of points.
+const SCATTER_COMPONENTS: &[ChartComponentV1] = &[
+    ChartComponentV1::Title,
+    ChartComponentV1::Legend,
+    ChartComponentV1::XValueAxis,
+    ChartComponentV1::YAxis,
+    ChartComponentV1::Scatter,
+    ChartComponentV1::Grid,
+];
+
+/// The roles of a gauge: the number its dial shows. Rows are combined into it.
+const GAUGE_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_VALUES, label: "Value", column: RoleColumnV1::Any, required: true, hint: "The number the dial shows; the rows are combined into it, and anything but numbers can only be counted", multiple: false },
+];
+
+/// The components of a gauge: it has no axes or grid, and a legend that names its pointers.
+const GAUGE_COMPONENTS: &[ChartComponentV1] = &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Gauge, ChartComponentV1::DataLabels];
 
 /// The components of a bar chart: those of a line chart, with its bars in place of its lines.
 const BAR_CHART_COMPONENTS: &[ChartComponentV1] = &[
@@ -226,7 +273,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall]
+        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall, Self::Gauge]
     }
 
     /// The name shown to the user.
@@ -237,6 +284,8 @@ impl ChartTypeV1 {
             Self::HorizontalBar => "Horizontal Bar Chart",
             Self::Pie => "Pie Chart",
             Self::Waterfall => "Waterfall Chart",
+            Self::Gauge => "Gauge Chart",
+            Self::Scatter => "Scatter Chart",
         }
     }
 
@@ -247,13 +296,15 @@ impl ChartTypeV1 {
             Self::Bar | Self::HorizontalBar => "Bar Series",
             Self::Pie => "Pie Ring",
             Self::Waterfall => "Waterfall Series",
+            Self::Gauge => "Gauge Value",
+            Self::Scatter => "Scatter Series",
         }
     }
 
     /// Whether the chart takes many series or one.
     pub(crate) fn series_limit(self) -> SeriesLimitV1 {
         match self {
-            Self::Line | Self::Bar | Self::HorizontalBar | Self::Pie => SeriesLimitV1::Many,
+            Self::Line | Self::Bar | Self::HorizontalBar | Self::Pie | Self::Gauge | Self::Scatter => SeriesLimitV1::Many,
             Self::Waterfall => SeriesLimitV1::One,
         }
     }
@@ -262,8 +313,9 @@ impl ChartTypeV1 {
     /// its panels offer, follow from this.
     pub(crate) fn family(self) -> ChartFamilyV1 {
         match self {
-            Self::Line | Self::Bar | Self::HorizontalBar | Self::Waterfall => ChartFamilyV1::Axis,
+            Self::Line | Self::Bar | Self::HorizontalBar | Self::Waterfall | Self::Scatter => ChartFamilyV1::Axis,
             Self::Pie => ChartFamilyV1::Round,
+            Self::Gauge => ChartFamilyV1::Dial,
         }
     }
 
@@ -273,6 +325,8 @@ impl ChartTypeV1 {
             Self::Line => ("line", "lines"),
             Self::Bar | Self::HorizontalBar | Self::Waterfall => ("bar", "bars"),
             Self::Pie => ("slice", "slices"),
+            Self::Gauge => ("value", "values"),
+            Self::Scatter => ("point set", "point sets"),
         }
     }
 
@@ -281,6 +335,7 @@ impl ChartTypeV1 {
         match self.family() {
             ChartFamilyV1::Axis => "Series",
             ChartFamilyV1::Round => "Rings",
+            ChartFamilyV1::Dial => "Values",
         }
     }
 
@@ -290,6 +345,8 @@ impl ChartTypeV1 {
         match self.family() {
             ChartFamilyV1::Axis => ROLE_CATEGORIES,
             ChartFamilyV1::Round => ROLE_LABELS,
+            // A dial has nothing along an axis or around a circle: only its value.
+            ChartFamilyV1::Dial => ROLE_VALUES,
         }
     }
 
@@ -299,6 +356,7 @@ impl ChartTypeV1 {
         match self.family() {
             ChartFamilyV1::Axis => ROLE_SPLIT_BY,
             ChartFamilyV1::Round => ROLE_LABELS,
+            ChartFamilyV1::Dial => ROLE_VALUES,
         }
     }
 
@@ -307,7 +365,7 @@ impl ChartTypeV1 {
     pub(crate) fn default_summary(self) -> ChartSummaryV1 {
         match self.family() {
             ChartFamilyV1::Axis => ChartSummaryV1::AsIs,
-            ChartFamilyV1::Round => ChartSummaryV1::Sum,
+            ChartFamilyV1::Round | ChartFamilyV1::Dial => ChartSummaryV1::Sum,
         }
     }
 
@@ -319,6 +377,8 @@ impl ChartTypeV1 {
             Self::HorizontalBar => HORIZONTAL_BAR_ROLES,
             Self::Pie => LABEL_VALUE_ROLES,
             Self::Waterfall => SINGLE_CATEGORY_VALUE_ROLES,
+            Self::Gauge => GAUGE_ROLES,
+            Self::Scatter => SCATTER_ROLES,
         }
     }
 
@@ -329,6 +389,8 @@ impl ChartTypeV1 {
             Self::Bar | Self::HorizontalBar => BAR_CHART_COMPONENTS,
             Self::Pie => ROUND_CHART_COMPONENTS,
             Self::Waterfall => SINGLE_SERIES_AXIS_COMPONENTS,
+            Self::Gauge => GAUGE_COMPONENTS,
+            Self::Scatter => SCATTER_COMPONENTS,
         }
     }
 
@@ -849,6 +911,8 @@ impl ChartSeriesV1 {
         match chart_type.family() {
             ChartFamilyV1::Axis => !self.columns(chart_type.entry_role()).is_empty(),
             ChartFamilyV1::Round => true,
+            // One dial is one number; there is nothing to list under it.
+            ChartFamilyV1::Dial => false,
         }
     }
 }
@@ -1009,7 +1073,7 @@ mod tests {
 
     #[test]
     fn every_chart_type_is_offered() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall]);
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall, ChartTypeV1::Gauge]);
     }
 
     #[test]
