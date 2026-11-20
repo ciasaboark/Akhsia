@@ -342,20 +342,16 @@ fn with_status(hint: &str, status: Option<&str>) -> String {
 
 fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, chrome: Option<Chrome>) -> OptionRow {
     let id = option.id;
-    // A row of the kind that has a sub-title shows the marker in front of the title and the line under it.
+    // A libadwaita row keeps its own layout, with the hint and the line that says where the value comes from in a
+    // block under it that is as wide as the row.
     let decorate = |row: &adw::ActionRow, chrome: &Option<Chrome>| {
         let Some(chrome) = chrome else { return };
+        row.set_subtitle("");
         row.add_prefix(chrome.indicator.widget());
-        // The line under the title is in the ordinary text colour, not dimmed.
-        row.add_css_class("akh-status-row");
         chrome.indicator.watch(row);
-        let (weak, hint) = (row.downgrade(), option.hint);
-        chrome.bind(move |status| {
-            if let Some(row) = weak.upgrade() {
-                row.set_subtitle(&with_status(hint, status));
-            }
-        });
-        row.set_subtitle(&with_status(hint, chrome.status.as_deref()));
+        if let Some(info) = RowInfo::attach(row, option.hint, chrome.status.as_deref()) {
+            chrome.bind(move |status| info.set_status(status));
+        }
     };
     // A row of the text kind has the same, with the line under the title in its own widget.
     let decorate_text = |row: &AkhTextSettingRow, hint: &'static str, chrome: &Option<Chrome>| {
@@ -424,18 +420,8 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
         StyleKind::Number { min, max, step, digits, default } => {
             let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
             let row = spin_row(option.label, value, min, max, step, digits);
-            match &chrome {
-                // The hint and where the value comes from go in a block under the row, which is as wide as the row.
-                Some(chrome) => {
-                    row.set_subtitle("");
-                    row.add_prefix(chrome.indicator.widget());
-                    chrome.indicator.watch(&row);
-                    if let Some(info) = RowInfo::attach(&row, option.hint, chrome.status.as_deref()) {
-                        chrome.bind(move |status| info.set_status(status));
-                    }
-                }
-                None => row.set_subtitle(option.hint),
-            }
+            row.set_subtitle(option.hint);
+            decorate(row.upcast_ref(), &chrome);
             row.connect_value_notify(move |row| {
                 let value = row.value();
                 let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };

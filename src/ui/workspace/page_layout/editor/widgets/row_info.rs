@@ -13,8 +13,8 @@ use relm4::gtk::prelude::*;
 /// How long the block takes to slide, in milliseconds.
 const SLIDE_MS: u32 = 150;
 /// How far in from the left edge the block starts, so that its text lines up under the title: the row's own
-/// padding, the marker, and the space after it.
-const INDENT: i32 = 48;
+/// padding, the marker, and the little space after it.
+const INDENT: i32 = 32;
 
 /// The block under a row.
 #[derive(Clone)]

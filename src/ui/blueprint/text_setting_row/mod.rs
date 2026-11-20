@@ -107,6 +107,8 @@ impl AkhTextSettingRow {
         let imp = self.imp();
         imp.indicator_slot.append(indicator);
         imp.indicator_slot.set_visible(true);
+        // The marker is close to the title, not a full space away from it.
+        self.set_spacing(4);
     }
 
     /// Shows a text in the field without reporting it as a change.

@@ -271,6 +271,8 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         imp.indicator_slot.append(indicator);
         imp.indicator_slot.set_visible(true);
+        // The marker is close to the title, not a full space away from it.
+        self.set_spacing(4);
         // The line under the title says where the value comes from, in the ordinary text colour.
         imp.subtitle_label.remove_css_class("dim-label");
         imp.reset_hidden.set(true);

@@ -12,11 +12,12 @@ use std::rc::Rc;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 
-/// The side of the space the marker takes, in pixels.
-const SLOT: i32 = 24;
+/// The width of the space the marker takes, in pixels, and its height, which is what there is to press.
+const SLOT_WIDTH: i32 = 16;
+const SLOT_HEIGHT: i32 = 24;
 /// The size of the dot and of the undo icon, in pixels.
 const DOT_SIZE: i32 = 8;
-const UNDO_SIZE: i32 = 16;
+const UNDO_SIZE: i32 = 14;
 
 /// Adds the styles of the marker to the display, once.
 pub(crate) fn install_css() {
@@ -32,7 +33,7 @@ pub(crate) fn install_css() {
         "
         button.akh-style-indicator {
             padding: 0;
-            min-width: 24px;
+            min-width: 16px;
             min-height: 24px;
             border: none;
             box-shadow: none;
@@ -47,11 +48,14 @@ pub(crate) fn install_css() {
         row.akh-status-row label.subtitle {
             opacity: 1;
         }
+        row.akh-status-row box.header {
+            border-spacing: 4px;
+        }
         /* libadwaita pads and spaces the contents of a row through a selector that no longer matches once the
            contents are in a box of ours, so the same is given here. */
         .akh-info-header {
             padding: 0 12px;
-            border-spacing: 12px;
+            border-spacing: 4px;
             min-height: 38px;
         }
         ",
@@ -79,7 +83,7 @@ impl StyleIndicator {
         button.add_css_class("flat");
         button.add_css_class("akh-style-indicator");
         button.set_valign(gtk::Align::Center);
-        button.set_size_request(SLOT, SLOT);
+        button.set_size_request(SLOT_WIDTH, SLOT_HEIGHT);
         button.set_tooltip_text(Some(undo_tooltip));
         button.connect_clicked(move |_| on_reset());
         let indicator = Self { button, image, own: Rc::new(Cell::new(own)), near: Rc::new(Cell::new(false)) };
