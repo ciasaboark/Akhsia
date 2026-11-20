@@ -132,6 +132,12 @@ pub(crate) const ID_STACKING: &str = "bars.stack";
 pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
 /// Where the segments of a gauge end, as numbers separated by commas.
 pub(crate) const ID_THRESHOLDS: &str = "gauge.thresholds";
+/// Whether a scatter chart has histograms of its points beside its plot.
+pub(crate) const ID_HISTOGRAMS: &str = "scatter.histograms";
+/// Whether the scales of a scatter chart start at zero, or fit the points.
+pub(crate) const ID_FROM_ZERO: &str = "scatter.from_zero";
+/// Whether a scatter chart has density contours under its points.
+pub(crate) const ID_CONTOURS: &str = "scatter.contours";
 /// The colour options of the segments of a gauge, first to last.
 pub(crate) const SEGMENT_COLORS: [&str; 4] = ["gauge.segment1", "gauge.segment2", "gauge.segment3", "gauge.segment4"];
 /// The types of chart that have bars.
@@ -140,6 +146,8 @@ const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBa
 const SERIES_CHART_TYPES: [ChartTypeV1; 3] = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that are a waterfall.
 const WATERFALL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Waterfall];
+/// The types of chart that are a scatter.
+const SCATTER_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Scatter];
 /// The types of chart that are a dial.
 const GAUGE_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Gauge];
 /// The types of chart that are a circle.
@@ -385,6 +393,31 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("bars.increase", C::Bars, "Colours", "Increase", "", K::Color, M::Specific("increase_color")).for_types(&WATERFALL_TYPES),
     opt("bars.decrease", C::Bars, "Colours", "Decrease", "", K::Color, M::Specific("decrease_color")).for_types(&WATERFALL_TYPES),
     opt("bars.total", C::Bars, "Colours", "Total", "", K::Color, M::Specific("total_color")).for_types(&WATERFALL_TYPES),
+    // --- The points of a scatter chart ---
+    opt("scatter.bubble_min", C::Scatter, "Points", "Smallest bubble", "Radius in points, when the points have a size", K::Number { min: 1.0, max: 40.0, step: 1.0, digits: 0, default: 4.0 }, M::Specific("bubble_min_size"))
+        .for_types(&SCATTER_TYPES),
+    opt("scatter.bubble_max", C::Scatter, "Points", "Largest bubble", "Radius in points, when the points have a size", K::Number { min: 2.0, max: 100.0, step: 1.0, digits: 0, default: 30.0 }, M::Specific("bubble_max_size"))
+        .for_types(&SCATTER_TYPES),
+    opt(
+        "scatter.trend",
+        C::Scatter,
+        "Trend line",
+        "Curve through the points",
+        "The curve that fits each set of points best",
+        K::Choice {
+            choices: &[("", "None"), ("linear", "Straight line"), ("exponential", "Exponential"), ("logarithmic", "Logarithmic"), ("polynomial", "Polynomial")],
+            default: "",
+        },
+        M::Specific("regression"),
+    )
+    .for_types(&SCATTER_TYPES),
+    opt("scatter.trend_order", C::Scatter, "Trend line", "Polynomial order", "From 1 to 6", K::Number { min: 1.0, max: 6.0, step: 1.0, digits: 0, default: 2.0 }, M::Specific("regression_order"))
+        .for_types(&SCATTER_TYPES),
+    opt("scatter.trend_formula", C::Scatter, "Trend line", "Write the formula", "At the end of the curve", K::Toggle { default: false }, M::Specific("regression_label_show"))
+        .for_types(&SCATTER_TYPES),
+    opt(ID_FROM_ZERO, C::Scatter, "Scales", "Start the scales at zero", "Otherwise each scale fits the points", K::Toggle { default: false }, M::Handled).for_types(&SCATTER_TYPES),
+    opt(ID_HISTOGRAMS, C::Scatter, "Around the plot", "Histograms", "Of the points, above the plot and to its right", K::Toggle { default: false }, M::Handled).for_types(&SCATTER_TYPES),
+    opt(ID_CONTOURS, C::Scatter, "Around the plot", "Density contours", "Lines round where the points are thickest", K::Toggle { default: false }, M::Handled).for_types(&SCATTER_TYPES),
     // --- The dial of a gauge ---
     opt("gauge.min", C::Gauge, "Scale", "Smallest value", "Empty is 0", K::OptionalNumber { digits: 2 }, M::Specific("min")).for_types(&GAUGE_TYPES),
     opt("gauge.max", C::Gauge, "Scale", "Largest value", "Empty is 100", K::OptionalNumber { digits: 2 }, M::Specific("max")).for_types(&GAUGE_TYPES),
@@ -602,6 +635,35 @@ pub(crate) fn set_right(style: &mut BTreeMap<String, Value>, left_id: &str, valu
     }
 }
 
+/// What the id of a setting of the scale along the bottom of a scatter chart starts with: it is a
+/// scale of numbers like the one up the side, so it has the settings of the value axis, kept apart.
+pub(crate) const X_VALUE_PREFIX: &str = "x_value.";
+
+/// Returns the id the scale along the bottom of a scatter chart saves a setting under, for the id of
+/// the value axis' one.
+pub(crate) fn x_value_id(left_id: &str) -> String {
+    format!("{X_VALUE_PREFIX}{}", left_id.strip_prefix("y_axis.").unwrap_or(left_id))
+}
+
+/// Saves a setting of the scale along the bottom of a scatter chart, taking it out when it is the default.
+pub(crate) fn set_x_value(style: &mut BTreeMap<String, Value>, left_id: &str, value: Option<Value>) {
+    let key = x_value_id(left_id);
+    match (option(left_id), value) {
+        (Some(option), Some(value)) if !is_default(option, &value) => {
+            style.insert(key, value);
+        }
+        _ => {
+            style.remove(&key);
+        }
+    }
+}
+
+/// Returns the saved values of the scale along the bottom of a scatter chart under the ids of the
+/// value axis' ones, for the panel that shows them.
+pub(crate) fn x_value_values(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    right_axis_options().filter_map(|option| style.get(&x_value_id(option.id)).map(|value| (option.id.to_string(), value.clone()))).collect()
+}
+
 /// Returns the saved values of the right axis under the ids of the left ones, for the panel that
 /// shows them.
 pub(crate) fn right_values(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -697,7 +759,13 @@ pub(crate) fn options_of(component: ChartComponentV1) -> impl Iterator<Item = &'
 pub(crate) fn reset_components(style: &mut BTreeMap<String, Value>, components: &[ChartComponentV1]) -> bool {
     let before = style.len();
     style.retain(|id, _| {
-        let component = if id.starts_with(RIGHT_PREFIX) { Some(C::YAxisRight) } else { option(id).and_then(|option| option.component) };
+        let component = if id.starts_with(RIGHT_PREFIX) {
+            Some(C::YAxisRight)
+        } else if id.starts_with(X_VALUE_PREFIX) {
+            Some(C::XValueAxis)
+        } else {
+            option(id).and_then(|option| option.component)
+        };
         !component.is_some_and(|component| components.contains(&component))
     });
     style.len() != before
@@ -725,6 +793,8 @@ pub(crate) fn series_options_for(chart_type: ChartTypeV1) -> Vec<&'static StyleO
 fn series_option_applies(option: &StyleOption, chart_type: ChartTypeV1) -> bool {
     match option.group {
         "Highlights" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Bar),
+        // The points of a scatter chart have the markers of a line.
+        "Markers" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Scatter),
         _ => chart_type == ChartTypeV1::Line,
     }
 }
@@ -800,6 +870,8 @@ pub(crate) struct LibraryStyle {
     pub(crate) y_axis: Map<String, Value>,
     /// Options of the second value axis, on the right, by the library's name.
     pub(crate) y_axis_right: Map<String, Value>,
+    /// Options of the scale of numbers along the bottom of a scatter chart, by the library's name.
+    pub(crate) x_value_axis: Map<String, Value>,
     /// Options of the chart type's own (a pie's hole, a bar's corners), by the library's name.
     pub(crate) specific: Map<String, Value>,
     /// Whether each point shows its value.
@@ -811,8 +883,28 @@ pub(crate) struct LibraryStyle {
 pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) -> LibraryStyle {
     let mut out = LibraryStyle::default();
     for (id, value) in style {
+        if let Some(rest) = id.strip_prefix(X_VALUE_PREFIX) {
+            if chart_type != ChartTypeV1::Scatter {
+                continue;
+            }
+            // The library writes the title of that scale from the chart's own option, not from the scale's.
+            if rest == "title" {
+                if let Some(title) = value.as_str().filter(|title| !title.is_empty()) {
+                    out.chart.insert("x_axis_title".to_string(), Value::from(title));
+                }
+                continue;
+            }
+            // The scale along the bottom of a scatter chart has the options of a value axis.
+            if let Some(option) = option(&format!("y_axis.{rest}"))
+                && let M::YAxis(key) = option.maps
+                && let Some(value) = library_value(option.kind, value)
+            {
+                out.x_value_axis.insert(key.to_string(), value);
+            }
+            continue;
+        }
         if let Some(rest) = id.strip_prefix(RIGHT_PREFIX) {
-            if chart_type.family() != ChartFamilyV1::Axis {
+            if !matches!(chart_type.family(), ChartFamilyV1::Axis) || chart_type == ChartTypeV1::Scatter {
                 continue;
             }
             // The right axis has the options of the left, saved under ids of its own.
@@ -891,6 +983,16 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
                     .collect();
                 out.specific.insert("colors".to_string(), Value::Array(colors));
             }
+        }
+    }
+    // The histograms beside a scatter plot and the contours under its points are objects of the library, which
+    // have settings of their own that are left as they are: here they are on or off.
+    if chart_type == ChartTypeV1::Scatter {
+        if style.get(ID_HISTOGRAMS).and_then(Value::as_bool) == Some(true) {
+            out.specific.insert("marginal".to_string(), Value::Object(Map::new()));
+        }
+        if style.get(ID_CONTOURS).and_then(Value::as_bool) == Some(true) {
+            out.specific.insert("contour".to_string(), Value::Object(Map::new()));
         }
     }
     // How the bars of a waterfall are joined, and how wide they are: the library has a switch, a dash
@@ -1107,6 +1209,40 @@ mod tests {
         assert_eq!(colors[0], json!(default_color("gauge.segment1", "light", None).unwrap()), "the others are the theme's");
         assert!(ask(&[(ID_THRESHOLDS, json!("nothing"))]).specific.is_empty());
         assert!(apply(Line, &style(&[(ID_THRESHOLDS, json!("40"))])).specific.is_empty(), "other charts have none");
+    }
+
+    #[test]
+    fn a_scatter_chart_has_a_scale_of_numbers_on_each_axis_and_its_points_with_their_trend() {
+        use ChartTypeV1::{Line, Scatter};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(options_for(C::Scatter, Scatter).collect()),
+            ["scatter.bubble_min", "scatter.bubble_max", "scatter.trend", "scatter.trend_order", "scatter.trend_formula", ID_FROM_ZERO, ID_HISTOGRAMS, ID_CONTOURS]
+        );
+        assert!(options_for(C::Scatter, Line).next().is_none());
+        // The points have the markers of a line, but not its line, and are not ranked or sorted.
+        let groups = series_options_for(Scatter).into_iter().map(|option| option.group).collect::<Vec<_>>();
+        assert!(!groups.is_empty() && groups.iter().all(|group| *group == "Markers"));
+        assert!(options_for(C::XAxis, Scatter).all(|option| option.id != ID_X_SORT));
+        // The scale along the bottom keeps the settings of a value axis under its own ids, apart from the axis up the side.
+        let mut saved = BTreeMap::new();
+        set(&mut saved, "y_axis.size", Some(json!(20.0)));
+        set_x_value(&mut saved, "y_axis.size", Some(json!(9.0)));
+        set_x_value(&mut saved, "y_axis.title", Some(json!("Height")));
+        assert_eq!(x_value_id("y_axis.size"), "x_value.size");
+        let library = apply(Scatter, &saved);
+        assert_eq!(library.y_axis.get("axis_font_size"), Some(&json!(20)));
+        assert_eq!(library.x_value_axis.get("axis_font_size"), Some(&json!(9)));
+        assert_eq!(library.chart.get("x_axis_title"), Some(&json!("Height")), "the library writes the title from the chart's option");
+        assert!(apply(Line, &saved).x_value_axis.is_empty(), "only a scatter chart has it");
+        assert_eq!(x_value_values(&saved).get("y_axis.title"), Some(&json!("Height")));
+        assert!(reset_components(&mut saved, &[C::XValueAxis]) && saved.keys().all(|id| !id.starts_with("x_value.")) && saved.contains_key("y_axis.size"));
+        // The histograms and contours are the library's objects, on or off; the trend line is a choice.
+        let ask = |pairs: &[(&str, Value)]| apply(Scatter, &style(pairs)).specific;
+        assert_eq!(ask(&[(ID_HISTOGRAMS, json!(true))]).get("marginal"), Some(&json!({})));
+        assert_eq!(ask(&[(ID_CONTOURS, json!(true))]).get("contour"), Some(&json!({})));
+        assert_eq!(ask(&[("scatter.trend", json!("linear"))]).get("regression"), Some(&json!("linear")));
+        assert!(ask(&[]).is_empty() && apply(Line, &style(&[(ID_HISTOGRAMS, json!(true))])).specific.is_empty());
     }
 
     #[test]

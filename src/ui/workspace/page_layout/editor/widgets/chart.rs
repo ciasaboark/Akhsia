@@ -614,6 +614,18 @@ fn entries_group(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &Series
         ("Entries", "Draw only the best entries; the others are left out as if they were not in the data", "Show only the top", "0 shows every entry")
     };
     let group = adw::PreferencesGroup::builder().title(title).description(description).build();
+    // The sets of points of a scatter chart are not ranked: there is no one number to rank them by.
+    if chart.chart_type == Some(ChartTypeV1::Scatter) {
+        group.set_title("Sets of points");
+        group.set_description(Some("What the group-by made, in the order of its values"));
+        let all = adw::ActionRow::builder().title("Show all entries").subtitle("See every one, and delete the saved settings of ones whose value has gone from the data").activatable(true).build();
+        all.set_subtitle_lines(3);
+        all.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let (all_context, all_chart, all_id) = (context.clone(), chart.clone(), series.id.clone());
+        all.connect_activated(move |row| all_context.show_entries(&all_chart, &all_id, row));
+        group.add(&all);
+        return group;
+    }
     let count = spin_row(limit_title, series.entry_limit as f64, 0.0, 500.0, 1.0, 0);
     count.set_subtitle(limit_hint);
     let (count_context, count_id) = (context.clone(), series.id.clone());
@@ -834,7 +846,8 @@ fn group_panel(
                         crate::chart_style::set(&mut chart.style, id, value.clone());
                         if let Some(twin) = crate::chart_style::y_axis_twin(id) {
                             crate::chart_style::set(&mut chart.style, twin, value.clone());
-                            crate::chart_style::set_right(&mut chart.style, twin, value);
+                            crate::chart_style::set_right(&mut chart.style, twin, value.clone());
+                            crate::chart_style::set_x_value(&mut chart.style, twin, value);
                         }
                     })
                 })
@@ -873,7 +886,7 @@ fn group_panel(
     }
     root.append(&match group {
         ChartGroupV1::Axes => reset_style_button(chart, context, "Takes the settings off both axes", |chart| {
-            crate::chart_style::reset_components(&mut chart.style, &[ChartComponentV1::XAxis, ChartComponentV1::YAxis, ChartComponentV1::YAxisRight]);
+            crate::chart_style::reset_components(&mut chart.style, &[ChartComponentV1::XAxis, ChartComponentV1::XValueAxis, ChartComponentV1::YAxis, ChartComponentV1::YAxisRight]);
         }),
         ChartGroupV1::Series => reset_style_button(chart, context, "Takes the colours and line settings off every series and entry", |chart| chart.reset_all_series_style()),
     });
@@ -911,6 +924,8 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
                 // The right axis has the settings of the left, saved under ids of its own.
                 if component == ChartComponentV1::YAxisRight {
                     crate::chart_style::set_right(&mut chart.style, id, value);
+                } else if component == ChartComponentV1::XValueAxis {
+                    crate::chart_style::set_x_value(&mut chart.style, id, value);
                 } else {
                     crate::chart_style::set(&mut chart.style, id, value);
                 }
@@ -920,6 +935,8 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
     let look = chart_style_panel::Look::of(chart);
     let groups = if component == ChartComponentV1::YAxisRight {
         chart_style_panel::build_right_axis_groups(&chart.style, on_change, &look)
+    } else if component == ChartComponentV1::XValueAxis {
+        chart_style_panel::build_x_value_axis_groups(&chart.style, on_change, &look)
     } else {
         chart_style_panel::build_groups(component, &chart.style, on_change, &look)
     };

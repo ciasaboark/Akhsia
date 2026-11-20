@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, GaugeChart, HorizontalBarChart, LineChart, PieChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, GaugeChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -138,12 +138,114 @@ pub(crate) struct GaugeChartInput {
     pub(crate) background: Option<String>,
 }
 
+/// One set of points of a scatter chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PointSet {
+    /// Name shown in the legend.
+    pub(crate) name: String,
+    /// The colour of the points as `#rrggbb`; `None` takes the chart's own palette.
+    pub(crate) color: Option<String>,
+    /// Each point: where it is along the bottom and up the side, and how big it is (for bubbles).
+    pub(crate) points: Vec<(f64, f64, Option<f64>)>,
+    /// How the points are drawn, as the library's options for a series: their marker.
+    pub(crate) style: serde_json::Map<String, Value>,
+}
+
+/// Everything a scatter chart is drawn from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ScatterChartInput {
+    /// The sets of points.
+    pub(crate) sets: Vec<PointSet>,
+    /// Whether the points have a size, which makes them bubbles.
+    pub(crate) bubble: bool,
+    /// The title; empty draws none.
+    pub(crate) title: String,
+    /// Text put before and after each label of the scale along the bottom.
+    pub(crate) x_prefix: String,
+    pub(crate) x_suffix: String,
+    /// Text put before and after each label of the scale up the side.
+    pub(crate) y_prefix: String,
+    pub(crate) y_suffix: String,
+    /// The look the user chose, as the library's options.
+    pub(crate) style: crate::chart_style::LibraryStyle,
+    /// The colour behind the chart; none leaves the theme's own.
+    pub(crate) background: Option<String>,
+}
+
 /// What a chart is drawn from, whatever its type.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChartInput {
     Axis(AxisChartInput),
     Pie(PieChartInput),
     Gauge(GaugeChartInput),
+    Scatter(ScatterChartInput),
+}
+
+/// The radius of the markers of a scatter chart when the settings do not say, which is what they show.
+const DEFAULT_MARKER_SIZE: f64 = 3.0;
+
+/// Returns the options that `charts-rs` reads for a scatter chart, as JSON.
+fn scatter_chart_options(input: &ScatterChartInput, width_points: f64, height_points: f64) -> Value {
+    let series: Vec<Value> = input
+        .sets
+        .iter()
+        .map(|set| {
+            // The points are the library's flat list: x, y and, for bubbles, size, one point after another.
+            let data: Vec<f64> = set.points.iter().flat_map(|(x, y, size)| [Some(*x), Some(*y), input.bubble.then(|| size.unwrap_or(1.0))]).flatten().collect();
+            json!({ "name": set.name, "data": data })
+        })
+        .collect();
+    let mut options = json!({ "width": width_points, "height": height_points, "series_list": series });
+    // The library takes the markers of a scatter chart as lists, one for each set, and not as an option of
+    // the set. A set with none of its own has a circle, as the settings say, where the library would give
+    // its sets a different shape each and a larger size.
+    let symbols: Vec<Value> = input.sets.iter().map(|set| set.style.get("symbol").cloned().unwrap_or_else(|| json!({ "type": "circle" }))).collect();
+    let sizes: Vec<f64> = input.sets.iter().map(|set| set.style.get("symbol").and_then(|symbol| symbol["size"].as_f64()).unwrap_or(DEFAULT_MARKER_SIZE)).collect();
+    options["series_symbols"] = json!(symbols);
+    options["series_symbol_sizes"] = json!(sizes);
+    if input.sets.iter().any(|set| set.color.is_some()) {
+        options["series_colors"] = json!(input.sets.iter().map(|set| set.color.clone()).collect::<Vec<_>>());
+    }
+    if input.bubble {
+        options["bubble"] = json!(true);
+    }
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    for (key, value) in input.style.chart.iter().chain(input.style.specific.iter()) {
+        options[key] = value.clone();
+    }
+    let mut x_axis = input.style.x_value_axis.clone();
+    if !input.x_prefix.is_empty() || !input.x_suffix.is_empty() {
+        x_axis.insert("axis_formatter".to_string(), json!(label_pattern(&input.x_prefix, &input.x_suffix)));
+    }
+    if !x_axis.is_empty() {
+        options["x_axis_config"] = Value::Object(x_axis);
+    }
+    let mut y_axis = input.style.y_axis.clone();
+    if !input.y_prefix.is_empty() || !input.y_suffix.is_empty() {
+        y_axis.insert("axis_formatter".to_string(), json!(label_pattern(&input.y_prefix, &input.y_suffix)));
+    }
+    if !y_axis.is_empty() {
+        options["y_axis_configs"] = json!([Value::Object(y_axis)]);
+    }
+    options
+}
+
+/// Draws a scatter chart for a frame of the given size in points, as PNG bytes.
+fn render_scatter_chart_png(input: &ScatterChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    let options = scatter_chart_options(input, width_points, height_points);
+    let mut chart = ScatterChart::from_json(&options.to_string())
+        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
+        chart.base.background_color = color;
+    }
+    let svg = chart
+        .svg()
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
 }
 
 /// Returns the options that `charts-rs` reads for a gauge, as JSON.
@@ -234,6 +336,7 @@ pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_poi
         ChartInput::Axis(line) => render_axis_chart_png(line, width_points, height_points, pixels_per_point),
         ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
         ChartInput::Gauge(gauge) => render_gauge_chart_png(gauge, width_points, height_points, pixels_per_point),
+        ChartInput::Scatter(scatter) => render_scatter_chart_png(scatter, width_points, height_points, pixels_per_point),
     }
 }
 
@@ -273,6 +376,25 @@ pub(crate) fn sample_waterfall_chart() -> AxisChartInput {
             y_axis_index: 0,
         }],
         totals: vec![false, false, false, false, true],
+        ..Default::default()
+    }
+}
+
+/// Returns a scatter chart to look at in tests: two sets of points, some with a size.
+#[cfg(test)]
+pub(crate) fn sample_scatter_chart() -> ScatterChartInput {
+    let set = |name: &str, color: &str, points: &[(f64, f64, f64)]| PointSet {
+        name: name.to_string(),
+        color: Some(color.to_string()),
+        points: points.iter().map(|(x, y, size)| (*x, *y, Some(*size))).collect(),
+        style: Default::default(),
+    };
+    ScatterChartInput {
+        sets: vec![
+            set("Blue", "#4c78a8", &[(150.0, 52.0, 8.0), (156.0, 55.0, 14.0), (160.0, 58.0, 20.0), (163.0, 60.0, 9.0), (165.0, 63.0, 12.0), (170.0, 67.0, 18.0), (172.0, 70.0, 30.0), (176.0, 72.0, 11.0), (180.0, 78.0, 16.0), (186.0, 85.0, 24.0)]),
+            set("Red", "#e45756", &[(155.0, 60.0, 14.0), (159.0, 64.0, 10.0), (163.0, 68.0, 9.0), (167.0, 73.0, 15.0), (170.0, 77.0, 22.0), (174.0, 80.0, 13.0), (178.0, 88.0, 11.0), (181.0, 91.0, 19.0), (184.0, 96.0, 18.0)]),
+        ],
+        title: "Height and weight".to_string(),
         ..Default::default()
     }
 }
@@ -622,6 +744,65 @@ mod tests {
                 input.style.specific.insert("value_formatter".to_string(), json!("{c} %"));
             }
             let png = render_chart_png(&ChartInput::Gauge(input), 360.0, 240.0, PRINT_PIXELS_PER_POINT).unwrap();
+            std::fs::write(path, png).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_scatter_chart_is_drawn_from_its_points_and_its_trend_bubbles_and_scales_change_the_picture() {
+        let draw = |input: &ScatterChartInput| render_chart_png(&ChartInput::Scatter(input.clone()), 400.0, 260.0, 1.0).expect("the library accepts it");
+        let plain = sample_scatter_chart();
+        let options = scatter_chart_options(&plain, 400.0, 260.0);
+        // The points are one flat list: x, y, and the size only for bubbles.
+        assert_eq!(options["series_list"][0]["data"].as_array().unwrap().len(), 20);
+        assert!(options.get("bubble").is_none());
+        let mut bubbles = plain.clone();
+        bubbles.bubble = true;
+        let options = scatter_chart_options(&bubbles, 400.0, 260.0);
+        assert_eq!(options["series_list"][0]["data"].as_array().unwrap().len(), 30);
+        assert_eq!(options["bubble"], true);
+        let base = draw(&plain);
+        assert!(draw(&bubbles) != base, "bubbles are not plain points");
+        let with = |pairs: &[(&str, Value)]| {
+            let mut input = plain.clone();
+            for (key, value) in pairs {
+                input.style.specific.insert(key.to_string(), value.clone());
+            }
+            draw(&input)
+        };
+        for (key, value) in [
+            ("regression", json!("linear")),
+            ("marginal", json!({})),
+            ("contour", json!({})),
+        ] {
+            assert!(with(&[(key, value.clone())]) != base, "{key} changes the chart");
+        }
+        // The scale along the bottom has the settings of a value axis, and its own text.
+        let mut scaled = plain.clone();
+        scaled.style.x_value_axis.insert("axis_font_size".to_string(), json!(24));
+        scaled.x_suffix = " cm".to_string();
+        let options = scatter_chart_options(&scaled, 400.0, 260.0);
+        assert_eq!(options["x_axis_config"], json!({ "axis_font_size": 24, "axis_formatter": "{c} cm" }));
+        assert!(draw(&scaled) != base);
+        // A marker of a set is its own.
+        let mut marked = plain.clone();
+        marked.sets[1].style.insert("symbol".to_string(), json!({ "type": "rect", "size": 4 }));
+        let options = scatter_chart_options(&marked, 400.0, 260.0);
+        assert_eq!(options["series_symbols"][1], json!({ "type": "rect", "size": 4 }));
+        assert_eq!(options["series_symbols"][0], json!({ "type": "circle" }), "a set with none has the circle the settings show");
+        assert_eq!(options["series_symbol_sizes"], json!([3.0, 4.0]));
+        assert!(draw(&marked) != base, "the marker of a set");
+    }
+
+    #[test]
+    fn writes_a_sample_scatter_for_inspection() {
+        if let Ok(path) = std::env::var("AKHSIA_SCATTER_PNG") {
+            let mut input = sample_scatter_chart();
+            if std::env::var("AKHSIA_SCATTER_BUBBLES").is_ok() {
+                input.bubble = true;
+            }
+            input.style.specific.insert("regression".to_string(), json!("linear"));
+            let png = render_chart_png(&ChartInput::Scatter(input), 400.0, 260.0, PRINT_PIXELS_PER_POINT).unwrap();
             std::fs::write(path, png).unwrap();
         }
     }

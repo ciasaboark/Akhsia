@@ -522,11 +522,11 @@ fn chart_component_nodes(
     let mut rows = Vec::new();
     let mut axes_done = false;
     for component in chart_type.components() {
-        if matches!(component, C::XAxis | C::YAxis) {
+        if matches!(component, C::XAxis | C::XValueAxis | C::YAxis) {
             if !axes_done {
                 axes_done = true;
                 let mut axes: Vec<SelectableNodeV1> = Vec::new();
-                for component in chart_type.components().iter().filter(|component| matches!(component, C::XAxis | C::YAxis)) {
+                for component in chart_type.components().iter().filter(|component| matches!(component, C::XAxis | C::XValueAxis | C::YAxis)) {
                     axes.push(leaf(chart_component_row_id(*component), super::widgets::chart::component_title(*component, chart).to_string(), 2));
                     // The second value axis is there only when series use both.
                     if *component == C::YAxis && chart.uses_both_y_axes() {
@@ -1218,6 +1218,9 @@ mod tests {
             ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Grid", "Data Labels", "Series"],
             "opening the axes lists them under it"
         );
+        use crate::state::ChartTypeV1::{Gauge, Scatter};
+        assert_eq!(component_labels(chart_widget(Some(Scatter)), &["chart", "chart/group:axes"]), ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Points", "Grid", "Series"]);
+        assert_eq!(component_labels(chart_widget(Some(Gauge)), &["chart"]), ["Title", "Legend", "Gauge", "Data Labels", "Values"], "a gauge has values, not series");
         assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Rings"], "a pie's series are its rings");
         assert_eq!(
             component_labels(chart_widget(Some(Waterfall)), &["chart"]),

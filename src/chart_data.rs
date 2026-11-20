@@ -60,6 +60,7 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 
 mod gauge;
 mod pie;
+mod scatter;
 mod waterfall;
 pub(crate) use gauge::value_of as dial_value;
 pub(crate) use pie::slices_of;
@@ -147,6 +148,15 @@ impl ColorPool {
 /// categories, or, without one, the first column that is not a number (or the first column), and
 /// the first number that is not already taken for the values. Roles that are optional start empty.
 pub(crate) fn default_columns(result: &QueryResult, chart_type: ChartTypeV1) -> Vec<(&'static str, usize)> {
+    // A scatter chart puts each point by two numbers: the first two columns that are numbers.
+    if chart_type == ChartTypeV1::Scatter {
+        let mut numbers = (0..result.columns.len()).filter(|index| result.columns[*index].kind == DataKind::Number);
+        return match (numbers.next(), numbers.next()) {
+            (Some(x), Some(y)) => vec![(ROLE_CATEGORIES, x), (ROLE_VALUES, y)],
+            (Some(x), None) => vec![(ROLE_CATEGORIES, x)],
+            _ => Vec::new(),
+        };
+    }
     let mut chosen: Vec<(&'static str, usize)> = Vec::new();
     let label_role = chart_type
         .roles()
@@ -506,6 +516,9 @@ pub(crate) fn entry_keys(series: &crate::state::ChartSeriesV1, chart_type: crate
     if chart_type.family() == crate::state::ChartFamilyV1::Round {
         return pie::slices_of(series, result).into_iter().map(|slice| slice.key).collect();
     }
+    if chart_type == crate::state::ChartTypeV1::Scatter {
+        return scatter::groups_of(series, result).into_iter().map(|group| group.key).collect();
+    }
     let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
     let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
         return Vec::new();
@@ -525,6 +538,9 @@ pub(crate) fn entry_keys_in_data(series: &crate::state::ChartSeriesV1, chart_typ
     }
     if chart_type.family() == crate::state::ChartFamilyV1::Round {
         return pie::slices_in_data(series, result, &[]).0.into_iter().map(|slice| slice.key).collect();
+    }
+    if chart_type == crate::state::ChartTypeV1::Scatter {
+        return scatter::groups_in_data(series, result, &[]).into_iter().map(|group| group.key).collect();
     }
     let lookup = |role: &str| series.column(role).and_then(|source| column_index(result, source));
     let (Some(categories), Some(values)) = (lookup(ROLE_CATEGORIES), lookup(ROLE_VALUES)) else {
@@ -686,6 +702,7 @@ pub(crate) fn entry_colors<'a>(
         ChartInput::Axis(line) => line.series.into_iter().map(|line| line.color).collect(),
         ChartInput::Pie(pie) => pie.slices.into_iter().map(|slice| slice.color).collect(),
         ChartInput::Gauge(gauge) => gauge.dials.into_iter().map(|dial| dial.color).collect(),
+        ChartInput::Scatter(scatter) => scatter.sets.into_iter().map(|set| set.color).collect(),
     };
     entries.into_iter().zip(colors).filter_map(|(entry, color)| color.map(|color| (entry, color))).collect()
 }
@@ -704,6 +721,7 @@ fn chart_input_with_entries<'a>(
 ) -> Option<(crate::chart_render::ChartInput, Vec<(String, String)>)> {
     match chart.chart_type? {
         crate::state::ChartTypeV1::Waterfall => return waterfall::waterfall_input_with_entries(chart, result_of),
+        crate::state::ChartTypeV1::Scatter => return scatter::scatter_input_with_entries(chart, result_of),
         _ => {}
     }
     match chart.chart_type?.family() {
@@ -757,7 +775,7 @@ fn axis_input_with_entries<'a>(
     let several = drawn.len() > 1;
     // Two value axes only when lines of both sides are drawn; on one side there is one axis, and the
     // library is not asked for an empty one.
-    let two_y_axes = !matches!(chart_type, crate::state::ChartTypeV1::HorizontalBar | crate::state::ChartTypeV1::Waterfall)
+    let two_y_axes = !matches!(chart_type, crate::state::ChartTypeV1::HorizontalBar | crate::state::ChartTypeV1::Waterfall | crate::state::ChartTypeV1::Scatter)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Right);
 
@@ -1477,6 +1495,15 @@ mod tests {
         assert!(!draw(&chart).two_y_axes && !chart.uses_both_y_axes());
         chart.set_chart_type(Some(ChartTypeV1::Bar));
         assert!(draw(&chart).two_y_axes && chart.uses_both_y_axes());
+    }
+
+    #[test]
+    fn a_scatter_chart_starts_with_the_first_two_numbers_for_its_two_axes() {
+        let data = result(vec![column("Name", DataKind::Text), column("Height", DataKind::Number), column("When", DataKind::Date), column("Weight", DataKind::Number)], &[]);
+        assert_eq!(default_columns(&data, crate::state::ChartTypeV1::Scatter), [(ROLE_CATEGORIES, 1), (ROLE_VALUES, 3)]);
+        let one = result(vec![column("Name", DataKind::Text), column("Height", DataKind::Number)], &[]);
+        assert_eq!(default_columns(&one, crate::state::ChartTypeV1::Scatter), [(ROLE_CATEGORIES, 1)]);
+        assert!(default_columns(&result(vec![column("Name", DataKind::Text)], &[]), crate::state::ChartTypeV1::Scatter).is_empty());
     }
 
     #[test]

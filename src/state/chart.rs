@@ -273,7 +273,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall, Self::Gauge]
+        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall, Self::Gauge, Self::Scatter]
     }
 
     /// The name shown to the user.
@@ -1004,7 +1004,7 @@ impl ChartObjectV1 {
     /// has two value axes. With all on one side there is one axis, whichever side that is.
     pub(crate) fn uses_both_y_axes(&self) -> bool {
         // A horizontal bar chart has one value axis, along the bottom, and a waterfall has one too.
-        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall)) {
+        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall | ChartTypeV1::Scatter)) {
             return false;
         }
         let shown = || self.series.iter().filter(|series| !series.hidden);
@@ -1073,7 +1073,7 @@ mod tests {
 
     #[test]
     fn every_chart_type_is_offered() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall, ChartTypeV1::Gauge]);
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter]);
     }
 
     #[test]
@@ -1137,6 +1137,8 @@ mod tests {
         assert_eq!(components(ChartTypeV1::Line), [Title, Legend, XAxis, YAxis, Grid, DataLabels]);
         assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, Pie, DataLabels], "a pie has no axes, and has its circle");
         assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Bars, Grid, DataLabels], "one series needs no legend");
+        assert_eq!(components(ChartTypeV1::Scatter), [Title, Legend, XValueAxis, YAxis, Scatter, Grid], "a scale of numbers on each axis");
+        assert_eq!(components(ChartTypeV1::Gauge), [Title, Legend, Gauge, DataLabels], "a dial has no axes");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
         let described = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall];
         for chart_type in &described {

@@ -26,7 +26,7 @@ use crate::chart_data::{
 use crate::formatting::DataKind;
 use crate::state::{
     ChartFilterV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, FilterModeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS,
-    ROLE_SPLIT_BY, ROLE_VALUES,
+    ROLE_SIZE, ROLE_SPLIT_BY, ROLE_VALUES,
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 
@@ -1048,8 +1048,11 @@ impl SeriesDialog {
                 }
             }
             if bucket.role.id == ROLE_VALUES {
-                bucket.body.append(&self.summary_choice());
-                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis && !matches!(self.chart_type, ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall) {
+                // Every row of a scatter chart is a point, so there is no combining them.
+                if self.chart_type != ChartTypeV1::Scatter {
+                    bucket.body.append(&self.summary_choice());
+                }
+                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis && !matches!(self.chart_type, ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall | ChartTypeV1::Scatter) {
                     bucket.body.append(&self.side_choice());
                 }
             }
@@ -1899,6 +1902,29 @@ mod tests {
         assert_eq!(preview_lines(ChartTypeV1::Gauge, &queries, &draft).0, "20 on the dial");
         draft.set_columns(ROLE_VALUES, vec![]);
         assert_eq!(preview_lines(ChartTypeV1::Gauge, &queries, &draft).0, "Nothing to draw yet");
+    }
+
+    #[test]
+    fn a_scatter_series_takes_numbers_for_its_two_axes_and_its_size_and_anything_to_group_by() {
+        let queries = queries();
+        let result = queries[0].result.as_deref().unwrap();
+        let mut draft = fresh();
+        draft.query = Some(0);
+        draft.columns = start_columns(ChartTypeV1::Scatter, Some(result));
+        assert_eq!(draft.columns, [(ROLE_CATEGORIES, vec![2]), (ROLE_VALUES, vec![3]), (ROLE_SIZE, vec![]), (ROLE_SPLIT_BY, vec![])]);
+        let scatter = |id: &str| *ChartTypeV1::Scatter.role(id).expect("a scatter chart has the role");
+        // A column of text cannot put a point anywhere, but can say which set it is in.
+        assert_eq!(put_column(&mut draft, &scatter(ROLE_CATEGORIES), result, 0), Err("That field is not a number."));
+        assert_eq!(put_column(&mut draft, &scatter(ROLE_SIZE), result, 1), Err("That field is not a number."));
+        assert_eq!(put_column(&mut draft, &scatter(ROLE_SIZE), result, 3), Ok(()));
+        assert_eq!(put_column(&mut draft, &scatter(ROLE_SPLIT_BY), result, 1), Ok(()));
+        assert!(data_is_complete(ChartTypeV1::Scatter, &queries, &draft));
+        assert!(!ChartTypeV1::Scatter.role(ROLE_SIZE).unwrap().required, "without a size the points are plain");
+        // The series keeps all four, and is described as the sets of points it makes.
+        let base = ChartSeriesV1 { id: "s".to_string(), ..Default::default() };
+        let series = series_of(&queries, &draft, &base).unwrap();
+        assert_eq!(draft_of(ChartTypeV1::Scatter, &queries, &series).columns_of(ROLE_SIZE), [3]);
+        assert!(describe_series(ChartTypeV1::Scatter, &queries, &series).ends_with("2 point sets"), "{}", describe_series(ChartTypeV1::Scatter, &queries, &series));
     }
 
     #[test]

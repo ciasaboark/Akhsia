@@ -96,6 +96,12 @@ pub(crate) fn build_right_axis_groups(style: &std::collections::BTreeMap<String,
     groups_for(crate::chart_style::right_axis_options(), &crate::chart_style::right_values(style), on_change, look)
 }
 
+/// Builds the groups of controls for the scale along the bottom of a scatter chart. They are those of
+/// the value axis up the side, and a change is reported with the id of that axis' setting.
+pub(crate) fn build_x_value_axis_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
+    groups_for(crate::chart_style::right_axis_options(), &crate::chart_style::x_value_values(style), on_change, look)
+}
+
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
 pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
