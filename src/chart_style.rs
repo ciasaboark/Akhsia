@@ -1687,6 +1687,73 @@ mod tests {
         assert!(unchanged.is_empty(), "alpha makes no difference for {unchanged:?}");
     }
 
+    /// Draws the sample chart of a type with a style saved as it is, with the parts made visible that a setting
+    /// could not otherwise be seen on.
+    fn draw_sample(chart_type: ChartTypeV1, saved: &BTreeMap<String, Value>) -> Vec<u8> {
+        use crate::chart_render::{ChartInput, render_chart_png};
+        let mut saved = saved.clone();
+        for (id, value) in [("title.text", json!("Visits")), ("subtitle.text", json!("Last week")), (ID_DATA_LABELS, json!(true))] {
+            saved.entry(id.to_string()).or_insert(value);
+        }
+        let input = match chart_type {
+            ChartTypeV1::Gauge => {
+                let mut input = crate::chart_render::sample_gauge_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Gauge(input)
+            }
+            ChartTypeV1::Scatter => {
+                let mut input = crate::chart_render::sample_scatter_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Scatter(input)
+            }
+            ChartTypeV1::Waterfall => {
+                let mut input = crate::chart_render::sample_waterfall_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Axis(input)
+            }
+            _ => {
+                let mut input = crate::chart_render::sample_axis_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Axis(input)
+            }
+        };
+        render_chart_png(&input, 240.0, 160.0, 1.0).expect("the library accepts it")
+    }
+
+    #[test]
+    fn a_setting_left_alone_draws_what_it_does_when_set_to_the_default_we_show() {
+        // The default shown in a panel is only true if the chart draws the same with the setting left out as
+        // with the setting saved at that default.
+        let mut mismatched = Vec::new();
+        let mut compared = 0;
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+            let plain = draw_sample(chart_type, &BTreeMap::new());
+            for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
+                let default = match option.kind {
+                    K::Toggle { default } => json!(default),
+                    K::Choice { default, .. } => json!(default),
+                    K::Number { default, .. } => json!(default),
+                    K::Color => match default_color(option.id, "light", None) {
+                        Some(color) => json!(color),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                if [ID_DATA_LABELS, "title.text", "subtitle.text"].contains(&option.id) {
+                    continue;
+                }
+                let mut saved = BTreeMap::new();
+                saved.insert(option.id.to_string(), default.clone());
+                compared += 1;
+                if draw_sample(chart_type, &saved) != plain {
+                    mismatched.push(format!("{chart_type:?} {} = {default}", option.id));
+                }
+            }
+        }
+        assert!(compared > 60, "only {compared} settings were compared");
+        assert!(mismatched.is_empty(), "drawn differently once set to the default shown:\n{}", mismatched.join("\n"));
+    }
+
     #[test]
     fn the_theme_and_padding_reach_the_library_and_change_the_picture() {
         let out = apply(ChartTypeV1::Line, &style(&[("chart.theme", json!("dark")), ("chart.padding", json!(20))]));
