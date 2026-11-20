@@ -100,13 +100,14 @@ pub(crate) fn build_groups(
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
     look: &Look,
+    stack: Option<&Stack>,
 ) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::options_for(component, look.chart_type), style, on_change, look, None)
+    groups_for(crate::chart_style::options_for(component, look.chart_type), style, on_change, look, stack)
 }
 
 /// Builds the groups of controls for the options of the chart as a whole.
-pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::chart_options_for(look.chart_type), style, on_change, look, None)
+pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, stack: Option<&Stack>) -> Vec<adw::PreferencesGroup> {
+    groups_for(crate::chart_style::chart_options_for(look.chart_type), style, on_change, look, stack)
 }
 
 /// Builds the groups of controls for how a series draws its lines.
@@ -180,6 +181,8 @@ fn groups_for(
         };
         let group = &groups[position].1;
         // A panel that is part of a stack shows the value the part is drawn with, which may come from above.
+        // The theme is what everything else falls back to, so it is not itself a setting that has one.
+        let stack = stack.filter(|_| option.id != "chart.theme");
         let resolved = stack.map(|stack| (stack.resolve)(option));
         let current = match &resolved {
             Some((resolution, _)) => resolution.value.as_ref(),
@@ -280,6 +283,8 @@ struct Chrome {
     status_when_own: Option<String>,
     /// The line to show to begin with.
     status: Option<String>,
+    /// The line to show when the value is taken away, which is what the part goes back to.
+    status_when_unset: Option<String>,
     /// Writes a line where the kind of row shows it.
     show: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Option<&str>)>>>>,
 }
@@ -293,12 +298,25 @@ impl Chrome {
         let (reset, id) = (stack.on_reset.clone(), option.id);
         let indicator = StyleIndicator::new(resolution.is_own(), &back, move || reset(id));
         let own = Resolution { value: None, origin: Origin::Own, overridable_by: resolution.overridable_by.clone() };
-        Self { indicator, status_when_own: own.status(), status: resolution.status(), show: Rc::default() }
+        let unset = match goes_back_to {
+            Origin::From(base) => format!("Set by {base}"),
+            _ => "Theme default".to_string(),
+        };
+        Self { indicator, status_when_own: own.status(), status: resolution.status(), status_when_unset: Some(unset), show: Rc::default() }
     }
 
     /// Chooses how a line is shown by the row this belongs to.
     fn bind(&self, show: impl Fn(Option<&str>) + 'static) {
         *self.show.borrow_mut() = Some(Rc::new(show));
+    }
+
+    /// Called when the user has emptied a field so that the part has no value of its own: the marker goes.
+    fn mark_unset(&self) {
+        self.indicator.set_own(false);
+        let show = self.show.borrow().clone();
+        if let Some(show) = show {
+            show(self.status_when_unset.as_deref());
+        }
     }
 
     /// Called when the user has set a value: the marker appears and the line changes.
@@ -368,8 +386,16 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
                 row.set_tooltip_text(Some(&with_status(option.hint, chrome.status.as_deref())).filter(|text| !text.is_empty()).map(String::as_str));
             }
             row.connect_changed(move |row| {
-                on_change(id, Some(Value::from(row.text().to_string())));
-                touched(&chrome);
+                // An empty text is no text: the part has no value of its own.
+                if row.text().is_empty() {
+                    on_change(id, None);
+                    if let Some(chrome) = &chrome {
+                        chrome.mark_unset();
+                    }
+                } else {
+                    on_change(id, Some(Value::from(row.text().to_string())));
+                    touched(&chrome);
+                }
             });
             OptionRow::Row(row.upcast())
         }
@@ -420,6 +446,9 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
                 if text.trim().is_empty() {
                     row.remove_css_class("error");
                     on_change(id, None);
+                    if let Some(chrome) = &chrome {
+                        chrome.mark_unset();
+                    }
                 } else if let Some(number) = text.trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
                     row.remove_css_class("error");
                     on_change(id, serde_json::Number::from_f64(number).map(Value::Number));

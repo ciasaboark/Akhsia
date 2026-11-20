@@ -188,9 +188,10 @@ fn chart_type_group(
 fn appearance_groups(chart: &ChartObjectV1, context: &SeriesContext) -> Vec<adw::PreferencesGroup> {
     let on_change: chart_style_panel::OnStyleChange = {
         let context = context.clone();
-        Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set(&mut chart.style, id, value)))
+        Rc::new(move |id, value| context.edit_style(|chart| crate::chart_style::set_explicit(&mut chart.style, id, value)))
     };
-    let mut groups = chart_style_panel::build_chart_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart));
+    let stack = single_stack(chart, context, "Chart");
+    let mut groups = chart_style_panel::build_chart_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart), Some(&stack));
 
     let background = adw::PreferencesGroup::builder().title("Background").build();
     let color = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(
@@ -937,6 +938,18 @@ fn group_panel(
     panel
 }
 
+/// Returns the stack of a part of the chart that has nothing above it but the theme: a value is its own or the
+/// theme's. A value is taken away by removing it from the chart's style.
+fn single_stack(chart: &ChartObjectV1, context: &SeriesContext, name: &str) -> chart_style_panel::Stack {
+    let context = context.clone();
+    chart_style_panel::Stack::layers(
+        vec![(name.to_string(), chart.style.clone())],
+        0,
+        Vec::new(),
+        Rc::new(move |id| context.change(|chart| crate::chart_style::set_explicit(&mut chart.style, id, None))),
+    )
+}
+
 /// Returns what every series of the chart is drawn with unless it says otherwise: the chart's defaults for
 /// series, with the settings the chart keeps for all lines, such as their width.
 fn all_series_values(chart: &ChartObjectV1) -> std::collections::BTreeMap<String, serde_json::Value> {
@@ -999,7 +1012,7 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
         Rc::new(move |id, value| {
             context.edit_style(|chart| match axis_level {
                 Some(level) => crate::chart_style::set_explicit(&mut chart.style, &crate::chart_style::axis_key(level, id), value),
-                None => crate::chart_style::set(&mut chart.style, id, value),
+                None => crate::chart_style::set_explicit(&mut chart.style, id, value),
             })
         })
     };
@@ -1012,7 +1025,10 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
             });
             chart_style_panel::build_axis_groups(component, &chart.style, on_change, &look, level, &stack)
         }
-        None => chart_style_panel::build_groups(component, &chart.style, on_change, &look),
+        None => {
+            let stack = single_stack(chart, context, component_title(component, chart));
+            chart_style_panel::build_groups(component, &chart.style, on_change, &look, Some(&stack))
+        }
     };
     let groups = chart_style_panel::collapsible(groups);
     if groups.is_empty() {
