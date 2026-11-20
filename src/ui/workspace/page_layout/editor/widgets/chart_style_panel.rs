@@ -14,6 +14,7 @@ use crate::chart_style::{AxisLevel, Origin, Resolution, StyleKind, StyleOption, 
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
+use crate::ui::blueprint::text_setting_row::AkhTextSettingRow;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 
 /// What the colours of a chart are when it sets none: they come from its theme and background.
@@ -344,8 +345,26 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
     let decorate = |row: &adw::ActionRow, chrome: &Option<Chrome>| {
         let Some(chrome) = chrome else { return };
         row.add_prefix(chrome.indicator.widget());
+        // The line under the title is in the ordinary text colour, not dimmed.
+        row.add_css_class("akh-status-row");
         chrome.indicator.watch(row);
         let (weak, hint) = (row.downgrade(), option.hint);
+        chrome.bind(move |status| {
+            if let Some(row) = weak.upgrade() {
+                row.set_subtitle(&with_status(hint, status));
+            }
+        });
+        row.set_subtitle(&with_status(hint, chrome.status.as_deref()));
+    };
+    // A row of the text kind has the same, with the line under the title in its own widget.
+    let decorate_text = |row: &AkhTextSettingRow, hint: &'static str, chrome: &Option<Chrome>| {
+        let Some(chrome) = chrome else {
+            row.set_subtitle(hint);
+            return;
+        };
+        row.set_indicator(chrome.indicator.widget());
+        chrome.indicator.watch(row);
+        let weak = row.downgrade();
         chrome.bind(move |status| {
             if let Some(row) = weak.upgrade() {
                 row.set_subtitle(&with_status(hint, status));
@@ -370,34 +389,22 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
             OptionRow::Row(row.upcast())
         }
         StyleKind::Text => {
-            let row = adw::EntryRow::builder().title(option.label).build();
+            let row = AkhTextSettingRow::new(option.label);
             row.set_text(current.and_then(Value::as_str).unwrap_or_default());
-            row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
-            if let Some(chrome) = &chrome {
-                row.add_prefix(chrome.indicator.widget());
-                chrome.indicator.watch(&row);
-                let (weak, hint) = (row.downgrade(), option.hint);
-                chrome.bind(move |status| {
-                    if let Some(row) = weak.upgrade() {
-                        let text = with_status(hint, status);
-                        row.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
-                    }
-                });
-                row.set_tooltip_text(Some(&with_status(option.hint, chrome.status.as_deref())).filter(|text| !text.is_empty()).map(String::as_str));
-            }
-            row.connect_changed(move |row| {
+            decorate_text(&row, option.hint, &chrome);
+            row.connect_text_changed(move |text| {
                 // An empty text is no text: the part has no value of its own.
-                if row.text().is_empty() {
+                if text.is_empty() {
                     on_change(id, None);
                     if let Some(chrome) = &chrome {
                         chrome.mark_unset();
                     }
                 } else {
-                    on_change(id, Some(Value::from(row.text().to_string())));
+                    on_change(id, Some(Value::from(text.to_string())));
                     touched(&chrome);
                 }
             });
-            OptionRow::Row(row.upcast())
+            OptionRow::Widget(row.upcast())
         }
         StyleKind::Choice { choices, default } => {
             let value = current.and_then(Value::as_str).unwrap_or(default);
@@ -427,37 +434,27 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
             OptionRow::Row(row.upcast())
         }
         StyleKind::OptionalNumber { .. } => {
-            let row = adw::EntryRow::builder().title(option.label).build();
+            let row = AkhTextSettingRow::new(option.label);
             row.set_text(&current.and_then(Value::as_f64).map(|value| format!("{value}")).unwrap_or_default());
-            row.set_tooltip_text((!option.hint.is_empty()).then_some(option.hint));
-            if let Some(chrome) = &chrome {
-                row.add_prefix(chrome.indicator.widget());
-                chrome.indicator.watch(&row);
-                let (weak, hint) = (row.downgrade(), option.hint);
-                chrome.bind(move |status| {
-                    if let Some(row) = weak.upgrade() {
-                        let text = with_status(hint, status);
-                        row.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
-                    }
-                });
-            }
-            row.connect_changed(move |row| {
-                let text = row.text();
+            decorate_text(&row, option.hint, &chrome);
+            let weak = row.downgrade();
+            row.connect_text_changed(move |text| {
+                let Some(row) = weak.upgrade() else { return };
                 if text.trim().is_empty() {
-                    row.remove_css_class("error");
+                    row.set_invalid(false);
                     on_change(id, None);
                     if let Some(chrome) = &chrome {
                         chrome.mark_unset();
                     }
                 } else if let Some(number) = text.trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
-                    row.remove_css_class("error");
+                    row.set_invalid(false);
                     on_change(id, serde_json::Number::from_f64(number).map(Value::Number));
                     touched(&chrome);
                 } else {
-                    row.add_css_class("error");
+                    row.set_invalid(true);
                 }
             });
-            OptionRow::Row(row.upcast())
+            OptionRow::Widget(row.upcast())
         }
         StyleKind::Color => {
             let row = AkhColorSettingRow::configured(option.label, true, true, current.and_then(Value::as_str));

@@ -44,6 +44,9 @@ fn install_css() {
         button.akh-style-indicator.akh-undo image {
             color: inherit;
         }
+        row.akh-status-row label.subtitle {
+            opacity: 1;
+        }
         ",
     );
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

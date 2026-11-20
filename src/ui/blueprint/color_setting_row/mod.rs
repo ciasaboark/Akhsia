@@ -271,6 +271,8 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         imp.indicator_slot.append(indicator);
         imp.indicator_slot.set_visible(true);
+        // The line under the title says where the value comes from, in the ordinary text colour.
+        imp.subtitle_label.remove_css_class("dim-label");
         imp.reset_hidden.set(true);
         self.refresh();
     }

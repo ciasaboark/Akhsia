@@ -1,0 +1,39 @@
+using Gtk 4.0;
+
+template $AkhTextSettingRow : Box {
+    orientation: horizontal;
+    spacing: 12;
+    styles ["akh-setting-row"]
+
+    // Where a marker for a value the user changed is put, when the row has one.
+    Box indicator_slot {
+        valign: center;
+        visible: false;
+    }
+
+    Box {
+        orientation: vertical;
+        spacing: 2;
+        hexpand: true;
+        valign: center;
+
+        Label title_label {
+            xalign: 0.0;
+            wrap: true;
+            styles ["akh-setting-title"]
+        }
+
+        // Small text in the ordinary text colour: it says where the value comes from, and is not a warning.
+        Label subtitle_label {
+            xalign: 0.0;
+            wrap: true;
+            visible: false;
+            styles ["caption", "akh-setting-subtitle"]
+        }
+    }
+
+    Entry entry {
+        valign: center;
+        width-request: 160;
+    }
+}
