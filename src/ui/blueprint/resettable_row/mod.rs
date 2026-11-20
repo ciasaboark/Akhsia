@@ -49,6 +49,17 @@ fn install_css() {
         label.akh-resettable-title { font-weight: 700; }
         label.akh-resettable-subtitle { font-size: 0.9em; }
         label.akh-resettable-warning { font-size: 0.8em; }
+        /* A text typed under a title has no box around it, as in libadwaita's entry rows: the pencil at its end
+           and the outline of the row while it has focus show that it can be written in. */
+        entry.akh-resettable-entry-plain,
+        entry.akh-resettable-entry-plain:focus-within {
+            background: none;
+            border: none;
+            box-shadow: none;
+            outline: none;
+            padding-left: 0;
+            padding-right: 0;
+        }
         entry.akh-resettable-entry {
             min-height: 28px;
             padding-top: 0;

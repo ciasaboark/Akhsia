@@ -278,6 +278,7 @@ impl ResettableTextRow {
             grow_with_text(&entry, 6);
             entry.set_valign(gtk::Align::Center);
         } else {
+            entry.add_css_class("akh-resettable-entry-plain");
             entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some("document-edit-symbolic"));
             entry.set_icon_activatable(gtk::EntryIconPosition::Secondary, false);
             row.set_control_placement(ControlPlacement::Below);

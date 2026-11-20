@@ -13,11 +13,12 @@ use crate::state::{
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 use crate::ui::workspace::page_layout::editor::EditorMode;
 use super::{chart_entries_dialog, chart_series_dialog, chart_style_panel};
+use crate::ui::blueprint::resettable_row::{ResettableDropDownRow, ResettableSwitchRow, ResettableTextRow, resettable_card_row};
 
 use crate::ui::workspace::page_layout::editor::geometry_controls;
 use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
 use crate::ui::workspace::page_layout::editor::interaction::update_object_frame_from_inspector;
-use crate::ui::workspace::page_layout::editor::panel_rows::{append_footer, card_column, choice_row, panel_title};
+use crate::ui::workspace::page_layout::editor::panel_rows::{append_footer, card_column, panel_title};
 use crate::ui::workspace::page_layout::editor::widget_tree::expand_on_next_build;
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
 use crate::ui::workspace::page_layout::editor::{
@@ -163,9 +164,9 @@ fn chart_type_group(
         .chart_type
         .and_then(|chart_type| ChartTypeV1::all().iter().position(|known| *known == chart_type))
         .map_or(0, |index| index + 1);
-    let row = choice_row("Chart type", &names, selected as u32);
-    row.connect_selected_notify(move |row| {
-        let chosen = (row.selected() as usize).checked_sub(1).and_then(|index| ChartTypeV1::all().get(index).copied());
+    let row = ResettableDropDownRow::new("Chart type", &names, selected as u32);
+    row.connect_selected_changed(move |index| {
+        let chosen = (index as usize).checked_sub(1).and_then(|index| ChartTypeV1::all().get(index).copied());
         update_chart_object(&objects, &history, &history_changed, &objects_changed, &object_id, |chart| {
             chart.set_chart_type(chosen);
         });
@@ -179,7 +180,7 @@ fn chart_type_group(
         });
     });
     let group = adw::PreferencesGroup::new();
-    group.add(&row);
+    group.add(&resettable_card_row(&row));
     group
 }
 
@@ -542,9 +543,11 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
 /// Builds the switch that shows or hides something in the chart. `changed` is told the new state.
 fn visibility_group(shown: bool, what: &str, changed: impl Fn(bool) + 'static) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
-    let row = adw::SwitchRow::builder().title("Show in the chart").subtitle(format!("Turn off to leave {what} out without deleting it")).active(shown).build();
-    row.connect_active_notify(move |row| changed(row.is_active()));
-    group.add(&row);
+    let row = ResettableSwitchRow::new("Show in the chart", shown);
+    row.set_subtitle(&format!("Turn off to leave {what} out without deleting it"));
+    row.set_subtitle_wrap(true);
+    row.connect_toggled(changed);
+    group.add(&resettable_card_row(&row));
     group
 }
 
@@ -582,9 +585,10 @@ fn reset_style_button(chart: &ChartObjectV1, context: &SeriesContext, tooltip: &
 /// told the text as it is typed, so it should redraw without rebuilding the panel.
 fn label_group(title: &str, row_title: &str, description: &str, text: &str, changed: impl Fn(String) + 'static) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title(title).description(description).build();
-    let row = adw::EntryRow::builder().title(row_title).text(text).build();
-    row.connect_changed(move |row| changed(row.text().to_string()));
-    group.add(&row);
+    let row = ResettableTextRow::new(row_title, false);
+    row.set_text(text);
+    row.connect_text_changed(move |text| changed(text.to_string()));
+    group.add(&resettable_card_row(&row));
     group
 }
 
