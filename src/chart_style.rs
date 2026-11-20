@@ -671,6 +671,142 @@ pub(crate) fn shared_axis_options() -> Vec<(&'static StyleOption, &'static Style
         .collect()
 }
 
+/// What the id of a setting that both axes have starts with, when it is set for the axes together. It is
+/// the base the axes' own settings override: an axis that has no value of its own takes this one.
+pub(crate) const AXES_PREFIX: &str = "axes.";
+
+/// A part of the chart that has settings of an axis, and where its value for one comes from. The axes
+/// together are the base of the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AxisLevel {
+    /// The axes together, which the others take a value from when they have none of their own.
+    Axes,
+    /// The axis along the categories.
+    X,
+    /// The axis along the values.
+    Y,
+    /// The second axis along the values.
+    YRight,
+    /// The scale of numbers along the bottom of a scatter chart.
+    XValue,
+}
+
+/// The name of the part of the chart the user sees, in the list of parts of the chart.
+fn axis_level_name(level: AxisLevel) -> &'static str {
+    match level {
+        AxisLevel::Axes => "Axes",
+        AxisLevel::X => "X Axis",
+        AxisLevel::Y => "Y Axis",
+        AxisLevel::YRight => "Y Axis (Right)",
+        AxisLevel::XValue => "X Axis",
+    }
+}
+
+/// Returns the part of an option's id after the part it belongs to: `line_color` for `x_axis.line_color`.
+fn axis_setting(id: &str) -> Option<&str> {
+    id.strip_prefix("x_axis.").or_else(|| id.strip_prefix("y_axis."))
+}
+
+/// Whether a setting is one both axes have, as [`shared_axis_options`] lists them.
+fn is_shared_axis_setting(name: &str) -> bool {
+    shared_axis_options().iter().any(|(x, _)| x.id.strip_prefix("x_axis.") == Some(name))
+}
+
+/// Returns the id a setting of a part of the chart is saved under, for the id of the option the part
+/// shows: the X or Y axis' own id, as the options table has it.
+pub(crate) fn axis_key(level: AxisLevel, option_id: &str) -> String {
+    match level {
+        AxisLevel::Axes => format!("{AXES_PREFIX}{}", axis_setting(option_id).unwrap_or(option_id)),
+        AxisLevel::X | AxisLevel::Y => option_id.to_string(),
+        AxisLevel::YRight => right_id(option_id),
+        AxisLevel::XValue => x_value_id(option_id),
+    }
+}
+
+/// Where the value a setting is shown with comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// The part has a value of its own.
+    Own,
+    /// The part has none, and takes the value of the part it is under, which is named.
+    From(&'static str),
+    /// Nothing sets it, so it is the theme's.
+    ThemeDefault,
+}
+
+/// The value a setting has in a part of the chart, where it comes from, and who may change it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Resolution {
+    /// The saved value the part is drawn with, or none when it is the theme's.
+    pub(crate) value: Option<Value>,
+    /// Where it comes from.
+    pub(crate) origin: Origin,
+    /// The parts under this one that may set it themselves, which are named.
+    pub(crate) overridable_by: Vec<&'static str>,
+}
+
+impl Resolution {
+    /// The line that tells the user where the value comes from: none when it is the part's own and
+    /// nothing under it can change it.
+    pub(crate) fn status(&self) -> Option<String> {
+        match self.origin {
+            Origin::From(base) => Some(format!("Set by {base}")),
+            Origin::ThemeDefault => Some("Theme default".to_string()),
+            Origin::Own if self.overridable_by.is_empty() => None,
+            Origin::Own => Some(format!("Can be overridden by {}", self.overridable_by.join(" and "))),
+        }
+    }
+
+    /// Whether the part has a value of its own, which the user can take away.
+    pub(crate) fn is_own(&self) -> bool {
+        self.origin == Origin::Own
+    }
+}
+
+/// Resolves a setting of the axes, or of one axis, from the saved style: the value of its own, or else
+/// that of the axes together, or else the theme's. `children` are the parts that are under the axes
+/// together and may set it themselves, named for the user.
+pub(crate) fn resolve_axis(style: &BTreeMap<String, Value>, level: AxisLevel, option_id: &str, children: &[&'static str]) -> Resolution {
+    let own = style.get(&axis_key(level, option_id));
+    let base = (level != AxisLevel::Axes && axis_setting(option_id).is_some_and(is_shared_axis_setting)).then(|| style.get(&axis_key(AxisLevel::Axes, option_id))).flatten();
+    let overridable_by = if level == AxisLevel::Axes && axis_setting(option_id).is_some_and(is_shared_axis_setting) { children.to_vec() } else { Vec::new() };
+    match (own, base) {
+        (Some(value), _) => Resolution { value: Some(value.clone()), origin: Origin::Own, overridable_by },
+        (None, Some(value)) => Resolution { value: Some(value.clone()), origin: Origin::From(axis_level_name(AxisLevel::Axes)), overridable_by },
+        (None, None) => Resolution { value: None, origin: Origin::ThemeDefault, overridable_by },
+    }
+}
+
+/// Saves a value for a part of the chart exactly as chosen, even when it equals the default: the theme
+/// may change, and the value the user chose then stays. `None` takes it away.
+pub(crate) fn set_explicit(style: &mut BTreeMap<String, Value>, key: &str, value: Option<Value>) {
+    match value {
+        Some(value) => {
+            style.insert(key.to_string(), value);
+        }
+        None => {
+            style.remove(key);
+        }
+    }
+}
+
+/// Returns the style with what the axes have together filled in for each axis that has no value of its
+/// own, so that the chart is given the value the user is shown rather than the theme's.
+pub(crate) fn with_axes_inherited(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let mut filled = style.clone();
+    for (id, value) in style {
+        let Some(name) = id.strip_prefix(AXES_PREFIX) else { continue };
+        if !is_shared_axis_setting(name) {
+            continue;
+        }
+        for level in [AxisLevel::X, AxisLevel::Y, AxisLevel::YRight, AxisLevel::XValue] {
+            let prefix = if level == AxisLevel::X { "x_axis" } else { "y_axis" };
+            filled.entry(axis_key(level, &format!("{prefix}.{name}"))).or_insert_with(|| value.clone());
+        }
+    }
+    filled
+}
+
 /// Returns the id of the Y axis option that goes with an X axis option both axes have.
 pub(crate) fn y_axis_twin(x_id: &str) -> Option<&'static str> {
     shared_axis_options().into_iter().find(|(x, _)| x.id == x_id).map(|(_, y)| y.id)
@@ -953,6 +1089,8 @@ pub(crate) struct LibraryStyle {
 /// or for an option that is not known, is left out.
 pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) -> LibraryStyle {
     let mut out = LibraryStyle::default();
+    // The axes have a base that each axis takes its value from when it has none of its own.
+    let style = &with_axes_inherited(style);
     for (id, value) in style {
         if let Some(rest) = id.strip_prefix(X_VALUE_PREFIX) {
             if chart_type != ChartTypeV1::Scatter {
@@ -1291,6 +1429,46 @@ mod tests {
         assert!(apply(Line, &style(&[(ID_SEGMENTS, json!([{}, {"at": 40}]))])).specific.is_empty(), "other charts have none");
         let read = read_segments(&write_segments(&[Segment { start: None, color: None }, Segment { start: Some(3.0), color: Some("#abcdef".to_string()) }]));
         assert_eq!(read, [Segment { start: None, color: None }, Segment { start: Some(3.0), color: Some("#abcdef".to_string()) }]);
+    }
+
+    #[test]
+    fn an_axis_takes_the_value_of_the_axes_together_unless_it_has_its_own() {
+        let children = ["X Axis", "Y Axis"];
+        let mut style = BTreeMap::new();
+        // Nothing is set: every part has the theme's value.
+        let nothing = resolve_axis(&style, AxisLevel::Axes, "x_axis.line_color", &children);
+        assert_eq!((nothing.origin, nothing.status().as_deref()), (Origin::ThemeDefault, Some("Theme default")));
+        // The axes together are set: they say who can change it, and the axes show where theirs comes from.
+        set_explicit(&mut style, &axis_key(AxisLevel::Axes, "x_axis.line_color"), Some(json!("#ff0000")));
+        let base = resolve_axis(&style, AxisLevel::Axes, "x_axis.line_color", &children);
+        assert!(base.is_own());
+        assert_eq!(base.status().as_deref(), Some("Can be overridden by X Axis and Y Axis"));
+        for (level, id) in [(AxisLevel::X, "x_axis.line_color"), (AxisLevel::Y, "y_axis.line_color"), (AxisLevel::YRight, "y_axis.line_color"), (AxisLevel::XValue, "y_axis.line_color")] {
+            let inherited = resolve_axis(&style, level, id, &[]);
+            assert_eq!((inherited.value.clone(), inherited.status().as_deref()), (Some(json!("#ff0000")), Some("Set by Axes")), "{level:?}");
+        }
+        // An axis with a value of its own keeps it, and nothing under it can change that.
+        set_explicit(&mut style, "y_axis.line_color", Some(json!("#0000ff")));
+        let own = resolve_axis(&style, AxisLevel::Y, "y_axis.line_color", &[]);
+        assert_eq!((own.value.clone(), own.status()), (Some(json!("#0000ff")), None));
+        assert_eq!(resolve_axis(&style, AxisLevel::X, "x_axis.line_color", &[]).value, Some(json!("#ff0000")), "the other axis is as it was");
+        // The chart is given what the user is shown: red for the axis without a value, blue for the other.
+        let library = apply(ChartTypeV1::Line, &style);
+        assert_eq!(library.chart.get("x_axis_stroke_color"), Some(&json!("#ff0000")));
+        assert_eq!(library.y_axis.get("axis_stroke_color"), Some(&json!("#0000ff")));
+        // A setting that is not one of both axes (a name written for one of them) is never taken from the axes.
+        set_explicit(&mut style, "axes.title", Some(json!("Nope")));
+        assert_eq!(resolve_axis(&style, AxisLevel::X, "x_axis.title", &[]).origin, Origin::ThemeDefault);
+    }
+
+    #[test]
+    fn a_value_chosen_that_equals_the_default_is_kept_as_chosen() {
+        let mut style = BTreeMap::new();
+        let default = default_color("x_axis.line_color", "light", None).unwrap();
+        set_explicit(&mut style, "x_axis.line_color", Some(json!(default)));
+        assert_eq!(style.get("x_axis.line_color"), Some(&json!(default)));
+        set_explicit(&mut style, "x_axis.line_color", None);
+        assert!(style.is_empty());
     }
 
     #[test]
