@@ -45,22 +45,54 @@ pub(crate) struct Segment {
     pub(crate) color: Option<String>,
 }
 
-/// Reads the saved segments, the first being the one below the first threshold. The others are put in
-/// order of where they start, and two that start in the same place are one. Anything that is not a
-/// segment is left out.
+/// Reads the saved segments in the order they were saved, the first being the one below the first
+/// threshold. Anything that is not a segment is left out.
 pub(crate) fn read_segments(value: &Value) -> Vec<Segment> {
     let color = |entry: &Value| entry.get("color").and_then(Value::as_str).filter(|color| !color.is_empty()).map(str::to_string);
     let Some(list) = value.as_array() else { return Vec::new() };
     let mut segments = vec![Segment { start: None, color: list.first().and_then(color) }];
-    let mut rest: Vec<Segment> = list
-        .iter()
-        .skip(1)
-        .filter_map(|entry| Some(Segment { start: Some(entry.get("at").and_then(Value::as_f64).filter(|at| at.is_finite())?), color: color(entry) }))
-        .collect();
-    rest.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-    rest.dedup_by(|b, a| a.start == b.start);
-    segments.extend(rest);
+    segments.extend(list.iter().skip(1).filter_map(|entry| Some(Segment { start: Some(entry.get("at").and_then(Value::as_f64).filter(|at| at.is_finite())?), color: color(entry) })));
     segments
+}
+
+/// Returns the segments in order of where they start, the first still first. Segments that start in the
+/// same place stay in the order they were saved, which is the order they were added in.
+pub(crate) fn ordered_segments(segments: &[Segment]) -> Vec<Segment> {
+    let mut rest: Vec<Segment> = segments.iter().skip(1).cloned().collect();
+    rest.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    segments.iter().take(1).cloned().chain(rest).collect()
+}
+
+/// Returns the segments the chart draws, in order, each with its colour: the one chosen, or the theme's
+/// for its place in the ordered list. Of segments that start in the same place only the one added last is
+/// drawn.
+pub(crate) fn drawn_segments(saved: &[Segment], theme: &str) -> Vec<Segment> {
+    let mut drawn: Vec<Segment> = Vec::new();
+    for (index, mut segment) in ordered_segments(saved).into_iter().enumerate() {
+        segment.color = Some(segment.color.unwrap_or_else(|| theme_series_color(theme, index)));
+        if segment.start.is_some() && drawn.last().is_some_and(|last| last.start == segment.start) {
+            drawn.pop();
+        }
+        drawn.push(segment);
+    }
+    drawn
+}
+
+/// Returns the smallest and largest value of the scale of a gauge: what the user chose, or the library's
+/// own 0 and 100.
+pub(crate) fn gauge_scale(style: &BTreeMap<String, Value>) -> (f64, f64) {
+    let chosen = |id: &str, default: f64| style.get(id).and_then(Value::as_f64).filter(|value| value.is_finite()).unwrap_or(default);
+    (chosen("gauge.min", 0.0), chosen("gauge.max", 100.0))
+}
+
+/// Returns which of the segments (as [`read_segments`] puts them in order) show on a scale from `low` to
+/// `high`: the one that is running at the foot of the scale, which may have started below it, and each
+/// one that starts before the top. A segment that starts at the top or beyond it, or that ends before the
+/// foot, is not drawn, whatever the user chose for it.
+pub(crate) fn visible_segments(segments: &[Segment], low: f64, high: f64) -> std::ops::Range<usize> {
+    let first = segments.iter().rposition(|segment| segment.start.is_none_or(|start| start <= low)).unwrap_or(0);
+    let end = segments.iter().take_while(|segment| segment.start.is_none_or(|start| start < high)).count();
+    first..end.max(first + 1)
 }
 
 /// Returns the saved form of segments, as [`read_segments`] reads it.
@@ -1010,14 +1042,14 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
     if chart_type == ChartTypeV1::Gauge
         && let Some(saved) = style.get(ID_SEGMENTS)
     {
-        let segments = read_segments(saved);
-        if segments.len() > 1 {
-            let ends: Vec<Value> = segments.iter().skip(1).filter_map(|segment| segment.start).map(|start| number(start, 6)).collect();
-            let colors: Vec<Value> = segments
-                .iter()
-                .enumerate()
-                .map(|(index, segment)| Value::from(segment.color.clone().unwrap_or_else(|| theme_series_color(theme_of(style), index))))
-                .collect();
+        // The library counts colours from the first segment it draws, so it is given only the segments that
+        // show on the scale.
+        let segments = drawn_segments(&read_segments(saved), theme_of(style));
+        let (low, high) = gauge_scale(style);
+        let shown = visible_segments(&segments, low, high);
+        if shown.len() > 1 {
+            let ends: Vec<Value> = segments[shown.start + 1..shown.end].iter().filter_map(|segment| segment.start).map(|start| number(start, 6)).collect();
+            let colors: Vec<Value> = segments[shown].iter().filter_map(|segment| segment.color.clone()).map(Value::from).collect();
             out.specific.insert("thresholds".to_string(), Value::Array(ends));
             out.specific.insert("colors".to_string(), Value::Array(colors));
         }
@@ -1239,14 +1271,22 @@ mod tests {
         // there are, they reach the library in order, with a colour for each.
         let saved = json!([{}, {"at": 0.5, "color": "#112233"}, {"at": 0.2}, {"at": 0.9}, {"at": "x"}, {"at": 0.2}]);
         let segments = ask(&[(ID_SEGMENTS, saved)]).specific;
-        assert_eq!(segments.get("thresholds"), Some(&json!([0.2, 0.5, 0.9])), "in order, none twice, and four are possible");
+        assert_eq!(segments.get("thresholds"), Some(&json!([0.2, 0.5, 0.9])), "in order, and four are possible");
         let colors = segments["colors"].as_array().unwrap();
         assert_eq!(colors.len(), 4, "a colour for each segment");
         assert_eq!(colors[2], json!("#112233"));
         let theme = charts_rs::get_theme("light");
-        for index in [0, 1, 3] {
-            assert_eq!(colors[index], json!(hex_of(theme.series.colors[index])), "the colour not chosen is the theme's for its place");
-        }
+        let themed = |index: usize| json!(hex_of(theme.series.colors[index % theme.series.colors.len()]));
+        // Of the two that start at 0.2 the one added last is drawn, and has the colour of its place in the ordered list.
+        assert_eq!((&colors[0], &colors[1], &colors[3]), (&themed(0), &themed(2), &themed(4)));
+        // The library is given only the segments that show: with the scale from 0.2 to 0.4, the one that started
+        // at 0.1 is the first drawn, and what starts at the top or beyond it is not drawn.
+        let narrow = ask(&[(ID_SEGMENTS, json!([{"color": "#000001"}, {"at": 0.3, "color": "#000003"}, {"at": 0.1, "color": "#000002"}, {"at": 0.4}, {"at": 0.9}])), ("gauge.min", json!(0.2)), ("gauge.max", json!(0.4))]).specific;
+        assert_eq!(narrow.get("thresholds"), Some(&json!([0.3])));
+        assert_eq!(narrow.get("colors"), Some(&json!(["#000002", "#000003"])));
+        // Where nothing but one segment shows there is nothing to divide the scale with.
+        let one = ask(&[(ID_SEGMENTS, json!([{}, {"at": 0.1}, {"at": 0.9}])), ("gauge.min", json!(0.2)), ("gauge.max", json!(0.4))]).specific;
+        assert!(one.get("thresholds").is_none());
         // With only the first segment, there is nothing to divide the scale with.
         assert!(ask(&[(ID_SEGMENTS, json!([{"color": "#112233"}]))]).specific.is_empty());
         assert!(ask(&[(ID_SEGMENTS, json!("nothing"))]).specific.is_empty());

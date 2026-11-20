@@ -72,8 +72,13 @@ pub(crate) fn gauge_input_with_entries<'a>(
     let mut style = crate::chart_style::apply(chart_type, &chart.style);
     // The segment below the first threshold is the colour of the first pointer unless the user chose one, so that
     // adding a threshold changes nothing below it.
-    let base_chosen = chart.style.get(crate::chart_style::ID_SEGMENTS).map(crate::chart_style::read_segments).and_then(|segments| segments.first().and_then(|first| first.color.clone())).is_some();
-    if !base_chosen
+    let saved = chart.style.get(crate::chart_style::ID_SEGMENTS).map(crate::chart_style::read_segments).unwrap_or_default();
+    let segments = crate::chart_style::drawn_segments(&saved, crate::chart_style::theme_of(&chart.style));
+    let (low, high) = crate::chart_style::gauge_scale(&chart.style);
+    // Only when the first segment is the one drawn first: if the scale starts inside a later one, that one has its own colour.
+    let base_is_drawn_first = crate::chart_style::visible_segments(&segments, low, high).start == 0;
+    let base_chosen = saved.first().is_some_and(|first| first.color.is_some());
+    if base_is_drawn_first && !base_chosen
         && let (Some(first), Some(Value::Array(colors))) = (dials.first().and_then(|dial| dial.color.clone()), style.specific.get_mut("colors"))
         && let Some(base) = colors.first_mut()
     {
@@ -168,5 +173,12 @@ mod tests {
         assert_eq!((&segments[0], &segments[2]), (&json!("#112233"), &json!("#aabbcc")));
         chart.style.insert(crate::chart_style::ID_SEGMENTS.to_string(), json!([{"color": "#445566"}, {"at": 40}]));
         assert_eq!(colors(&chart)["colors"][0], json!("#445566"), "a colour that was chosen is kept");
+        // When the scale begins inside a later segment, that segment's colour is the first drawn, not the pointer's.
+        chart.style.insert(crate::chart_style::ID_SEGMENTS.to_string(), json!([{}, {"at": 0.1, "color": "#778899"}, {"at": 0.3}]));
+        chart.style.insert("gauge.min".to_string(), json!(0.2));
+        chart.style.insert("gauge.max".to_string(), json!(0.4));
+        let drawn = colors(&chart);
+        assert_eq!(drawn["thresholds"], json!([0.3]));
+        assert_eq!(drawn["colors"][0], json!("#778899"));
     }
 }

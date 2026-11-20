@@ -13,7 +13,7 @@ use relm4::gtk;
 use serde_json::Value;
 
 use super::chart_style_panel::{Look, OnStyleChange};
-use crate::chart_style::{Segment, read_segments, theme_series_color, write_segments};
+use crate::chart_style::{Segment, ordered_segments, read_segments, theme_series_color, write_segments};
 use crate::ui::workspace::page_layout::common::color::{hex_alpha_from_rgba, new_color_button, rgba_from_hex};
 
 /// The scale of the dial, which decides where a new segment starts.
@@ -32,9 +32,11 @@ pub(crate) fn segments_editor(
     on_change: OnStyleChange,
     look: &Look,
 ) -> gtk::Widget {
-    let read = |id: &str, default: f64| style.get(id).and_then(Value::as_f64).unwrap_or(default);
-    let scale = Scale { low: read("gauge.min", 0.0), high: read("gauge.max", 100.0) };
-    let mut segments = current.map(read_segments).unwrap_or_default();
+    let (low, high) = crate::chart_style::gauge_scale(style);
+    let scale = Scale { low, high };
+    // The segments are put in order of where they start only here, when the list is built, so that the
+    // lines do not move while the user edits them.
+    let mut segments = ordered_segments(&current.map(read_segments).unwrap_or_default());
     if segments.is_empty() {
         segments.push(Segment { start: None, color: None });
     }
@@ -62,7 +64,7 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
     let hint = gtk::Label::new(Some(if count == 1 {
         "The whole scale is one colour. Add a threshold to divide it into segments."
     } else {
-        "Each segment runs from where it starts to where the next one starts, and the last to the top of the scale."
+        "Each segment runs from where it starts to where the next one starts, and the last to the top of the scale. The list is put in order when this panel opens."
     }));
     hint.set_wrap(true);
     hint.set_xalign(0.0);
@@ -79,6 +81,8 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
         })
     };
 
+    // The number fields, so that all of them can be marked again whenever one changes.
+    let entries: Rc<RefCell<Vec<gtk::Entry>>> = Rc::default();
     for index in 0..count {
         let segment = segments.borrow()[index].clone();
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -119,40 +123,20 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
             continue;
         };
         entry.set_text(&format!("{start}"));
+        entries.borrow_mut().push(entry.clone());
         delete.set_tooltip_text(Some("Remove this threshold"));
         entry.connect_changed({
-            let (segments, on_change) = (segments.clone(), on_change.clone());
-            move |entry| match entry.text().trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
-                Some(number) => {
-                    entry.remove_css_class("error");
+            let (segments, entries, on_change) = (segments.clone(), entries.clone(), on_change.clone());
+            move |entry| {
+                if let Some(number) = entry.text().trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
                     if let Some(segment) = segments.borrow_mut().get_mut(index) {
                         segment.start = Some(number);
                     }
                     save(id, &segments.borrow(), &on_change);
                 }
-                None => entry.add_css_class("error"),
+                mark_entries(&entries.borrow(), &segments.borrow(), scale);
             }
         });
-        // Once the number is settled the segments are put in order, which may move this one.
-        let settle = {
-            let (segments, refill) = (segments.clone(), refill.clone());
-            Rc::new(move || {
-                let mut list = segments.borrow_mut();
-                let sorted = read_segments(&write_segments(&list));
-                if sorted != *list {
-                    *list = sorted;
-                    drop(list);
-                    refill();
-                }
-            })
-        };
-        entry.connect_activate({
-            let settle = settle.clone();
-            move |_| settle()
-        });
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(move |_| settle());
-        entry.add_controller(focus);
         delete.connect_clicked({
             let (segments, on_change, refill) = (segments.clone(), on_change.clone(), refill.clone());
             move |_| {
@@ -163,6 +147,8 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
         });
     }
 
+    mark_entries(&entries.borrow(), &segments.borrow(), scale);
+
     let add = gtk::Button::new();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.set_halign(gtk::Align::Center);
@@ -170,18 +156,57 @@ fn fill(container: &gtk::Box, segments: Rc<RefCell<Vec<Segment>>>, id: &'static 
     content.append(&gtk::Label::new(Some("Add a threshold")));
     add.set_child(Some(&content));
     add.connect_clicked({
-        let (segments, on_change, refill) = (segments.clone(), on_change.clone(), refill.clone());
+        let (segments, on_change, refill, look) = (segments.clone(), on_change.clone(), refill.clone(), look.clone());
         move |_| {
             let start = {
                 let list = segments.borrow();
                 new_start(list.last().and_then(|last| last.start), scale)
             };
-            segments.borrow_mut().push(Segment { start: Some(start), color: None });
+            // A new segment has the colour of its place in the list, which stays its colour if the list is put in another order.
+            let color = theme_series_color(look.theme(), segments.borrow().len());
+            segments.borrow_mut().push(Segment { start: Some(start), color: Some(color) });
             save(id, &segments.borrow(), &on_change);
             refill();
         }
     });
     container.append(&add);
+}
+
+/// Whether a segment that starts at `start` is not drawn, because the scale does not reach it, or it is where
+/// the scale begins or ends.
+fn is_outside(start: f64, scale: Scale) -> bool {
+    start <= scale.low || start >= scale.high
+}
+
+/// Marks the number fields of the segments after the first, in red where a segment is not drawn: where the
+/// text is not a number, where the scale does not reach the number, or where a segment added later starts in
+/// the same place. None of these is saved differently; the red is to tell the user that the segment will not
+/// show. `entries` are the fields of the segments from the second on.
+fn mark_entries(entries: &[gtk::Entry], segments: &[Segment], scale: Scale) {
+    for (entry, (index, segment)) in entries.iter().zip(segments.iter().enumerate().skip(1)) {
+        let start = segment.start.unwrap_or(scale.low);
+        let text_is_number = entry.text().trim().parse::<f64>().is_ok_and(f64::is_finite);
+        let replaced = segments.iter().skip(index + 1).any(|later| later.start == segment.start);
+        let message = if !text_is_number {
+            Some("This is not a number")
+        } else if replaced {
+            Some("Another segment added after this one starts at the same value, so this one is not shown")
+        } else if is_outside(start, scale) {
+            Some("This is outside the scale, so this threshold is not drawn")
+        } else {
+            None
+        };
+        match message {
+            Some(message) => {
+                entry.add_css_class("error");
+                entry.set_tooltip_text(Some(message));
+            }
+            None => {
+                entry.remove_css_class("error");
+                entry.set_tooltip_text(None);
+            }
+        }
+    }
 }
 
 /// Returns where a new segment starts: halfway between the start of the last segment (or the foot
@@ -198,6 +223,13 @@ mod tests {
     use relm4::gtk::prelude::*;
 
     #[test]
+    fn a_threshold_at_or_beyond_an_end_of_the_scale_is_not_drawn() {
+        let scale = Scale { low: 0.2, high: 0.4 };
+        assert!(is_outside(0.1, scale) && is_outside(0.2, scale) && is_outside(0.4, scale) && is_outside(0.9, scale));
+        assert!(!is_outside(0.3, scale));
+    }
+
+    #[test]
     fn a_new_segment_starts_halfway_up_the_rest_of_the_scale() {
         let scale = Scale { low: 0.0, high: 100.0 };
         assert_eq!(new_start(None, scale), 50.0);
@@ -207,6 +239,10 @@ mod tests {
         assert_eq!(new_start(Some(0.9), unit), 0.95);
         // Past the top, the library draws nothing of it, but there is still a number to edit.
         assert_eq!(new_start(Some(120.0), scale), 121.0);
+    }
+
+    fn starts(saved: &Value) -> Vec<Option<f64>> {
+        read_segments(saved).iter().map(|segment| segment.start).collect()
     }
 
     /// Returns the buttons in a widget and what is inside it, first to last.
@@ -252,18 +288,18 @@ mod tests {
         found.last().expect("the button that adds a threshold").emit_clicked();
         pump();
         let saved_now = saved.borrow().last().cloned().flatten().expect("the list is saved");
-        assert_eq!(saved_now, serde_json::json!([{}, {"at": 50.0}]));
+        assert_eq!(starts(&saved_now), [None, Some(50.0)]);
         assert_eq!(colour_rows_in(&editor), 2);
         // Another goes halfway up the rest of the scale.
         buttons(&editor).last().unwrap().emit_clicked();
         pump();
-        assert_eq!(saved.borrow().last().cloned().flatten().unwrap(), serde_json::json!([{}, {"at": 50.0}, {"at": 75.0}]));
+        assert_eq!(starts(&saved.borrow().last().cloned().flatten().unwrap()), [None, Some(50.0), Some(75.0)]);
         assert_eq!(colour_rows_in(&editor), 3);
         // Removing the first threshold leaves the other, and removing it too leaves nothing to save.
         let remove = |editor: &gtk::Widget| buttons(editor).into_iter().find(|button| button.tooltip_text().as_deref() == Some("Remove this threshold")).unwrap();
         remove(&editor).emit_clicked();
         pump();
-        assert_eq!(saved.borrow().last().cloned().flatten().unwrap(), serde_json::json!([{}, {"at": 75.0}]));
+        assert_eq!(starts(&saved.borrow().last().cloned().flatten().unwrap()), [None, Some(75.0)]);
         remove(&editor).emit_clicked();
         pump();
         assert_eq!(saved.borrow().last().cloned().unwrap(), None);
@@ -275,8 +311,8 @@ mod tests {
     fn shows_the_list_for_inspection() {
         let Ok(path) = std::env::var("AKHSIA_SEGMENTS_SHOT") else { return };
         adw::init().unwrap();
-        let saved = serde_json::json!([{}, {"at": 0.05}, {"at": 0.2, "color": "#f5c542"}, {"at": 0.5}, {"at": 0.9}]);
-        let style = [("gauge.max".to_string(), serde_json::json!(1.0))].into();
+        let saved = serde_json::json!([{}, {"at": 0.5}, {"at": 0.05}, {"at": 0.2, "color": "#f5c542"}, {"at": 0.5}, {"at": 0.9}]);
+        let style = [("gauge.min".to_string(), serde_json::json!(0.1)), ("gauge.max".to_string(), serde_json::json!(0.6))].into();
         let look = Look::of(&crate::state::ChartObjectV1::default());
         let editor = segments_editor("gauge.segments", Some(&saved), &style, Rc::new(|_, _| {}), &look);
         let group = adw::PreferencesGroup::builder().title("Segments").build();
@@ -288,5 +324,45 @@ mod tests {
             gtk::glib::MainContext::default().iteration(false);
         }
         let _ = std::process::Command::new("import").args(["-window", "root", &path]).status();
+    }
+
+    fn entries_in(widget: &gtk::Widget, found: &mut Vec<gtk::Entry>) {
+        if let Ok(entry) = widget.clone().downcast::<gtk::Entry>() {
+            found.push(entry);
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            entries_in(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    #[relm4::gtk::test]
+    fn the_list_is_in_order_when_built_and_marks_what_is_not_drawn() {
+        adw::init().unwrap();
+        let look = Look::of(&crate::state::ChartObjectV1::default());
+        let saved = serde_json::json!([{}, {"at": 0.5, "color": "#111111"}, {"at": 0.1}, {"at": 0.5, "color": "#222222"}, {"at": 0.9}]);
+        let style = [("gauge.min".to_string(), serde_json::json!(0.2)), ("gauge.max".to_string(), serde_json::json!(0.6))].into();
+        let editor = segments_editor("gauge.segments", Some(&saved), &style, Rc::new(|_, _| {}), &look);
+        let fields = || {
+            let mut found = Vec::new();
+            entries_in(&editor, &mut found);
+            found
+        };
+        let texts: Vec<String> = fields().iter().map(|entry| entry.text().to_string()).collect();
+        assert_eq!(texts, ["0.2", "0.1", "0.5", "0.5", "0.9"], "in order of where they start, the first being the foot of the scale");
+        let marked: Vec<bool> = fields().iter().map(|entry| entry.has_css_class("error")).collect();
+        // 0.1 is below the scale; the first 0.5 is replaced by the one added after it; 0.9 is above the scale.
+        assert_eq!(marked, [false, true, true, false, true]);
+        assert!(fields()[2].tooltip_text().unwrap().contains("same value"));
+        assert!(fields()[1].tooltip_text().unwrap().contains("outside the scale"));
+        // Adding a threshold does not move the others.
+        let mut found = Vec::new();
+        buttons_in(&editor, &mut found);
+        found.last().unwrap().emit_clicked();
+        while gtk::glib::MainContext::default().iteration(false) {}
+        let texts: Vec<String> = fields().iter().map(|entry| entry.text().to_string()).collect();
+        assert_eq!(texts[..5], ["0.2", "0.1", "0.5", "0.5", "0.9"]);
+        assert_eq!(texts.len(), 6);
     }
 }
