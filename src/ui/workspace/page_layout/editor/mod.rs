@@ -59,6 +59,8 @@ use crate::ui::workspace::page_layout::editor::interaction::{
 
 const FIT_MARGIN_PX: f64 = 32.0;
 const INSPECTOR_WIDTH_PX: i32 = 280;
+/// How many times as wide as its least the settings panel starts, until the user drags its divider.
+const INSPECTOR_START_FACTOR: f64 = 1.3;
 const MAX_ZOOM: f64 = 5.0;
 pub(crate) const MIN_OBJECT_SIZE_PT: f64 = 4.0;
 const MIN_ZOOM: f64 = 0.10;
@@ -197,9 +199,15 @@ pub(crate) fn build(
         on_objects_changed,
     );
     scroller.set_child(Some(&page));
-    // Both side panels can be widened by dragging their dividers, and keep at least their width.
-    let with_inspector =
-        crate::ui::workspace::split_panel::split_with_side_panel("editor-properties", &scroller, &inspector_host, true);
+    // Both side panels can be widened by dragging their dividers, and keep at least their width. The settings
+    // panel starts wider than its least, so that the hints and the values beside the controls have room.
+    let with_inspector = crate::ui::workspace::split_panel::split_with_side_panel_starting_at(
+        "editor-properties",
+        &scroller,
+        &inspector_host,
+        true,
+        INSPECTOR_START_FACTOR,
+    );
     let with_components = crate::ui::workspace::split_panel::split_with_side_panel(
         "editor-components",
         &with_inspector,
