@@ -60,6 +60,7 @@ pub(crate) fn build_chart_inspector(
         canvas: canvas.clone(),
         host: host.clone(),
         can_add,
+        style_watchers: Rc::new(RefCell::new(Vec::new())),
     };
     if let Some(component) = component {
         host.append(&component_panel(component, &chart, &context));
@@ -229,6 +230,10 @@ struct SeriesContext {
     host: gtk::Box,
     /// Whether series can be added: a template has no queries to read.
     can_add: bool,
+    /// What the panel wants told when the chart's style is edited without the panel being built
+    /// again, such as the Reset style button, which is only there to press when it would change
+    /// something.
+    style_watchers: Rc<RefCell<Vec<Rc<dyn Fn(&ChartObjectV1)>>>>,
 }
 
 impl SeriesContext {
@@ -273,6 +278,17 @@ impl SeriesContext {
     fn edit_style(&self, update: impl FnOnce(&mut ChartObjectV1)) {
         update_chart_object(&self.objects, &self.history, &self.history_changed, &self.objects_changed, &self.object_id, update);
         self.canvas.queue_draw();
+        // Tell what is watching the chart, with the chart as it is now.
+        let chart = self.objects.borrow().iter().find(|object| object.id == self.object_id).and_then(|object| match &object.kind {
+            PageObjectKindV1::Chart(chart) => Some(chart.clone()),
+            _ => None,
+        });
+        if let Some(chart) = chart {
+            let watchers: Vec<Rc<dyn Fn(&ChartObjectV1)>> = self.style_watchers.borrow().clone();
+            for watcher in watchers {
+                watcher(&chart);
+            }
+        }
     }
 
     /// Removes a series.
@@ -537,6 +553,15 @@ fn reset_style_button(chart: &ChartObjectV1, context: &SeriesContext, tooltip: &
     button.set_margin_bottom(12);
     button.set_sensitive(after != *chart);
     button.set_tooltip_text(Some(tooltip));
+    // Settings are edited without the panel being built again, so the button follows the edits.
+    let (weak, check) = (button.downgrade(), reset.clone());
+    context.style_watchers.borrow_mut().push(Rc::new(move |chart| {
+        if let Some(button) = weak.upgrade() {
+            let mut after = chart.clone();
+            check(&mut after);
+            button.set_sensitive(after != *chart);
+        }
+    }));
     let context = context.clone();
     button.connect_clicked(move |_| {
         let reset = reset.clone();
@@ -953,6 +978,71 @@ pub(crate) fn set_chart_snapshot(objects: &Rc<RefCell<Vec<PageObjectV1>>>, objec
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{LengthV1, RectV1};
+
+    /// Finds the Reset style button in a panel.
+    fn reset_button(widget: &gtk::Widget) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && button.label().as_deref() == Some("Reset style")
+        {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = reset_button(&current) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    #[relm4::gtk::test]
+    fn the_reset_style_button_is_there_to_press_exactly_when_the_panel_has_something_to_reset() {
+        adw::init().unwrap();
+        let mut chart = ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        chart.series.push(ChartSeriesV1 { id: "s".to_string(), ..Default::default() });
+        let object = PageObjectV1::new(
+            "chart".to_string(),
+            "page-1".to_string(),
+            RectV1::new(LengthV1::points(0.0), LengthV1::points(0.0), LengthV1::points(10.0), LengthV1::points(10.0)),
+            PageObjectKindV1::Chart(chart.clone()),
+        );
+        let context = SeriesContext {
+            mode: EditorMode::Template,
+            objects: Rc::new(RefCell::new(vec![object])),
+            history: Rc::new(RefCell::new(crate::state::EditHistory::new(10))),
+            history_changed: Rc::new(|_, _, _| {}),
+            objects_changed: Rc::new(|| {}),
+            object_id: "chart".to_string(),
+            canvas: gtk::DrawingArea::new(),
+            host: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            can_add: false,
+            style_watchers: Rc::new(RefCell::new(Vec::new())),
+        };
+        let panel = component_panel(ChartComponentV1::Title, &chart, &context);
+        let button = reset_button(panel.upcast_ref()).expect("the panel has the button");
+        assert!(!button.is_sensitive(), "nothing is set, so there is nothing to reset");
+        // Editing a setting does not build the panel again, and the button follows the edit.
+        context.edit_style(|chart| crate::chart_style::set(&mut chart.style, "title.size", Some(serde_json::json!(30.0))));
+        assert!(button.is_sensitive(), "a setting was changed");
+        context.edit_style(|chart| crate::chart_style::set(&mut chart.style, "title.size", None));
+        assert!(!button.is_sensitive(), "back to the default");
+        // Other parts' settings are not this part's to reset.
+        context.edit_style(|chart| crate::chart_style::set(&mut chart.style, "grid.width", Some(serde_json::json!(3.0))));
+        assert!(!button.is_sensitive());
+        // The panel of a series follows its own edits too.
+        let series_panel = series_panel(&chart, &chart.series[0], &context);
+        let series_button = reset_button(series_panel.upcast_ref()).expect("the series panel has the button");
+        assert!(!series_button.is_sensitive());
+        context.edit_style(|chart| chart.series[0].style.insert("series.smooth".to_string(), serde_json::json!(true)).map(|_| ()).unwrap_or(()));
+        assert!(series_button.is_sensitive());
+    }
+}
+
+#[cfg(test)]
 mod fixture {
     use super::*;
     use crate::state::ChartTypeV1;
@@ -988,6 +1078,7 @@ mod fixture {
             canvas: gtk::DrawingArea::new(),
             host: gtk::Box::new(gtk::Orientation::Vertical, 0),
             can_add: true,
+            style_watchers: Rc::new(RefCell::new(Vec::new())),
         };
         // With AKHSIA_SHOW_PANEL=series or entry, shows that panel instead of the section.
         if let Ok(which) = std::env::var("AKHSIA_SHOW_PANEL") {
