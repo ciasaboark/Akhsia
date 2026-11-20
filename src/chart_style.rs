@@ -724,12 +724,12 @@ pub(crate) fn axis_key(level: AxisLevel, option_id: &str) -> String {
 }
 
 /// Where the value a setting is shown with comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
     /// The part has a value of its own.
     Own,
     /// The part has none, and takes the value of the part it is under, which is named.
-    From(&'static str),
+    From(String),
     /// Nothing sets it, so it is the theme's.
     ThemeDefault,
 }
@@ -742,14 +742,14 @@ pub(crate) struct Resolution {
     /// Where it comes from.
     pub(crate) origin: Origin,
     /// The parts under this one that may set it themselves, which are named.
-    pub(crate) overridable_by: Vec<&'static str>,
+    pub(crate) overridable_by: Vec<String>,
 }
 
 impl Resolution {
     /// The line that tells the user where the value comes from: none when it is the part's own and
     /// nothing under it can change it.
     pub(crate) fn status(&self) -> Option<String> {
-        match self.origin {
+        match &self.origin {
             Origin::From(base) => Some(format!("Set by {base}")),
             Origin::ThemeDefault => Some("Theme default".to_string()),
             Origin::Own if self.overridable_by.is_empty() => None,
@@ -763,18 +763,53 @@ impl Resolution {
     }
 }
 
+/// Resolves a setting through a stack of parts of the chart, from the base to the one the panel is for.
+/// Each layer has the name the user sees for it and the value it holds, if any. The part at `level` has
+/// the value of its own if it holds one; otherwise it takes the nearest one above it; otherwise the theme's.
+/// `below` names the parts under it that may set the value themselves.
+pub(crate) fn resolve_values(layers: &[(String, Option<Value>)], level: usize, below: &[String]) -> Resolution {
+    let overridable_by = below.to_vec();
+    if let Some(Some(value)) = layers.get(level).map(|(_, value)| value) {
+        return Resolution { value: Some(value.clone()), origin: Origin::Own, overridable_by };
+    }
+    match layers[..level.min(layers.len())].iter().rev().find_map(|(name, value)| value.as_ref().map(|value| (name, value))) {
+        Some((name, value)) => Resolution { value: Some(value.clone()), origin: Origin::From(name.clone()), overridable_by },
+        None => Resolution { value: None, origin: Origin::ThemeDefault, overridable_by },
+    }
+}
+
+/// What a setting goes back to when the value of the part at `level` is taken away.
+pub(crate) fn fallback_origin(layers: &[(String, Option<Value>)], level: usize) -> Origin {
+    let mut without = layers.to_vec();
+    if let Some(layer) = without.get_mut(level) {
+        layer.1 = None;
+    }
+    resolve_values(&without, level, &[]).origin
+}
+
+/// The layers of an axis' setting, from the axes together to the axis, as [`resolve_values`] takes them.
+pub(crate) fn axis_layers(style: &BTreeMap<String, Value>, level: AxisLevel, option_id: &str) -> (Vec<(String, Option<Value>)>, usize) {
+    let shared = axis_setting(option_id).is_some_and(is_shared_axis_setting);
+    let mut layers = Vec::new();
+    if shared || level == AxisLevel::Axes {
+        layers.push((axis_level_name(AxisLevel::Axes).to_string(), style.get(&axis_key(AxisLevel::Axes, option_id)).cloned()));
+    }
+    if level == AxisLevel::Axes {
+        return (layers, 0);
+    }
+    layers.push((axis_level_name(level).to_string(), style.get(&axis_key(level, option_id)).cloned()));
+    let at = layers.len() - 1;
+    (layers, at)
+}
+
 /// Resolves a setting of the axes, or of one axis, from the saved style: the value of its own, or else
 /// that of the axes together, or else the theme's. `children` are the parts that are under the axes
 /// together and may set it themselves, named for the user.
 pub(crate) fn resolve_axis(style: &BTreeMap<String, Value>, level: AxisLevel, option_id: &str, children: &[&'static str]) -> Resolution {
-    let own = style.get(&axis_key(level, option_id));
-    let base = (level != AxisLevel::Axes && axis_setting(option_id).is_some_and(is_shared_axis_setting)).then(|| style.get(&axis_key(AxisLevel::Axes, option_id))).flatten();
-    let overridable_by = if level == AxisLevel::Axes && axis_setting(option_id).is_some_and(is_shared_axis_setting) { children.to_vec() } else { Vec::new() };
-    match (own, base) {
-        (Some(value), _) => Resolution { value: Some(value.clone()), origin: Origin::Own, overridable_by },
-        (None, Some(value)) => Resolution { value: Some(value.clone()), origin: Origin::From(axis_level_name(AxisLevel::Axes)), overridable_by },
-        (None, None) => Resolution { value: None, origin: Origin::ThemeDefault, overridable_by },
-    }
+    let (layers, at) = axis_layers(style, level, option_id);
+    let shared = axis_setting(option_id).is_some_and(is_shared_axis_setting);
+    let below: Vec<String> = if level == AxisLevel::Axes && shared { children.iter().map(|name| name.to_string()).collect() } else { Vec::new() };
+    resolve_values(&layers, at, &below)
 }
 
 /// Saves a value for a part of the chart exactly as chosen, even when it equals the default: the theme
@@ -1441,7 +1476,7 @@ mod tests {
         let mut style = BTreeMap::new();
         // Nothing is set: every part has the theme's value.
         let nothing = resolve_axis(&style, AxisLevel::Axes, "x_axis.line_color", &children);
-        assert_eq!((nothing.origin, nothing.status().as_deref()), (Origin::ThemeDefault, Some("Theme default")));
+        assert_eq!((nothing.origin.clone(), nothing.status().as_deref()), (Origin::ThemeDefault, Some("Theme default")));
         // The axes together are set: they say who can change it, and the axes show where theirs comes from.
         set_explicit(&mut style, &axis_key(AxisLevel::Axes, "x_axis.line_color"), Some(json!("#ff0000")));
         let base = resolve_axis(&style, AxisLevel::Axes, "x_axis.line_color", &children);

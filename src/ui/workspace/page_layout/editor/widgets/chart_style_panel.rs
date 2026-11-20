@@ -10,7 +10,7 @@ use adw::prelude::*;
 use relm4::gtk;
 use serde_json::Value;
 
-use crate::chart_style::{AxisLevel, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
+use crate::chart_style::{AxisLevel, Origin, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
@@ -54,17 +54,43 @@ impl Look {
 /// Receives a change: the id of the option and its new value, or `None` when it was cleared.
 pub(crate) type OnStyleChange = Rc<dyn Fn(&'static str, Option<Value>)>;
 
-/// What a panel of the axes, or of one axis, needs to tell the user where each value comes from, and to
-/// take a value of its own away.
+/// What a panel needs to tell the user where each value comes from, and to take a value of its own away.
 #[derive(Clone)]
-pub(crate) struct AxisStack {
-    /// The part of the chart the panel is for.
-    pub(crate) level: AxisLevel,
-    /// The parts under this one that may set a value themselves, named as in the list of parts.
-    pub(crate) children: Vec<&'static str>,
+pub(crate) struct Stack {
+    /// Works out, for an option, what it resolves to in this panel and what it goes back to when the
+    /// panel's own value is taken away.
+    resolve: Rc<dyn Fn(&'static StyleOption) -> (Resolution, Origin)>,
     /// Takes the value this part has of its own away, for the option with this id, and builds the panel
     /// again so that it shows what the part goes back to.
-    pub(crate) on_reset: Rc<dyn Fn(&'static str)>,
+    on_reset: Rc<dyn Fn(&'static str)>,
+}
+
+impl Stack {
+    /// The stack of a panel of the axes together, or of one axis. `children` are the parts under the axes
+    /// together that may set a value themselves.
+    pub(crate) fn axis(style: &std::collections::BTreeMap<String, Value>, level: AxisLevel, children: Vec<&'static str>, on_reset: Rc<dyn Fn(&'static str)>) -> Self {
+        let style = style.clone();
+        Self {
+            resolve: Rc::new(move |option| {
+                let (layers, at) = crate::chart_style::axis_layers(&style, level, option.id);
+                (resolve_axis(&style, level, option.id, &children), crate::chart_style::fallback_origin(&layers, at))
+            }),
+            on_reset,
+        }
+    }
+
+    /// The stack of a panel for a part that sits in a list of parts, each under the one before: `layers` are
+    /// the saved values of each part, from the base to the last, with the names the user sees; `level` is the
+    /// part the panel is for, and `below` the parts under it that may set a value themselves.
+    pub(crate) fn layers(layers: Vec<(String, std::collections::BTreeMap<String, Value>)>, level: usize, below: Vec<String>, on_reset: Rc<dyn Fn(&'static str)>) -> Self {
+        Self {
+            resolve: Rc::new(move |option| {
+                let values: Vec<(String, Option<Value>)> = layers.iter().map(|(name, saved)| (name.clone(), saved.get(option.id).cloned())).collect();
+                (crate::chart_style::resolve_values(&values, level, &below), crate::chart_style::fallback_origin(&values, level))
+            }),
+            on_reset,
+        }
+    }
 }
 
 /// Builds the groups of controls for the options of a part, showing the values `style` has and the
@@ -117,10 +143,11 @@ pub(crate) fn build_axis_groups(
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
     look: &Look,
-    stack: &AxisStack,
+    level: AxisLevel,
+    stack: &Stack,
 ) -> Vec<adw::PreferencesGroup> {
-    use crate::chart_style::{right_axis_options, options_for};
-    let options: Vec<&'static StyleOption> = match stack.level {
+    use crate::chart_style::{options_for, right_axis_options};
+    let options: Vec<&'static StyleOption> = match level {
         AxisLevel::YRight | AxisLevel::XValue => right_axis_options().collect(),
         _ => options_for(component, look.chart_type).collect(),
     };
@@ -129,7 +156,7 @@ pub(crate) fn build_axis_groups(
 
 /// Builds the groups of controls for what both axes have. Each control shows the X axis' value and
 /// reports the id of its X axis option; the caller writes the Y axis' as well.
-pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, stack: &AxisStack) -> Vec<adw::PreferencesGroup> {
+pub(crate) fn build_axes_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, stack: &Stack) -> Vec<adw::PreferencesGroup> {
     let options: Vec<&'static StyleOption> = shared_axis_options().into_iter().map(|(x, _)| x).collect();
     groups_for(options.into_iter(), style, on_change, look, Some(stack))
 }
@@ -139,7 +166,7 @@ fn groups_for(
     style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
     look: &Look,
-    stack: Option<&AxisStack>,
+    stack: Option<&Stack>,
 ) -> Vec<adw::PreferencesGroup> {
     let mut groups: Vec<(&'static str, adw::PreferencesGroup)> = Vec::new();
     for option in options {
@@ -152,12 +179,12 @@ fn groups_for(
         };
         let group = &groups[position].1;
         // A panel that is part of a stack shows the value the part is drawn with, which may come from above.
-        let resolution = stack.map(|stack| resolve_axis(style, stack.level, option.id, &stack.children));
-        let current = match &resolution {
-            Some(resolution) => resolution.value.as_ref(),
+        let resolved = stack.map(|stack| (stack.resolve)(option));
+        let current = match &resolved {
+            Some((resolution, _)) => resolution.value.as_ref(),
             None => style.get(option.id),
         };
-        let chrome = stack.zip(resolution.as_ref()).map(|(stack, resolution)| Chrome::new(option, resolution, style, stack));
+        let chrome = stack.zip(resolved.as_ref()).map(|(stack, (resolution, back))| Chrome::new(option, resolution, back, stack));
         match option_row(option, current, style, on_change.clone(), look, chrome) {
             OptionRow::Row(row) => group.add(&row),
             OptionRow::Widget(widget) => group.add(&card_row(&widget)),
@@ -257,17 +284,14 @@ struct Chrome {
 }
 
 impl Chrome {
-    fn new(option: &'static StyleOption, resolution: &Resolution, style: &std::collections::BTreeMap<String, Value>, stack: &AxisStack) -> Self {
-        // What the setting goes back to when the value of the part is taken away.
-        let mut without = style.clone();
-        without.remove(&crate::chart_style::axis_key(stack.level, option.id));
-        let back = match resolve_axis(&without, stack.level, option.id, &[]).origin {
-            crate::chart_style::Origin::From(base) => format!("Reset to the value set by {base}"),
+    fn new(option: &'static StyleOption, resolution: &Resolution, goes_back_to: &Origin, stack: &Stack) -> Self {
+        let back = match goes_back_to {
+            Origin::From(base) => format!("Reset to the value set by {base}"),
             _ => "Reset to the theme default".to_string(),
         };
         let (reset, id) = (stack.on_reset.clone(), option.id);
         let indicator = StyleIndicator::new(resolution.is_own(), &back, move || reset(id));
-        let own = Resolution { value: None, origin: crate::chart_style::Origin::Own, overridable_by: resolution.overridable_by.clone() };
+        let own = Resolution { value: None, origin: Origin::Own, overridable_by: resolution.overridable_by.clone() };
         Self { indicator, status_when_own: own.status(), status: resolution.status(), show: Rc::default() }
     }
 
@@ -484,7 +508,7 @@ mod tests {
         let style: std::collections::BTreeMap<String, Value> = [("axes.line_color".to_string(), serde_json::json!("#d62728"))].into();
         let reset_ids: Rc<std::cell::RefCell<Vec<&'static str>>> = Rc::default();
         let sink = reset_ids.clone();
-        let stack = AxisStack { level: AxisLevel::Axes, children: vec!["X Axis"], on_reset: Rc::new(move |id| sink.borrow_mut().push(id)) };
+        let stack = Stack::axis(&style, AxisLevel::Axes, vec!["X Axis"], Rc::new(move |id| sink.borrow_mut().push(id)));
         let groups = build_axes_groups(&style, Rc::new(|_, _| {}), &look, &stack);
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         for group in &groups {
@@ -500,11 +524,11 @@ mod tests {
         shown[0].emit_clicked();
         assert_eq!(*reset_ids.borrow(), ["x_axis.line_color"]);
         // An axis with the axes as its base says where it goes back to.
-        let x = AxisStack { level: AxisLevel::X, children: Vec::new(), on_reset: Rc::new(|_| {}) };
         let mut own = style.clone();
         own.insert("x_axis.line_color".to_string(), serde_json::json!("#1f77b4"));
+        let x = Stack::axis(&own, AxisLevel::X, Vec::new(), Rc::new(|_| {}));
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        for group in build_axis_groups(ChartComponentV1::XAxis, &own, Rc::new(|_, _| {}), &look, &x) {
+        for group in build_axis_groups(ChartComponentV1::XAxis, &own, Rc::new(|_, _| {}), &look, AxisLevel::X, &x) {
             panel.append(&group);
         }
         let mut buttons = Vec::new();
@@ -539,14 +563,14 @@ mod tests {
             let scroller = gtk::ScrolledWindow::builder().child(&content).hexpand(true).vexpand(true).build();
             scroller
         };
-        let axes = AxisStack { level: AxisLevel::Axes, children: vec!["X Axis", "Y Axis"], on_reset: reset.clone() };
-        let x = AxisStack { level: AxisLevel::X, children: Vec::new(), on_reset: reset.clone() };
-        let y = AxisStack { level: AxisLevel::Y, children: Vec::new(), on_reset: reset };
+        let axes = Stack::axis(&style, AxisLevel::Axes, vec!["X Axis", "Y Axis"], reset.clone());
+        let x = Stack::axis(&style, AxisLevel::X, Vec::new(), reset.clone());
+        let y = Stack::axis(&style, AxisLevel::Y, Vec::new(), reset);
         let noop: OnStyleChange = Rc::new(|_, _| {});
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.append(&column(build_axes_groups(&style, noop.clone(), &look, &axes)));
-        row.append(&column(build_axis_groups(ChartComponentV1::XAxis, &style, noop.clone(), &look, &x)));
-        row.append(&column(build_axis_groups(ChartComponentV1::YAxis, &style, noop, &look, &y)));
+        row.append(&column(build_axis_groups(ChartComponentV1::XAxis, &style, noop.clone(), &look, AxisLevel::X, &x)));
+        row.append(&column(build_axis_groups(ChartComponentV1::YAxis, &style, noop, &look, AxisLevel::Y, &y)));
         let window = gtk::Window::builder().default_width(1200).default_height(900).child(&row).build();
         window.present();
         let until = std::time::Instant::now() + std::time::Duration::from_millis(2000);

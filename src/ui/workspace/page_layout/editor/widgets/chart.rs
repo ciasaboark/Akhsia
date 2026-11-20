@@ -845,14 +845,10 @@ fn group_panel(
                 let context = context.clone();
                 Rc::new(move |id, value| context.edit_style(|chart| set_explicit(&mut chart.style, &axis_key(AxisLevel::Axes, id), value)))
             };
-            let stack = chart_style_panel::AxisStack {
-                level: AxisLevel::Axes,
-                children: axes_children(chart),
-                on_reset: {
-                    let context = context.clone();
-                    Rc::new(move |id| context.change(|chart| set_explicit(&mut chart.style, &axis_key(AxisLevel::Axes, id), None)))
-                },
-            };
+            let stack = chart_style_panel::Stack::axis(&chart.style, AxisLevel::Axes, axes_children(chart), {
+                let context = context.clone();
+                Rc::new(move |id| context.change(|chart| set_explicit(&mut chart.style, &axis_key(AxisLevel::Axes, id), None)))
+            });
             chart_style_panel::build_axes_groups(&chart.style, on_change, &chart_style_panel::Look::of(chart), &stack)
         }
         ChartGroupV1::Series => {
@@ -952,15 +948,11 @@ fn component_panel(component: ChartComponentV1, chart: &ChartObjectV1, context: 
     let look = chart_style_panel::Look::of(chart);
     let groups = match axis_level {
         Some(level) => {
-            let stack = chart_style_panel::AxisStack {
-                level,
-                children: Vec::new(),
-                on_reset: {
-                    let context = context.clone();
-                    Rc::new(move |id| context.change(|chart| crate::chart_style::set_explicit(&mut chart.style, &crate::chart_style::axis_key(level, id), None)))
-                },
-            };
-            chart_style_panel::build_axis_groups(component, &chart.style, on_change, &look, &stack)
+            let stack = chart_style_panel::Stack::axis(&chart.style, level, Vec::new(), {
+                let context = context.clone();
+                Rc::new(move |id| context.change(|chart| crate::chart_style::set_explicit(&mut chart.style, &crate::chart_style::axis_key(level, id), None)))
+            });
+            chart_style_panel::build_axis_groups(component, &chart.style, on_change, &look, level, &stack)
         }
         None => chart_style_panel::build_groups(component, &chart.style, on_change, &look),
     };
