@@ -757,14 +757,28 @@ fn series_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, context: &SeriesC
         let (context, id) = (context.clone(), series.id.clone());
         Rc::new(move |option, value| {
             context.edit_style(|chart| {
-                let defaults = chart.series_style.clone();
                 if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
-                    crate::chart_style::set_series_override(&mut series.style, &defaults, option, value);
+                    crate::chart_style::set_series_override(&mut series.style, option, value);
                 }
             })
         })
     };
-    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
+    let stack = chart_style_panel::Stack::layers(
+        vec![(chart_type.series_group_label().to_string(), all_series_values(chart)), (crate::chart_data::series_title(series), series.style.clone())],
+        1,
+        if grouped { vec!["its entries".to_string()] } else { Vec::new() },
+        {
+            let (context, id) = (context.clone(), series.id.clone());
+            Rc::new(move |option| {
+                context.change(|chart| {
+                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == id) {
+                        crate::chart_style::set_series_override(&mut series.style, option, None);
+                    }
+                })
+            })
+        },
+    );
+    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look, Some(&stack))) {
         root.append(&group);
     }
     let id = series.id.clone();
@@ -807,13 +821,34 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
     let on_change: chart_style_panel::OnStyleChange = {
         let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
         Rc::new(move |option, value| {
-            let inherited = inherited.clone();
             context.edit_entry(&series_id, &key, |entry| {
-                crate::chart_style::set_series_override(&mut entry.style, &inherited, option, value);
+                crate::chart_style::set_series_override(&mut entry.style, option, value);
             })
         })
     };
-    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look)) {
+    let chart_type = chart.chart_type.unwrap_or(ChartTypeV1::Line);
+    let stack = chart_style_panel::Stack::layers(
+        vec![
+            (chart_type.series_group_label().to_string(), all_series_values(chart)),
+            (crate::chart_data::series_title(series), series.style.clone()),
+            (crate::chart_data::entry_title(series, key), own.clone()),
+        ],
+        2,
+        Vec::new(),
+        {
+            let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
+            Rc::new(move |option| {
+                context.change(|chart| {
+                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id) {
+                        if let Some(entry) = series.entries.get_mut(&key) {
+                            crate::chart_style::set_series_override(&mut entry.style, option, None);
+                        }
+                    }
+                })
+            })
+        },
+    );
+    for group in chart_style_panel::collapsible(chart_style_panel::build_series_groups(&shown, on_change, &look, Some(&stack))) {
         root.append(&group);
     }
     let (id, entry_key) = (series.id.clone(), key.to_string());
@@ -859,11 +894,22 @@ fn group_panel(
                     context.edit_style(|chart| {
                         // The width of the lines is the chart's, since the library has one for all of them.
                         let style = if id == crate::chart_style::ID_SERIES_WIDTH { &mut chart.style } else { &mut chart.series_style };
-                        crate::chart_style::set(style, id, value);
+                        crate::chart_style::set_explicit(style, id, value);
                     })
                 })
             };
-            chart_style_panel::build_all_series_groups(&chart.series_style, &chart.style, on_change, &chart_style_panel::Look::of(chart))
+            let chart_type = chart.chart_type.unwrap_or(ChartTypeV1::Line);
+            let below = if chart.series.iter().any(|series| series.has_entry_rows(chart_type)) { "each series and entry" } else { "each series" };
+            let stack = chart_style_panel::Stack::layers(vec![(chart_type.series_group_label().to_string(), all_series_values(chart))], 0, vec![below.to_string()], {
+                let context = context.clone();
+                Rc::new(move |id| {
+                    context.change(|chart| {
+                        let style = if id == crate::chart_style::ID_SERIES_WIDTH { &mut chart.style } else { &mut chart.series_style };
+                        crate::chart_style::set_explicit(style, id, None);
+                    })
+                })
+            });
+            chart_style_panel::build_all_series_groups(&chart.series_style, &chart.style, on_change, &chart_style_panel::Look::of(chart), Some(&stack))
         }
     };
     let groups = chart_style_panel::collapsible(groups);
@@ -889,6 +935,18 @@ fn group_panel(
     });
     panel.append(&scroller);
     panel
+}
+
+/// Returns what every series of the chart is drawn with unless it says otherwise: the chart's defaults for
+/// series, with the settings the chart keeps for all lines, such as their width.
+fn all_series_values(chart: &ChartObjectV1) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let mut all = chart.series_style.clone();
+    for option in crate::chart_style::series_wide_options_for(chart.chart_type.unwrap_or(ChartTypeV1::Line)) {
+        if let Some(value) = chart.style.get(option.id) {
+            all.insert(option.id.to_string(), value.clone());
+        }
+    }
+    all
 }
 
 /// Returns the names of the parts under the axes together, as the list of parts shows them.

@@ -110,8 +110,8 @@ pub(crate) fn build_chart_groups(style: &std::collections::BTreeMap<String, Valu
 }
 
 /// Builds the groups of controls for how a series draws its lines.
-pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> Vec<adw::PreferencesGroup> {
-    groups_for(crate::chart_style::series_options_for(look.chart_type).into_iter(), style, on_change, look, None)
+pub(crate) fn build_series_groups(style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, stack: Option<&Stack>) -> Vec<adw::PreferencesGroup> {
+    groups_for(crate::chart_style::series_options_for(look.chart_type).into_iter(), style, on_change, look, stack)
 }
 
 /// Builds the groups of controls for what every series is drawn with: its options, and the ones the
@@ -123,6 +123,7 @@ pub(crate) fn build_all_series_groups(
     chart_style: &std::collections::BTreeMap<String, Value>,
     on_change: OnStyleChange,
     look: &Look,
+    stack: Option<&Stack>,
 ) -> Vec<adw::PreferencesGroup> {
     let mut shown = series_style.clone();
     let wide = crate::chart_style::series_wide_options_for(look.chart_type);
@@ -132,7 +133,7 @@ pub(crate) fn build_all_series_groups(
         }
     }
     let own = crate::chart_style::series_options_for(look.chart_type);
-    groups_for(wide.into_iter().chain(own), &shown, on_change, look, None)
+    groups_for(wide.into_iter().chain(own), &shown, on_change, look, stack)
 }
 
 /// Builds the groups of controls for one axis, with what it takes from the axes together. A change is
@@ -534,6 +535,34 @@ mod tests {
         let mut buttons = Vec::new();
         buttons_in(panel.upcast_ref(), &mut buttons);
         assert!(buttons.iter().any(|button| button.tooltip_text().as_deref() == Some("Reset to the value set by Axes")));
+    }
+
+    fn labels_in(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            labels_in(&current, found);
+            child = current.next_sibling();
+        }
+    }
+
+    #[relm4::gtk::test]
+    fn a_series_panel_says_what_it_takes_from_all_series() {
+        adw::init().unwrap();
+        let chart = crate::state::ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), ..Default::default() };
+        let look = Look::of(&chart);
+        let all: std::collections::BTreeMap<String, Value> = [("series.smooth".to_string(), serde_json::json!(true))].into();
+        let stack = Stack::layers(vec![("Series".to_string(), all.clone()), ("Selection".to_string(), Default::default())], 1, Vec::new(), Rc::new(|_| {}));
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for group in build_series_groups(&all, Rc::new(|_, _| {}), &look, Some(&stack)) {
+            holder.append(&group);
+        }
+        let mut labels = Vec::new();
+        labels_in(holder.upcast_ref(), &mut labels);
+        assert!(labels.iter().any(|text| text.contains("Set by Series")), "the setting made for all series: {labels:?}");
+        assert!(labels.iter().any(|text| text.contains("Theme default")), "the settings nobody set: {labels:?}");
     }
 
     /// Shows the panel of the axes together and that of the X axis side by side, and saves a picture of the

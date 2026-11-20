@@ -919,33 +919,14 @@ pub(crate) fn series_style_over(defaults: &BTreeMap<String, Value>, own: &BTreeM
     merged
 }
 
-/// Saves a series' own value of an option, or takes it out when there is none or it is what the
-/// series would have anyway: the chart's default for series, or, with none, the option's own
-/// default. A value the series chose that is the option's default is kept when the chart's default
-/// is something else, since it then differs.
-pub(crate) fn set_series_override(
-    own: &mut BTreeMap<String, Value>,
-    defaults: &BTreeMap<String, Value>,
-    id: &str,
-    value: Option<Value>,
-) {
-    let Some(option) = option(id) else { return };
-    match value {
-        Some(value) => {
-            let same = match defaults.get(id) {
-                Some(inherited) => *inherited == value,
-                None => is_default(option, &value),
-            };
-            if same {
-                own.remove(id);
-            } else {
-                own.insert(id.to_string(), value);
-            }
-        }
-        None => {
-            own.remove(id);
-        }
+/// Saves a series' or an entry's own value of an option exactly as chosen, even when it is what the part
+/// above it has or what the option's default is: the user chose it, and the part above may change. `None`
+/// takes it away, so the part goes back to what it inherits.
+pub(crate) fn set_series_override(own: &mut BTreeMap<String, Value>, id: &str, value: Option<Value>) {
+    if option(id).is_none() {
+        return;
     }
+    set_explicit(own, id, value);
 }
 
 /// Turns the values a series saved into the options the library is given for each of its lines. A
@@ -1390,8 +1371,8 @@ mod tests {
         assert!(apply(Bar, &saved).chart.is_empty());
         // The line settings a series had are not given to bars.
         let mut line = BTreeMap::new();
-        set_series_override(&mut line, &BTreeMap::new(), "series.smooth", Some(json!(true)));
-        set_series_override(&mut line, &BTreeMap::new(), "series.mark_max", Some(json!(true)));
+        set_series_override(&mut line, "series.smooth", Some(json!(true)));
+        set_series_override(&mut line, "series.mark_max", Some(json!(true)));
         assert!(apply_series(Line, &line).contains_key("smooth"));
         assert!(!apply_series(Bar, &line).contains_key("smooth") && apply_series(Bar, &line).contains_key("mark_points"));
         assert!(apply_series(HorizontalBar, &line).is_empty());
@@ -1498,6 +1479,37 @@ mod tests {
         // A setting that is not one of both axes (a name written for one of them) is never taken from the axes.
         set_explicit(&mut style, "axes.title", Some(json!("Nope")));
         assert_eq!(resolve_axis(&style, AxisLevel::X, "x_axis.title", &[]).origin, Origin::ThemeDefault);
+    }
+
+    #[test]
+    fn a_part_takes_the_nearest_value_above_it_and_says_which_part_that_is() {
+        let layers = |all: Option<&str>, series: Option<&str>, entry: Option<&str>| {
+            vec![
+                ("Series".to_string(), all.map(|c| json!(c))),
+                ("Selection".to_string(), series.map(|c| json!(c))),
+                ("Q1".to_string(), entry.map(|c| json!(c))),
+            ]
+        };
+        let below = ["its entries".to_string()];
+        // Nothing set anywhere: every part has the theme's.
+        assert_eq!(resolve_values(&layers(None, None, None), 2, &[]).status().as_deref(), Some("Theme default"));
+        // Set at the top: it reaches down, and each part below says who set it.
+        let top = layers(Some("#111111"), None, None);
+        assert_eq!(resolve_values(&top, 0, &below).status().as_deref(), Some("Can be overridden by its entries"));
+        let series = resolve_values(&top, 1, &[]);
+        assert_eq!((series.value.clone(), series.status().as_deref()), (Some(json!("#111111")), Some("Set by Series")));
+        assert_eq!(resolve_values(&top, 2, &[]).status().as_deref(), Some("Set by Series"));
+        // The series sets its own: the entry takes that one, from the nearest part above it.
+        let mid = layers(Some("#111111"), Some("#222222"), None);
+        let entry = resolve_values(&mid, 2, &[]);
+        assert_eq!((entry.value.clone(), entry.status().as_deref()), (Some(json!("#222222")), Some("Set by Selection")));
+        assert_eq!(resolve_values(&mid, 1, &[]).status(), None, "its own, and nothing under it can change it");
+        // What a part goes back to when its own value is taken away.
+        assert_eq!(fallback_origin(&mid, 1), Origin::From("Series".to_string()));
+        assert_eq!(fallback_origin(&layers(None, Some("#222222"), None), 1), Origin::ThemeDefault);
+        // The entry's own value over all of them, equal to what is above it: still its own.
+        let same = layers(Some("#111111"), None, Some("#111111"));
+        assert!(resolve_values(&same, 2, &[]).is_own());
     }
 
     #[test]
@@ -1872,15 +1884,16 @@ mod tests {
     fn a_series_follows_the_chart_default_until_it_says_otherwise() {
         let defaults = style(&[("series.smooth", json!(true))]);
         let mut own = BTreeMap::new();
-        set_series_override(&mut own, &defaults, "series.smooth", Some(json!(true)));
-        assert!(own.is_empty(), "the same as the default is no override");
-        set_series_override(&mut own, &defaults, "series.smooth", Some(json!(false)));
+        // Saying the same as the default is still saying it: the default may change.
+        set_series_override(&mut own, "series.smooth", Some(json!(true)));
+        assert_eq!(own["series.smooth"], true);
+        set_series_override(&mut own, "series.smooth", Some(json!(false)));
         assert_eq!(own["series.smooth"], false, "off is kept, though off is the option's own default");
         assert_eq!(apply_series(ChartTypeV1::Line, &series_style_over(&defaults, &own))["smooth"], false);
-        set_series_override(&mut own, &defaults, "series.smooth", None);
+        set_series_override(&mut own, "series.smooth", None);
         assert_eq!(apply_series(ChartTypeV1::Line, &series_style_over(&defaults, &own))["smooth"], true);
-        set_series_override(&mut own, &BTreeMap::new(), "series.smooth", Some(json!(false)));
-        assert!(own.is_empty(), "with no chart default, the option's default is no override");
+        set_series_override(&mut own, "series.unknown", Some(json!(1)));
+        assert!(own.is_empty(), "what is not an option is not saved");
     }
 
     #[test]
