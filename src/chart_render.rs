@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{LineChart, PieChart, svg_to_png_with_size};
+use charts_rs::{BarChart, HorizontalBarChart, LineChart, PieChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -31,9 +31,35 @@ pub(crate) struct ChartSeries {
     pub(crate) y_axis_index: usize,
 }
 
-/// Everything a line chart is drawn from.
+/// Which chart on axes is drawn: they share their data and most of their settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AxisKind {
+    #[default]
+    Line,
+    /// Vertical bars.
+    Bar,
+    /// Horizontal bars.
+    HorizontalBar,
+}
+
+/// How the bars of a bar chart stand together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stacking {
+    #[default]
+    SideBySide,
+    /// On top of each other.
+    Stacked,
+    /// On top of each other, each stack as the shares of its whole.
+    Shares,
+}
+
+/// Everything a chart on axes is drawn from.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct LineChartInput {
+pub(crate) struct AxisChartInput {
+    /// Which chart on axes this is.
+    pub(crate) kind: AxisKind,
+    /// How bars stand together; a line chart has none.
+    pub(crate) stacking: Stacking,
     /// The labels along the x axis.
     pub(crate) categories: Vec<String>,
     /// The lines.
@@ -87,7 +113,7 @@ pub(crate) struct PieChartInput {
 /// What a chart is drawn from, whatever its type.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChartInput {
-    Line(LineChartInput),
+    Axis(AxisChartInput),
     Pie(PieChartInput),
 }
 
@@ -115,7 +141,7 @@ fn pie_chart_options(input: &PieChartInput, width_points: f64, height_points: f6
         options[key] = value.clone();
     }
     // What the pie is asked for when nothing is set, then what the user chose.
-    for (key, value) in crate::chart_style::pie_defaults().iter().chain(input.style.pie.iter()) {
+    for (key, value) in crate::chart_style::pie_defaults().iter().chain(input.style.specific.iter()) {
         options[key] = value.clone();
     }
     options
@@ -144,7 +170,7 @@ pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_poi
         return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
     }
     match input {
-        ChartInput::Line(line) => render_line_chart_png(line, width_points, height_points, pixels_per_point),
+        ChartInput::Axis(line) => render_axis_chart_png(line, width_points, height_points, pixels_per_point),
         ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
     }
 }
@@ -173,8 +199,8 @@ impl std::error::Error for ChartRenderError {}
 
 /// Returns the data a chart shows before it has columns of its own, so a new chart is something to
 /// look at, and so a template (which has no query) has a chart to place.
-pub(crate) fn sample_line_chart() -> LineChartInput {
-    LineChartInput {
+pub(crate) fn sample_axis_chart() -> AxisChartInput {
+    AxisChartInput {
         categories: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map(String::from).to_vec(),
         series: vec![
             ChartSeries { name: "Series 1".to_string(), values: [120.0, 132.0, 101.0, 134.0, 90.0, 140.0].map(Some).to_vec(), color: None, style: Default::default(), y_axis_index: 0 },
@@ -187,12 +213,16 @@ pub(crate) fn sample_line_chart() -> LineChartInput {
 /// Returns the options that `charts-rs` reads for a line chart, as JSON text. The size is that of
 /// the frame in points: the library lays the chart out in those units, and the image it makes is
 /// then scaled to the pixel size that was asked for.
-fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: f64) -> Value {
+fn axis_chart_options(input: &AxisChartInput, width_points: f64, height_points: f64) -> Value {
     let series: Vec<Value> = input
         .series
         .iter()
         .map(|series| {
             let mut line = json!({ "name": series.name, "data": series.values });
+            // Bars with the same stack name are put on top of each other, on each value axis.
+            if input.stacking != Stacking::SideBySide {
+                line["stack"] = json!("stack");
+            }
             if series.y_axis_index != 0 {
                 line["y_axis_index"] = json!(series.y_axis_index);
             }
@@ -217,8 +247,11 @@ fn line_chart_options(input: &LineChartInput, width_points: f64, height_points: 
     if !input.title.is_empty() {
         options["title_text"] = json!(input.title);
     }
+    if input.stacking == Stacking::Shares {
+        options["stack_percent"] = json!(true);
+    }
     // What the user chose comes after what the data gives, so it wins.
-    for (key, value) in &input.style.chart {
+    for (key, value) in input.style.chart.iter().chain(input.style.specific.iter()) {
         options[key] = value.clone();
     }
     if !input.x_prefix.is_empty() || !input.x_suffix.is_empty() {
@@ -247,10 +280,10 @@ fn pixel_size(width_points: f64, height_points: f64, pixels_per_point: f64) -> (
     (side(width_points), side(height_points))
 }
 
-/// Draws a line chart for a frame of the given size in points, as PNG bytes of
+/// Draws a chart on axes for a frame of the given size in points, as PNG bytes of
 /// `pixels_per_point` pixels for each point.
-pub(crate) fn render_line_chart_png(
-    input: &LineChartInput,
+pub(crate) fn render_axis_chart_png(
+    input: &AxisChartInput,
     width_points: f64,
     height_points: f64,
     pixels_per_point: f64,
@@ -258,15 +291,36 @@ pub(crate) fn render_line_chart_png(
     if !(width_points > 0.0 && height_points > 0.0) {
         return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
     }
-    let options = line_chart_options(input, width_points, height_points);
-    let mut chart = LineChart::from_json(&options.to_string())
-        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
-    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
-        chart.base.background_color = color;
+    let options = axis_chart_options(input, width_points, height_points).to_string();
+    fn rejected(error: impl std::fmt::Display) -> ChartRenderError {
+        ChartRenderError { message: format!("the chart options were not accepted: {error}") }
     }
-    let svg = chart
-        .svg()
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let background = input.background.as_deref().and_then(charts_rs::Color::parse);
+    // The charts on axes are different types of the library, which share what they draw from.
+    let svg = match input.kind {
+        AxisKind::Line => {
+            let mut chart = LineChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+        AxisKind::Bar => {
+            let mut chart = BarChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+        AxisKind::HorizontalBar => {
+            let mut chart = HorizontalBarChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+    }
+    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
     let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
     svg_to_png_with_size(&svg, Some(width), Some(height))
         .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
@@ -276,8 +330,8 @@ pub(crate) fn render_line_chart_png(
 mod tests {
     use super::*;
 
-    fn sample() -> LineChartInput {
-        LineChartInput {
+    fn sample() -> AxisChartInput {
+        AxisChartInput {
             categories: ["Mon", "Tue", "Wed", "Thu", "Fri"].map(String::from).to_vec(),
             series: vec![
                 ChartSeries { name: "Email".to_string(), values: vec![Some(120.0), Some(132.0), None, Some(134.0), Some(90.0)], color: Some("#c0392b".to_string()), style: Default::default(), y_axis_index: 0 },
@@ -296,32 +350,32 @@ mod tests {
         input.style.y_axis.insert("axis_font_size".to_string(), json!(20));
         input.style.y_axis_right.insert("axis_font_size".to_string(), json!(9));
         input.y2_suffix = " %".to_string();
-        let options = line_chart_options(&input, 360.0, 216.0);
+        let options = axis_chart_options(&input, 360.0, 216.0);
         assert!(options["series_list"][0].get("y_axis_index").is_none());
         assert_eq!(options["series_list"][1]["y_axis_index"], 1);
         assert_eq!(options["y_axis_configs"][0]["axis_font_size"], 20);
         assert_eq!(options["y_axis_configs"][1]["axis_font_size"], 9);
         assert_eq!(options["y_axis_configs"][1]["axis_formatter"], "{c} %");
         // The library draws it, with a label of the right axis on the right of the chart.
-        let png = render_line_chart_png(&input, 360.0, 216.0, 1.0).unwrap();
+        let png = render_axis_chart_png(&input, 360.0, 216.0, 1.0).unwrap();
         assert!(!png.is_empty());
         // With one axis there is one config, and the second one's options are not sent.
         input.two_y_axes = false;
         input.series[1].y_axis_index = 0;
-        let options = line_chart_options(&input, 360.0, 216.0);
+        let options = axis_chart_options(&input, 360.0, 216.0);
         assert_eq!(options["y_axis_configs"].as_array().unwrap().len(), 1);
     }
 
     #[test]
     fn a_line_chart_becomes_a_png_of_the_size_asked_for() {
-        let png = render_line_chart_png(&sample(), 360.0, 216.0, 2.0).expect("the chart draws");
+        let png = render_axis_chart_png(&sample(), 360.0, 216.0, 2.0).expect("the chart draws");
         let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).expect("a PNG comes back");
         assert_eq!((image.width(), image.height()), (720, 432));
     }
 
     #[test]
     fn the_chart_is_not_blank() {
-        let png = render_line_chart_png(&sample(), 360.0, 216.0, 1.0).unwrap();
+        let png = render_axis_chart_png(&sample(), 360.0, 216.0, 1.0).unwrap();
         let image = image::load_from_memory(&png).unwrap().to_rgba8();
         let first = *image.get_pixel(0, 0);
         assert!(image.pixels().any(|pixel| *pixel != first), "a drawn chart has more than one colour");
@@ -333,12 +387,12 @@ mod tests {
         input.y_prefix = "$".to_string();
         input.y_suffix = " {k}".to_string();
         input.x_suffix = "!".to_string();
-        let options = line_chart_options(&input, 360.0, 216.0);
+        let options = axis_chart_options(&input, 360.0, 216.0);
         assert_eq!(options["y_axis_configs"][0]["axis_formatter"], "${c} k");
         assert_eq!(options["x_axis_formatter"], "{c}!");
-        assert!(line_chart_options(&sample(), 360.0, 216.0).get("y_axis_configs").is_none(), "nothing is sent when there is no text");
+        assert!(axis_chart_options(&sample(), 360.0, 216.0).get("y_axis_configs").is_none(), "nothing is sent when there is no text");
         // The library accepts them and draws.
-        assert!(render_line_chart_png(&input, 360.0, 216.0, 1.0).is_ok());
+        assert!(render_axis_chart_png(&input, 360.0, 216.0, 1.0).is_ok());
     }
 
     fn pie_sample() -> PieChartInput {
@@ -361,9 +415,9 @@ mod tests {
         assert_eq!(options["series_list"][1], json!({ "name": "South", "data": [25.0], "ring": 0 }));
         // What the user chose wins, apart from the radius, which is always as large as fits.
         let mut chosen = pie_sample();
-        chosen.style.pie.insert("inner_radius".to_string(), json!(60));
-        chosen.style.pie.insert("rose_type".to_string(), json!(true));
-        chosen.style.pie.insert("radius".to_string(), json!(80));
+        chosen.style.specific.insert("inner_radius".to_string(), json!(60));
+        chosen.style.specific.insert("rose_type".to_string(), json!(true));
+        chosen.style.specific.insert("radius".to_string(), json!(80));
         chosen.style.chart.insert("legend_show".to_string(), json!(false));
         let options = pie_chart_options(&chosen, 360.0, 216.0);
         assert_eq!((&options["inner_radius"], &options["rose_type"], &options["legend_show"]), (&json!(60), &json!(true), &json!(false)));
@@ -409,7 +463,7 @@ mod tests {
         lines.series[1].color = Some("#2874a6".to_string());
         let mut unnamed = lines.clone();
         unnamed.series[1].name.clear();
-        let draw = |input: &LineChartInput| render_line_chart_png(input, 360.0, 216.0, 1.0).unwrap();
+        let draw = |input: &AxisChartInput| render_axis_chart_png(input, 360.0, 216.0, 1.0).unwrap();
         let (with_name, without_name) = (pixels_of(&draw(&lines), [0x28, 0x74, 0xa6]), pixels_of(&draw(&unnamed), [0x28, 0x74, 0xa6]));
         assert!(with_name > 100 && without_name * 100 >= with_name * 70, "{with_name} pixels with its name, {without_name} without");
         assert!(without_name < with_name, "the legend entry's marker is gone");
@@ -432,8 +486,8 @@ mod tests {
                     slice("North", 30.0, "#4c78a8", 1),
                     slice("South", 20.0, "#54a24b", 1),
                 ];
-                input.style.pie.insert("inner_radius".to_string(), json!(20));
-                input.style.pie.insert("radius".to_string(), json!(70));
+                input.style.specific.insert("inner_radius".to_string(), json!(20));
+                input.style.specific.insert("radius".to_string(), json!(70));
             }
             let png = render_chart_png(&ChartInput::Pie(input), 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
             std::fs::write(path, png).unwrap();
@@ -441,14 +495,62 @@ mod tests {
     }
 
     #[test]
+    fn bars_are_drawn_side_by_side_stacked_or_as_shares_vertical_or_horizontal() {
+        let draw = |kind: AxisKind, stacking: Stacking| {
+            let mut input = sample();
+            input.kind = kind;
+            input.stacking = stacking;
+            input.series[1].color = Some("#2874a6".to_string());
+            render_axis_chart_png(&input, 360.0, 216.0, 1.0).unwrap()
+        };
+        let line = draw(AxisKind::Line, Stacking::SideBySide);
+        let bars = draw(AxisKind::Bar, Stacking::SideBySide);
+        let stacked = draw(AxisKind::Bar, Stacking::Stacked);
+        let shares = draw(AxisKind::Bar, Stacking::Shares);
+        let across = draw(AxisKind::HorizontalBar, Stacking::SideBySide);
+        let across_stacked = draw(AxisKind::HorizontalBar, Stacking::Stacked);
+        let all = [&line, &bars, &stacked, &shares, &across, &across_stacked];
+        for (index, picture) in all.iter().enumerate() {
+            for other in &all[index + 1..] {
+                assert_ne!(picture, other, "every variant is a picture of its own");
+            }
+        }
+        // What the library is given: a stack for every series, and shares for the shares.
+        let mut input = sample();
+        input.kind = AxisKind::Bar;
+        input.stacking = Stacking::Stacked;
+        let options = axis_chart_options(&input, 360.0, 216.0);
+        assert!(options["series_list"].as_array().unwrap().iter().all(|line| line["stack"] == "stack"));
+        assert!(options.get("stack_percent").is_none());
+        input.stacking = Stacking::Shares;
+        assert_eq!(axis_chart_options(&input, 360.0, 216.0)["stack_percent"], true);
+        input.stacking = Stacking::SideBySide;
+        assert!(axis_chart_options(&input, 360.0, 216.0)["series_list"][0].get("stack").is_none());
+    }
+
+    #[test]
+    fn the_settings_of_a_bar_chart_reach_the_library() {
+        let mut input = sample();
+        input.kind = AxisKind::Bar;
+        input.style.specific.insert("radius".to_string(), json!(8));
+        input.style.specific.insert("series_label_position".to_string(), json!("inside"));
+        let rounded = render_axis_chart_png(&input, 360.0, 216.0, 1.0).expect("the library accepts them");
+        input.style.specific.clear();
+        assert_ne!(rounded, render_axis_chart_png(&input, 360.0, 216.0, 1.0).unwrap(), "rounded corners are seen");
+        input.kind = AxisKind::HorizontalBar;
+        input.style.specific.insert("series_label_position".to_string(), json!("left"));
+        assert!(render_axis_chart_png(&input, 360.0, 216.0, 1.0).is_ok());
+    }
+
+    #[test]
     fn a_chart_with_no_data_still_draws() {
-        let empty = LineChartInput::default();
-        assert!(render_line_chart_png(&empty, 200.0, 120.0, 1.0).is_ok());
+        let empty = AxisChartInput::default();
+        assert!(render_axis_chart_png(&empty, 200.0, 120.0, 1.0).is_ok());
     }
 
     #[test]
     fn a_frame_without_size_is_refused_and_a_huge_one_is_limited() {
-        assert!(render_line_chart_png(&sample(), 0.0, 100.0, 1.0).is_err());
+        assert!(render_axis_chart_png(&sample(), 0.0, 100.0, 1.0).is_err());
         assert_eq!(pixel_size(100000.0, 10.0, PRINT_PIXELS_PER_POINT), (MAX_PIXELS_PER_SIDE, 42));
         assert_eq!(pixel_size(0.1, 0.1, 1.0), (1, 1));
     }
@@ -467,7 +569,19 @@ mod tests {
                 input.y2_suffix = " %".to_string();
                 input.style.y_axis_right.insert("axis_title".to_string(), json!("Rate"));
             }
-            let png = render_line_chart_png(&input, 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
+            // With AKHSIA_CHART_KIND=bar or hbar, and AKHSIA_CHART_STACK=stack or percent, the bar variants.
+            match std::env::var("AKHSIA_CHART_KIND").as_deref() {
+                Ok("bar") => input.kind = AxisKind::Bar,
+                Ok("hbar") => input.kind = AxisKind::HorizontalBar,
+                _ => {}
+            }
+            match std::env::var("AKHSIA_CHART_STACK").as_deref() {
+                Ok("stack") => input.stacking = Stacking::Stacked,
+                Ok("percent") => input.stacking = Stacking::Shares,
+                _ => {}
+            }
+            input.series[1].color = Some("#2874a6".to_string());
+            let png = render_axis_chart_png(&input, 360.0, 216.0, PRINT_PIXELS_PER_POINT).unwrap();
             std::fs::write(path, png).unwrap();
         }
     }

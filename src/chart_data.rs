@@ -3,7 +3,7 @@
 //!
 //! Everything here works on plain values, so it can be tested without a window.
 
-use crate::chart_render::{ChartSeries, LineChartInput};
+use crate::chart_render::{ChartSeries, AxisChartInput};
 use crate::formatting::DataKind;
 use crate::state::{
     BLANK_VALUE, ChartFilterV1, ChartSummaryV1, ChartTypeV1, QueryColumnSourceV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS,
@@ -80,6 +80,29 @@ pub(crate) fn repeated_legend_entries(entries: &[(String, Option<String>)], keep
     }
     repeated.sort_unstable();
     repeated
+}
+
+/// Returns which chart on axes a chart type is drawn as.
+fn axis_kind(chart_type: crate::state::ChartTypeV1) -> crate::chart_render::AxisKind {
+    use crate::chart_render::AxisKind;
+    match chart_type {
+        crate::state::ChartTypeV1::HorizontalBar => AxisKind::HorizontalBar,
+        crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::Waterfall => AxisKind::Bar,
+        _ => AxisKind::Line,
+    }
+}
+
+/// Returns how the bars of a chart stand together. Only bars stack.
+fn stacking_of(chart: &crate::state::ChartObjectV1) -> crate::chart_render::Stacking {
+    use crate::chart_render::Stacking;
+    if !matches!(chart.chart_type, Some(crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::HorizontalBar)) {
+        return Stacking::SideBySide;
+    }
+    match chart.style.get(crate::chart_style::ID_STACKING).and_then(serde_json::Value::as_str) {
+        Some("stack") => Stacking::Stacked,
+        Some("percent") => Stacking::Shares,
+        _ => Stacking::SideBySide,
+    }
 }
 
 /// Whether the chart lists legend entries with the same text and colour once.
@@ -638,11 +661,11 @@ pub(crate) fn column_formatter(
 /// appear across all the lines, and a category that appears more than once in a line takes one slot
 /// for each time, so lines of different queries meet on the same categories. A line has a gap
 /// where it has no value. Returns `None` when nothing is left to draw.
-pub(crate) fn line_input<'a>(
+pub(crate) fn axis_input<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
-) -> Option<LineChartInput> {
-    line_input_with_entries(chart, result_of).map(|(input, _)| input)
+) -> Option<AxisChartInput> {
+    axis_input_with_entries(chart, result_of).map(|(input, _)| input)
 }
 
 /// Returns the colour each entry is drawn in now, by series id and entry key, including the ones
@@ -656,7 +679,7 @@ pub(crate) fn entry_colors<'a>(
         return std::collections::HashMap::new();
     };
     let colors: Vec<Option<String>> = match input {
-        ChartInput::Line(line) => line.series.into_iter().map(|line| line.color).collect(),
+        ChartInput::Axis(line) => line.series.into_iter().map(|line| line.color).collect(),
         ChartInput::Pie(pie) => pie.slices.into_iter().map(|slice| slice.color).collect(),
     };
     entries.into_iter().zip(colors).filter_map(|(entry, color)| color.map(|color| (entry, color))).collect()
@@ -676,17 +699,17 @@ fn chart_input_with_entries<'a>(
 ) -> Option<(crate::chart_render::ChartInput, Vec<(String, String)>)> {
     match chart.chart_type?.family() {
         crate::state::ChartFamilyV1::Axis => {
-            line_input_with_entries(chart, result_of).map(|(input, entries)| (crate::chart_render::ChartInput::Line(input), entries))
+            axis_input_with_entries(chart, result_of).map(|(input, entries)| (crate::chart_render::ChartInput::Axis(input), entries))
         }
         crate::state::ChartFamilyV1::Round => pie::pie_input_with_entries(chart, result_of),
     }
 }
 
-/// Builds the input like [`line_input`], with the series id and entry key of each line, in order.
-fn line_input_with_entries<'a>(
+/// Builds the input like [`axis_input`], with the series id and entry key of each line, in order.
+fn axis_input_with_entries<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
-) -> Option<(LineChartInput, Vec<(String, String)>)> {
+) -> Option<(AxisChartInput, Vec<(String, String)>)> {
     let chart_type = chart.chart_type?;
     // The lines of every series that can be drawn, with the series they belong to.
     let mut drawn: Vec<(&crate::state::ChartSeriesV1, Vec<ChartLine>)> = Vec::new();
@@ -724,7 +747,8 @@ fn line_input_with_entries<'a>(
     let several = drawn.len() > 1;
     // Two value axes only when lines of both sides are drawn; on one side there is one axis, and the
     // library is not asked for an empty one.
-    let two_y_axes = drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
+    let two_y_axes = chart_type != crate::state::ChartTypeV1::HorizontalBar
+        && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Right);
 
     // A slot on the x axis for each category, and for each repeat of it within a line.
@@ -809,7 +833,7 @@ fn line_input_with_entries<'a>(
                 name,
                 values,
                 color: Some(color),
-                style: crate::chart_style::apply_series(&style),
+                style: crate::chart_style::apply_series(chart_type, &style),
                 y_axis_index: usize::from(two_y_axes && series.y_axis == crate::state::ChartYAxisV1::Right),
             });
         }
@@ -824,14 +848,22 @@ fn line_input_with_entries<'a>(
             series_out[index].name.clear();
         }
     }
-    let categories = slots
+    let mut categories: Vec<String> = slots
         .into_iter()
         .map(|(category, _)| match &label_formatter {
             Some(formatter) => formatter.text(Some(&category)).into_owned(),
             None => category,
         })
         .collect();
-    Some((LineChartInput {
+    // The library draws the first category of horizontal bars at the bottom, so a list would read from
+    // the bottom up; the first is put at the top, as a list is read.
+    if chart_type == crate::state::ChartTypeV1::HorizontalBar {
+        categories.reverse();
+        series_out.iter_mut().for_each(|line| line.values.reverse());
+    }
+    Some((AxisChartInput {
+        kind: axis_kind(chart_type),
+        stacking: stacking_of(chart),
         categories,
         series: series_out,
         title: String::new(),
@@ -842,7 +874,7 @@ fn line_input_with_entries<'a>(
         two_y_axes,
         y2_prefix: chart.style_text(&crate::chart_style::right_id(crate::chart_style::ID_Y_PREFIX)),
         y2_suffix: chart.style_text(&crate::chart_style::right_id(crate::chart_style::ID_Y_SUFFIX)),
-        style: crate::chart_style::apply(&chart.style),
+        style: crate::chart_style::apply(chart_type, &chart.style),
         background: chart.background_color.clone(),
     }, entry_of_line))
 }
@@ -1049,7 +1081,7 @@ mod tests {
     fn a_series_becomes_a_line_with_its_colour_and_the_name_of_its_values() {
         let data = sales();
         let chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"))]);
-        let input = line_input(&chart, &|key| (key == QUERY_A).then_some(&data)).expect("there is a line");
+        let input = axis_input(&chart, &|key| (key == QUERY_A).then_some(&data)).expect("there is a line");
         assert_eq!(input.series.len(), 1);
         assert_eq!((input.series[0].name.as_str(), input.series[0].color.as_deref()), ("Sales", Some("#4c78a8")));
         // The rows of a month repeat, so each repeat has a slot of its own.
@@ -1061,7 +1093,7 @@ mod tests {
     fn a_grouped_series_is_a_line_for_each_group_named_after_it() {
         let data = sales();
         let chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], Some("#4c78a8"))]);
-        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart, &|_| Some(&data)).unwrap();
         let names: Vec<&str> = input.series.iter().map(|line| line.name.as_str()).collect();
         assert_eq!(names, ["North", "South"]);
         assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
@@ -1087,7 +1119,7 @@ mod tests {
             series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
             series_of_query("b", QUERY_B, "M", "Costs", &[], Some("#f58518")),
         ]);
-        let input = line_input(&chart, &|key| match key {
+        let input = axis_input(&chart, &|key| match key {
             QUERY_A => Some(&a),
             QUERY_B => Some(&b),
             _ => None,
@@ -1107,13 +1139,13 @@ mod tests {
             series_of_query("b", QUERY_A, "Month", "Sales", &["Region"], None),
         ]);
         chart.series[1].hidden = true;
-        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart, &|_| Some(&data)).unwrap();
         assert_eq!(input.series.len(), 1, "only the shown series is drawn");
         chart.series[0].hidden = true;
-        assert!(line_input(&chart, &|_| Some(&data)).is_none());
+        assert!(axis_input(&chart, &|_| Some(&data)).is_none());
         chart.series[0].hidden = false;
         chart.series[1].hidden = false;
-        assert!(line_input(&chart, &|_| Some(&data)).unwrap().series.len() > 1, "showing it again brings it back");
+        assert!(axis_input(&chart, &|_| Some(&data)).unwrap().series.len() > 1, "showing it again brings it back");
     }
 
     #[test]
@@ -1128,7 +1160,7 @@ mod tests {
             "South".to_string(),
             ChartEntryV1 { color: Some("#112233".to_string()), style: [("series.smooth".to_string(), serde_json::json!(true))].into(), ..Default::default() },
         );
-        let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
+        let lines = axis_input(&chart, &|_| Some(&data)).unwrap().series;
         let south = lines.iter().find(|line| line.name == "South").unwrap();
         let north = lines.iter().find(|line| line.name == "North").unwrap();
         assert_eq!(south.color.as_deref(), Some("#112233"));
@@ -1178,7 +1210,7 @@ mod tests {
             &[&[Some("10"), Some("North"), Some("1")], &[Some("9"), Some("North"), Some("2")], &[Some("100"), Some("North"), Some("3")]],
         );
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Day", "Sales", &[], None)]);
-        let draw = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap();
+        let draw = |chart: &crate::state::ChartObjectV1| axis_input(chart, &|_| Some(&data)).unwrap();
         let as_is = draw(&chart);
         assert_eq!(as_is.categories, ["10", "9", "100"]);
         assert_eq!(as_is.series[0].values, [Some(1.0), Some(2.0), Some(3.0)]);
@@ -1195,7 +1227,7 @@ mod tests {
         );
         chart.style.insert(crate::chart_style::ID_X_SORT.to_string(), serde_json::json!("asc"));
         let chart = { let mut c = chart; c.series = vec![series_of_query("a", QUERY_A, "Day", "Sales", &[], None)]; c };
-        assert_eq!(line_input(&chart, &|_| Some(&text)).unwrap().categories, ["10", "9"]);
+        assert_eq!(axis_input(&chart, &|_| Some(&text)).unwrap().categories, ["10", "9"]);
     }
 
     #[test]
@@ -1203,15 +1235,15 @@ mod tests {
         use crate::state::ChartEntryV1;
         let data = sales();
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
-        let before = line_input(&chart, &|_| Some(&data)).unwrap();
+        let before = axis_input(&chart, &|_| Some(&data)).unwrap();
         let south_before = before.series.iter().find(|line| line.name == "South").unwrap().color.clone();
         chart.series[0].entries.insert("North".to_string(), ChartEntryV1 { hidden: true, ..Default::default() });
-        let after = line_input(&chart, &|_| Some(&data)).unwrap();
+        let after = axis_input(&chart, &|_| Some(&data)).unwrap();
         assert_eq!(after.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["South"]);
         assert_eq!(after.series[0].color, south_before, "hiding North does not give South another colour");
         // With every entry hidden there is nothing to draw.
         chart.series[0].entries.insert("South".to_string(), ChartEntryV1 { hidden: true, ..Default::default() });
-        assert!(line_input(&chart, &|_| Some(&data)).is_none());
+        assert!(axis_input(&chart, &|_| Some(&data)).is_none());
         // The editor asks for colours with nothing hidden, so a hidden entry still has its colour.
         let mut shown = chart.clone();
         for series in &mut shown.series {
@@ -1259,7 +1291,7 @@ mod tests {
         assert_eq!(entry_keys(&series, line_type, &data), ["South"], "South has the highest value");
         assert_eq!(entry_keys_in_data(&series, line_type, &data), ["North", "South"]);
         let chart = chart_with(vec![series.clone()]);
-        let drawn: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        let drawn: Vec<String> = axis_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
         assert_eq!(drawn, ["South"]);
         // A filter that takes a value out leaves it in the data, as far as the editor is concerned.
         series.entry_limit = 0;
@@ -1316,7 +1348,7 @@ mod tests {
             series_of_query("a", QUERY_A, "Month", "Sales", &[], None),
             series_of_query("b", QUERY_A, "Month", "Sales", &[], None),
         ]);
-        let draw = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap();
+        let draw = |chart: &crate::state::ChartObjectV1| axis_input(chart, &|_| Some(&data)).unwrap();
         // Left is what a series uses when it does not say, so a chart from before the choice is as it was.
         let before = draw(&chart);
         assert!(!before.two_y_axes && before.series.iter().all(|line| line.y_axis_index == 0));
@@ -1352,7 +1384,7 @@ mod tests {
         let mut series = series_of_query("a", QUERY_A, "Month", "Region", &[], None);
         series.summary = ChartSummaryV1::Count;
         let chart = chart_with(vec![series.clone()]);
-        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart, &|_| Some(&data)).unwrap();
         assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
         assert_eq!(input.series[0].values, [Some(2.0), Some(2.0), Some(1.0)], "the rows of each month, counted");
         let line_type = crate::state::ChartTypeV1::Line;
@@ -1385,11 +1417,11 @@ mod tests {
             series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
             series_of_query("b", QUERY_A, "Month", "Sales", &[], Some("#4c78a8")),
         ]);
-        let names = |chart: &crate::state::ChartObjectV1| line_input(chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect::<Vec<_>>();
+        let names = |chart: &crate::state::ChartObjectV1| axis_input(chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect::<Vec<_>>();
         assert_eq!(names(&chart), ["Sales", "Sales"], "off by default");
         chart.style.insert(crate::chart_style::ID_LEGEND_UNIQUE.to_string(), serde_json::json!(true));
         assert!(legend_lists_entries_once(&chart));
-        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart, &|_| Some(&data)).unwrap();
         assert_eq!(input.series.iter().map(|line| line.name.as_str()).collect::<Vec<_>>(), ["Sales", ""]);
         assert_eq!(input.series.len(), 2, "the line is still drawn, with its values");
         assert!(input.series[1].values.iter().any(Option::is_some));
@@ -1399,18 +1431,56 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_chart_is_drawn_from_the_same_data_as_a_line_chart_and_stacks_only_when_asked() {
+        use crate::chart_render::{AxisKind, Stacking};
+        use crate::state::ChartTypeV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        let draw = |chart: &crate::state::ChartObjectV1| axis_input(chart, &|_| Some(&data)).unwrap();
+        let line = draw(&chart);
+        assert_eq!((line.kind, line.stacking), (AxisKind::Line, Stacking::SideBySide));
+        chart.set_chart_type(Some(ChartTypeV1::Bar));
+        let bars = draw(&chart);
+        assert_eq!((bars.kind, bars.stacking), (AxisKind::Bar, Stacking::SideBySide));
+        assert_eq!((bars.categories.clone(), bars.series.clone()), (line.categories, line.series), "the same bars as lines");
+        chart.style.insert(crate::chart_style::ID_STACKING.to_string(), serde_json::json!("stack"));
+        assert_eq!(draw(&chart).stacking, Stacking::Stacked);
+        chart.style.insert(crate::chart_style::ID_STACKING.to_string(), serde_json::json!("percent"));
+        assert_eq!(draw(&chart).stacking, Stacking::Shares);
+        chart.set_chart_type(Some(ChartTypeV1::HorizontalBar));
+        let across = draw(&chart);
+        assert_eq!(across.kind, AxisKind::HorizontalBar);
+        // The library puts the first of them at the bottom, so they are handed to it last first, with the values.
+        let upright = { let mut up = bars.categories.clone(); up.reverse(); up };
+        assert_eq!(across.categories, upright);
+        let mut first = bars.series[0].values.clone();
+        first.reverse();
+        assert_eq!(across.series[0].values, first);
+        // Only bars stack: a line chart that was once a stacked bar chart is drawn as lines.
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        assert_eq!(draw(&chart).stacking, Stacking::SideBySide);
+        // Bars are measured on the one value axis along the bottom, whatever side a series asked for.
+        chart.set_chart_type(Some(ChartTypeV1::HorizontalBar));
+        chart.series.push(series_of_query("b", QUERY_A, "Month", "Sales", &[], None));
+        chart.series[1].y_axis = crate::state::ChartYAxisV1::Right;
+        assert!(!draw(&chart).two_y_axes && !chart.uses_both_y_axes());
+        chart.set_chart_type(Some(ChartTypeV1::Bar));
+        assert!(draw(&chart).two_y_axes && chart.uses_both_y_axes());
+    }
+
+    #[test]
     fn an_entry_can_be_given_a_label_for_the_legend() {
         use crate::state::ChartEntryV1;
         let data = sales();
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
         chart.series[0].entries.insert("South".to_string(), ChartEntryV1 { name: "  Southern region ".to_string(), ..Default::default() });
         chart.series[0].entries.insert("North".to_string(), ChartEntryV1 { name: "   ".to_string(), ..Default::default() });
-        let names: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        let names: Vec<String> = axis_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
         assert_eq!(names, ["North", "Southern region"], "a blank label changes nothing, and the label is trimmed");
         // A series without a group is labelled by its own name.
         let mut plain = chart_with(vec![series_of_query("b", QUERY_A, "Month", "Sales", &[], None)]);
         plain.series[0].name = "Takings".to_string();
-        assert_eq!(line_input(&plain, &|_| Some(&data)).unwrap().series[0].name, "Takings");
+        assert_eq!(axis_input(&plain, &|_| Some(&data)).unwrap().series[0].name, "Takings");
     }
 
     #[test]
@@ -1420,7 +1490,7 @@ mod tests {
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
         let reserved = crate::state::SERIES_PALETTE[0].to_string();
         chart.series[0].entries.insert("Location 1".to_string(), ChartEntryV1 { color: Some(reserved.clone()), ..Default::default() });
-        let lines = line_input(&chart, &|_| Some(&data)).unwrap().series;
+        let lines = axis_input(&chart, &|_| Some(&data)).unwrap().series;
         assert_eq!(lines.len(), 2, "no line for a value that has no rows");
         assert!(lines.iter().all(|line| line.color.as_deref() != Some(reserved.as_str())), "the colour of the missing entry is not given away");
     }
@@ -1443,7 +1513,7 @@ mod tests {
             series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None),
             series_of_query("b", QUERY_A, "Month", "Sales", &[], None),
         ]);
-        let names: Vec<String> = line_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
+        let names: Vec<String> = axis_input(&chart, &|_| Some(&data)).unwrap().series.into_iter().map(|line| line.name).collect();
         assert_eq!(names, ["Sales \u{b7} North", "Sales \u{b7} South", "Sales"]);
     }
 
@@ -1454,11 +1524,11 @@ mod tests {
         let other_query = series_of_query("b", QUERY_B, "Month", "Sales", &[], Some("#f58518"));
         let good = series_of_query("c", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"));
         let chart = chart_with(vec![missing_column.clone(), other_query.clone(), good]);
-        let input = line_input(&chart, &|key| (key == QUERY_A).then_some(&data)).unwrap();
+        let input = axis_input(&chart, &|key| (key == QUERY_A).then_some(&data)).unwrap();
         assert_eq!(input.series.len(), 1, "only the series that can be read draws");
-        assert!(line_input(&chart_with(vec![missing_column, other_query]), &|key| (key == QUERY_A).then_some(&data)).is_none());
-        assert!(line_input(&chart_with(vec![]), &|_| Some(&data)).is_none());
-        assert!(line_input(&crate::state::ChartObjectV1::default(), &|_| Some(&data)).is_none(), "no type, no chart");
+        assert!(axis_input(&chart_with(vec![missing_column, other_query]), &|key| (key == QUERY_A).then_some(&data)).is_none());
+        assert!(axis_input(&chart_with(vec![]), &|_| Some(&data)).is_none());
+        assert!(axis_input(&crate::state::ChartObjectV1::default(), &|_| Some(&data)).is_none(), "no type, no chart");
     }
 
     #[test]
@@ -1524,7 +1594,7 @@ mod tests {
             values: vec!["South".to_string()],
             rules: None,
         }];
-        let input = line_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
         assert_eq!(input.categories, ["Jan", "Feb", "Mar"]);
         assert_eq!(input.series[0].values, [Some(10.0), Some(15.0), None]);
     }
@@ -1552,7 +1622,7 @@ mod tests {
         let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &[], Some("#4c78a8"))]);
         chart.set_style_text(crate::state::STYLE_Y_PREFIX, "$");
         chart.set_style_text(crate::state::STYLE_X_SUFFIX, " (month)");
-        let input = line_input(&chart, &|_| Some(&data)).unwrap();
+        let input = axis_input(&chart, &|_| Some(&data)).unwrap();
         assert_eq!((input.y_prefix.as_str(), input.y_suffix.as_str()), ("$", ""));
         assert_eq!(input.x_suffix, " (month)");
     }
@@ -1566,7 +1636,7 @@ mod tests {
         );
         let mut series = series_of_query("a", QUERY_A, "ts", "Sales", &[], Some("#4c78a8"));
         // As the application shows them: the numbers as they are.
-        let plain = line_input(&chart_with(vec![series.clone()]), &|_| Some(&data)).unwrap();
+        let plain = axis_input(&chart_with(vec![series.clone()]), &|_| Some(&data)).unwrap();
         assert_eq!(plain.categories, ["1765152000000", "1765238400000"]);
         // As dates, with the epoch format and a pattern.
         series.formats.insert(
@@ -1580,7 +1650,7 @@ mod tests {
                 }),
             },
         );
-        let dated = line_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
+        let dated = axis_input(&chart_with(vec![series]), &|_| Some(&data)).unwrap();
         assert_eq!(dated.categories, ["Dec 8", "Dec 9"]);
         assert_eq!(dated.series[0].values, [Some(1.0), Some(2.0)], "only the labels change");
     }

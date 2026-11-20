@@ -529,8 +529,9 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
         }
         context.drawn_colors(&without).get(&(series.id.clone(), key.to_string())).cloned()
     };
-    let title = if chart.chart_type.is_some_and(|chart_type| chart_type.family() == crate::state::ChartFamilyV1::Round) { "Slice colour" } else { "Line colour" };
-    let row = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(title, false, true, own.as_deref());
+    let noun = chart.chart_type.unwrap_or(ChartTypeV1::Line).entry_noun().0;
+    let title = format!("{}{} colour", noun[..1].to_uppercase(), &noun[1..]);
+    let row = crate::ui::blueprint::color_setting_row::AkhColorSettingRow::configured(&title, false, true, own.as_deref());
     row.set_default_hex(automatic.as_deref());
     let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
     row.connect_hex_changed(move |hex| context.edit_entry(&series_id, &key, |entry| entry.color = hex));
@@ -879,9 +880,12 @@ fn group_panel(
 /// Returns what a part of the chart is called in its panel and in the tree: the Y axis says which
 /// side it is when the chart has two.
 pub(crate) fn component_title(component: ChartComponentV1, chart: &ChartObjectV1) -> &'static str {
-    match component {
-        ChartComponentV1::YAxis if chart.uses_both_y_axes() => "Y Axis (Left)",
-        other => other.label(),
+    match (component, chart.chart_type) {
+        // The categories of a horizontal bar chart are down the side, so the axes are not x and y.
+        (ChartComponentV1::XAxis, Some(ChartTypeV1::HorizontalBar)) => "Category Axis",
+        (ChartComponentV1::YAxis, Some(ChartTypeV1::HorizontalBar)) => "Value Axis",
+        (ChartComponentV1::YAxis, _) if chart.uses_both_y_axes() => "Y Axis (Left)",
+        (other, _) => other.label(),
     }
 }
 
@@ -1063,8 +1067,13 @@ mod fixture {
         };
         let count: usize = std::env::var("AKHSIA_SHOW_COUNT").ok().and_then(|value| value.parse().ok()).unwrap_or(6);
         adw::init().unwrap();
-        // AKHSIA_SHOW_CHART=pie shows the panels of a pie chart.
-        let chart_type = if std::env::var("AKHSIA_SHOW_CHART").as_deref() == Ok("pie") { ChartTypeV1::Pie } else { ChartTypeV1::Line };
+        // AKHSIA_SHOW_CHART=pie, bar or hbar shows the panels of that chart.
+        let chart_type = match std::env::var("AKHSIA_SHOW_CHART").as_deref() {
+            Ok("pie") => ChartTypeV1::Pie,
+            Ok("bar") => ChartTypeV1::Bar,
+            Ok("hbar") => ChartTypeV1::HorizontalBar,
+            _ => ChartTypeV1::Line,
+        };
         let mut chart = ChartObjectV1 { chart_type: Some(chart_type), ..Default::default() };
         for index in 0..count {
             chart.series.push(ChartSeriesV1 {

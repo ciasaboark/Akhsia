@@ -603,7 +603,7 @@ mod tests {
         let data = sample_result();
         let chart = drawable_chart();
         let prepared = prepare(&chart, &|key| (key == QUERY).then_some(&data)).expect("the series has data");
-        let ChartInput::Line(input) = &prepared.input else { panic!("a line chart prepares a line") };
+        let ChartInput::Axis(input) = &prepared.input else { panic!("a line chart prepares a line") };
         assert_eq!(input.categories, ["Jan", "Feb", "Mar", "Apr"]);
         assert_eq!(input.series.len(), 1);
         assert_eq!(input.series[0].values, [Some(10.0), Some(14.0), Some(9.0), Some(17.0)]);

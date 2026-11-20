@@ -356,8 +356,7 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
     {
         let entries = crate::chart_data::entry_keys(series, chart_type, result).len();
         let (one, many) = match chart_type.family() {
-            crate::state::ChartFamilyV1::Axis => ("line", "lines"),
-            crate::state::ChartFamilyV1::Round => ("slice", "slices"),
+            _ => chart_type.entry_noun(),
         };
         text.push_str(&format!(" · {entries} {}", if entries == 1 { one } else { many }));
     }
@@ -394,7 +393,8 @@ fn number_text(value: f64) -> String {
 }
 
 /// Returns the lines that say what a series would draw, and whether there is something to warn about.
-pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, Vec<String>) {
+/// `lines` is what the chart's entries are called, as many: lines, bars.
+pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1, lines: &str) -> (String, Vec<String>) {
     let plural = |count: usize, one: &str, many: &str| if count == 1 { one.to_string() } else { many.to_string() };
     let mut headline = format!(
         "{} {} from {} {}",
@@ -407,7 +407,7 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
         headline.push_str(&format!(" ({} left out by filters)", check.rows - check.rows_used));
     }
     if check.lines > 1 {
-        headline = format!("{} lines, {headline}", check.lines);
+        headline = format!("{} {lines}, {headline}", check.lines);
     }
     let mut warnings = Vec::new();
     if check.skipped > 0 && summary != ChartSummaryV1::Count {
@@ -422,7 +422,7 @@ pub(crate) fn check_text(check: DataCheck, summary: ChartSummaryV1) -> (String, 
         warnings.push(String::from("Some categories appear in several rows. Choose how to combine them, or every row is drawn as its own point."));
     }
     if check.lines > 12 {
-        warnings.push(format!("This makes {} lines, which may be hard to read.", check.lines));
+        warnings.push(format!("This makes {} {lines}, which may be hard to read.", check.lines));
     }
     if check.points == 0 && check.rows > 0 && check.rows_used == 0 {
         warnings.push(String::from("The filters leave no rows, so nothing would be drawn."));
@@ -444,14 +444,14 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
     let groups = draft.columns_of(ROLE_SPLIT_BY);
     let saved = saved_filters(result, draft);
     let filters = resolve_filters(result, &saved);
-    let (headline, warnings) = check_text(check_series(result, categories, values, groups, &filters, draft.summary), draft.summary);
+    let (headline, warnings) = check_text(check_series(result, categories, values, groups, &filters, draft.summary), draft.summary, chart_type.entry_noun().1);
     let lines = expand_series(result, categories, values, groups, &filters, draft.summary);
     let labels = crate::chart_data::column_formatter(result, categories, draft.formats.get(labels_role));
     let shown: Vec<String> = lines
         .iter()
         .take(10)
         .map(|line| {
-            let name = if line.group.is_empty() { String::from("Line") } else { line.group.clone() };
+            let name = if line.group.is_empty() { chart_type.entry_noun().0[..1].to_uppercase() + &chart_type.entry_noun().0[1..] } else { line.group.clone() };
             let points: Vec<String> = line
                 .points
                 .iter()
@@ -464,7 +464,7 @@ pub(crate) fn preview_lines(chart_type: ChartTypeV1, queries: &[AvailableQuery],
         .collect();
     let mut shown = shown;
     if lines.len() > 10 {
-        shown.push(format!("… and {} more lines", lines.len() - 10));
+        shown.push(format!("… and {} more {}", lines.len() - 10, chart_type.entry_noun().1));
     }
     (headline, warnings, shown)
 }
@@ -816,7 +816,7 @@ impl SeriesDialog {
         let groups = draft.columns_of(ROLE_SPLIT_BY);
         let text = if !groups.is_empty() {
             let names: Vec<String> = groups.iter().filter_map(|index| name_of(Some(*index))).collect();
-            format!("The lines are named after their groups ({}).", names.join(", "))
+            format!("The {} are named after their groups ({}).", self.chart_type.entry_noun().1, names.join(", "))
         } else if !draft.name.trim().is_empty() {
             format!("Shown in the legend as \u{201c}{}\u{201d}.", draft.name.trim())
         } else {
@@ -1026,7 +1026,7 @@ impl SeriesDialog {
             }
             if bucket.role.id == ROLE_VALUES {
                 bucket.body.append(&self.summary_choice());
-                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis {
+                if self.chart_type.family() == crate::state::ChartFamilyV1::Axis && self.chart_type != ChartTypeV1::HorizontalBar {
                     bucket.body.append(&self.side_choice());
                 }
             }
@@ -1970,17 +1970,17 @@ mod tests {
     #[test]
     fn the_check_says_what_will_be_drawn_and_warns_about_what_is_off() {
         let ok = DataCheck { rows: 12, rows_used: 12, lines: 1, points: 12, skipped: 0, repeated_categories: false };
-        assert_eq!(check_text(ok, ChartSummaryV1::AsIs), (String::from("12 points from 12 rows"), vec![]));
+        assert_eq!(check_text(ok, ChartSummaryV1::AsIs, "lines"), (String::from("12 points from 12 rows"), vec![]));
         let grouped = DataCheck { rows: 12, rows_used: 12, lines: 3, points: 12, skipped: 0, repeated_categories: false };
-        assert_eq!(check_text(grouped, ChartSummaryV1::AsIs).0, "3 lines, 12 points from 12 rows");
+        assert_eq!(check_text(grouped, ChartSummaryV1::AsIs, "lines").0, "3 lines, 12 points from 12 rows");
         let one = DataCheck { rows: 1, rows_used: 1, lines: 1, points: 1, skipped: 1, repeated_categories: false };
-        assert_eq!(check_text(one, ChartSummaryV1::AsIs).1, ["1 value is not a number and will be left out."]);
+        assert_eq!(check_text(one, ChartSummaryV1::AsIs, "lines").1, ["1 value is not a number and will be left out."]);
         let repeated = DataCheck { rows: 8, rows_used: 8, lines: 1, points: 8, skipped: 0, repeated_categories: true };
-        assert_eq!(check_text(repeated, ChartSummaryV1::AsIs).1.len(), 1);
-        assert!(check_text(repeated, ChartSummaryV1::Sum).1.is_empty(), "a summary answers the repeats");
+        assert_eq!(check_text(repeated, ChartSummaryV1::AsIs, "lines").1.len(), 1);
+        assert!(check_text(repeated, ChartSummaryV1::Sum, "lines").1.is_empty(), "a summary answers the repeats");
         let many = DataCheck { rows: 100, rows_used: 100, lines: 20, points: 100, skipped: 0, repeated_categories: false };
-        assert!(check_text(many, ChartSummaryV1::AsIs).1.iter().any(|warning| warning.contains("20 lines")));
-        assert!(!check_text(DataCheck::default(), ChartSummaryV1::AsIs).1.is_empty(), "nothing to draw is warned about");
+        assert!(check_text(many, ChartSummaryV1::AsIs, "lines").1.iter().any(|warning| warning.contains("20 lines")));
+        assert!(!check_text(DataCheck::default(), ChartSummaryV1::AsIs, "lines").1.is_empty(), "nothing to draw is warned about");
     }
 
     #[test]
@@ -2105,7 +2105,7 @@ mod tests {
             let mut chart = crate::state::ChartObjectV1::default();
             chart.set_chart_type(Some(ChartTypeV1::Line));
             chart.series = vec![series];
-            let input = crate::chart_data::line_input(&chart, &|_| Some(result)).expect("there are lines");
+            let input = crate::chart_data::axis_input(&chart, &|_| Some(result)).expect("there are lines");
             // Only the dpi rows reach the chart: 203 and 300, and never a label length.
             let drawn: Vec<f64> = input.series.iter().flat_map(|line| line.values.iter().flatten().copied()).collect();
             assert!(!drawn.is_empty() && drawn.iter().all(|value| *value == 203.0 || *value == 300.0), "{groups:?}: {drawn:?}");

@@ -56,7 +56,7 @@ pub(crate) enum Maps {
     /// Something the chart does itself, not the library: the text around the labels of an axis,
     /// which is put together with its pair, the order of the categories, and which entries the
     /// legend lists.
-    AxisText,
+    Handled,
     /// The value is the library's value for this option of a line.
     Series(&'static str),
     /// The value is the library's value for this field of a line's marker.
@@ -65,8 +65,9 @@ pub(crate) enum Maps {
     MarkPoint(&'static str),
     /// A switch that draws a line across the chart at the average, highest or lowest value.
     MarkLine(&'static str),
-    /// The value is the library's value for this option of a pie.
-    Pie(&'static str),
+    /// The value is the library's value for this option of the chart type's own, such as the hole of
+    /// a pie or the corners of a bar.
+    Specific(&'static str),
     /// A switch for the labels beside the slices of a pie, which the library hides by asking for
     /// them only on slices wider than a whole turn.
     PieLabels,
@@ -91,6 +92,8 @@ pub(crate) struct StyleOption {
     pub(crate) maps: Maps,
     /// The kind of chart that has the option, or `None` when every kind does.
     pub(crate) family: Option<crate::state::ChartFamilyV1>,
+    /// The chart types that have it, among those of its family; empty is all of them.
+    pub(crate) types: &'static [ChartTypeV1],
 }
 
 impl StyleOption {
@@ -99,9 +102,14 @@ impl StyleOption {
         Self { family: Some(family), ..self }
     }
 
+    /// The same option, offered only by some chart types.
+    const fn for_types(self, types: &'static [ChartTypeV1]) -> Self {
+        Self { types, ..self }
+    }
+
     /// Whether a chart of this type has the option.
     pub(crate) fn applies_to(&self, chart_type: crate::state::ChartTypeV1) -> bool {
-        self.family.is_none_or(|family| family == chart_type.family())
+        self.family.is_none_or(|family| family == chart_type.family()) && (self.types.is_empty() || self.types.contains(&chart_type))
     }
 }
 
@@ -117,6 +125,13 @@ pub(crate) const ID_DATA_LABELS: &str = "data_labels.show";
 /// Whether entries of the legend with the same text and colour are listed once. The chart does it,
 /// by leaving the text off the repeats, so the library is not asked for anything.
 pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
+/// How the bars of a bar chart stand together: side by side, stacked, or stacked as shares. The chart
+/// does it, by giving its series a stack, so the library is not asked for it as an option.
+pub(crate) const ID_STACKING: &str = "bars.stack";
+/// The types of chart that have bars.
+const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
+/// The types of chart that are a circle.
+const PIE_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Pie];
 
 const ALIGNMENTS: &[(&str, &str)] = &[("left", "Left"), ("center", "Centre"), ("right", "Right")];
 
@@ -134,7 +149,7 @@ const fn opt(
     kind: StyleKind,
     maps: Maps,
 ) -> StyleOption {
-    StyleOption { id, component: Some(component), group, label, hint, kind, maps, family: None }
+    StyleOption { id, component: Some(component), group, label, hint, kind, maps, family: None, types: &[] }
 }
 
 /// An option of the chart as a whole.
@@ -146,7 +161,7 @@ const fn chart_opt(
     kind: StyleKind,
     maps: Maps,
 ) -> StyleOption {
-    StyleOption { id, component: None, group, label, hint, kind, maps, family: None }
+    StyleOption { id, component: None, group, label, hint, kind, maps, family: None, types: &[] }
 }
 
 /// The looks the library offers as themes.
@@ -176,7 +191,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         K::Number { min: 0.5, max: 12.0, step: 0.5, digits: 1, default: 2.0 },
         M::Chart("series_stroke_width"),
     )
-    .only(ChartFamilyV1::Axis),
+    .for_types(&[ChartTypeV1::Line]),
     // --- Title and subtitle ---
     opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
     opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
@@ -205,7 +220,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "Show each entry once",
         "Entries with the same text and colour are listed once; the others of them are left out of the legend only",
         K::Toggle { default: false },
-        M::AxisText,
+        M::Handled,
     ),
     opt("legend.align", C::Legend, "Legend", "Alignment", "", K::Choice { choices: ALIGNMENTS, default: "center" }, M::Chart("legend_align")),
     opt(
@@ -223,8 +238,8 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("legend.size", C::Legend, "Text", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("legend_font_size")),
     opt("legend.color", C::Legend, "Text", "Colour", "", K::Color, M::Chart("legend_font_color")),
     // --- X axis ---
-    opt(ID_X_PREFIX, C::XAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::AxisText),
-    opt(ID_X_SUFFIX, C::XAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::AxisText),
+    opt(ID_X_PREFIX, C::XAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::Handled),
+    opt(ID_X_SUFFIX, C::XAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::Handled),
     opt(
         ID_X_SORT,
         C::XAxis,
@@ -232,7 +247,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "Order",
         "Numbers and dates go by value; text goes by its letters and digits as written",
         K::Choice { choices: &[("", "As in the data"), ("asc", "Ascending"), ("desc", "Descending")], default: "" },
-        M::AxisText,
+        M::Handled,
     ),
     opt("x_axis.size", C::XAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::Chart("x_axis_font_size")),
     opt("x_axis.color", C::XAxis, "Labels", "Colour", "", K::Color, M::Chart("x_axis_font_color")),
@@ -260,8 +275,8 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("x_axis.line_width", C::XAxis, "Axis", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::Chart("x_axis_stroke_width")),
     opt("x_axis.gap", C::XAxis, "Axis", "Leave a gap at the ends", "Points sit in the middle of their category", K::Toggle { default: true }, M::Chart("x_boundary_gap")),
     // --- Y axis ---
-    opt(ID_Y_PREFIX, C::YAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::AxisText),
-    opt(ID_Y_SUFFIX, C::YAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::AxisText),
+    opt(ID_Y_PREFIX, C::YAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::Handled),
+    opt(ID_Y_SUFFIX, C::YAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::Handled),
     opt("y_axis.size", C::YAxis, "Labels", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 14.0 }, M::YAxis("axis_font_size")),
     opt("y_axis.color", C::YAxis, "Labels", "Colour", "", K::Color, M::YAxis("axis_font_color")),
     opt("y_axis.show", C::YAxis, "Axis", "Show the axis", "", K::Toggle { default: true }, M::NotHidden("y_axis_hidden")),
@@ -300,15 +315,48 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("data_labels.bold", C::DataLabels, "Text", "Bold", "", K::Toggle { default: false }, M::Weight("series_label_font_weight")),
     opt("data_labels.overlap", C::DataLabels, "Data labels", "Hide labels that overlap", "", K::Toggle { default: false }, M::Chart("series_label_hide_overlap")).only(ChartFamilyV1::Axis),
     // --- The circle of a pie ---
-    opt("pie.hole", C::Pie, "Shape", "Hole in the middle", "Its width in points; 0 is a whole pie", K::Number { min: 0.0, max: 300.0, step: 5.0, digits: 0, default: 0.0 }, M::Pie("inner_radius")),
-    opt("pie.radius", C::Pie, "Shape", "Outer radius", "Points; empty is as large as fits, and a pie is never larger than that", K::OptionalNumber { digits: 0 }, M::Pie("radius")),
-    opt("pie.rose", C::Pie, "Shape", "Rose chart", "A slice reaches as far as its value, not as wide", K::Toggle { default: false }, M::Pie("rose_type")),
-    opt("pie.corner", C::Pie, "Shape", "Rounded corners", "Points; how much the corners of the slices are rounded", K::Number { min: 0.0, max: 30.0, step: 1.0, digits: 0, default: 0.0 }, M::Pie("border_radius")),
-    opt("pie.start", C::Pie, "Angles", "Start angle", "Degrees clockwise from the top", K::Number { min: -360.0, max: 360.0, step: 5.0, digits: 0, default: 0.0 }, M::Pie("start_angle")),
-    opt("pie.end", C::Pie, "Angles", "End angle", "Empty is a full turn; -90 to 90 is the upper half", K::OptionalNumber { digits: 0 }, M::Pie("end_angle")),
-    opt("pie.ring_gap", C::Pie, "Rings", "Gap between rings", "Points, when there is more than one ring", K::Number { min: 0.0, max: 40.0, step: 1.0, digits: 0, default: 6.0 }, M::Pie("ring_gap")),
+    opt("pie.hole", C::Pie, "Shape", "Hole in the middle", "Its width in points; 0 is a whole pie", K::Number { min: 0.0, max: 300.0, step: 5.0, digits: 0, default: 0.0 }, M::Specific("inner_radius")).for_types(&PIE_TYPES),
+    opt("pie.radius", C::Pie, "Shape", "Outer radius", "Points; empty is as large as fits, and a pie is never larger than that", K::OptionalNumber { digits: 0 }, M::Specific("radius")).for_types(&PIE_TYPES),
+    opt("pie.rose", C::Pie, "Shape", "Rose chart", "A slice reaches as far as its value, not as wide", K::Toggle { default: false }, M::Specific("rose_type")).for_types(&PIE_TYPES),
+    opt("pie.corner", C::Pie, "Shape", "Rounded corners", "Points; how much the corners of the slices are rounded", K::Number { min: 0.0, max: 30.0, step: 1.0, digits: 0, default: 0.0 }, M::Specific("border_radius")).for_types(&PIE_TYPES),
+    opt("pie.start", C::Pie, "Angles", "Start angle", "Degrees clockwise from the top", K::Number { min: -360.0, max: 360.0, step: 5.0, digits: 0, default: 0.0 }, M::Specific("start_angle")).for_types(&PIE_TYPES),
+    opt("pie.end", C::Pie, "Angles", "End angle", "Empty is a full turn; -90 to 90 is the upper half", K::OptionalNumber { digits: 0 }, M::Specific("end_angle")).for_types(&PIE_TYPES),
+    opt("pie.ring_gap", C::Pie, "Rings", "Gap between rings", "Points, when there is more than one ring", K::Number { min: 0.0, max: 40.0, step: 1.0, digits: 0, default: 6.0 }, M::Specific("ring_gap")).for_types(&PIE_TYPES),
+    // --- The bars of a bar chart ---
+    opt(
+        ID_STACKING,
+        C::Bars,
+        "Bars",
+        "Stacking",
+        "How the bars of a group stand together",
+        K::Choice { choices: &[("", "Side by side"), ("stack", "Stacked"), ("percent", "Stacked, as shares of the whole")], default: "" },
+        M::Handled,
+    )
+    .for_types(&BAR_TYPES),
+    opt("bars.corner", C::Bars, "Bars", "Rounded corners", "Points; how much the ends of the bars are rounded", K::Number { min: 0.0, max: 30.0, step: 1.0, digits: 0, default: 0.0 }, M::Specific("radius"))
+        .for_types(&[ChartTypeV1::Bar]),
+    opt(
+        "bars.labels.position",
+        C::DataLabels,
+        "Data labels",
+        "Position",
+        "Where the value is written on a bar",
+        K::Choice { choices: &[("top", "Above the end"), ("inside", "Inside the bar")], default: "top" },
+        M::Specific("series_label_position"),
+    )
+    .for_types(&[ChartTypeV1::Bar]),
+    opt(
+        "bars.labels.position_h",
+        C::DataLabels,
+        "Data labels",
+        "Position",
+        "Where the value is written on a bar",
+        K::Choice { choices: &[("right", "Beside the end"), ("left", "Beside the start"), ("inside", "Inside the bar")], default: "right" },
+        M::Specific("series_label_position"),
+    )
+    .for_types(&[ChartTypeV1::HorizontalBar]),
     // --- The labels of a pie ---
-    opt("pie.labels.show", C::DataLabels, "Labels", "Show the labels", "", K::Toggle { default: true }, M::PieLabels).only(ChartFamilyV1::Round),
+    opt("pie.labels.show", C::DataLabels, "Labels", "Show the labels", "", K::Toggle { default: true }, M::PieLabels).for_types(&[ChartTypeV1::Pie]),
     opt(
         "pie.labels.text",
         C::DataLabels,
@@ -318,7 +366,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         K::Choice { choices: PIE_LABEL_TEXTS, default: "{a}: {d}" },
         M::Chart("series_label_formatter"),
     )
-    .only(ChartFamilyV1::Round),
+    .for_types(&[ChartTypeV1::Pie]),
     opt(
         "pie.labels.position",
         C::DataLabels,
@@ -326,9 +374,9 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "Position",
         "Rings inside the outer one are always labelled on their slices",
         K::Choice { choices: &[("outside", "Outside"), ("inside", "Inside")], default: "outside" },
-        M::Pie("series_label_position"),
+        M::Specific("series_label_position"),
     )
-    .only(ChartFamilyV1::Round),
+    .for_types(&[ChartTypeV1::Pie]),
     opt(
         "pie.labels.min_angle",
         C::DataLabels,
@@ -336,9 +384,9 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "Hide labels on thin slices",
         "Slices narrower than this many degrees are not labelled",
         K::Number { min: 0.0, max: 90.0, step: 1.0, digits: 0, default: 0.0 },
-        M::Pie("min_show_label_angle"),
+        M::Specific("min_show_label_angle"),
     )
-    .only(ChartFamilyV1::Round),
+    .for_types(&[ChartTypeV1::Pie]),
 ];
 
 /// What a slice's label says, as the library writes it: `{a}` is the name, `{c}` the value and `{d}`
@@ -364,7 +412,7 @@ const fn series_opt(
     kind: StyleKind,
     maps: Maps,
 ) -> StyleOption {
-    StyleOption { id, component: None, group, label, hint, kind, maps, family: None }
+    StyleOption { id, component: None, group, label, hint, kind, maps, family: None, types: &[] }
 }
 
 const DASHES: &[(&str, &str)] = &[("", "Solid"), ("6,4", "Dashed"), ("2,3", "Dotted"), ("8,3,2,3", "Dash and dot")];
@@ -529,12 +577,12 @@ pub(crate) fn set_series_override(
 
 /// Turns the values a series saved into the options the library is given for each of its lines. A
 /// value of the wrong kind, or for an option that is not known, is left out.
-pub(crate) fn apply_series(style: &BTreeMap<String, Value>) -> Map<String, Value> {
+pub(crate) fn apply_series(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     let mut symbol = Map::new();
     let mut points = Vec::new();
     let mut lines = Vec::new();
-    for option in SERIES_OPTIONS {
+    for option in SERIES_OPTIONS.iter().filter(|option| series_option_applies(option, chart_type)) {
         let Some(value) = style.get(option.id) else { continue };
         match (option.maps, option.kind, value) {
             (M::Series(key), kind, value) => {
@@ -596,11 +644,18 @@ pub(crate) fn chart_options_for(chart_type: ChartTypeV1) -> impl Iterator<Item =
 }
 
 /// Returns the options every series of a chart of one type has, for how its lines are drawn. A
-/// round chart has none: all a slice has of its own is a colour.
+/// round chart has none: all a slice has of its own is a colour; a bar has only its highlights.
 pub(crate) fn series_options_for(chart_type: ChartTypeV1) -> Vec<&'static StyleOption> {
-    match chart_type.family() {
-        ChartFamilyV1::Axis => SERIES_OPTIONS.iter().collect(),
-        ChartFamilyV1::Round => Vec::new(),
+    SERIES_OPTIONS.iter().filter(|option| series_option_applies(option, chart_type)).collect()
+}
+
+/// Whether a chart of one type has a series option. How a line is drawn, and its markers, are for
+/// line charts; the library marks the highest and lowest points and the average on lines and on
+/// vertical bars; and a pie, a horizontal bar and the rest have none.
+fn series_option_applies(option: &StyleOption, chart_type: ChartTypeV1) -> bool {
+    match option.group {
+        "Highlights" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Bar),
+        _ => chart_type == ChartTypeV1::Line,
     }
 }
 
@@ -675,18 +730,21 @@ pub(crate) struct LibraryStyle {
     pub(crate) y_axis: Map<String, Value>,
     /// Options of the second value axis, on the right, by the library's name.
     pub(crate) y_axis_right: Map<String, Value>,
-    /// Options of a pie, by the library's name.
-    pub(crate) pie: Map<String, Value>,
+    /// Options of the chart type's own (a pie's hole, a bar's corners), by the library's name.
+    pub(crate) specific: Map<String, Value>,
     /// Whether each point shows its value.
     pub(crate) data_labels: bool,
 }
 
 /// Turns the values a chart saved into the options the library is given. A value of the wrong kind,
 /// or for an option that is not known, is left out.
-pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
+pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) -> LibraryStyle {
     let mut out = LibraryStyle::default();
     for (id, value) in style {
         if let Some(rest) = id.strip_prefix(RIGHT_PREFIX) {
+            if chart_type.family() != ChartFamilyV1::Axis {
+                continue;
+            }
             // The right axis has the options of the left, saved under ids of its own.
             if let Some(option) = option(&format!("y_axis.{rest}"))
                 && let M::YAxis(key) = option.maps
@@ -696,17 +754,18 @@ pub(crate) fn apply(style: &BTreeMap<String, Value>) -> LibraryStyle {
             }
             continue;
         }
-        let Some(option) = option(id) else { continue };
+        // What a type does not have is left off, though it may have been set when the chart was of another type.
+        let Some(option) = option(id).filter(|option| option.applies_to(chart_type)) else { continue };
         match (option.maps, option.kind, value) {
-            (M::AxisText, _, _) => {}
-            (M::Pie(key), kind, value) => {
+            (M::Handled, _, _) => {}
+            (M::Specific(key), kind, value) => {
                 if let Some(value) = library_value(kind, value) {
-                    out.pie.insert(key.to_string(), value);
+                    out.specific.insert(key.to_string(), value);
                 }
             }
             (M::PieLabels, K::Toggle { .. }, Value::Bool(false)) => {
                 // No slice is as wide as more than a whole turn, so none is labelled.
-                out.pie.insert("min_show_label_angle".to_string(), Value::from(361));
+                out.specific.insert("min_show_label_angle".to_string(), Value::from(361));
             }
             (M::Chart(key), kind, value) => {
                 if let Some(value) = library_value(kind, value) {
@@ -805,7 +864,7 @@ mod tests {
         set_right(&mut style, "y_axis.size", Some(Value::from(9.0)));
         set_right(&mut style, "y_axis.title", Some(Value::from("Rate")));
         assert_eq!(right_id("y_axis.size"), "y_axis_right.size");
-        let library = apply(&style);
+        let library = apply(ChartTypeV1::Line, &style);
         assert_eq!(library.y_axis.get("axis_font_size"), Some(&Value::from(20)), "the left axis is as it was");
         assert_eq!(library.y_axis_right.get("axis_font_size"), Some(&Value::from(9)));
         assert_eq!(library.y_axis_right.get("axis_title"), Some(&Value::from("Rate")));
@@ -843,9 +902,45 @@ mod tests {
             assert!(matches!(legend.kind, K::Toggle { default: false }));
         }
         assert!(options_for(C::Pie, Pie).any(|option| option.id == "pie.radius"), "a pie has an outer radius");
-        // Whatever a type has is something the library has: the tests of the schema cover every option, so
-        // here it is enough that each has a family or applies to both.
-        assert!(OPTIONS.iter().all(|option| option.family.is_some() || option.component != Some(C::DataLabels) || !option.id.starts_with("pie.")));
+        // The labels of a pie are only for a pie, whichever part of the chart they are listed under.
+        assert!(OPTIONS.iter().filter(|option| option.id.starts_with("pie.labels.")).all(|option| option.types == [ChartTypeV1::Pie]));
+    }
+
+    #[test]
+    fn a_bar_chart_has_its_bars_and_the_highlights_of_a_line_and_a_horizontal_one_less() {
+        use ChartTypeV1::{Bar, HorizontalBar, Line, Pie};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        let bars = |chart_type| ids(options_for(C::Bars, chart_type).collect());
+        assert_eq!(bars(Bar), ["bars.stack", "bars.corner"]);
+        assert_eq!(bars(HorizontalBar), ["bars.stack"], "the library rounds the corners of vertical bars only");
+        assert!(bars(Line).is_empty() && bars(Pie).is_empty());
+        // Where the value is written goes by the way the bar lies, and has the library's own default.
+        let position = |chart_type| ids(options_for(C::DataLabels, chart_type).filter(|option| option.id.starts_with("bars.")).collect());
+        assert_eq!(position(Bar), ["bars.labels.position"]);
+        assert_eq!(position(HorizontalBar), ["bars.labels.position_h"]);
+        // How a line is drawn is for lines; the points and the average marked on them are for bars as well.
+        let series = |chart_type| series_options_for(chart_type).into_iter().map(|option| option.group).collect::<Vec<_>>();
+        assert!(series(Line).contains(&"Line") && series(Line).contains(&"Markers") && series(Line).contains(&"Highlights"));
+        assert!(series(Bar).iter().all(|group| *group == "Highlights") && !series(Bar).is_empty());
+        assert!(series(HorizontalBar).is_empty() && series(Pie).is_empty());
+        // Settings left from another type are not given to the library.
+        let mut saved = BTreeMap::new();
+        set(&mut saved, "bars.corner", Some(json!(6.0)));
+        set(&mut saved, "bars.stack", Some(json!("stack")));
+        set(&mut saved, "pie.hole", Some(json!(40.0)));
+        assert_eq!(apply(Bar, &saved).specific.get("radius"), Some(&json!(6)));
+        assert!(apply(Line, &saved).specific.is_empty() && apply(HorizontalBar, &saved).specific.is_empty());
+        assert!(apply(Pie, &saved).specific.get("radius").is_none());
+        assert_eq!(apply(Bar, &saved).specific.get("inner_radius"), None, "a bar chart has no hole");
+        // Stacking is the chart's own; the library is told it by the series.
+        assert!(apply(Bar, &saved).chart.is_empty());
+        // The line settings a series had are not given to bars.
+        let mut line = BTreeMap::new();
+        set_series_override(&mut line, &BTreeMap::new(), "series.smooth", Some(json!(true)));
+        set_series_override(&mut line, &BTreeMap::new(), "series.mark_max", Some(json!(true)));
+        assert!(apply_series(Line, &line).contains_key("smooth"));
+        assert!(!apply_series(Bar, &line).contains_key("smooth") && apply_series(Bar, &line).contains_key("mark_points"));
+        assert!(apply_series(HorizontalBar, &line).is_empty());
     }
 
     #[test]
@@ -856,16 +951,16 @@ mod tests {
         set(&mut saved, "pie.labels.position", Some(json!("inside")));
         set(&mut saved, "pie.labels.text", Some(json!("{a}")));
         set(&mut saved, "pie.end", Some(json!(90.0)));
-        let library = apply(&saved);
-        assert_eq!(library.pie.get("inner_radius"), Some(&json!(60)));
-        assert_eq!(library.pie.get("rose_type"), Some(&json!(true)));
-        assert_eq!(library.pie.get("series_label_position"), Some(&json!("inside")));
-        assert_eq!(library.pie.get("end_angle"), Some(&json!(90)));
+        let library = apply(ChartTypeV1::Pie, &saved);
+        assert_eq!(library.specific.get("inner_radius"), Some(&json!(60)));
+        assert_eq!(library.specific.get("rose_type"), Some(&json!(true)));
+        assert_eq!(library.specific.get("series_label_position"), Some(&json!("inside")));
+        assert_eq!(library.specific.get("end_angle"), Some(&json!(90)));
         assert_eq!(library.chart.get("series_label_formatter"), Some(&json!("{a}")));
         // Turning the labels off asks for none on any slice, whatever the thin-slice setting says.
         set(&mut saved, "pie.labels.min_angle", Some(json!(10.0)));
         set(&mut saved, "pie.labels.show", Some(json!(false)));
-        assert_eq!(apply(&saved).pie.get("min_show_label_angle"), Some(&json!(361)));
+        assert_eq!(apply(ChartTypeV1::Pie, &saved).specific.get("min_show_label_angle"), Some(&json!(361)));
         // Defaults are not saved.
         set(&mut saved, "pie.hole", Some(json!(0.0)));
         assert!(!saved.contains_key("pie.hole"));
@@ -875,7 +970,7 @@ mod tests {
     fn the_line_width_is_the_charts_and_reaches_the_library_unless_it_is_the_default() {
         let mut style = BTreeMap::new();
         set(&mut style, ID_SERIES_WIDTH, Some(Value::from(5.0)));
-        assert_eq!(apply(&style).chart.get("series_stroke_width"), Some(&Value::from(5.0)));
+        assert_eq!(apply(ChartTypeV1::Line, &style).chart.get("series_stroke_width"), Some(&Value::from(5.0)));
         set(&mut style, ID_SERIES_WIDTH, Some(Value::from(2.0)));
         assert!(style.is_empty(), "the default is not worth saving");
         assert_eq!(series_wide_options().count(), 1);
@@ -884,12 +979,12 @@ mod tests {
 
     #[test]
     fn nothing_saved_gives_the_library_nothing() {
-        assert_eq!(apply(&BTreeMap::new()), LibraryStyle::default());
+        assert_eq!(apply(ChartTypeV1::Line, &BTreeMap::new()), LibraryStyle::default());
     }
 
     #[test]
     fn values_become_the_librarys_options() {
-        let out = apply(&style(&[
+        let out = apply(ChartTypeV1::Line, &style(&[
             ("title.text", json!("Visits")),
             ("title.size", json!(22)),
             ("title.bold", json!(false)),
@@ -923,7 +1018,7 @@ mod tests {
 
     #[test]
     fn values_of_the_wrong_kind_or_for_unknown_options_are_ignored() {
-        let out = apply(&style(&[
+        let out = apply(ChartTypeV1::Line, &style(&[
             ("title.size", json!("big")),
             ("legend.position", json!("sideways")),
             ("nonsense", json!(1)),
@@ -964,19 +1059,19 @@ mod tests {
             set(&mut saved, option.id, Some(value));
         }
         assert!(saved.len() >= OPTIONS.len() - 4, "{} of {} saved", saved.len(), OPTIONS.len());
-        let mut input = crate::chart_render::sample_line_chart();
-        input.style = apply(&saved);
+        let mut input = crate::chart_render::sample_axis_chart();
+        input.style = apply(ChartTypeV1::Line, &saved);
         // The axis texts are not in the table's mapping; they have their own fields.
         input.x_prefix = "<".to_string();
-        crate::chart_render::render_line_chart_png(&input, 480.0, 300.0, 1.0).expect("the library accepts every option");
+        crate::chart_render::render_axis_chart_png(&input, 480.0, 300.0, 1.0).expect("the library accepts every option");
     }
 
     #[test]
     fn turning_the_grid_off_and_the_title_on_changes_what_is_drawn() {
         let draw = |pairs: &[(&str, Value)]| {
-            let mut input = crate::chart_render::sample_line_chart();
-            input.style = apply(&style(pairs));
-            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+            let mut input = crate::chart_render::sample_axis_chart();
+            input.style = apply(ChartTypeV1::Line, &style(pairs));
+            crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
         };
         let plain = draw(&[]);
         assert_ne!(plain, draw(&[("grid.show", json!(false))]), "the grid lines are gone");
@@ -1001,9 +1096,9 @@ mod tests {
             if let Some((_, (companion, value))) = companions.iter().find(|(owner, _)| *owner == id) {
                 set(&mut saved, companion, Some(value.clone()));
             }
-            let mut input = crate::chart_render::sample_line_chart();
-            input.style = apply(&saved);
-            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+            let mut input = crate::chart_render::sample_axis_chart();
+            input.style = apply(ChartTypeV1::Line, &saved);
+            crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
         };
         let mut unchanged = Vec::new();
         for option in OPTIONS.iter().filter(|option| matches!(option.kind, K::Color)) {
@@ -1016,13 +1111,13 @@ mod tests {
 
     #[test]
     fn the_theme_and_padding_reach_the_library_and_change_the_picture() {
-        let out = apply(&style(&[("chart.theme", json!("dark")), ("chart.padding", json!(20))]));
+        let out = apply(ChartTypeV1::Line, &style(&[("chart.theme", json!("dark")), ("chart.padding", json!(20))]));
         assert_eq!(out.chart["theme"], "dark");
         assert_eq!(out.chart["margin"], 20, "one number is all four sides");
         let draw = |pairs: &[(&str, Value)]| {
-            let mut input = crate::chart_render::sample_line_chart();
-            input.style = apply(&style(pairs));
-            crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+            let mut input = crate::chart_render::sample_axis_chart();
+            input.style = apply(ChartTypeV1::Line, &style(pairs));
+            crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
         };
         assert_ne!(draw(&[]), draw(&[("chart.theme", json!("dark"))]));
         assert_ne!(draw(&[]), draw(&[("chart.padding", json!(40))]));
@@ -1031,9 +1126,9 @@ mod tests {
     #[test]
     fn a_background_colour_is_drawn_behind_the_chart() {
         let png = |background: Option<&str>| {
-            let mut input = crate::chart_render::sample_line_chart();
+            let mut input = crate::chart_render::sample_axis_chart();
             input.background = background.map(String::from);
-            crate::chart_render::render_line_chart_png(&input, 200.0, 120.0, 1.0).unwrap()
+            crate::chart_render::render_axis_chart_png(&input, 200.0, 120.0, 1.0).unwrap()
         };
         let pixel = |png: &[u8]| *image::load_from_memory(png).unwrap().to_rgba8().get_pixel(2, 2);
         assert_eq!(pixel(&png(Some("#336699"))).0, [0x33, 0x66, 0x99, 0xff]);
@@ -1043,8 +1138,8 @@ mod tests {
 
     #[test]
     fn a_number_is_kept_within_its_range() {
-        assert_eq!(apply(&style(&[("title.size", json!(500))])).chart["title_font_size"], 72);
-        assert_eq!(apply(&style(&[("title.size", json!(1))])).chart["title_font_size"], 6);
+        assert_eq!(apply(ChartTypeV1::Line, &style(&[("title.size", json!(500))])).chart["title_font_size"], 72);
+        assert_eq!(apply(ChartTypeV1::Line, &style(&[("title.size", json!(1))])).chart["title_font_size"], 6);
     }
 
     #[test]
@@ -1101,9 +1196,9 @@ mod tests {
         assert!(own.is_empty(), "the same as the default is no override");
         set_series_override(&mut own, &defaults, "series.smooth", Some(json!(false)));
         assert_eq!(own["series.smooth"], false, "off is kept, though off is the option's own default");
-        assert_eq!(apply_series(&series_style_over(&defaults, &own))["smooth"], false);
+        assert_eq!(apply_series(ChartTypeV1::Line, &series_style_over(&defaults, &own))["smooth"], false);
         set_series_override(&mut own, &defaults, "series.smooth", None);
-        assert_eq!(apply_series(&series_style_over(&defaults, &own))["smooth"], true);
+        assert_eq!(apply_series(ChartTypeV1::Line, &series_style_over(&defaults, &own))["smooth"], true);
         set_series_override(&mut own, &BTreeMap::new(), "series.smooth", Some(json!(false)));
         assert!(own.is_empty(), "with no chart default, the option's default is no override");
     }
@@ -1153,9 +1248,9 @@ mod tests {
     }
 
     fn series_picture(pairs: &[(&str, Value)]) -> Vec<u8> {
-        let mut input = crate::chart_render::sample_line_chart();
-        input.series[0].style = apply_series(&style(pairs));
-        crate::chart_render::render_line_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+        let mut input = crate::chart_render::sample_axis_chart();
+        input.series[0].style = apply_series(ChartTypeV1::Line, &style(pairs));
+        crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
     }
 
     #[test]
@@ -1179,11 +1274,11 @@ mod tests {
         set(&mut saved, "series.smooth", Some(json!(true)));
         set(&mut saved, "series.marker", Some(json!("circle")));
         assert_eq!(saved.len(), 1, "the default marker is not saved");
-        let out = apply_series(&style(&[("series.marker", json!("none")), ("series.mark_max", json!(true)), ("series.mark_min", json!(false))]));
+        let out = apply_series(ChartTypeV1::Line, &style(&[("series.marker", json!("none")), ("series.mark_max", json!(true)), ("series.mark_min", json!(false))]));
         assert_eq!(out["symbol"]["type"], "none");
         assert_eq!(out["mark_points"], json!([{ "category": "max" }]));
         assert!(!out.contains_key("mark_lines") && !out.contains_key("smooth"));
-        assert!(apply_series(&BTreeMap::new()).is_empty());
+        assert!(apply_series(ChartTypeV1::Line, &BTreeMap::new()).is_empty());
     }
 
     #[test]
@@ -1195,9 +1290,18 @@ mod tests {
                 M::YAxis(key) => ("y_axis", key),
                 M::GridVisible => ("base", "grid_stroke_color"),
                 M::DataLabels => ("series", "label_show"),
-                M::Pie(key) => ("pie", key),
+                M::Specific(key) => {
+                    // The table of the chart type the option is for.
+                    let chart_type = option.types.first().copied().unwrap_or(if option.component == Some(C::Pie) { ChartTypeV1::Pie } else { ChartTypeV1::Line });
+                    (match chart_type {
+                        ChartTypeV1::Pie => "pie",
+                        ChartTypeV1::Bar => "bar",
+                        ChartTypeV1::HorizontalBar => "horizontal_bar",
+                        other => panic!("{}: no table for {other:?}", option.id),
+                    }, key)
+                }
                 M::PieLabels => continue,
-                M::AxisText | M::Series(_) | M::Symbol(_) | M::MarkPoint(_) | M::MarkLine(_) => continue,
+                M::Handled | M::Series(_) | M::Symbol(_) | M::MarkPoint(_) | M::MarkLine(_) => continue,
             };
             let entry = library_entry(&schema, table, key).unwrap_or_else(|| panic!("{}: the library has no {key} in {table}", option.id));
             let kind = entry["type"].as_str().unwrap();

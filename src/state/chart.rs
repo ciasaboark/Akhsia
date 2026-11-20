@@ -54,6 +54,8 @@ pub(crate) enum ChartComponentV1 {
     YAxis,
     /// The second axis along the values, on the right, when some series use it.
     YAxisRight,
+    /// The bars of a bar chart: how they stand together and their corners.
+    Bars,
     /// The circle of a pie: its slices and their shape.
     Pie,
     /// The grid lines behind the data.
@@ -71,6 +73,7 @@ impl ChartComponentV1 {
             Self::XAxis => "x_axis",
             Self::YAxis => "y_axis",
             Self::YAxisRight => "y_axis_right",
+            Self::Bars => "bars",
             Self::Pie => "pie",
             Self::Grid => "grid",
             Self::DataLabels => "data_labels",
@@ -79,7 +82,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Pie, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Pie, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -92,6 +95,7 @@ impl ChartComponentV1 {
             Self::XAxis => "X Axis",
             Self::YAxis => "Y Axis",
             Self::YAxisRight => "Y Axis (Right)",
+            Self::Bars => "Bars",
             Self::Pie => "Pie",
             Self::Grid => "Grid",
             Self::DataLabels => "Data Labels",
@@ -170,6 +174,17 @@ const AXIS_CHART_COMPONENTS: &[ChartComponentV1] = &[
 const ROUND_CHART_COMPONENTS: &[ChartComponentV1] =
     &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Pie, ChartComponentV1::DataLabels];
 
+/// The components of a bar chart: those of a line chart, with its bars in place of its lines.
+const BAR_CHART_COMPONENTS: &[ChartComponentV1] = &[
+    ChartComponentV1::Title,
+    ChartComponentV1::Legend,
+    ChartComponentV1::XAxis,
+    ChartComponentV1::YAxis,
+    ChartComponentV1::Bars,
+    ChartComponentV1::Grid,
+    ChartComponentV1::DataLabels,
+];
+
 /// The components of a chart drawn on axes that is a single series, so has no legend to show.
 const SINGLE_SERIES_AXIS_COMPONENTS: &[ChartComponentV1] = &[
     ChartComponentV1::Title,
@@ -186,13 +201,27 @@ const CATEGORY_VALUE_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one line for each different value", multiple: true },
 ];
 
+/// The roles of a bar chart, whose categories are along the bottom.
+const BAR_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "X axis", column: RoleColumnV1::Any, required: true, hint: "The labels along the bottom", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Y axis", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one bar for each different value", multiple: true },
+];
+
+/// The roles of a horizontal bar chart, whose categories are down the side.
+const HORIZONTAL_BAR_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Categories", column: RoleColumnV1::Any, required: true, hint: "The labels down the side", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "The numbers to draw; anything else can only be counted", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one bar for each different value", multiple: true },
+];
+
 impl ChartTypeV1 {
     /// The chart types the user can choose, in the order they are offered.
     ///
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Pie]
+        &[Self::Line, Self::Bar, Self::HorizontalBar, Self::Pie]
     }
 
     /// The name shown to the user.
@@ -230,6 +259,15 @@ impl ChartTypeV1 {
         match self {
             Self::Line | Self::Bar | Self::HorizontalBar | Self::Waterfall => ChartFamilyV1::Axis,
             Self::Pie => ChartFamilyV1::Round,
+        }
+    }
+
+    /// What one entry of a series is: a line, a bar or a slice, as one and as many.
+    pub(crate) fn entry_noun(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Line => ("line", "lines"),
+            Self::Bar | Self::HorizontalBar | Self::Waterfall => ("bar", "bars"),
+            Self::Pie => ("slice", "slices"),
         }
     }
 
@@ -271,7 +309,9 @@ impl ChartTypeV1 {
     /// The roles a series of this chart has, in the order they are asked for.
     pub(crate) fn roles(self) -> &'static [ChartRoleV1] {
         match self {
-            Self::Line | Self::Bar | Self::HorizontalBar => CATEGORY_VALUE_ROLES,
+            Self::Line => CATEGORY_VALUE_ROLES,
+            Self::Bar => BAR_ROLES,
+            Self::HorizontalBar => HORIZONTAL_BAR_ROLES,
             Self::Pie => LABEL_VALUE_ROLES,
             Self::Waterfall => SINGLE_CATEGORY_VALUE_ROLES,
         }
@@ -280,7 +320,8 @@ impl ChartTypeV1 {
     /// The parts of the chart the user can select, in the order they are listed.
     pub(crate) fn components(self) -> &'static [ChartComponentV1] {
         match self {
-            Self::Line | Self::Bar | Self::HorizontalBar => AXIS_CHART_COMPONENTS,
+            Self::Line => AXIS_CHART_COMPONENTS,
+            Self::Bar | Self::HorizontalBar => BAR_CHART_COMPONENTS,
             Self::Pie => ROUND_CHART_COMPONENTS,
             Self::Waterfall => SINGLE_SERIES_AXIS_COMPONENTS,
         }
@@ -893,6 +934,10 @@ impl ChartObjectV1 {
     /// Whether some of the series that are shown use the right axis and some the left, so the chart
     /// has two value axes. With all on one side there is one axis, whichever side that is.
     pub(crate) fn uses_both_y_axes(&self) -> bool {
+        // A horizontal bar chart has one value axis, along the bottom.
+        if self.chart_type == Some(ChartTypeV1::HorizontalBar) {
+            return false;
+        }
         let shown = || self.series.iter().filter(|series| !series.hidden);
         shown().any(|series| series.y_axis == ChartYAxisV1::Left) && shown().any(|series| series.y_axis == ChartYAxisV1::Right)
     }
@@ -958,8 +1003,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_line_and_pie_charts_are_offered_for_now() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Pie]);
+    fn every_chart_type_but_the_waterfall_is_offered() {
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie]);
     }
 
     #[test]
