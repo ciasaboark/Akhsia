@@ -32,6 +32,54 @@ pub(crate) enum StyleKind {
     OptionalNumber { digits: u32 },
     /// A colour; none leaves it to the theme.
     Color,
+    /// The list of segments of the scale of a gauge, which the user adds to and removes from.
+    Segments,
+}
+
+/// One segment of the scale of a gauge, as the user saved it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Segment {
+    /// Where the segment starts; none for the first, which starts at the foot of the scale.
+    pub(crate) start: Option<f64>,
+    /// The colour as `#rrggbb`; none takes the theme's colour for its place in the list.
+    pub(crate) color: Option<String>,
+}
+
+/// Reads the saved segments, the first being the one below the first threshold. The others are put in
+/// order of where they start, and two that start in the same place are one. Anything that is not a
+/// segment is left out.
+pub(crate) fn read_segments(value: &Value) -> Vec<Segment> {
+    let color = |entry: &Value| entry.get("color").and_then(Value::as_str).filter(|color| !color.is_empty()).map(str::to_string);
+    let Some(list) = value.as_array() else { return Vec::new() };
+    let mut segments = vec![Segment { start: None, color: list.first().and_then(color) }];
+    let mut rest: Vec<Segment> = list
+        .iter()
+        .skip(1)
+        .filter_map(|entry| Some(Segment { start: Some(entry.get("at").and_then(Value::as_f64).filter(|at| at.is_finite())?), color: color(entry) }))
+        .collect();
+    rest.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    rest.dedup_by(|b, a| a.start == b.start);
+    segments.extend(rest);
+    segments
+}
+
+/// Returns the saved form of segments, as [`read_segments`] reads it.
+pub(crate) fn write_segments(segments: &[Segment]) -> Value {
+    Value::Array(
+        segments
+            .iter()
+            .map(|segment| {
+                let mut entry = Map::new();
+                if let Some(start) = segment.start {
+                    entry.insert("at".to_string(), number(start, 6));
+                }
+                if let Some(color) = &segment.color {
+                    entry.insert("color".to_string(), Value::from(color.as_str()));
+                }
+                Value::Object(entry)
+            })
+            .collect(),
+    )
 }
 
 /// How an option reaches the library.
@@ -130,16 +178,15 @@ pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
 pub(crate) const ID_STACKING: &str = "bars.stack";
 /// How the lines between the bars of a waterfall are drawn: dashed, solid or not at all.
 pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
-/// Where the segments of a gauge end, as numbers separated by commas.
-pub(crate) const ID_THRESHOLDS: &str = "gauge.thresholds";
+/// The segments of the scale of a gauge, saved as a list: the first has only a colour (it is the
+/// segment below the first threshold), and each after it has the number where it starts and a colour.
+pub(crate) const ID_SEGMENTS: &str = "gauge.segments";
 /// Whether a scatter chart has histograms of its points beside its plot.
 pub(crate) const ID_HISTOGRAMS: &str = "scatter.histograms";
 /// Whether the scales of a scatter chart start at zero, or fit the points.
 pub(crate) const ID_FROM_ZERO: &str = "scatter.from_zero";
 /// Whether a scatter chart has density contours under its points.
 pub(crate) const ID_CONTOURS: &str = "scatter.contours";
-/// The colour options of the segments of a gauge, first to last.
-pub(crate) const SEGMENT_COLORS: [&str; 4] = ["gauge.segment1", "gauge.segment2", "gauge.segment3", "gauge.segment4"];
 /// The types of chart that have bars.
 const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that draw their values as bars or lines on axes with a legend: all but the waterfall.
@@ -436,20 +483,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("gauge.rings", C::Gauge, "Dial", "A ring for each value", "Several values are rings, one inside the other, instead of pointers on one dial", K::Toggle { default: false }, M::Specific("multi_ring"))
         .for_types(&GAUGE_TYPES),
     opt("gauge.value_text", C::Gauge, "Dial", "Value text", "{c} is the number, as in {c} km/h", K::Text, M::Specific("value_formatter")).for_types(&GAUGE_TYPES),
-    opt(
-        ID_THRESHOLDS,
-        C::Gauge,
-        "Segments",
-        "Segments end at",
-        "Up to three numbers, separated by commas, such as 40, 70. The arc then shows a colour for each segment",
-        K::Text,
-        M::Handled,
-    )
-    .for_types(&GAUGE_TYPES),
-    opt("gauge.segment1", C::Gauge, "Segments", "First segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
-    opt("gauge.segment2", C::Gauge, "Segments", "Second segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
-    opt("gauge.segment3", C::Gauge, "Segments", "Third segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
-    opt("gauge.segment4", C::Gauge, "Segments", "Fourth segment", "", K::Color, M::Handled).for_types(&GAUGE_TYPES),
+    opt(ID_SEGMENTS, C::Gauge, "Segments", "Segments", "", K::Segments, M::Handled).for_types(&GAUGE_TYPES),
     // --- The labels of a pie ---
     opt("pie.labels.show", C::DataLabels, "Labels", "Show the labels", "", K::Toggle { default: true }, M::PieLabels).for_types(&[ChartTypeV1::Pie]),
     opt(
@@ -560,7 +594,6 @@ pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> 
         // What the library gives a gauge: a light grey arc, and the theme's colours for the pointer and segments.
         "gauge.background" => charts_rs::Color::from((230, 230, 230)),
         "gauge.pointer_color" => theme.series.colors.first().copied().unwrap_or_default(),
-        id if SEGMENT_COLORS.contains(&id) => theme.series.colors.get(SEGMENT_COLORS.iter().position(|known| *known == id)?).copied().unwrap_or_default(),
         // The library fills the markers with the chart's background.
         "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
         _ => return None,
@@ -576,6 +609,13 @@ pub(crate) fn theme_background(theme: &str) -> String {
 /// Writes a colour as `#rrggbb`, with the opacity added when it is not full.
 fn hex_of(color: charts_rs::Color) -> String {
     if color.a == 255 { color.hex() } else { format!("{}{:02X}", color.hex(), color.a) }
+}
+
+/// Returns the colour a theme gives the series or segment at a place in a list, as `#rrggbb`; the
+/// colours start again at the first when there are more places than colours.
+pub(crate) fn theme_series_color(theme: &str, index: usize) -> String {
+    let colors = &charts_rs::get_theme(theme).series.colors;
+    hex_of(colors.get(index % colors.len().max(1)).copied().unwrap_or_default())
 }
 
 /// Returns the name of the theme a chart's saved style chooses.
@@ -828,6 +868,7 @@ pub(crate) fn is_default(option: &StyleOption, value: &Value) -> bool {
         (K::Number { default, .. }, Value::Number(value)) => value.as_f64().is_some_and(|value| (value - default).abs() < 1e-9),
         (K::Text, Value::String(value)) => value.is_empty(),
         (K::Color, Value::String(value)) => value.is_empty(),
+        (K::Segments, Value::Array(list)) => list.is_empty(),
         _ => false,
     }
 }
@@ -964,25 +1005,21 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             _ => {}
         }
     }
-    // Where the segments of a gauge end, and their colours: the library takes lists, and the user has
-    // a few numbers and a colour for each segment.
+    // Where the segments of a gauge start, and their colours: the library takes the numbers and the
+    // colours as two lists, and a colour not chosen is the theme's for the place of the segment.
     if chart_type == ChartTypeV1::Gauge
-        && let Some(text) = style.get(ID_THRESHOLDS).and_then(Value::as_str)
+        && let Some(saved) = style.get(ID_SEGMENTS)
     {
-        let mut ends: Vec<f64> = text.split([',', ';', ' ']).filter_map(|part| part.trim().parse::<f64>().ok()).filter(|end| end.is_finite()).take(3).collect();
-        ends.sort_by(f64::total_cmp);
-        ends.dedup();
-        if !ends.is_empty() {
-            let theme = charts_rs::get_theme(theme_of(style));
-            let chosen = |index: usize| style.get(SEGMENT_COLORS[index]).and_then(Value::as_str).filter(|color| !color.is_empty());
-            out.specific.insert("thresholds".to_string(), Value::Array(ends.iter().map(|end| number(*end, 6)).collect()));
-            // Colours are only given when the user chose one; the others are the theme's, as the library has them.
-            if (0..=ends.len()).any(|index| chosen(index).is_some()) {
-                let colors: Vec<Value> = (0..=ends.len())
-                    .map(|index| Value::from(chosen(index).map_or_else(|| hex_of(theme.series.colors.get(index).copied().unwrap_or_default()), str::to_string)))
-                    .collect();
-                out.specific.insert("colors".to_string(), Value::Array(colors));
-            }
+        let segments = read_segments(saved);
+        if segments.len() > 1 {
+            let ends: Vec<Value> = segments.iter().skip(1).filter_map(|segment| segment.start).map(|start| number(start, 6)).collect();
+            let colors: Vec<Value> = segments
+                .iter()
+                .enumerate()
+                .map(|(index, segment)| Value::from(segment.color.clone().unwrap_or_else(|| theme_series_color(theme_of(style), index))))
+                .collect();
+            out.specific.insert("thresholds".to_string(), Value::Array(ends));
+            out.specific.insert("colors".to_string(), Value::Array(colors));
         }
     }
     // The histograms beside a scatter plot and the contours under its points are objects of the library, which
@@ -1184,7 +1221,7 @@ mod tests {
         use ChartTypeV1::{Gauge, Line};
         let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
         let gauge = ids(options_for(C::Gauge, Gauge).collect());
-        assert_eq!(gauge.len(), 18, "{gauge:?}");
+        assert_eq!(gauge.len(), 14, "{gauge:?}");
         assert!(options_for(C::Gauge, Line).next().is_none());
         // Of the labels, a dial has the text, which its value and the ends of its scale are written in.
         let labels = ids(options_for(C::DataLabels, Gauge).collect());
@@ -1198,17 +1235,24 @@ mod tests {
         assert_eq!(library.get("value_formatter"), Some(&json!("{c} km/h")));
         assert_eq!(library.get("multi_ring"), Some(&json!(true)));
         assert!(ask(&[]).specific.is_empty(), "the library's own dial is the default");
-        // The ends of the segments are numbers however they are written, at most three, in order; colours follow.
-        let segments = ask(&[(ID_THRESHOLDS, json!("70; 40 , x, 90, 120"))]).specific;
-        assert_eq!(segments.get("thresholds"), Some(&json!([40.0, 70.0, 90.0])));
-        assert!(segments.get("colors").is_none(), "with no colour chosen the library colours them");
-        let coloured = ask(&[(ID_THRESHOLDS, json!("40, 70")), ("gauge.segment2", json!("#112233"))]).specific;
-        let colors = coloured["colors"].as_array().unwrap();
-        assert_eq!(colors.len(), 3, "a colour for each segment");
-        assert_eq!(colors[1], json!("#112233"));
-        assert_eq!(colors[0], json!(default_color("gauge.segment1", "light", None).unwrap()), "the others are the theme's");
-        assert!(ask(&[(ID_THRESHOLDS, json!("nothing"))]).specific.is_empty());
-        assert!(apply(Line, &style(&[(ID_THRESHOLDS, json!("40"))])).specific.is_empty(), "other charts have none");
+        // The segments are a list: the first has a colour only, and the others a start and a colour. However many
+        // there are, they reach the library in order, with a colour for each.
+        let saved = json!([{}, {"at": 0.5, "color": "#112233"}, {"at": 0.2}, {"at": 0.9}, {"at": "x"}, {"at": 0.2}]);
+        let segments = ask(&[(ID_SEGMENTS, saved)]).specific;
+        assert_eq!(segments.get("thresholds"), Some(&json!([0.2, 0.5, 0.9])), "in order, none twice, and four are possible");
+        let colors = segments["colors"].as_array().unwrap();
+        assert_eq!(colors.len(), 4, "a colour for each segment");
+        assert_eq!(colors[2], json!("#112233"));
+        let theme = charts_rs::get_theme("light");
+        for index in [0, 1, 3] {
+            assert_eq!(colors[index], json!(hex_of(theme.series.colors[index])), "the colour not chosen is the theme's for its place");
+        }
+        // With only the first segment, there is nothing to divide the scale with.
+        assert!(ask(&[(ID_SEGMENTS, json!([{"color": "#112233"}]))]).specific.is_empty());
+        assert!(ask(&[(ID_SEGMENTS, json!("nothing"))]).specific.is_empty());
+        assert!(apply(Line, &style(&[(ID_SEGMENTS, json!([{}, {"at": 40}]))])).specific.is_empty(), "other charts have none");
+        let read = read_segments(&write_segments(&[Segment { start: None, color: None }, Segment { start: Some(3.0), color: Some("#abcdef".to_string()) }]));
+        assert_eq!(read, [Segment { start: None, color: None }, Segment { start: Some(3.0), color: Some("#abcdef".to_string()) }]);
     }
 
     #[test]
@@ -1357,6 +1401,7 @@ mod tests {
                 K::Number { min, max, default, .. } => json!(if (default - max).abs() > 1e-9 { max } else { min }),
                 K::OptionalNumber { .. } => json!(if option.id.ends_with(".min") { 0 } else { 500 }),
                 K::Color => json!("#336699"),
+                K::Segments => json!([{"color": "#336699"}, {"at": 40, "color": "#996633"}]),
             };
             set(&mut saved, option.id, Some(value));
         }
@@ -1391,11 +1436,6 @@ mod tests {
             ("x_axis.line_color", ("x_axis.line_width", json!(4.0))),
             ("y_axis.line_color", ("y_axis.line_width", json!(4.0))),
             ("data_labels.color", (ID_DATA_LABELS, json!(true))),
-            // The segments of a gauge show when it has some.
-            ("gauge.segment1", (ID_THRESHOLDS, json!("30, 60, 90"))),
-            ("gauge.segment2", (ID_THRESHOLDS, json!("30, 60, 90"))),
-            ("gauge.segment3", (ID_THRESHOLDS, json!("30, 60, 90"))),
-            ("gauge.segment4", (ID_THRESHOLDS, json!("30, 60, 90"))),
         ];
         let draw = |id: &str, color: &str| {
             let mut saved = BTreeMap::new();

@@ -39,6 +39,11 @@ impl Look {
         crate::chart_style::default_color(id, &self.theme, self.background.as_deref())
     }
 
+    /// Returns the name of the chart's theme.
+    pub(crate) fn theme(&self) -> &str {
+        &self.theme
+    }
+
     /// Returns the colour behind a chart that has none of its own.
     pub(crate) fn background(&self) -> String {
         crate::chart_style::theme_background(&self.theme)
@@ -126,7 +131,7 @@ fn groups_for(
         };
         let group = &groups[position].1;
         let current = style.get(option.id);
-        match option_row(option, current, on_change.clone(), look) {
+        match option_row(option, current, style, on_change.clone(), look) {
             OptionRow::Row(row) => group.add(&row),
             OptionRow::Widget(widget) => group.add(&card_row(&widget)),
         }
@@ -211,7 +216,7 @@ enum OptionRow {
     Widget(gtk::Widget),
 }
 
-fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: OnStyleChange, look: &Look) -> OptionRow {
+fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look) -> OptionRow {
     let id = option.id;
     match option.kind {
         StyleKind::Toggle { default } => {
@@ -274,6 +279,7 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, on_change: 
             row.connect_hex_changed(move |hex| on_change(id, hex.map(Value::from)));
             OptionRow::Widget(row.upcast())
         }
+        StyleKind::Segments => OptionRow::Widget(super::chart_segments::segments_editor(id, current, style, on_change, look)),
     }
 }
 

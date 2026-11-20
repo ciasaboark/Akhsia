@@ -4,6 +4,8 @@
 //! series says (added up unless it says otherwise). With several series the dial has several
 //! pointers, or a ring for each.
 
+use serde_json::{Value, json};
+
 use crate::chart_render::{ChartInput, DialValue, GaugeChartInput};
 use crate::state::{ChartSeriesV1, ChartSummaryV1, QueryResult, ROLE_VALUES};
 
@@ -67,7 +69,17 @@ pub(crate) fn gauge_input_with_entries<'a>(
         dials.push(DialValue { name: super::series_title(series), value, color: Some(color) });
         entries.push((series.id.clone(), String::new()));
     }
-    let input = GaugeChartInput { dials, title: String::new(), style: crate::chart_style::apply(chart_type, &chart.style), background: chart.background_color.clone() };
+    let mut style = crate::chart_style::apply(chart_type, &chart.style);
+    // The segment below the first threshold is the colour of the first pointer unless the user chose one, so that
+    // adding a threshold changes nothing below it.
+    let base_chosen = chart.style.get(crate::chart_style::ID_SEGMENTS).map(crate::chart_style::read_segments).and_then(|segments| segments.first().and_then(|first| first.color.clone())).is_some();
+    if !base_chosen
+        && let (Some(first), Some(Value::Array(colors))) = (dials.first().and_then(|dial| dial.color.clone()), style.specific.get_mut("colors"))
+        && let Some(base) = colors.first_mut()
+    {
+        *base = Value::from(first);
+    }
+    let input = GaugeChartInput { dials, title: String::new(), style, background: chart.background_color.clone() };
     Some((ChartInput::Gauge(input), entries))
 }
 
@@ -134,5 +146,27 @@ mod tests {
         assert_eq!(one.dials.len(), 1);
         chart.series[0].hidden = true;
         assert!(gauge_input_with_entries(&chart, &lookup).is_none());
+    }
+
+    #[test]
+    fn the_segment_below_the_first_threshold_has_the_colour_of_the_first_pointer_until_one_is_chosen() {
+        let data = result(&["30"]);
+        let lookup = |key: &str| (key == QUERY).then_some(&data);
+        let mut chart = ChartObjectV1::default();
+        chart.set_chart_type(Some(ChartTypeV1::Gauge));
+        chart.series = vec![dial(ChartSummaryV1::Sum)];
+        chart.series[0].entries.insert(String::new(), ChartEntryV1 { color: Some("#112233".to_string()), ..Default::default() });
+        let colors = |chart: &ChartObjectV1| {
+            let ChartInput::Gauge(input) = gauge_input_with_entries(chart, &lookup).unwrap().0 else { panic!("a gauge") };
+            input.style.specific
+        };
+        assert!(colors(&chart).get("colors").is_none(), "no threshold, no segments");
+        chart.style.insert(crate::chart_style::ID_SEGMENTS.to_string(), json!([{}, {"at": 40}, {"at": 70, "color": "#aabbcc"}]));
+        let drawn = colors(&chart);
+        assert_eq!(drawn["thresholds"], json!([40.0, 70.0]));
+        let segments = drawn["colors"].as_array().unwrap();
+        assert_eq!((&segments[0], &segments[2]), (&json!("#112233"), &json!("#aabbcc")));
+        chart.style.insert(crate::chart_style::ID_SEGMENTS.to_string(), json!([{"color": "#445566"}, {"at": 40}]));
+        assert_eq!(colors(&chart)["colors"][0], json!("#445566"), "a colour that was chosen is kept");
     }
 }
