@@ -1,34 +1,35 @@
-//! A settings row whose value can be taken away, and a number row built on it.
+//! A settings row whose value can be taken away, and the rows for each kind of control built on it.
 //!
-//! The row is laid out like this:
+//! The row is made of a marker, a title, a subtitle, a control and a warning. The marker is a dot while the
+//! setting has a value of its own, and an undo button while the row is hovered or has focus. It is in front of the
+//! title, and takes no room while there is nothing to undo. The title is bold, the subtitle is small, and the
+//! warning is smaller. The subtitle is cut off with an ellipsis and shows its whole text as a tooltip, unless it
+//! is set to wrap; the warning wraps unless it is set to be cut off. Each part is a label that the caller can
+//! style. The warning is under everything, as wide as the row, and slides in and out.
+//!
+//! Where the control goes depends on its size ([`ControlPlacement`]):
 //!
 //! ```text
-//! <marker> <title>                       [control]
-//! <subtitle>                             [       ]
-//! <warning>
+//! TitleLine (a control no taller than 28 pixels)    Side (a taller control)        Below (a field)
+//! <marker> <title>                  [control]       <marker> <title>      [control] <marker> <title>
+//! <subtitle>                                        <subtitle>                      <subtitle>
+//! <warning>                                         <warning>                       [control        ]
+//!                                                                                   <warning>
 //! ```
-//!
-//! The marker is a dot while the setting has a value of its own, and an undo button while the row is hovered or
-//! has focus. It is in front of the title, and takes no room while there is nothing to undo. The title and the
-//! subtitle are in a container on the left, which gets the room the control leaves. The control is in a container
-//! on the right, as large as it needs, at the top, with the same space between the two as libadwaita leaves
-//! between the title and the control of its rows. The warning is under both, as wide as the row, and slides in
-//! and out. A control that has no size of its own, such as a text field, can be put under the subtitle instead,
-//! as wide as the row.
 //!
 //! While the control has focus the whole row is outlined, as libadwaita's rows are, and the control draws no
 //! outline of its own.
-//!
-//! The title is bold, the subtitle is small, and the warning is smaller. The subtitle is cut off with an ellipsis
-//! and shows its whole text as a tooltip, unless it is set to wrap; the warning wraps unless it is set to be cut
-//! off. Each part is a label that the caller can style.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub use controls::{ResettableColorRow, ResettableDropDownRow, ResettableSwitchRow, ResettableTextRow};
+
 use relm4::gtk::{self, glib, pango, prelude::*, subclass::prelude::*};
 
 use crate::ui::workspace::page_layout::editor::widgets::style_indicator::StyleIndicator;
+
+mod controls;
 
 /// How long the marker and the warning take to slide, in milliseconds.
 const SLIDE_MS: u32 = 150;
@@ -48,6 +49,26 @@ fn install_css() {
         label.akh-resettable-title { font-weight: 700; }
         label.akh-resettable-subtitle { font-size: 0.9em; }
         label.akh-resettable-warning { font-size: 0.8em; }
+        entry.akh-resettable-entry {
+            min-height: 28px;
+            padding-top: 0;
+            padding-bottom: 0;
+        }
+        dropdown.akh-resettable-dropdown > button {
+            min-height: 28px;
+            padding: 0 6px;
+            background: none;
+            box-shadow: none;
+            font-weight: 400;
+        }
+        dropdown.akh-resettable-dropdown > button:hover {
+            background: alpha(currentColor, 0.1);
+        }
+        button.akh-resettable-swatch {
+            min-width: 48px;
+            min-height: 28px;
+            padding: 0;
+        }
         spinbutton.akh-resettable-spin,
         spinbutton.akh-resettable-spin:focus-within,
         spinbutton.akh-resettable-spin > text:focus-within {
@@ -69,8 +90,8 @@ fn install_css() {
             box-shadow: none;
         }
         spinbutton.akh-resettable-spin > button {
-            min-width: 30px;
-            min-height: 30px;
+            min-width: 28px;
+            min-height: 28px;
             padding: 0;
             border-radius: 9999px;
             background: alpha(currentColor, 0.1);
@@ -88,13 +109,20 @@ fn install_css() {
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
+/// The height of a control that sits on the title line, in pixels.
+pub const CONTROL_HEIGHT: i32 = 28;
+
 /// Where the control of a row is put.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ControlPlacement {
-    /// At the far right, centred across the title and the subtitle.
+    /// At the right of the title, on the title line. The subtitle has the whole width of the row under them.
+    /// For a control that is no taller than [`CONTROL_HEIGHT`].
     #[default]
-    Beside,
-    /// Under the subtitle, as wide as the row.
+    TitleLine,
+    /// In a container of its own at the top right, with the title and subtitle in a container on its left. The
+    /// subtitle is cut off where it meets the control. For a taller control.
+    Side,
+    /// Under the subtitle, as wide as the row. For a text field.
     Below,
 }
 
@@ -145,7 +173,6 @@ mod imp {
             self.title_line.append(&self.marker_slot);
             self.title_line.append(&self.title);
             self.left.append(&self.title_line);
-            self.left.append(&self.subtitle);
 
             self.marker_slot.set_transition_type(gtk::RevealerTransitionType::SlideRight);
             self.marker_slot.set_transition_duration(SLIDE_MS);
@@ -271,10 +298,15 @@ impl AkhResettableRow {
         self.layout();
     }
 
-    /// Where the control goes. It is beside the title and subtitle by default.
+    /// Where the control goes. It is on the title line by default.
     pub fn set_control_placement(&self, placement: ControlPlacement) {
         self.imp().placement.set(placement);
         self.layout();
+    }
+
+    /// Where the control is put now.
+    pub fn control_placement(&self) -> ControlPlacement {
+        self.imp().placement.get()
     }
 
     /// Whether the marker keeps its room while there is nothing to undo, so that the title does not move when a
@@ -342,8 +374,7 @@ impl AkhResettableRow {
         }
     }
 
-    /// Puts the parts in their places: the left container and the control side by side, with the warning under
-    /// both; or, when the control goes below, the control under the left container.
+    /// Puts the parts in their places, as [`ControlPlacement`] shows.
     fn layout(&self) {
         let imp = self.imp();
         let grid = &imp.grid;
@@ -352,31 +383,50 @@ impl AkhResettableRow {
                 grid.remove(part);
             }
         }
+        if imp.subtitle.parent().is_some() {
+            imp.subtitle.unparent();
+        }
         if let Some(control) = imp.control.borrow().as_ref() {
             if control.parent().is_some() {
                 grid.remove(control);
             }
         }
-        let below = imp.placement.get() == ControlPlacement::Below;
+        let control = imp.control.borrow().clone();
         let mut line = 0;
-        if below {
-            grid.attach(&imp.left, 0, 0, 2, 1);
-            line = 1;
-            if let Some(control) = imp.control.borrow().as_ref() {
-                control.set_hexpand(true);
-                control.set_halign(gtk::Align::Fill);
-                grid.attach(control, 0, 1, 2, 1);
+        match imp.placement.get() {
+            ControlPlacement::TitleLine => {
+                grid.attach(&imp.left, 0, 0, 1, 1);
+                if let Some(control) = &control {
+                    control.set_hexpand(false);
+                    control.set_halign(gtk::Align::End);
+                    control.set_valign(gtk::Align::Center);
+                    grid.attach(control, 1, 0, 1, 1);
+                }
+                grid.attach(&imp.subtitle, 0, 1, 2, 1);
                 line = 2;
             }
-        } else {
-            grid.attach(&imp.left, 0, 0, 1, 1);
-            if let Some(control) = imp.control.borrow().as_ref() {
-                control.set_hexpand(false);
-                control.set_halign(gtk::Align::End);
-                control.set_valign(gtk::Align::Start);
-                grid.attach(control, 1, 0, 1, 1);
+            ControlPlacement::Side => {
+                imp.left.append(&imp.subtitle);
+                grid.attach(&imp.left, 0, 0, 1, 1);
+                if let Some(control) = &control {
+                    control.set_hexpand(false);
+                    control.set_halign(gtk::Align::End);
+                    control.set_valign(gtk::Align::Start);
+                    grid.attach(control, 1, 0, 1, 1);
+                }
+                line = 1;
             }
-            line = 1;
+            ControlPlacement::Below => {
+                imp.left.append(&imp.subtitle);
+                grid.attach(&imp.left, 0, 0, 2, 1);
+                line = 1;
+                if let Some(control) = &control {
+                    control.set_hexpand(true);
+                    control.set_halign(gtk::Align::Fill);
+                    grid.attach(control, 0, 1, 2, 1);
+                    line = 2;
+                }
+            }
         }
         grid.attach(&imp.warning_slot, 0, line, 2, 1);
     }
@@ -407,6 +457,7 @@ impl ResettableSpinRow {
         spin.set_value(value);
         spin.set_valign(gtk::Align::Center);
         spin.add_css_class("akh-resettable-spin");
+        spin.set_size_request(-1, CONTROL_HEIGHT);
         spin.update_property(&[gtk::accessible::Property::Label(title)]);
         row.set_control(&spin);
         Self { row, spin, silent: Rc::new(Cell::new(false)) }
@@ -449,6 +500,7 @@ mod tests {
         let row = AkhResettableRow::new("Padding");
         let control = gtk::Button::with_label("Control");
         row.set_control(&control);
+        row.set_control_placement(ControlPlacement::Side);
         let grid = &row.imp().grid;
         let left = row.imp().left.clone();
         assert!(!row.subtitle_label().is_visible());
@@ -468,6 +520,22 @@ mod tests {
         assert_eq!((warning_line, warning_width), (1, 2), "under both, as wide as the row");
         row.set_warning(None);
         assert!(!row.warning_is_shown());
+    }
+
+    #[gtk::test]
+    fn a_compact_control_is_on_the_title_line_and_the_subtitle_has_the_whole_row() {
+        let row = AkhResettableRow::new("Show");
+        let control = gtk::Switch::new();
+        row.set_control(&control);
+        row.set_subtitle("Shows the legend");
+        let grid = &row.imp().grid;
+        assert_eq!(row.control_placement(), ControlPlacement::TitleLine, "the default");
+        assert_eq!(grid.query_child(&control).0, 1);
+        assert_eq!(grid.query_child(&control).1, 0);
+        let (column, line, width, _) = grid.query_child(&row.subtitle_label());
+        assert_eq!((column, line, width), (0, 1, 2), "under the title and the control, as wide as the row");
+        let (_, warning_line, _, _) = grid.query_child(&row.imp().warning_slot);
+        assert_eq!(warning_line, 2);
     }
 
     #[gtk::test]

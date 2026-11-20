@@ -45,19 +45,6 @@ pub(crate) fn install_css() {
         button.akh-style-indicator.akh-undo image {
             color: inherit;
         }
-        row.akh-status-row label.subtitle {
-            opacity: 1;
-        }
-        row.akh-status-row box.header {
-            border-spacing: 4px;
-        }
-        /* libadwaita pads and spaces the contents of a row through a selector that no longer matches once the
-           contents are in a box of ours, so the same is given here. */
-        .akh-info-header {
-            padding: 0 12px;
-            border-spacing: 4px;
-            min-height: 38px;
-        }
         ",
     );
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

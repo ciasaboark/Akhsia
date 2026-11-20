@@ -11,13 +11,10 @@ use relm4::gtk;
 use serde_json::Value;
 
 use crate::chart_style::{AxisLevel, Origin, Resolution, StyleKind, StyleOption, resolve_axis, shared_axis_options};
-use super::row_info::RowInfo;
 use super::style_indicator::StyleIndicator;
 use crate::state::{ChartComponentV1, ChartTypeV1};
-use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
-use crate::ui::blueprint::resettable_row::ResettableSpinRow;
-use crate::ui::blueprint::text_setting_row::AkhTextSettingRow;
-use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
+use crate::ui::blueprint::resettable_row::{AkhResettableRow, ResettableColorRow, ResettableDropDownRow, ResettableSpinRow, ResettableSwitchRow, ResettableTextRow};
+use crate::ui::workspace::page_layout::editor::panel_rows::card_row;
 
 /// What the colours of a chart are when it sets none: they come from its theme and background.
 #[derive(Clone, Debug)]
@@ -358,35 +355,30 @@ fn with_status(hint: &str, status: Option<&str>) -> String {
     }
 }
 
+/// Gives a row of ours the marker, the hint and the line that says where the value comes from, or just the hint
+/// when the panel has no stack. The rows are told when the user sets a value and when a field is emptied.
+fn bind_chrome(row: &AkhResettableRow, hint: &str, chrome: &Option<Chrome>) {
+    row.set_subtitle(hint);
+    let Some(chrome) = chrome else { return };
+    row.set_warning(chrome.status.as_deref());
+    row.set_indicator(&chrome.indicator);
+    row.set_owned(chrome.own);
+    let weak = row.downgrade();
+    chrome.bind(move |status| {
+        if let Some(row) = weak.upgrade() {
+            row.set_warning(status);
+        }
+    });
+    let weak = row.downgrade();
+    chrome.bind_owned(move |owned| {
+        if let Some(row) = weak.upgrade() {
+            row.set_owned(owned);
+        }
+    });
+}
+
 fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std::collections::BTreeMap<String, Value>, on_change: OnStyleChange, look: &Look, chrome: Option<Chrome>) -> OptionRow {
     let id = option.id;
-    // A libadwaita row keeps its own layout, with the hint and the line that says where the value comes from in a
-    // block under it that is as wide as the row.
-    let decorate = |row: &adw::ActionRow, chrome: &Option<Chrome>| {
-        let Some(chrome) = chrome else { return };
-        row.set_subtitle("");
-        row.add_prefix(chrome.indicator.widget());
-        chrome.indicator.watch(row);
-        if let Some(info) = RowInfo::attach(row, option.hint, chrome.status.as_deref()) {
-            chrome.bind(move |status| info.set_status(status));
-        }
-    };
-    // A row of the text kind has the same, with the line under the title in its own widget.
-    let decorate_text = |row: &AkhTextSettingRow, hint: &'static str, chrome: &Option<Chrome>| {
-        let Some(chrome) = chrome else {
-            row.set_subtitle(hint);
-            return;
-        };
-        row.set_indicator(chrome.indicator.widget());
-        chrome.indicator.watch(row);
-        let weak = row.downgrade();
-        chrome.bind(move |status| {
-            if let Some(row) = weak.upgrade() {
-                row.set_subtitle(&with_status(hint, status));
-            }
-        });
-        row.set_subtitle(&with_status(hint, chrome.status.as_deref()));
-    };
     let touched = |chrome: &Option<Chrome>| {
         if let Some(chrome) = chrome {
             chrome.mark_own();
@@ -394,19 +386,18 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
     };
     match option.kind {
         StyleKind::Toggle { default } => {
-            let row = adw::SwitchRow::builder().title(option.label).subtitle(option.hint).build();
-            row.set_active(current.and_then(Value::as_bool).unwrap_or(default));
-            decorate(row.upcast_ref(), &chrome);
-            row.connect_active_notify(move |row| {
-                on_change(id, Some(Value::Bool(row.is_active())));
+            let row = ResettableSwitchRow::new(option.label, current.and_then(Value::as_bool).unwrap_or(default));
+            bind_chrome(&row, option.hint, &chrome);
+            row.connect_toggled(move |active| {
+                on_change(id, Some(Value::Bool(active)));
                 touched(&chrome);
             });
-            OptionRow::Row(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::Text => {
-            let row = AkhTextSettingRow::new(option.label);
+            let row = ResettableTextRow::new(option.label, false);
             row.set_text(current.and_then(Value::as_str).unwrap_or_default());
-            decorate_text(&row, option.hint, &chrome);
+            bind_chrome(&row, option.hint, &chrome);
             row.connect_text_changed(move |text| {
                 // An empty text is no text: the part has no value of its own.
                 if text.is_empty() {
@@ -419,103 +410,65 @@ fn option_row(option: &'static StyleOption, current: Option<&Value>, style: &std
                     touched(&chrome);
                 }
             });
-            OptionRow::Widget(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::Choice { choices, default } => {
             let value = current.and_then(Value::as_str).unwrap_or(default);
             let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
-            let row = choice_row(option.label, &labels, choices.iter().position(|(known, _)| *known == value).unwrap_or(0) as u32);
-            row.set_subtitle(option.hint);
-            decorate(row.upcast_ref(), &chrome);
-            row.connect_selected_notify(move |row| {
-                if let Some((value, _)) = choices.get(row.selected() as usize) {
+            let row = ResettableDropDownRow::new(option.label, &labels, choices.iter().position(|(known, _)| *known == value).unwrap_or(0) as u32);
+            bind_chrome(&row, option.hint, &chrome);
+            row.connect_selected_changed(move |index| {
+                if let Some((value, _)) = choices.get(index as usize) {
                     on_change(id, Some(Value::from(*value)));
                     touched(&chrome);
                 }
             });
-            OptionRow::Row(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::Number { min, max, step, digits, default } => {
             let value = current.and_then(Value::as_f64).unwrap_or(default).clamp(min, max);
-            // A number in a panel with a stack is a row of our own, with the marker in front of the title and the
-            // warning under everything.
-            if let Some(chrome) = &chrome {
-                let row = ResettableSpinRow::new(option.label, value, min, max, step, digits);
-                row.set_subtitle(option.hint);
-                row.set_warning(chrome.status.as_deref());
-                row.set_indicator(&chrome.indicator);
-                row.set_owned(chrome.own);
-                let weak = row.downgrade();
-                chrome.bind(move |status| {
-                    if let Some(row) = weak.upgrade() {
-                        row.set_warning(status);
-                    }
-                });
-                let weak = row.downgrade();
-                chrome.bind_owned(move |owned| {
-                    if let Some(row) = weak.upgrade() {
-                        row.set_owned(owned);
-                    }
-                });
-                let chrome = Some(chrome.clone());
-                row.connect_value_changed(move |value| {
-                    let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
-                    on_change(id, Some(number));
-                    touched(&chrome);
-                });
-                return OptionRow::Widget((*row).clone().upcast());
-            }
-            let row = spin_row(option.label, value, min, max, step, digits);
-            row.set_subtitle(option.hint);
-            row.connect_value_notify(move |row| {
-                let value = row.value();
+            let row = ResettableSpinRow::new(option.label, value, min, max, step, digits);
+            bind_chrome(&row, option.hint, &chrome);
+            row.connect_value_changed(move |value| {
                 let number = if digits == 0 { Value::from(value.round() as i64) } else { serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number) };
                 on_change(id, Some(number));
+                touched(&chrome);
             });
-            OptionRow::Row(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::OptionalNumber { .. } => {
-            let row = AkhTextSettingRow::new(option.label);
+            // A short number is a small field on the title line.
+            let row = ResettableTextRow::new(option.label, true);
             row.set_text(&current.and_then(Value::as_f64).map(|value| format!("{value}")).unwrap_or_default());
-            decorate_text(&row, option.hint, &chrome);
-            let weak = row.downgrade();
+            bind_chrome(&row, option.hint, &chrome);
+            let set_invalid = row.invalid_setter();
             row.connect_text_changed(move |text| {
-                let Some(row) = weak.upgrade() else { return };
                 if text.trim().is_empty() {
-                    row.set_invalid(false);
+                    set_invalid(false);
                     on_change(id, None);
                     if let Some(chrome) = &chrome {
                         chrome.mark_unset();
                     }
                 } else if let Some(number) = text.trim().parse::<f64>().ok().filter(|number| number.is_finite()) {
-                    row.set_invalid(false);
+                    set_invalid(false);
                     on_change(id, serde_json::Number::from_f64(number).map(Value::Number));
                     touched(&chrome);
                 } else {
-                    row.set_invalid(true);
+                    set_invalid(true);
                 }
             });
-            OptionRow::Widget(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::Color => {
-            let row = AkhColorSettingRow::configured(option.label, true, true, current.and_then(Value::as_str));
+            let row = ResettableColorRow::new(option.label, true);
             row.set_default_hex(look.default_color(option.id).as_deref());
-            if let Some(chrome) = &chrome {
-                row.set_indicator(chrome.indicator.widget());
-                chrome.indicator.watch(&row);
-                let weak = row.downgrade();
-                chrome.bind(move |status| {
-                    if let Some(row) = weak.upgrade() {
-                        row.set_subtitle(status.unwrap_or_default());
-                    }
-                });
-                row.set_subtitle(chrome.status.as_deref().unwrap_or_default());
-            }
-            row.connect_hex_changed(move |hex| {
-                on_change(id, hex.map(Value::from));
+            row.set_hex(current.and_then(Value::as_str));
+            bind_chrome(&row, option.hint, &chrome);
+            row.connect_color_changed(move |hex| {
+                on_change(id, Some(Value::from(hex)));
                 touched(&chrome);
             });
-            OptionRow::Widget(row.upcast())
+            OptionRow::Widget((*row).clone().upcast())
         }
         StyleKind::Segments => OptionRow::Widget(super::chart_segments::segments_editor(id, current, style, on_change, look)),
     }
