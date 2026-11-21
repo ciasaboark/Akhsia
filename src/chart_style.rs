@@ -208,6 +208,9 @@ pub(crate) const ID_LEGEND_UNIQUE: &str = "legend.unique";
 /// How the bars of a bar chart stand together: side by side, stacked, or stacked as shares. The chart
 /// does it, by giving its series a stack, so the library is not asked for it as an option.
 pub(crate) const ID_STACKING: &str = "bars.stack";
+/// How the areas of an area chart stand together: overlapping, stacked, or stacked as shares. The chart does it,
+/// by giving its series a stack, so the library is not asked for it as an option.
+pub(crate) const ID_AREA_STACKING: &str = "areas.stack";
 /// How the lines between the bars of a waterfall are drawn: dashed, solid or not at all.
 pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
 /// The segments of the scale of a gauge, saved as a list: the first has only a colour (it is the
@@ -222,7 +225,9 @@ pub(crate) const ID_CONTOURS: &str = "scatter.contours";
 /// The types of chart that have bars.
 const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that draw their values as bars or lines on axes with a legend: all but the waterfall.
-const SERIES_CHART_TYPES: [ChartTypeV1; 3] = [ChartTypeV1::Line, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
+const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
+/// The types of chart that are an area chart.
+const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
 /// The types of chart that are a waterfall.
 const WATERFALL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Waterfall];
 /// The types of chart that are a scatter.
@@ -290,7 +295,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         K::Number { min: 0.5, max: 12.0, step: 0.5, digits: 1, default: 2.0 },
         M::Chart("series_stroke_width"),
     )
-    .for_types(&[ChartTypeV1::Line]),
+    .for_types(&[ChartTypeV1::Line, ChartTypeV1::Area]),
     // --- Title and subtitle ---
     opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
     opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
@@ -422,6 +427,27 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("pie.start", C::Pie, "Angles", "Start angle", "Degrees clockwise from the top", K::Number { min: -360.0, max: 360.0, step: 5.0, digits: 0, default: 0.0 }, M::Specific("start_angle")).for_types(&PIE_TYPES),
     opt("pie.end", C::Pie, "Angles", "End angle", "Empty is a full turn; -90 to 90 is the upper half", K::OptionalNumber { digits: 0 }, M::Specific("end_angle")).for_types(&PIE_TYPES),
     opt("pie.ring_gap", C::Pie, "Rings", "Gap between rings", "Points, when there is more than one ring", K::Number { min: 0.0, max: 40.0, step: 1.0, digits: 0, default: 6.0 }, M::Specific("ring_gap")).for_types(&PIE_TYPES),
+    // --- The areas of an area chart ---
+    opt(
+        "areas.opacity",
+        C::Areas,
+        "Fill",
+        "Opacity",
+        "How solid the colour under each line is, in percent",
+        K::Number { min: 5.0, max: 100.0, step: 5.0, digits: 0, default: 50.0 },
+        M::Handled,
+    )
+    .for_types(&AREA_TYPES),
+    opt(
+        ID_AREA_STACKING,
+        C::Areas,
+        "Areas",
+        "Stacking",
+        "How the areas of a group stand together",
+        K::Choice { choices: &[("", "Overlapping"), ("stack", "Stacked"), ("percent", "Stacked, as shares of the whole")], default: "" },
+        M::Handled,
+    )
+    .for_types(&AREA_TYPES),
     // --- The bars of a bar chart ---
     opt(
         ID_STACKING,
@@ -592,6 +618,8 @@ pub(crate) static SERIES_OPTIONS: &[StyleOption] = &[
     series_opt("series.smooth", "Line", "Smooth curve", "Round the corners between points", K::Toggle { default: false }, M::Series("smooth")),
     series_opt("series.step", "Line", "Steps", "Hold each value until the next point", K::Choice { choices: STEPS, default: "" }, M::Series("step")),
     series_opt("series.fill", "Line", "Fill area", "Colour the area under the line", K::Toggle { default: false }, M::Series("fill")),
+    // An area chart starts with its areas filled, so the default of the same setting is the other way round.
+    series_opt("series.area_fill", "Line", "Fill area", "Colour the area under the line", K::Toggle { default: true }, M::Series("fill")),
     series_opt("series.marker", "Markers", "Shape", "", K::Choice { choices: MARKERS, default: "circle" }, M::Symbol("type")),
     series_opt("series.marker_size", "Markers", "Size", "", K::Number { min: 1.0, max: 20.0, step: 1.0, digits: 0, default: 3.0 }, M::Symbol("size")),
     series_opt("series.marker_color", "Markers", "Fill colour", "The chart's background when not set", K::Color, M::Symbol("color")),
@@ -1017,11 +1045,18 @@ pub(crate) fn series_options_for(chart_type: ChartTypeV1) -> Vec<&'static StyleO
 /// line charts; the library marks the highest and lowest points and the average on lines and on
 /// vertical bars; and a pie, a horizontal bar and the rest have none.
 fn series_option_applies(option: &StyleOption, chart_type: ChartTypeV1) -> bool {
+    // Filling the area is on or off to begin with by the type of chart, so each has its own setting for it.
+    if option.id == "series.fill" {
+        return chart_type == ChartTypeV1::Line;
+    }
+    if option.id == "series.area_fill" {
+        return chart_type == ChartTypeV1::Area;
+    }
     match option.group {
-        "Highlights" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Bar),
+        "Highlights" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Area | ChartTypeV1::Bar),
         // The points of a scatter chart have the markers of a line.
-        "Markers" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Scatter),
-        _ => chart_type == ChartTypeV1::Line,
+        "Markers" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Area | ChartTypeV1::Scatter),
+        _ => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Area),
     }
 }
 
@@ -1209,6 +1244,13 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             out.specific.insert("thresholds".to_string(), Value::Array(ends));
             out.specific.insert("colors".to_string(), Value::Array(colors));
         }
+    }
+    // An area chart is the library's line chart with the areas filled, and how solid they are is one value for the
+    // whole chart. Both are always given, so what is drawn is what the panel says; a series says otherwise for itself.
+    if chart_type == ChartTypeV1::Area {
+        out.chart.insert("series_fill".to_string(), Value::Bool(true));
+        let percent = style.get("areas.opacity").and_then(Value::as_f64).filter(|percent| percent.is_finite()).unwrap_or(50.0).clamp(5.0, 100.0);
+        out.chart.insert("series_fill_opacity".to_string(), number(percent / 100.0, 2));
     }
     // The histograms beside a scatter plot and the contours under its points are objects of the library, which
     // have settings of their own that are left as they are: here they are on or off.
@@ -1523,6 +1565,52 @@ mod tests {
     }
 
     #[test]
+    fn an_area_chart_has_filled_lines_that_are_as_solid_as_asked_and_a_setting_for_filling_of_its_own() {
+        use ChartTypeV1::{Area, Line};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Areas, Area).collect()), ["areas.opacity", ID_AREA_STACKING]);
+        assert!(options_for(C::Areas, Line).next().is_none(), "a line chart has no areas");
+        // The areas are always given, so what is drawn is what the panel says.
+        let plain = apply(Area, &BTreeMap::new());
+        assert_eq!(plain.chart.get("series_fill"), Some(&json!(true)));
+        assert_eq!(plain.chart.get("series_fill_opacity"), Some(&json!(0.5)));
+        let solid = apply(Area, &style(&[("areas.opacity", json!(80))]));
+        assert_eq!(solid.chart.get("series_fill_opacity"), Some(&json!(0.8)));
+        assert!(apply(Line, &BTreeMap::new()).chart.get("series_fill").is_none());
+        // A series says otherwise for itself, under the setting its type has.
+        let series_ids = |chart_type| series_options_for(chart_type).into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert!(series_ids(Area).contains(&"series.area_fill") && !series_ids(Area).contains(&"series.fill"));
+        assert!(series_ids(Line).contains(&"series.fill") && !series_ids(Line).contains(&"series.area_fill"));
+        assert_eq!(apply_series(Area, &style(&[("series.area_fill", json!(false))])).get("fill"), Some(&json!(false)));
+        // The same drawing, filled and solid, differs from the line, and what is solid changes it.
+        let draw = |chart_type, pairs: &[(&str, Value)]| {
+            let mut input = crate::chart_render::sample_axis_chart();
+            input.style = apply(chart_type, &style(pairs));
+            crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
+        };
+        assert_ne!(draw(Line, &[]), draw(Area, &[]));
+        assert_ne!(draw(Area, &[]), draw(Area, &[("areas.opacity", json!(100))]));
+    }
+
+    /// Writes pictures of an area chart for inspection when `AKHSIA_AREA_PNG` names a folder.
+    #[test]
+    fn writes_sample_area_charts_for_inspection() {
+        let Ok(folder) = std::env::var("AKHSIA_AREA_PNG") else { return };
+        for (name, pairs) in [("overlapping", vec![]), ("stacked", vec![(ID_AREA_STACKING, json!("stack"))]), ("shares", vec![(ID_AREA_STACKING, json!("percent"))])] {
+            let mut input = crate::chart_render::sample_axis_chart();
+            input.stacking = match name {
+                "stacked" => crate::chart_render::Stacking::Stacked,
+                "shares" => crate::chart_render::Stacking::Shares,
+                _ => crate::chart_render::Stacking::SideBySide,
+            };
+            input.title = format!("Area chart, {name}");
+            input.style = apply(ChartTypeV1::Area, &style(&pairs));
+            let png = crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap();
+            std::fs::write(format!("{folder}/area_{name}.png"), png).unwrap();
+        }
+    }
+
+    #[test]
     fn a_scatter_chart_has_a_scale_of_numbers_on_each_axis_and_its_points_with_their_trend() {
         use ChartTypeV1::{Line, Scatter};
         let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
@@ -1773,7 +1861,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {
@@ -1940,16 +2028,20 @@ mod tests {
         }
     }
 
-    fn series_picture(pairs: &[(&str, Value)]) -> Vec<u8> {
+    fn series_picture(chart_type: ChartTypeV1, pairs: &[(&str, Value)]) -> Vec<u8> {
         let mut input = crate::chart_render::sample_axis_chart();
-        input.series[0].style = apply_series(ChartTypeV1::Line, &style(pairs));
+        // An area chart has the chart's own fill, which a series can say otherwise about.
+        input.style = apply(chart_type, &BTreeMap::new());
+        input.series[0].style = apply_series(chart_type, &style(pairs));
         crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap()
     }
 
     #[test]
     fn every_series_option_changes_the_picture() {
-        let plain = series_picture(&[]);
         for option in SERIES_OPTIONS {
+            // The setting for filling an area is the one an area chart has.
+            let chart_type = if option.id == "series.area_fill" { ChartTypeV1::Area } else { ChartTypeV1::Line };
+            let plain = series_picture(chart_type, &[]);
             let value = match option.kind {
                 K::Toggle { default } => json!(!default),
                 K::Choice { choices, default } => json!(choices.iter().find(|(value, _)| *value != default).map(|(value, _)| *value).unwrap()),
@@ -1957,7 +2049,7 @@ mod tests {
                 K::Color => json!("#cc0000"),
                 _ => unreachable!(),
             };
-            assert_ne!(plain, series_picture(&[(option.id, value.clone())]), "{} = {value} does not change the picture", option.id);
+            assert_ne!(plain, series_picture(chart_type, &[(option.id, value.clone())]), "{} = {value} does not change the picture", option.id);
         }
     }
 

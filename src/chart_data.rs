@@ -97,13 +97,15 @@ fn axis_kind(chart_type: crate::state::ChartTypeV1) -> crate::chart_render::Axis
     }
 }
 
-/// Returns how the bars of a chart stand together. Only bars stack.
+/// Returns how the bars or areas of a chart stand together. Only bars and areas stack.
 fn stacking_of(chart: &crate::state::ChartObjectV1) -> crate::chart_render::Stacking {
     use crate::chart_render::Stacking;
-    if !matches!(chart.chart_type, Some(crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::HorizontalBar)) {
-        return Stacking::SideBySide;
-    }
-    match chart.style.get(crate::chart_style::ID_STACKING).and_then(serde_json::Value::as_str) {
+    let id = match chart.chart_type {
+        Some(crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::HorizontalBar) => crate::chart_style::ID_STACKING,
+        Some(crate::state::ChartTypeV1::Area) => crate::chart_style::ID_AREA_STACKING,
+        _ => return Stacking::SideBySide,
+    };
+    match chart.style.get(id).and_then(serde_json::Value::as_str) {
         Some("stack") => Stacking::Stacked,
         Some("percent") => Stacking::Shares,
         _ => Stacking::SideBySide,
@@ -1495,6 +1497,30 @@ mod tests {
         assert!(!draw(&chart).two_y_axes && !chart.uses_both_y_axes());
         chart.set_chart_type(Some(ChartTypeV1::Bar));
         assert!(draw(&chart).two_y_axes && chart.uses_both_y_axes());
+    }
+
+    #[test]
+    fn an_area_chart_is_drawn_from_the_data_of_a_line_chart_and_stacks_by_its_own_setting() {
+        use crate::chart_render::{AxisKind, Stacking};
+        use crate::state::ChartTypeV1;
+        let data = sales();
+        let mut chart = chart_with(vec![series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None)]);
+        let draw = |chart: &crate::state::ChartObjectV1| axis_input(chart, &|_| Some(&data)).unwrap();
+        let line = draw(&chart);
+        chart.set_chart_type(Some(ChartTypeV1::Area));
+        let area = draw(&chart);
+        assert_eq!((area.kind, area.stacking), (AxisKind::Line, Stacking::SideBySide), "the library's line chart, with the areas filled");
+        assert_eq!((area.categories.clone(), area.series.clone()), (line.categories, line.series), "the same lines");
+        assert_eq!(area.style.chart.get("series_fill"), Some(&serde_json::json!(true)));
+        // How areas stand together is the areas' own setting, not the bars'.
+        chart.style.insert(crate::chart_style::ID_STACKING.to_string(), serde_json::json!("stack"));
+        assert_eq!(draw(&chart).stacking, Stacking::SideBySide);
+        chart.style.insert(crate::chart_style::ID_AREA_STACKING.to_string(), serde_json::json!("stack"));
+        assert_eq!(draw(&chart).stacking, Stacking::Stacked);
+        chart.style.insert(crate::chart_style::ID_AREA_STACKING.to_string(), serde_json::json!("percent"));
+        assert_eq!(draw(&chart).stacking, Stacking::Shares);
+        chart.set_chart_type(Some(ChartTypeV1::Line));
+        assert_eq!(draw(&chart).stacking, Stacking::SideBySide, "a line chart that was once a stacked area chart is drawn as lines");
     }
 
     #[test]
