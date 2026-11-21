@@ -211,6 +211,9 @@ pub(crate) const ID_STACKING: &str = "bars.stack";
 /// How the areas of an area chart stand together: overlapping, stacked, or stacked as shares. The chart does it,
 /// by giving its series a stack, so the library is not asked for it as an option.
 pub(crate) const ID_AREA_STACKING: &str = "areas.stack";
+/// How the histograms of several samples stand together: over each other, or stacked. The chart does it, by
+/// giving its series a stack, so the library is not asked for it as an option.
+pub(crate) const ID_HISTOGRAM_STACKING: &str = "bins.stack";
 /// How the lines between the bars of a waterfall are drawn: dashed, solid or not at all.
 pub(crate) const ID_CONNECTORS: &str = "bars.connectors";
 /// The segments of the scale of a gauge, saved as a list: the first has only a colour (it is the
@@ -228,6 +231,10 @@ const BAR_TYPES: [ChartTypeV1; 2] = [ChartTypeV1::Bar, ChartTypeV1::HorizontalBa
 const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar];
 /// The types of chart that are an area chart.
 const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
+/// The types of chart whose x axis has a label for each category, which the numbers of a histogram do not.
+const CATEGORY_AXIS_TYPES: [ChartTypeV1; 5] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Waterfall];
+/// The types of chart that are a histogram.
+const HISTOGRAM_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Histogram];
 /// The types of chart that are a waterfall.
 const WATERFALL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Waterfall];
 /// The types of chart that are a scatter.
@@ -373,12 +380,14 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "",
         K::Choice { choices: &[("thin", "Leave some out"), ("rotate", "Rotate them"), ("ellipsis", "Cut them short")], default: "thin" },
         M::Chart("x_axis_label_overflow"),
-    ),
+    )
+    .for_types(&CATEGORY_AXIS_TYPES),
     opt("x_axis.show", C::XAxis, "Axis", "Show the axis", "", K::Toggle { default: true }, M::NotHidden("x_axis_hidden")),
     opt("x_axis.title", C::XAxis, "Axis", "Title", "Written under the labels", K::Text, M::Chart("x_axis_title")),
     opt("x_axis.line_color", C::XAxis, "Axis", "Line colour", "", K::Color, M::Chart("x_axis_stroke_color")),
     opt("x_axis.line_width", C::XAxis, "Axis", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::Chart("x_axis_stroke_width")),
-    opt("x_axis.gap", C::XAxis, "Axis", "Leave a gap at the ends", "Points sit in the middle of their category", K::Toggle { default: true }, M::Chart("x_boundary_gap")),
+    opt("x_axis.gap", C::XAxis, "Axis", "Leave a gap at the ends", "Points sit in the middle of their category", K::Toggle { default: true }, M::Chart("x_boundary_gap"))
+        .for_types(&CATEGORY_AXIS_TYPES),
     // --- Y axis ---
     opt(ID_Y_PREFIX, C::YAxis, "Labels", "Prefix", "Text put before each label", K::Text, M::Handled),
     opt(ID_Y_SUFFIX, C::YAxis, "Labels", "Suffix", "Text put after each label", K::Text, M::Handled),
@@ -448,6 +457,52 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Handled,
     )
     .for_types(&AREA_TYPES),
+    // --- The bins of a histogram ---
+    opt(
+        "bins.count",
+        C::Bins,
+        "Bins",
+        "Number of bins",
+        "Empty works it out from the number of values, and rounds the edges to round numbers",
+        K::OptionalNumber { digits: 0 },
+        M::Specific("bin_count"),
+    )
+    .for_types(&HISTOGRAM_TYPES),
+    opt(
+        "bins.width",
+        C::Bins,
+        "Bins",
+        "Width of a bin",
+        "Takes the place of the number of bins; the edges are multiples of it",
+        K::OptionalNumber { digits: 4 },
+        M::Specific("bin_width"),
+    )
+    .for_types(&HISTOGRAM_TYPES),
+    opt("bins.from", C::Bins, "Range", "Start", "The left edge of the first bin; empty starts at the smallest value", K::OptionalNumber { digits: 4 }, M::Handled)
+        .for_types(&HISTOGRAM_TYPES),
+    opt("bins.to", C::Bins, "Range", "End", "The right edge of the last bin; empty ends at the largest value", K::OptionalNumber { digits: 4 }, M::Handled)
+        .for_types(&HISTOGRAM_TYPES),
+    opt(
+        "bins.percent",
+        C::Bins,
+        "Bars",
+        "Show shares",
+        "Each bar is the share of its sample, in percent, so samples of different sizes compare",
+        K::Toggle { default: false },
+        M::Specific("percent"),
+    )
+    .for_types(&HISTOGRAM_TYPES),
+    opt("bins.gap", C::Bins, "Bars", "Gap between bars", "Points", K::Number { min: 0.0, max: 20.0, step: 1.0, digits: 0, default: 1.0 }, M::Specific("bar_gap")).for_types(&HISTOGRAM_TYPES),
+    opt(
+        ID_HISTOGRAM_STACKING,
+        C::Bins,
+        "Bars",
+        "Several samples",
+        "How the histograms of a group stand together",
+        K::Choice { choices: &[("", "Over each other"), ("stack", "Stacked")], default: "" },
+        M::Handled,
+    )
+    .for_types(&HISTOGRAM_TYPES),
     // --- The bars of a bar chart ---
     opt(
         ID_STACKING,
@@ -1245,6 +1300,14 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             out.specific.insert("colors".to_string(), Value::Array(colors));
         }
     }
+    // The range a histogram counts over is the library's own range for the numbers along the bottom.
+    if chart_type == ChartTypeV1::Histogram {
+        for (id, key) in [("bins.from", "x_axis_min"), ("bins.to", "x_axis_max")] {
+            if let Some(value) = style.get(id).and_then(Value::as_f64).filter(|value| value.is_finite()) {
+                out.chart.insert(key.to_string(), number(value, 4));
+            }
+        }
+    }
     // An area chart is the library's line chart with the areas filled, and how solid they are is one value for the
     // whole chart. Both are always given, so what is drawn is what the panel says; a series says otherwise for itself.
     if chart_type == ChartTypeV1::Area {
@@ -1611,6 +1674,29 @@ mod tests {
     }
 
     #[test]
+    fn a_histogram_counts_into_bins_it_has_settings_for_and_has_no_categories() {
+        use ChartTypeV1::{Histogram, Line};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Bins, Histogram).collect()), ["bins.count", "bins.width", "bins.from", "bins.to", "bins.percent", "bins.gap", ID_HISTOGRAM_STACKING]);
+        assert!(options_for(C::Bins, Line).next().is_none());
+        // What labels the categories of other charts means nothing to a row of numbers.
+        let x: Vec<&str> = ids(options_for(C::XAxis, Histogram).collect());
+        assert!(!x.contains(&"x_axis.gap") && !x.contains(&"x_axis.overflow") && !x.contains(&ID_X_SORT), "{x:?}");
+        assert!(ids(options_for(C::XAxis, Line).collect()).contains(&"x_axis.gap"));
+        let out = apply(Histogram, &style(&[("bins.count", json!(8)), ("bins.width", json!(2.5)), ("bins.percent", json!(true)), ("bins.from", json!(10))]));
+        assert_eq!(out.specific.get("bin_count"), Some(&json!(8)));
+        assert_eq!(out.specific.get("bin_width"), Some(&json!(2.5)));
+        assert_eq!(out.specific.get("percent"), Some(&json!(true)));
+        assert_eq!(out.chart.get("x_axis_min"), Some(&json!(10.0)), "the start is the first bin's left edge");
+        // Each setting changes the picture.
+        let draw = |pairs: &[(&str, Value)]| draw_sample(Histogram, &style(pairs));
+        let plain = draw(&[]);
+        for pair in [("bins.count", json!(5)), ("bins.width", json!(20)), ("bins.percent", json!(true)), ("bins.gap", json!(8)), ("bins.from", json!(0)), ("bins.to", json!(150))] {
+            assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
+        }
+    }
+
+    #[test]
     fn a_scatter_chart_has_a_scale_of_numbers_on_each_axis_and_its_points_with_their_trend() {
         use ChartTypeV1::{Line, Scatter};
         let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
@@ -1846,6 +1932,11 @@ mod tests {
                 input.style = apply(chart_type, &saved);
                 ChartInput::Axis(input)
             }
+            ChartTypeV1::Histogram => {
+                let mut input = crate::chart_render::sample_histogram_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Axis(input)
+            }
             _ => {
                 let mut input = crate::chart_render::sample_axis_chart();
                 input.style = apply(chart_type, &saved);
@@ -1861,7 +1952,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {
@@ -2085,6 +2176,7 @@ mod tests {
                         ChartTypeV1::Waterfall => "waterfall",
                         ChartTypeV1::Gauge => "gauge",
                         ChartTypeV1::Scatter => "scatter",
+                        ChartTypeV1::Histogram => "histogram",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }

@@ -726,6 +726,38 @@
       "type": "array_of"
     }
   ],
+  "funnel": [
+    {
+      "name": "funnel_gap",
+      "type": "number"
+    },
+    {
+      "name": "min_width",
+      "type": "number"
+    },
+    {
+      "name": "sort_ascending",
+      "type": "bool"
+    },
+    {
+      "name": "series_label_position",
+      "type": "enum",
+      "values": [
+        "inside",
+        "left",
+        "right"
+      ]
+    },
+    {
+      "name": "funnel_align",
+      "type": "enum",
+      "values": [
+        "left",
+        "center",
+        "right"
+      ]
+    }
+  ],
   "gauge": [
     {
       "name": "min",
@@ -790,6 +822,89 @@
       "type": "bool"
     }
   ],
+  "heatmap": [
+    {
+      "name": "y_axis_data",
+      "type": "string_array"
+    },
+    {
+      "fields": [
+        {
+          "name": "min",
+          "type": "number"
+        },
+        {
+          "name": "max",
+          "type": "number"
+        },
+        {
+          "name": "min_color",
+          "type": "color"
+        },
+        {
+          "name": "max_color",
+          "type": "color"
+        },
+        {
+          "name": "min_font_color",
+          "type": "color"
+        },
+        {
+          "name": "max_font_color",
+          "type": "color"
+        },
+        {
+          "name": "colors",
+          "type": "color_array"
+        },
+        {
+          "max": 1000,
+          "min": 0,
+          "name": "steps",
+          "type": "integer"
+        },
+        {
+          "name": "thresholds",
+          "type": "number_array"
+        },
+        {
+          "name": "symbol",
+          "type": "enum",
+          "values": [
+            "rect",
+            "circle"
+          ]
+        },
+        {
+          "name": "data",
+          "type": "array"
+        }
+      ],
+      "name": "series",
+      "type": "object"
+    }
+  ],
+  "histogram": [
+    {
+      "max": 1000,
+      "min": 0,
+      "name": "bin_count",
+      "type": "integer"
+    },
+    {
+      "min_exclusive": 0,
+      "name": "bin_width",
+      "type": "number"
+    },
+    {
+      "name": "percent",
+      "type": "bool"
+    },
+    {
+      "name": "bar_gap",
+      "type": "number"
+    }
+  ],
   "horizontal_bar": [
     {
       "name": "series_label_position",
@@ -843,6 +958,40 @@
     {
       "name": "ring_gap",
       "type": "number"
+    }
+  ],
+  "radar": [
+    {
+      "fields": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "min",
+          "type": "number"
+        },
+        {
+          "name": "max",
+          "type": "number"
+        }
+      ],
+      "name": "indicators",
+      "type": "array_of"
+    },
+    {
+      "max": 1000,
+      "min": 0,
+      "name": "split_number",
+      "type": "integer"
+    },
+    {
+      "name": "shape",
+      "type": "enum",
+      "values": [
+        "polygon",
+        "circle"
+      ]
     }
   ],
   "scatter": [
@@ -1208,6 +1357,34 @@
       "min": 0,
       "name": "ring",
       "type": "integer"
+    }
+  ],
+  "treemap": [
+    {
+      "name": "item_gap",
+      "type": "number"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "type": "number"
+        },
+        {
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "name": "children",
+          "type": "self_array"
+        }
+      ],
+      "name": "series_data",
+      "type": "array_of"
     }
   ],
   "waterfall": [

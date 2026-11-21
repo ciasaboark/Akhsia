@@ -59,6 +59,7 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 }
 
 mod gauge;
+mod histogram;
 mod pie;
 mod scatter;
 mod waterfall;
@@ -98,11 +99,12 @@ fn axis_kind(chart_type: crate::state::ChartTypeV1) -> crate::chart_render::Axis
 }
 
 /// Returns how the bars or areas of a chart stand together. Only bars and areas stack.
-fn stacking_of(chart: &crate::state::ChartObjectV1) -> crate::chart_render::Stacking {
+pub(super) fn stacking_of(chart: &crate::state::ChartObjectV1) -> crate::chart_render::Stacking {
     use crate::chart_render::Stacking;
     let id = match chart.chart_type {
         Some(crate::state::ChartTypeV1::Bar | crate::state::ChartTypeV1::HorizontalBar) => crate::chart_style::ID_STACKING,
         Some(crate::state::ChartTypeV1::Area) => crate::chart_style::ID_AREA_STACKING,
+        Some(crate::state::ChartTypeV1::Histogram) => crate::chart_style::ID_HISTOGRAM_STACKING,
         _ => return Stacking::SideBySide,
     };
     match chart.style.get(id).and_then(serde_json::Value::as_str) {
@@ -724,6 +726,7 @@ fn chart_input_with_entries<'a>(
     match chart.chart_type? {
         crate::state::ChartTypeV1::Waterfall => return waterfall::waterfall_input_with_entries(chart, result_of),
         crate::state::ChartTypeV1::Scatter => return scatter::scatter_input_with_entries(chart, result_of),
+        crate::state::ChartTypeV1::Histogram => return histogram::histogram_input_with_entries(chart, result_of),
         _ => {}
     }
     match chart.chart_type?.family() {
@@ -1521,6 +1524,37 @@ mod tests {
         assert_eq!(draw(&chart).stacking, Stacking::Shares);
         chart.set_chart_type(Some(ChartTypeV1::Line));
         assert_eq!(draw(&chart).stacking, Stacking::SideBySide, "a line chart that was once a stacked area chart is drawn as lines");
+    }
+
+    #[test]
+    fn a_histogram_is_a_sample_for_each_group_of_the_values_and_has_no_categories() {
+        use crate::chart_render::{AxisKind, Stacking};
+        use crate::state::{ChartEntryV1, ChartTypeV1, QueryColumnSourceV1, ROLE_VALUES};
+        let data = sales();
+        let mut series = series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None);
+        series.roles.remove(ROLE_CATEGORIES);
+        let mut chart = chart_with(vec![series]);
+        chart.set_chart_type(Some(ChartTypeV1::Histogram));
+        let draw = |chart: &crate::state::ChartObjectV1| match chart_input(chart, &|_| Some(&data)) {
+            Some(crate::chart_render::ChartInput::Axis(input)) => input,
+            other => panic!("a chart on axes: {other:?}"),
+        };
+        let input = draw(&chart);
+        assert_eq!(input.kind, AxisKind::Histogram);
+        assert!(input.categories.is_empty(), "the values are all there is");
+        let regions: Vec<String> = input.series.iter().map(|sample| sample.name.clone()).collect();
+        assert!(regions.len() > 1, "a sample for each region: {regions:?}");
+        let total: usize = input.series.iter().map(|sample| sample.values.len()).sum();
+        assert!(total > 0 && total <= data.rows.len(), "the rows with a number are the values of some sample: {total}");
+        assert!(input.series.iter().all(|sample| sample.color.is_some()));
+        // Chosen: over each other, or stacked; and an entry that is hidden is left out.
+        assert_eq!(input.stacking, Stacking::SideBySide);
+        chart.style.insert(crate::chart_style::ID_HISTOGRAM_STACKING.to_string(), serde_json::json!("stack"));
+        assert_eq!(draw(&chart).stacking, Stacking::Stacked);
+        let first = regions[0].clone();
+        chart.series[0].entries.insert(first.clone(), ChartEntryV1 { hidden: true, ..Default::default() });
+        assert!(draw(&chart).series.iter().all(|sample| sample.name != first));
+        let _ = QueryColumnSourceV1::Field { source_id: None, name: String::new() };
     }
 
     #[test]

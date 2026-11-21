@@ -46,6 +46,11 @@ fn main() {
         "waterfall": fields(schema::WATERFALL_FIELDS),
         "gauge": fields(schema::GAUGE_FIELDS),
         "scatter": fields(schema::SCATTER_FIELDS),
+        "histogram": fields(schema::HISTOGRAM_FIELDS),
+        "funnel": fields(schema::FUNNEL_FIELDS),
+        "heatmap": fields(schema::HEATMAP_FIELDS),
+        "treemap": fields(schema::TREEMAP_FIELDS),
+        "radar": fields(schema::RADAR_FIELDS),
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }

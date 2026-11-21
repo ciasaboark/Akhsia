@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, GaugeChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, GaugeChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -42,6 +42,9 @@ pub(crate) enum AxisKind {
     HorizontalBar,
     /// Bars that each start where the one before ended; its steps are the first series' values.
     Waterfall,
+    /// Bars counting the values of each series' sample that fall in each range; a series' values are the
+    /// sample, and there are no categories.
+    Histogram,
 }
 
 /// How the bars of a bar chart stand together.
@@ -406,6 +409,19 @@ pub(crate) fn sample_gauge_chart() -> GaugeChartInput {
     GaugeChartInput { dials: vec![dial("Load", 72.0), dial("Memory", 41.0)], title: "Servers".to_string(), ..Default::default() }
 }
 
+/// Returns a histogram to look at in tests: two samples of numbers.
+#[cfg(test)]
+pub(crate) fn sample_histogram_chart() -> AxisChartInput {
+    let sample = |name: &str, centre: f64| ChartSeries {
+        name: name.to_string(),
+        values: (0..60).map(|index| Some(centre + (f64::from(index) * 7.3).sin() * 12.0 + f64::from(index % 5))).collect(),
+        color: None,
+        style: Default::default(),
+        y_axis_index: 0,
+    };
+    AxisChartInput { kind: AxisKind::Histogram, series: vec![sample("North", 50.0), sample("South", 62.0)], title: "Order sizes".to_string(), ..Default::default() }
+}
+
 /// Returns the data a chart shows before it has columns of its own, so a new chart is something to
 /// look at, and so a template (which has no query) has a chart to place.
 pub(crate) fn sample_axis_chart() -> AxisChartInput {
@@ -536,6 +552,13 @@ pub(crate) fn render_axis_chart_png(
         }
         AxisKind::HorizontalBar => {
             let mut chart = HorizontalBarChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+        AxisKind::Histogram => {
+            let mut chart = HistogramChart::from_json(&options).map_err(rejected)?;
             if let Some(color) = background {
                 chart.base.background_color = color;
             }

@@ -28,6 +28,8 @@ pub(crate) enum ChartTypeV1 {
     Bar,
     /// Horizontal bars over categories.
     HorizontalBar,
+    /// How the values of a column are spread: bars counting the values that fall in each range.
+    Histogram,
     /// Slices of a circle.
     Pie,
     /// Bars that each start where the previous one ended.
@@ -70,6 +72,8 @@ pub(crate) enum ChartComponentV1 {
     Gauge,
     /// The areas under the lines of an area chart: how solid they are and how they stand together.
     Areas,
+    /// The ranges a histogram counts into: how many, how wide, and how its bars stand.
+    Bins,
     /// The points of a scatter chart: their size, the trend line through them and the plots beside them.
     Scatter,
     /// The axis along the bottom of a scatter chart, which is a scale of numbers like the one up the side.
@@ -91,6 +95,7 @@ impl ChartComponentV1 {
             Self::YAxisRight => "y_axis_right",
             Self::Bars => "bars",
             Self::Areas => "areas",
+            Self::Bins => "bins",
             Self::Pie => "pie",
             Self::Gauge => "gauge",
             Self::Scatter => "scatter",
@@ -102,7 +107,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Areas, Self::Pie, Self::Gauge, Self::Scatter, Self::XValueAxis, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Areas, Self::Bins, Self::Pie, Self::Gauge, Self::Scatter, Self::XValueAxis, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -117,6 +122,7 @@ impl ChartComponentV1 {
             Self::YAxisRight => "Y Axis (Right)",
             Self::Bars => "Bars",
             Self::Areas => "Areas",
+            Self::Bins => "Bins",
             Self::Pie => "Pie",
             Self::Gauge => "Gauge",
             Self::Scatter => "Points",
@@ -219,6 +225,22 @@ const AREA_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one area for each different value", multiple: true },
 ];
 
+/// The components of a histogram: the axes, the bins it counts into, and a legend for several samples.
+const HISTOGRAM_COMPONENTS: &[ChartComponentV1] = &[
+    ChartComponentV1::Title,
+    ChartComponentV1::Legend,
+    ChartComponentV1::XAxis,
+    ChartComponentV1::YAxis,
+    ChartComponentV1::Bins,
+    ChartComponentV1::Grid,
+];
+
+/// The roles of a histogram: the numbers whose spread it shows, which are all there is to draw.
+const HISTOGRAM_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Numeric, required: true, hint: "The numbers to count into ranges; every row is one value", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw a histogram of its own for each different value", multiple: true },
+];
+
 /// The components of a chart without axes.
 const ROUND_CHART_COMPONENTS: &[ChartComponentV1] =
     &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Pie, ChartComponentV1::DataLabels];
@@ -297,7 +319,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Area, Self::Bar, Self::HorizontalBar, Self::Pie, Self::Waterfall, Self::Gauge, Self::Scatter]
+        &[Self::Line, Self::Area, Self::Bar, Self::HorizontalBar, Self::Histogram, Self::Pie, Self::Waterfall, Self::Gauge, Self::Scatter]
     }
 
     /// The name shown to the user.
@@ -307,6 +329,7 @@ impl ChartTypeV1 {
             Self::Area => "Area Chart",
             Self::Bar => "Bar Chart",
             Self::HorizontalBar => "Horizontal Bar Chart",
+            Self::Histogram => "Histogram",
             Self::Pie => "Pie Chart",
             Self::Waterfall => "Waterfall Chart",
             Self::Gauge => "Gauge Chart",
@@ -320,6 +343,7 @@ impl ChartTypeV1 {
             Self::Line => "Line Series",
             Self::Area => "Area Series",
             Self::Bar | Self::HorizontalBar => "Bar Series",
+            Self::Histogram => "Histogram Series",
             Self::Pie => "Pie Ring",
             Self::Waterfall => "Waterfall Series",
             Self::Gauge => "Gauge Value",
@@ -330,7 +354,7 @@ impl ChartTypeV1 {
     /// Whether the chart takes many series or one.
     pub(crate) fn series_limit(self) -> SeriesLimitV1 {
         match self {
-            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Pie | Self::Gauge | Self::Scatter => SeriesLimitV1::Many,
+            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Pie | Self::Gauge | Self::Scatter => SeriesLimitV1::Many,
             Self::Waterfall => SeriesLimitV1::One,
         }
     }
@@ -339,7 +363,7 @@ impl ChartTypeV1 {
     /// its panels offer, follow from this.
     pub(crate) fn family(self) -> ChartFamilyV1 {
         match self {
-            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Waterfall | Self::Scatter => ChartFamilyV1::Axis,
+            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Waterfall | Self::Scatter => ChartFamilyV1::Axis,
             Self::Pie => ChartFamilyV1::Round,
             Self::Gauge => ChartFamilyV1::Dial,
         }
@@ -350,6 +374,7 @@ impl ChartTypeV1 {
         match self {
             Self::Line => ("line", "lines"),
             Self::Area => ("area", "areas"),
+            Self::Histogram => ("histogram", "histograms"),
             Self::Bar | Self::HorizontalBar | Self::Waterfall => ("bar", "bars"),
             Self::Pie => ("slice", "slices"),
             Self::Gauge => ("value", "values"),
@@ -369,6 +394,10 @@ impl ChartTypeV1 {
     /// The role that says where each point or slice is: the categories along the axis, or the names
     /// of the slices.
     pub(crate) fn category_role(self) -> &'static str {
+        // A histogram has no categories: the numbers it counts are all it draws.
+        if self == Self::Histogram {
+            return ROLE_VALUES;
+        }
         match self.family() {
             ChartFamilyV1::Axis => ROLE_CATEGORIES,
             ChartFamilyV1::Round => ROLE_LABELS,
@@ -403,6 +432,7 @@ impl ChartTypeV1 {
             Self::Area => AREA_ROLES,
             Self::Bar => BAR_ROLES,
             Self::HorizontalBar => HORIZONTAL_BAR_ROLES,
+            Self::Histogram => HISTOGRAM_ROLES,
             Self::Pie => LABEL_VALUE_ROLES,
             Self::Waterfall => SINGLE_CATEGORY_VALUE_ROLES,
             Self::Gauge => GAUGE_ROLES,
@@ -416,6 +446,7 @@ impl ChartTypeV1 {
             Self::Line => AXIS_CHART_COMPONENTS,
             Self::Area => AREA_CHART_COMPONENTS,
             Self::Bar | Self::HorizontalBar => BAR_CHART_COMPONENTS,
+            Self::Histogram => HISTOGRAM_COMPONENTS,
             Self::Pie => ROUND_CHART_COMPONENTS,
             Self::Waterfall => SINGLE_SERIES_AXIS_COMPONENTS,
             Self::Gauge => GAUGE_COMPONENTS,
@@ -1033,7 +1064,7 @@ impl ChartObjectV1 {
     /// has two value axes. With all on one side there is one axis, whichever side that is.
     pub(crate) fn uses_both_y_axes(&self) -> bool {
         // A horizontal bar chart has one value axis, along the bottom, and a waterfall has one too.
-        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Waterfall | ChartTypeV1::Scatter)) {
+        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Histogram | ChartTypeV1::Waterfall | ChartTypeV1::Scatter)) {
             return false;
         }
         let shown = || self.series.iter().filter(|series| !series.hidden);
@@ -1102,7 +1133,7 @@ mod tests {
 
     #[test]
     fn every_chart_type_is_offered() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter]);
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter]);
     }
 
     #[test]
@@ -1165,12 +1196,13 @@ mod tests {
         let components = |chart_type: ChartTypeV1| chart_type.components().to_vec();
         assert_eq!(components(ChartTypeV1::Line), [Title, Legend, XAxis, YAxis, Grid, DataLabels]);
         assert_eq!(components(ChartTypeV1::Area), [Title, Legend, XAxis, YAxis, Areas, Grid, DataLabels], "a line chart with its areas");
+        assert_eq!(components(ChartTypeV1::Histogram), [Title, Legend, XAxis, YAxis, Bins, Grid], "the axes and the bins it counts into");
         assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, Pie, DataLabels], "a pie has no axes, and has its circle");
         assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Bars, Grid, DataLabels], "one series needs no legend");
         assert_eq!(components(ChartTypeV1::Scatter), [Title, Legend, XValueAxis, YAxis, Scatter, Grid], "a scale of numbers on each axis");
         assert_eq!(components(ChartTypeV1::Gauge), [Title, Legend, Gauge, DataLabels], "a dial has no axes");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
-        let described = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall];
+        let described = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Waterfall];
         for chart_type in &described {
             if chart_type.series_limit() == SeriesLimitV1::Many {
                 assert!(chart_type.components().contains(&Legend), "{chart_type:?} names its several series");
@@ -1182,7 +1214,7 @@ mod tests {
 
     #[test]
     fn components_are_found_by_the_ids_they_are_selected_under() {
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Pie, ChartTypeV1::Waterfall] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Waterfall] {
             for component in chart_type.components() {
                 assert_eq!(ChartComponentV1::from_id(component.id()), Some(*component));
             }
