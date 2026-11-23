@@ -1421,6 +1421,15 @@ fn step_page(viewer: &Rc<Viewer>, delta: isize) {
     move_focus(viewer, target.0 as isize - row as isize, target.1 as isize - col as isize);
 }
 
+/// The page set that is `delta` places from `active` among `count`, going round at either end; `None`
+/// when there is no other page set to go to.
+fn cycled_page_set(active: usize, count: usize, delta: isize) -> Option<usize> {
+    if count < 2 {
+        return None;
+    }
+    Some((active as isize + delta).rem_euclid(count as isize) as usize)
+}
+
 /// Builds the page-set viewer widget.
 pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1844,6 +1853,33 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     viewer.show_page_set(initial_index);
     viewer.refresh_pills();
+    // Ctrl+Page Up and Ctrl+Page Down go to the previous and next page set, and wrap round at the ends. It
+    // is caught on the way down so it works wherever the focus is, and before the plain Page Up and Page
+    // Down that step between pages can take the key.
+    let page_set_keys = gtk::EventControllerKey::new();
+    page_set_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let viewer = viewer.clone();
+        page_set_keys.connect_key_pressed(move |_, key, _, state| {
+            use gtk::gdk::{Key, ModifierType};
+            let modifiers = state & gtk::accelerator_get_default_mod_mask();
+            if modifiers != ModifierType::CONTROL_MASK {
+                return glib::Propagation::Proceed;
+            }
+            let delta = match key {
+                Key::Page_Up => -1,
+                Key::Page_Down => 1,
+                _ => return glib::Propagation::Proceed,
+            };
+            let count = viewer.config.page_sets.borrow().len();
+            let active = viewer.state.borrow().active_index;
+            if let Some(next) = cycled_page_set(active, count, delta) {
+                viewer.show_page_set(next);
+            }
+            glib::Propagation::Stop
+        });
+    }
+    root.add_controller(page_set_keys);
     // Keep the viewer alive as long as the root widget exists.
     unsafe {
         root.set_data("grid-viewer", viewer.clone());
@@ -1858,6 +1894,16 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn cycling_page_sets_goes_round_at_both_ends_and_stays_put_with_one() {
+        assert_eq!(cycled_page_set(0, 3, 1), Some(1));
+        assert_eq!(cycled_page_set(2, 3, 1), Some(0), "past the last is the first");
+        assert_eq!(cycled_page_set(0, 3, -1), Some(2), "before the first is the last");
+        assert_eq!(cycled_page_set(1, 3, -1), Some(0));
+        assert_eq!(cycled_page_set(0, 1, 1), None);
+        assert_eq!(cycled_page_set(0, 0, 1), None);
+    }
 
     fn surface(width: i32, height: i32) -> cairo::ImageSurface {
         cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).expect("surface should be created")
