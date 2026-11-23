@@ -235,6 +235,15 @@ fn print_plan_with_print_dialog(
         .build();
     let parent = parent.clone();
     let dialog_for_print = dialog.clone();
+    // The pages chosen before this dialog are drawn on worker threads while the user picks a printer. The dialog's own
+    // range is only known when Print is pressed, and is applied to the finished document then and not before: a page
+    // taken out earlier could only be had back by drawing it again.
+    let chosen_sheets: Vec<usize> = if plan.row_count() > 0 {
+        plan.page_indexes_for_rows(&chosen_rows)
+    } else {
+        (0..plan.pages.len()).collect()
+    };
+    let render = super::print_render::PrintRender::start(&plan, chosen_sheets);
     dialog.setup(Some(&parent.clone()), gio::Cancellable::NONE, move |result| {
         let setup = match result {
             Ok(setup) => setup,
@@ -250,36 +259,61 @@ fn print_plan_with_print_dialog(
             }
         };
         let settings = setup.print_settings();
-        let sheets = if plan.row_count() > 0 {
+        let wanted: Vec<usize> = if plan.row_count() > 0 {
             plan.page_indexes_for_rows(&rows_to_print(&chosen_rows, Some(&settings)))
         } else {
             (0..plan.pages.len()).collect()
         };
-        let bytes = match crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(&plan, Some(&sheets), &crate::export::progress::ProgressSink::none()) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                show_message(&parent, "Could not print", &format!("{error:?}"));
-                return;
+        // Where in the finished document the wanted pages are.
+        let keep: Vec<usize> = render
+            .sheets()
+            .iter()
+            .enumerate()
+            .filter(|(_, sheet)| wanted.contains(sheet))
+            .map(|(position, _)| position)
+            .collect();
+        let print = {
+            let (parent, dialog_for_print, setup) = (parent.clone(), dialog_for_print.clone(), setup.clone());
+            move |document: Result<std::rc::Rc<Vec<u8>>, String>| {
+                let bytes = match document.and_then(|all| {
+                    super::pdf_parallel::keep_pages(&all, &keep).map_err(|error| error.message)
+                }) {
+                    Ok(bytes) => bytes,
+                    Err(message) => {
+                        show_message(&parent, "Could not print", &message);
+                        return;
+                    }
+                };
+                let parent_for_stream = parent.clone();
+                dialog_for_print.print(Some(&parent), Some(&setup), gio::Cancellable::NONE, move |result| match result {
+                    Ok(stream) => {
+                        let written = stream.write_all(&bytes[..], gio::Cancellable::NONE);
+                        let closed = stream.close(gio::Cancellable::NONE);
+                        if let Err(error) = written.map(|_| ()).and(closed) {
+                            show_message(&parent_for_stream, "Printing failed", &error.to_string());
+                        }
+                    }
+                    // The same applies to cancelling while the job is being handed over.
+                    Err(error) => {
+                        if !error.matches(gtk::DialogError::Dismissed)
+                            && !error.matches(gtk::DialogError::Cancelled)
+                        {
+                            show_message(&parent_for_stream, "Could not print", &error.to_string());
+                        }
+                    }
+                });
             }
         };
-        let parent_for_stream = parent.clone();
-        dialog_for_print.print(Some(&parent), Some(&setup), gio::Cancellable::NONE, move |result| match result {
-            Ok(stream) => {
-                let written = stream.write_all(&bytes[..], gio::Cancellable::NONE);
-                let closed = stream.close(gio::Cancellable::NONE);
-                if let Err(error) = written.map(|_| ()).and(closed) {
-                    show_message(&parent_for_stream, "Printing failed", &error.to_string());
-                }
-            }
-            // The same applies to cancelling while the job is being handed over.
-            Err(error) => {
-                if !error.matches(gtk::DialogError::Dismissed)
-                    && !error.matches(gtk::DialogError::Cancelled)
-                {
-                    show_message(&parent_for_stream, "Could not print", &error.to_string());
-                }
-            }
-        });
+        if render.is_ready() {
+            render.when_ready(print);
+        } else {
+            // Still being drawn: say so, if it takes more than a moment.
+            let waiting = super::print_render::PrintWaitWindow::start(&parent, &render);
+            render.when_ready(move |document| {
+                waiting.close();
+                print(document);
+            });
+        }
     });
 }
 

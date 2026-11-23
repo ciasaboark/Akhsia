@@ -18,6 +18,11 @@ pub(crate) struct ExportStatusCard {
 impl ExportStatusCard {
     /// Makes a card that is not shown yet.
     pub(crate) fn new() -> Self {
+        Self::with_title("Exporting")
+    }
+
+    /// Makes a card with a title of its own that is not shown yet.
+    pub(crate) fn with_title(text: &str) -> Self {
         let card = gtk::Frame::new(None);
         card.add_css_class("card");
         // The same look as the other cards over a window's content.
@@ -37,7 +42,7 @@ impl ExportStatusCard {
             set(&content, 20);
         }
         let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let title = gtk::Label::new(Some("Exporting"));
+        let title = gtk::Label::new(Some(text));
         title.add_css_class("title-2");
         title.set_xalign(0.0);
         title.set_hexpand(true);

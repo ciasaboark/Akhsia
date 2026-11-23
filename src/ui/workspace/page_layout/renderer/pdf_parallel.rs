@@ -240,6 +240,32 @@ pub(crate) fn join_pdfs(documents: Vec<Vec<u8>>) -> Result<Vec<u8>, PdfExportErr
     Ok(out)
 }
 
+/// Takes the pages that are not wanted out of a finished PDF, keeping the pages at the zero-based positions in
+/// `keep`. Taking pages out is done last, when it is known which are wanted, since a page taken out can only be
+/// had back by drawing it again.
+pub(crate) fn keep_pages(bytes: &[u8], keep: &[usize]) -> Result<Vec<u8>, PdfExportError> {
+    let mut document = Document::load_mem(bytes).map_err(error)?;
+    let pages = document.get_pages().len();
+    let wanted: std::collections::BTreeSet<usize> = keep.iter().copied().filter(|position| *position < pages).collect();
+    if wanted.is_empty() {
+        return Err(error("no pages selected"));
+    }
+    if wanted.len() == pages {
+        return Ok(bytes.to_vec());
+    }
+    // lopdf numbers pages from 1.
+    let unwanted: Vec<u32> = (0..pages).filter(|position| !wanted.contains(position)).map(|position| position as u32 + 1).collect();
+    document.delete_pages(&unwanted);
+    document.prune_objects();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    let mut out = Vec::new();
+    document.save_to(&mut out).map_err(error)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) use tests::plan_of as test_plan;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +277,7 @@ mod tests {
     use crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan;
 
     /// A plan of `sets` page sets, a page each, with the name of the set written on the page.
-    fn plan_of(sets: usize) -> PageRenderPlanV1 {
+    pub(crate) fn plan_of(sets: usize) -> PageRenderPlanV1 {
         let mut layout = PageLayoutV1::default();
         layout.page_setup = PageSetupV1::default_letter_portrait();
         for n in 1..=sets {
@@ -364,5 +390,27 @@ mod tests {
         assert_eq!(status.lines.len(), 1 + 5 + 1);
         assert!(!status.lines.iter().any(|line| line.starts_with("Set 1:")));
         assert_eq!(status.lines.last().unwrap(), "and 3 more…");
+    }
+
+    #[relm4::gtk::test]
+    fn pages_not_wanted_are_taken_out_of_the_finished_document_and_the_others_stay_in_order() {
+        let plan = plan_of(5);
+        let all = render_with(&plan, None, 3, Some(1), &ProgressSink::none()).unwrap();
+        let text_of = |bytes: &[u8]| {
+            let mut document = Document::load_mem(bytes).unwrap();
+            document.get_pages().keys().map(|number| document.extract_text(&[*number]).unwrap_or_default().trim().to_string()).collect::<Vec<_>>()
+        };
+        let before = text_of(&all);
+        let kept = keep_pages(&all, &[0, 2, 4]).unwrap();
+        assert_eq!(text_of(&kept), vec![before[0].clone(), before[2].clone(), before[4].clone()]);
+        assert!(kept.starts_with(b"%PDF-1.4"));
+        // The document it was made from is as it was, so another choice can still be made from it.
+        assert_eq!(page_count(&all), 5);
+        let again = keep_pages(&all, &[1, 3]).unwrap();
+        assert_eq!(text_of(&again), vec![before[1].clone(), before[3].clone()]);
+        // Everything wanted is the document itself, and nothing wanted is an error.
+        assert_eq!(keep_pages(&all, &[0, 1, 2, 3, 4]).unwrap(), all);
+        assert!(keep_pages(&all, &[]).is_err());
+        assert!(keep_pages(&all, &[99]).is_err());
     }
 }
