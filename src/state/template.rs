@@ -413,6 +413,8 @@ pub(crate) fn build_template(
 
     let mut definition: PageDefinitionV1 = page_set.clone();
     definition.query_id = None;
+    // A template has a picture of its own; the report's picture of the page set is not part of it.
+    definition.thumbnail = Default::default();
     let page_layout = PageLayoutV1 {
         layout_version: layout.layout_version,
         page_setup: layout.page_setup.clone(),

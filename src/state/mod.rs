@@ -8,6 +8,7 @@ mod edit_history;
 mod execution_state;
 mod open_report_state;
 pub(crate) mod page_number_text;
+pub(crate) mod page_thumbnail;
 mod query_result;
 pub(crate) mod query_table_column_matching;
 mod report_definition;

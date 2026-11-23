@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use crate::image_support::{
-    decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
+    decode_image_bytes, decoded_image_to_cairo_surface, fit_image_to_frame, resolve_image_source,
 };
+use crate::state::page_thumbnail::{PageThumbnailV1, ThumbnailSlot};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageLayoutV1, PageObjectKindV1,
     PageObjectV1, QueryResult, RectV1, ReportAssetsV1, ReportAttachmentsV1, TextFrameObjectV1,
@@ -37,6 +38,8 @@ use uuid::Uuid;
 use crate::ui::workspace::page_layout::renderer::widget_render_contract::PageRenderDrawOperationV1;
 
 const THUMBNAIL_WIDTH_PX: f64 = 160.0;
+/// How good the lossy WebP kept in the report file is, out of 100.
+const THUMBNAIL_WEBP_QUALITY: u8 = 75;
 /// Thumbnails are rasterized at twice their logical width so they stay sharp on HiDPI displays.
 const THUMBNAIL_RENDER_SCALE: f64 = 2.0;
 const PAGE_SHADOW_OFFSET_PX: f64 = 4.0;
@@ -88,10 +91,26 @@ pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> 
     host.set_size_request(width, height);
     host.set_halign(gtk::Align::Center);
     host.set_valign(gtk::Align::Center);
-    host.append(&build_thumbnail_placeholder());
+    // The picture saved with the report, if any, is shown until the live one is drawn.
+    let saved = page_set.page.thumbnail.get().and_then(|thumbnail| saved_thumbnail_widget(&thumbnail));
+    host.append(&saved.unwrap_or_else(build_thumbnail_placeholder));
 
     thumbnail_pool::submit(ThumbnailJob::new(page_set, report_title), host.downgrade(), page_set.clone(), report_title.to_string());
     host.upcast()
+}
+
+/// Shows a picture saved with the report, or `None` when it cannot be read.
+fn saved_thumbnail_widget(thumbnail: &PageThumbnailV1) -> Option<gtk::Widget> {
+    let decoded = decode_image_bytes(&thumbnail.webp, "image/webp", None).ok()?;
+    // Cairo wants premultiplied pixels with blue first.
+    let mut pixels = Vec::with_capacity(decoded.rgba.len());
+    for pixel in decoded.rgba.chunks_exact(4) {
+        let alpha = u32::from(pixel[3]);
+        let premultiply = |channel: u8| (u32::from(channel) * alpha / 255) as u8;
+        pixels.extend_from_slice(&[premultiply(pixel[2]), premultiply(pixel[1]), premultiply(pixel[0]), pixel[3]]);
+    }
+    let (width, height) = (decoded.width as i32, decoded.height as i32);
+    Some(thumbnail_bitmap_to_widget(PageBitmapV1 { width, height, stride: width as usize * 4, pixels, incomplete: false }))
 }
 
 /// A blank white page with a spinner in the middle, which stands in for a page being drawn.
@@ -155,11 +174,38 @@ impl ThumbnailJob {
     }
 
     /// Draws the first page. This runs on a worker thread.
-    fn render(&self) -> Result<PageBitmapV1, String> {
+    fn render(&self) -> Result<(PageBitmapV1, Option<PageThumbnailV1>), String> {
         let results: Vec<Option<&QueryResult>> = self.query_results.iter().map(Option::as_ref).collect();
         let plan = derive_page_render_plan(&self.report_title, &self.query_names, &self.layout, &self.assets, &self.attachments, self.report_file_path.as_deref(), &results)
             .map_err(|error| error.to_string())?;
-        render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE)
+        let bitmap = render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE)?;
+        // A page drawn before its images were ready is not worth keeping.
+        let thumbnail = if bitmap.incomplete { None } else { self.encode(&bitmap) };
+        Ok((bitmap, thumbnail))
+    }
+
+    /// Makes the picture that is saved with the report from a drawn page, or `None` if it cannot be encoded.
+    fn encode(&self, bitmap: &PageBitmapV1) -> Option<PageThumbnailV1> {
+        // Cairo's pixels are premultiplied with blue first; the page is laid on white and stored without transparency.
+        let mut rgba = Vec::with_capacity(bitmap.pixels.len());
+        for row in 0..bitmap.height as usize {
+            for pixel in bitmap.pixels[row * bitmap.stride..][..bitmap.width as usize * 4].chunks_exact(4) {
+                let behind = 255 - u32::from(pixel[3]);
+                let over_white = |channel: u8| (u32::from(channel) + behind).min(255) as u8;
+                rgba.extend_from_slice(&[over_white(pixel[2]), over_white(pixel[1]), over_white(pixel[0]), 255]);
+            }
+        }
+        let webp = crate::image_support::encode_webp(&rgba, bitmap.width as u32, bitmap.height as u32, Some(THUMBNAIL_WEBP_QUALITY)).ok()?;
+        Some(PageThumbnailV1 { fingerprint: self.fingerprint(), width: bitmap.width as u32, height: bitmap.height as u32, webp })
+    }
+
+    /// Identifies what the page is drawn from: its layout and setup, and the data it reads.
+    fn fingerprint(&self) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(serde_json::to_string(&self.layout).unwrap_or_default().as_bytes());
+        hasher.update(format!("{:?}|{:?}|{:?}", self.query_names, self.query_results, self.assets).as_bytes());
+        hasher.update(format!("{:?}", self.attachments.attachments.keys().collect::<std::collections::BTreeSet<_>>()).as_bytes());
+        hasher.finalize().to_hex().to_string()
     }
 }
 
@@ -171,7 +217,7 @@ mod thumbnail_pool {
 
     use relm4::gtk::{self, gio, glib, prelude::*};
 
-    use super::{PageSetSummary, ThumbnailJob, build_fallback_thumbnail, thumbnail_bitmap_to_widget};
+    use super::{PageSetSummary, ThumbnailJob, ThumbnailSlot, build_fallback_thumbnail, thumbnail_bitmap_to_widget};
 
     /// How many thumbnails are drawn at the same time.
     pub(super) const MAX_WORKERS: usize = 3;
@@ -181,6 +227,7 @@ mod thumbnail_pool {
         host: glib::WeakRef<gtk::Box>,
         page_set: PageSetSummary,
         report_title: String,
+        slot: ThumbnailSlot,
     }
 
     #[derive(Default)]
@@ -195,7 +242,8 @@ mod thumbnail_pool {
 
     /// Queues a thumbnail to be drawn into `host`. A tile that is gone by the time its turn comes is skipped.
     pub(super) fn submit(job: ThumbnailJob, host: glib::WeakRef<gtk::Box>, page_set: PageSetSummary, report_title: String) {
-        POOL.with(|pool| pool.borrow_mut().queue.push_back(Queued { job, host, page_set, report_title }));
+        let slot = page_set.page.thumbnail.clone();
+        POOL.with(|pool| pool.borrow_mut().queue.push_back(Queued { job, host, page_set, report_title, slot }));
         pump();
     }
 
@@ -215,13 +263,19 @@ mod thumbnail_pool {
                 }
                 None
             });
-            let Some(Queued { job, host, page_set, report_title }) = next else { return };
+            let Some(Queued { job, host, page_set, report_title, slot }) = next else { return };
             glib::spawn_future_local(async move {
                 let made = gio::spawn_blocking(move || job.render()).await;
                 POOL.with(|pool| pool.borrow_mut().running -= 1);
                 if let Some(host) = host.upgrade() {
                     let page = match made {
-                        Ok(Ok(bitmap)) => thumbnail_bitmap_to_widget(bitmap),
+                        Ok(Ok((bitmap, thumbnail))) => {
+                            // The picture saved with the report follows the live one, which is not an edit of the report.
+                            if let Some(thumbnail) = thumbnail.filter(|new| slot.get().is_none_or(|old| old.fingerprint != new.fingerprint)) {
+                                slot.set(thumbnail);
+                            }
+                            thumbnail_bitmap_to_widget(bitmap)
+                        }
                         _ => build_fallback_thumbnail(&page_set, &report_title),
                     };
                     while let Some(child) = host.first_child() {
@@ -997,6 +1051,43 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 
 #[cfg(test)]
 mod tests {
+    #[relm4::gtk::test]
+    fn a_drawn_page_is_kept_for_the_report_and_shown_at_once_next_time() {
+        use crate::ui::workspace::page_layout::common::layout_adapter::{DefaultQueryPageSetSpecV1, build_default_page_set_for_query};
+        let mut page_set = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 { query_name: "Query 1".to_string(), query_uuid: uuid::Uuid::nil(), query_result: None, page_set_index: 0, report_file_path: None },
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+        );
+        assert!(page_set.page.thumbnail.is_empty());
+        let wait_for_drawing = |host: &gtk::Box| {
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..200 {
+                while context.iteration(false) {}
+                if !host.first_child().unwrap().has_css_class("page-set-thumbnail-placeholder") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        };
+        let tile = build_thumbnail(&page_set, "Report");
+        wait_for_drawing(tile.downcast_ref::<gtk::Box>().unwrap());
+        let saved = page_set.page.thumbnail.get().expect("the drawn page is kept in the page set");
+        assert_eq!((saved.width, saved.height), (320, (320.0 * page_set.page.height / page_set.page.width).round() as u32));
+        assert!(!saved.webp.is_empty() && !saved.fingerprint.is_empty());
+
+        // Keeping the picture is not an edit: the page definition still equals a copy without it.
+        let mut without = page_set.page.clone();
+        without.thumbnail = Default::default();
+        assert_eq!(page_set.page, without);
+
+        // A page set that has a picture shows it at once, and not the blank page.
+        page_set.page.thumbnail = page_set.page.thumbnail.detached();
+        let tile = build_thumbnail(&page_set, "Report");
+        let host = tile.downcast_ref::<gtk::Box>().unwrap();
+        assert!(!host.first_child().unwrap().has_css_class("page-set-thumbnail-placeholder"), "the saved picture is there before anything is drawn");
+    }
+
     #[relm4::gtk::test]
     fn a_thumbnail_starts_as_a_blank_page_with_a_spinner_and_is_replaced_when_drawn() {
         use crate::ui::workspace::page_layout::common::layout_adapter::{DefaultQueryPageSetSpecV1, build_default_page_set_for_query};
