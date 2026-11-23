@@ -220,7 +220,7 @@ pub(crate) fn execute(
                             .filter_map(|(index, page)| ids.contains(&page.page_id).then_some(index))
                             .collect::<Vec<_>>()
                     });
-                    let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, pages.as_deref()).map_err(|e| format!("{e:?}"))?;
+                    let bytes = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(&plan, pages.as_deref(), &crate::export::progress::ProgressSink::none()).map_err(|e| format!("{e:?}"))?;
                     std::fs::write(path, bytes).map_err(|e| e.to_string())?;
                 }
             }

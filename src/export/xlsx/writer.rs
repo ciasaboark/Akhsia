@@ -174,6 +174,26 @@ mod tests {
     }
 
     #[test]
+    fn an_xlsx_export_says_which_sheet_and_row_it_is_writing_and_that_it_is_saving() {
+        use crate::export::ExportValues;
+        use crate::export::progress::{ExportEvent, ProgressSink};
+        let first = sample_query_result();
+        let second = sample_query_result();
+        let worksheets = [
+            XlsxWorksheetExport { name: String::from("Sales"), query_result: &first },
+            XlsxWorksheetExport { name: String::from("Returns"), query_result: &second },
+        ];
+        let path = std::env::temp_dir().join(format!("akhsia-xlsx-progress-{}.xlsx", uuid::Uuid::new_v4()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::export_query_results_to_xlsx_with_progress(&path, &worksheets, ExportValues::Raw, &ProgressSink::new(sender)).unwrap();
+        let lines: Vec<String> = receiver.try_iter().filter_map(|event| if let ExportEvent::Progress(status) = event { status.lines.into_iter().next() } else { None }).collect();
+        assert_eq!(lines.first().unwrap(), "Writing Sales, row 1 of 2…");
+        assert!(lines.iter().any(|line| line == "Writing Returns, row 1 of 2…"));
+        assert_eq!(lines.last().unwrap(), "Saving the workbook…");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn xlsx_export_writes_a_workbook_file() {
         /*
          * XLSX is a zipped workbook format. Checking for the ZIP signature is

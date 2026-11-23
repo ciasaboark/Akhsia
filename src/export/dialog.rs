@@ -14,6 +14,7 @@ use adw::prelude::*;
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
+use super::progress::ExportEvent;
 use crate::app_settings::ExportDialogSettings;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::export_dialog::{AkhExportDialog, replace_tail_extension};
@@ -65,7 +66,7 @@ pub(crate) fn show_export_options_dialog(
     pdf_pages: Option<Vec<crate::ui::workspace::page_layout::renderer::render_plan::PageSetPages>>,
     prefer_pdf: bool,
     export_settings: ExportDialogSettings,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>)
     + Clone
     + 'static,
 ) {
@@ -141,7 +142,7 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>)
     + Clone
     + 'static,
 ) -> Rc<dyn Fn(PathBuf, ExportDialogSettings)> {
@@ -163,8 +164,18 @@ fn build_export_continuation(
             let (result_sender, result_receiver) = mpsc::channel();
             let result_dialog = export_dialog.clone();
             let result_parent = parent.clone();
-            glib::idle_add_local(move || match result_receiver.try_recv() {
-                Ok(result) => {
+            // What the export says goes to the card, and when it is over the dialog says how it went.
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                loop {
+                    let result = match result_receiver.try_recv() {
+                        Ok(ExportEvent::Progress(status)) => {
+                            result_dialog.set_export_status(&status);
+                            continue;
+                        }
+                        Ok(ExportEvent::Finished(result)) => result,
+                        Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                        Err(TryRecvError::Disconnected) => Err(String::from("The export operation did not complete.")),
+                    };
                     handle_export_result(
                         &result_dialog,
                         &result_parent,
@@ -175,21 +186,7 @@ fn build_export_continuation(
                             let _ = reveal_exported_file(path);
                         },
                     );
-                    glib::ControlFlow::Break
-                }
-                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(TryRecvError::Disconnected) => {
-                    handle_export_result(
-                        &result_dialog,
-                        &result_parent,
-                        normalized_path.as_path(),
-                        export_settings.reveal_enabled,
-                        Err(String::from("The export operation did not complete.")),
-                        |path| {
-                            let _ = reveal_exported_file(path);
-                        },
-                    );
-                    glib::ControlFlow::Break
+                    return glib::ControlFlow::Break;
                 }
             });
 

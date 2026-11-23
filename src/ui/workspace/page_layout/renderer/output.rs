@@ -255,7 +255,7 @@ fn print_plan_with_print_dialog(
         } else {
             (0..plan.pages.len()).collect()
         };
-        let bytes = match crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, Some(&sheets)) {
+        let bytes = match crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(&plan, Some(&sheets), &crate::export::progress::ProgressSink::none()) {
             Ok(bytes) => bytes,
             Err(error) => {
                 show_message(&parent, "Could not print", &format!("{error:?}"));

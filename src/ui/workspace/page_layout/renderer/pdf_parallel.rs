@@ -19,6 +19,9 @@ use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 /// The most threads that draw pages at once, so that an export leaves the rest of the machine to the user.
 const MAX_WORKERS: usize = 8;
 
+/// How many page sets are named while they are worked on; the others are counted.
+const MAX_NAMED_PAGE_SETS: usize = 5;
+
 fn error(message: impl std::fmt::Display) -> PdfExportError {
     PdfExportError { message: message.to_string() }
 }
@@ -106,8 +109,13 @@ impl PdfProgressState {
     /// The lines to show: the total, and each page set that has been begun and is not finished.
     fn status(&self) -> ExportStatus {
         let mut lines = vec![format!("Total progress: {} of {} pages", format_count(self.done), format_count(self.total))];
-        for set in self.sets.iter().filter(|set| set.started > 0 && set.done < set.total) {
+        let working: Vec<&SetProgress> = self.sets.iter().filter(|set| set.started > 0 && set.done < set.total).collect();
+        for set in working.iter().take(MAX_NAMED_PAGE_SETS) {
             lines.push(format!("{}: {} of {} {}", set.name, format_count(set.done), format_count(set.total), if set.total == 1 { "page" } else { "pages" }));
+        }
+        // Many threads can be at work on as many page sets, and the card should not grow with them.
+        if working.len() > MAX_NAMED_PAGE_SETS {
+            lines.push(format!("and {} more…", working.len() - MAX_NAMED_PAGE_SETS));
         }
         ExportStatus { lines }
     }
@@ -338,5 +346,23 @@ mod tests {
         assert_eq!(lines.first().unwrap(), &["Total progress: 0 of 1 pages"]);
         assert_eq!(lines.last().unwrap(), &["Total progress: 1 of 1 pages"]);
         assert!(lines.iter().all(|status| status[0] != "Merging documents…"));
+    }
+
+    #[relm4::gtk::test]
+    fn the_page_sets_named_are_the_ones_being_worked_on_and_no_more_than_fit_on_the_card() {
+        let plan = plan_of(9);
+        let selected: Vec<usize> = (0..9).collect();
+        let sink = ProgressSink::none();
+        let progress = PdfProgress::new(&plan, &selected, &sink);
+        for sheet in 0..9 {
+            progress.event(PdfPageEvent::Started(sheet));
+        }
+        progress.event(PdfPageEvent::Finished(0));
+        let status = progress.state.lock().unwrap().status();
+        assert_eq!(status.lines[0], "Total progress: 1 of 9 pages");
+        // Eight are in progress; five are named, the page set that is done is not one of them, and the rest are counted.
+        assert_eq!(status.lines.len(), 1 + 5 + 1);
+        assert!(!status.lines.iter().any(|line| line.starts_with("Set 1:")));
+        assert_eq!(status.lines.last().unwrap(), "and 3 more…");
     }
 }

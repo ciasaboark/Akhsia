@@ -140,6 +140,22 @@ mod tests {
     }
 
     #[test]
+    fn a_csv_export_says_which_row_it_is_writing_and_that_it_is_finishing() {
+        use crate::export::progress::{ExportEvent, ProgressSink};
+        let rows = (1..=250).map(|n| ResultRow { values: vec![ResultCell::value(n.to_string()), ResultCell::value(String::from("x"))] }).collect::<Vec<_>>();
+        let result = QueryResult { columns: vec![ResultColumn::new(String::from("id"), None), ResultColumn::new(String::from("name"), None)], row_count: rows.len(), rows };
+        let path = std::env::temp_dir().join(format!("akhsia-csv-progress-{}.csv", uuid::Uuid::new_v4()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::export_query_result_to_csv_with_progress(&path, &result, &CsvExportOptions::default(), &Default::default(), &ProgressSink::new(sender)).unwrap();
+        let lines: Vec<String> = receiver.try_iter().filter_map(|event| if let ExportEvent::Progress(status) = event { status.lines.into_iter().next() } else { None }).collect();
+        assert_eq!(lines.first().unwrap(), "Writing row 1 of 250…");
+        assert!(lines.len() < 150, "not a report for every row: {}", lines.len());
+        assert!(lines.iter().any(|line| line == "Writing row 249 of 250…"));
+        assert_eq!(lines.last().unwrap(), "Finishing the file…");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn csv_export_includes_headers_and_default_quoting() {
         /*
          * Headers are enabled by default because spreadsheet users expect the

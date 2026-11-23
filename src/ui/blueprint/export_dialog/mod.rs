@@ -16,6 +16,7 @@ use crate::i18n::trc;
 
 pub(crate) mod csv_export_config_panel;
 pub(crate) mod pdf_export_config_panel;
+pub(crate) mod status_card;
 pub(crate) mod xlsx_export_config_panel;
 
 const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
@@ -411,6 +412,9 @@ pub(crate) struct AkhExportDialog {
     xlsx_artwork: gtk::gdk::Texture,
     pdf_artwork: gtk::gdk::Texture,
     export_settings: Rc<RefCell<ExportDialogSettings>>,
+    status_card: status_card::ExportStatusCard,
+    /// Counts the exports begun, so that a card that was to be shown for an earlier one is not shown for a later one.
+    export_generation: Rc<Cell<u64>>,
     busy: Rc<Cell<bool>>,
     export_path_valid: Rc<Cell<bool>>,
     options_valid: Rc<Cell<bool>>,
@@ -445,6 +449,16 @@ impl AkhExportDialog {
         content.set_format_info(ExportFormat::Csv);
         content.set_info_icon_texture(Some(&csv_artwork));
 
+        // The card that says what an export is doing goes over everything else in the window.
+        let status_card = status_card::ExportStatusCard::new();
+        if let Some(body) = window.child() {
+            window.set_child(gtk::Widget::NONE);
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&body));
+            overlay.add_overlay(status_card.widget());
+            window.set_child(Some(&overlay));
+        }
+
         let dialog = Self {
             window,
             content,
@@ -455,6 +469,8 @@ impl AkhExportDialog {
             xlsx_artwork,
             pdf_artwork,
             export_settings,
+            status_card,
+            export_generation: Rc::new(Cell::new(0)),
             busy: Rc::new(Cell::new(false)),
             export_path_valid: Rc::new(Cell::new(false)),
             options_valid: Rc::new(Cell::new(false)),
@@ -690,6 +706,29 @@ impl AkhExportDialog {
         self.window.set_deletable(!busy);
         self.content.set_export_busy_state(busy);
         self.sync_export_button_state();
+        // An export that takes a while gets a card that says what it is doing; one that is over by then does not.
+        let generation = self.export_generation.get() + 1;
+        self.export_generation.set(generation);
+        self.status_card.hide();
+        if busy {
+            let (card, current, busy_flag) = (self.status_card.clone(), self.export_generation.clone(), self.busy.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(status_card::SHOW_AFTER_MS), move || {
+                if current.get() == generation && busy_flag.get() {
+                    card.show();
+                }
+            });
+        }
+    }
+
+    /// Says what the export is doing, on the card if it is shown by now, and for when it is.
+    pub(crate) fn set_export_status(&self, status: &crate::export::progress::ExportStatus) {
+        self.status_card.set_status(status);
+    }
+
+    /// The card that says what the export is doing.
+    #[cfg(test)]
+    pub(crate) fn status_card(&self) -> &status_card::ExportStatusCard {
+        &self.status_card
     }
 
     /// Opens the export folder chooser and applies the selection if accepted.
@@ -1023,6 +1062,64 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    /// Runs the main loop for a while, so timers can fire.
+    fn pump(milliseconds: u64) {
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[gtk::test]
+    fn the_status_card_is_shown_only_for_an_export_that_goes_on_past_the_delay() {
+        use crate::export::progress::ExportStatus;
+        let dialog = AkhExportDialog::new();
+        // A long export: nothing at first, then the card with what the export said last.
+        dialog.set_export_busy_state(true);
+        dialog.set_export_status(&ExportStatus { lines: vec![String::from("Total progress: 2 of 13 pages"), String::from("Line charts: 1 of 1 page")] });
+        pump(status_card::SHOW_AFTER_MS / 2);
+        assert!(!dialog.status_card().is_shown(), "not yet");
+        pump(status_card::SHOW_AFTER_MS);
+        assert!(dialog.status_card().is_shown(), "the export is still going on");
+        assert_eq!(dialog.status_card().lines(), ["Total progress: 2 of 13 pages", "Line charts: 1 of 1 page"]);
+        // It follows what the export says.
+        dialog.set_export_status(&ExportStatus::line("Writing row 5 of 10…"));
+        assert_eq!(dialog.status_card().lines(), ["Writing row 5 of 10…"]);
+        // And goes away when it is over.
+        dialog.set_export_busy_state(false);
+        assert!(!dialog.status_card().is_shown());
+        assert!(dialog.status_card().lines().is_empty());
+
+        // A quick export is over before the delay and never shows the card.
+        dialog.set_export_busy_state(true);
+        pump(100);
+        dialog.set_export_busy_state(false);
+        pump(status_card::SHOW_AFTER_MS + 300);
+        assert!(!dialog.status_card().is_shown());
+
+        // The timer of an export that is over does not show the card for the next one early.
+        dialog.set_export_busy_state(true);
+        pump(status_card::SHOW_AFTER_MS - 200);
+        dialog.set_export_busy_state(false);
+        dialog.set_export_busy_state(true);
+        pump(300);
+        assert!(!dialog.status_card().is_shown(), "the new export has not been going on long enough");
+        dialog.set_export_busy_state(false);
+    }
+
+    #[gtk::test]
+    fn the_status_card_is_over_the_content_of_the_window_and_centred() {
+        let dialog = AkhExportDialog::new();
+        let card = dialog.status_card().widget();
+        assert_eq!(card.halign(), gtk::Align::Center);
+        assert_eq!(card.valign(), gtk::Align::Center);
+        let overlay = card.parent().and_then(|parent| parent.downcast::<gtk::Overlay>().ok()).expect("the card is an overlay");
+        assert!(overlay.child().is_some_and(|child| child.is::<gtk::Box>()), "over the body of the dialog");
+        assert!(dialog.window().child().is_some_and(|child| child == overlay), "and the overlay is the content of the window");
+    }
 
     /// Creates a unique temporary export directory for validation tests.
     fn create_temp_export_dir() -> PathBuf {
