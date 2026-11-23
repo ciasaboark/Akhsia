@@ -608,7 +608,7 @@ impl TabStrip {
     // ---- choosing ----
 
     /// The user chose a tab.
-    fn choose(self: &Rc<Self>, index: usize) {
+    pub(crate) fn choose(self: &Rc<Self>, index: usize) {
         if index >= self.len() {
             return;
         }
