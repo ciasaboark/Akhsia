@@ -39,7 +39,7 @@ template $AkhRunningQueryOverlayCard: Frame {
             }
 
             // A report with many queries would grow taller than the window, so the list scrolls past a limit.
-            ScrolledWindow {
+            ScrolledWindow query_scroll {
                 hscrollbar-policy: never;
                 vscrollbar-policy: automatic;
                 propagate-natural-height: true;
