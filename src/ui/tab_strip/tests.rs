@@ -383,6 +383,9 @@ fn real_mouse_drag_scrolls_steadily() {
 #[ignore]
 fn shot_strip() {
     adw::init().unwrap();
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data("box.akh-tab-fade { opacity: 0; } box.akh-tab-fade.shown { opacity: 1; } box.akh-tab-fade.left { background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); } box.akh-tab-fade.right { background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); }");
+    gtk::style_context_add_provider_for_display(&gtk::gdk::Display::default().unwrap(), &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     for (count, file) in [(3usize, "strip-few"), (30usize, "strip-many")] {
         let strip = TabStrip::new(TabStripConfig::default());
         strip.set_tabs(&items(count).into_iter().map(|item| TabItem::new(&format!("Chart Demo query number {}", &item.title[4..]), "")).collect::<Vec<_>>(), 2);
@@ -397,4 +400,34 @@ fn shot_strip() {
         std::process::Command::new("import").args(["-window", "root", &format!("/tmp/akhsia-issue-25/{file}.png")]).status().unwrap();
         window.close();
     }
+}
+
+#[relm4::gtk::test]
+fn shading_shows_at_the_ends_that_have_tabs_beyond_them_and_clicks_go_through_it() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig::default());
+    strip.set_tabs(&items(30), 0);
+    let window = gtk::Window::builder().default_width(700).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(400);
+    let shown = |fade: &gtk::Box| fade.has_css_class("shown");
+    assert!(!shown(&strip.fade_left), "at the start there is nothing before it");
+    assert!(shown(&strip.fade_right), "and there is more after it");
+    assert!(!strip.fade_left.can_target() && !strip.fade_right.can_target(), "the shading is only a picture");
+
+    let adjustment = strip.scroller.hadjustment();
+    adjustment.set_value(300.0);
+    assert!(shown(&strip.fade_left) && shown(&strip.fade_right), "in the middle there is more both ways");
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    assert!(shown(&strip.fade_left) && !shown(&strip.fade_right), "at the end there is nothing after it");
+
+    // Tabs that all fit need no shading.
+    let few = TabStrip::new(TabStripConfig::default());
+    few.set_tabs(&items(2), 0);
+    let window_few = gtk::Window::builder().default_width(900).default_height(120).child(few.widget()).build();
+    window_few.present();
+    pump(400);
+    assert!(!shown(&few.fade_left) && !shown(&few.fade_right));
+    window.close();
+    window_few.close();
 }

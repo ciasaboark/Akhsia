@@ -1587,6 +1587,24 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: @theme_bg_color;
         }
 
+        /* Shading over the ends of a tab strip that has tabs beyond them. */
+        box.akh-tab-fade {
+            opacity: 0;
+            transition: opacity 150ms ease-out;
+        }
+
+        box.akh-tab-fade.shown {
+            opacity: 1;
+        }
+
+        box.akh-tab-fade.left {
+            background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
+        }
+
+        box.akh-tab-fade.right {
+            background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
+        }
+
         box.page-layout-root,
         box.page-layout-workspace {
             background-image: none;

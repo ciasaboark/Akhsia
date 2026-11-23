@@ -95,6 +95,8 @@ struct Entry {
 pub(crate) struct TabStrip {
     root: AkhTabBarNode,
     scroller: gtk::ScrolledWindow,
+    fade_left: gtk::Box,
+    fade_right: gtk::Box,
     tabbox: AkhTabBoxNode,
     config: TabStripConfig,
     entries: RefCell<Vec<Entry>>,
@@ -141,6 +143,24 @@ const TAB_SLOT_WIDTH_PX: i32 = 24;
 /// The room after a title when there is no close button.
 const TAB_TRAILING_MARGIN_PX: i32 = 10;
 
+/// The width of the shading at an end of the strip, in pixels.
+const EDGE_FADE_WIDTH_PX: i32 = 28;
+
+/// Shading that is drawn over one end of the strip. Its look is the stylesheet's, by the classes
+/// `akh-tab-fade`, `left` or `right`, and `shown`.
+fn edge_fade(side: &str) -> gtk::Box {
+    let fade = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    fade.add_css_class("akh-tab-fade");
+    fade.add_css_class(side);
+    fade.set_width_request(EDGE_FADE_WIDTH_PX);
+    fade.set_halign(if side == "left" { gtk::Align::Start } else { gtk::Align::End });
+    fade.set_vexpand(true);
+    // It is only a picture: clicks and drags go through to the tabs.
+    fade.set_can_target(false);
+    fade.set_can_focus(false);
+    fade
+}
+
 /// Empty room beside a title.
 fn tab_slot() -> gtk::Box {
     let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -165,12 +185,22 @@ impl TabStrip {
         scroller.set_propagate_natural_height(true);
         let tabbox = AkhTabBoxNode::new();
         scroller.set_child(Some(&tabbox));
-        inner.append(&scroller);
+        // Shading over the ends of the strip says that there are tabs beyond them.
+        let fade_left = edge_fade("left");
+        let fade_right = edge_fade("right");
+        let overlay = gtk::Overlay::new();
+        overlay.set_hexpand(true);
+        overlay.set_child(Some(&scroller));
+        overlay.add_overlay(&fade_left);
+        overlay.add_overlay(&fade_right);
+        inner.append(&overlay);
         root.append(&inner);
 
         let strip = Rc::new_cyclic(|weak| Self {
             root,
             scroller,
+            fade_left,
+            fade_right,
             tabbox,
             config,
             entries: RefCell::new(Vec::new()),
@@ -696,6 +726,13 @@ impl TabStrip {
     fn wire(self: &Rc<Self>) {
         let weak = self.weak.clone();
 
+        // The shading follows what is out of view.
+        let adjustment = self.scroller.hadjustment();
+        for connect in [Self::connect_value_changed_fades as fn(&Rc<Self>, &gtk::Adjustment), Self::connect_changed_fades] {
+            connect(self, &adjustment);
+        }
+        self.update_fades();
+
         // The keys.
         let keys = gtk::EventControllerKey::new();
         {
@@ -834,6 +871,41 @@ impl TabStrip {
                     }
                 });
             });
+        }
+    }
+
+    fn connect_value_changed_fades(self: &Rc<Self>, adjustment: &gtk::Adjustment) {
+        let weak = self.weak.clone();
+        adjustment.connect_value_changed(move |_| {
+            if let Some(strip) = weak.upgrade() {
+                strip.update_fades();
+            }
+        });
+    }
+
+    fn connect_changed_fades(self: &Rc<Self>, adjustment: &gtk::Adjustment) {
+        let weak = self.weak.clone();
+        adjustment.connect_changed(move |_| {
+            if let Some(strip) = weak.upgrade() {
+                strip.update_fades();
+            }
+        });
+    }
+
+    /// Shows the shading at an end of the strip while there are tabs beyond it.
+    fn update_fades(&self) {
+        let adjustment = self.scroller.hadjustment();
+        let (value, page, upper) = (adjustment.value(), adjustment.page_size(), adjustment.upper());
+        let before = value > 0.5;
+        let after = value + page < upper - 0.5;
+        // In a right-to-left language the start of the strip is on the right.
+        let (left, right) = if self.root.direction() == gtk::TextDirection::Rtl { (after, before) } else { (before, after) };
+        for (fade, shown) in [(&self.fade_left, left), (&self.fade_right, right)] {
+            if shown {
+                fade.add_css_class("shown");
+            } else {
+                fade.remove_css_class("shown");
+            }
         }
     }
 
