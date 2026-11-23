@@ -38,9 +38,18 @@ template $AkhRunningQueryOverlayCard: Frame {
                 spacing: 8;
             }
 
-            Box query_rows {
-                orientation: vertical;
-                spacing: 8;
+            // A report with many queries would grow taller than the window, so the list scrolls past a limit.
+            ScrolledWindow {
+                hscrollbar-policy: never;
+                vscrollbar-policy: automatic;
+                propagate-natural-height: true;
+                max-content-height: 320;
+
+                Box query_rows {
+                    orientation: vertical;
+                    spacing: 8;
+                    margin-end: 12;
+                }
             }
             
             Separator {
