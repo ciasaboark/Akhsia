@@ -1439,22 +1439,9 @@ fn build_table_query_tab_widget(
     }
 }
 
-/// Refreshes which tab button receives the active-tab CSS class.
+/// Refreshes which tab is shown as the selected one.
 fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: usize) {
-    let mut child = tab_bar.first_child();
-    let mut index = 0usize;
-
-    while let Some(widget) = child {
-        child = widget.next_sibling();
-        if let Ok(button) = widget.downcast::<gtk::Button>() {
-            if index == active_query_index {
-                button.add_css_class("active-query-tab");
-            } else {
-                button.remove_css_class("active-query-tab");
-            }
-            index += 1;
-        }
-    }
+    table::select_query_tab(tab_bar, active_query_index);
 }
 
 /// The artwork for the Add Connection tile of the landing screen.
@@ -1600,15 +1587,18 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: @theme_bg_color;
         }
 
-        button.table-query-tab {
-            border-radius: 0;
-            padding: 4px 12px;
+        /* A tab is never narrower than about 20 characters; past that the bar scrolls. The tabs are
+           not documents, so their close buttons are not shown. */
+        tabbar.table-query-tabs tab {
+            min-width: 14em;
         }
 
-        button.table-query-tab.active-query-tab {
-            background-image: none;
-            background-color: alpha(@accent_color, 0.20);
-            box-shadow: inset 0 -2px @accent_color;
+        tabbar.table-query-tabs tab button {
+            opacity: 0;
+            min-width: 0;
+            min-height: 0;
+            margin: 0;
+            padding: 0;
         }
 
         box.page-layout-root,
